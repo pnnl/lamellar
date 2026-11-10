@@ -110,6 +110,9 @@ impl CommInfo for UcxComm {
     fn atomic_op_avail<T: 'static>(&self, op: AtomicOp<T>) -> bool {
         self.ucx.atomic_op_avail(&op)
     }
+    fn atomic_domain(&self) -> crate::lamellae::AtomicDomain {
+        crate::lamellae::ucx_atomic_domain()
+    }
     fn MB_sent(&self) -> f64 {
         (self.put_amt.load(Ordering::SeqCst) + self.get_amt.load(Ordering::SeqCst)) as f64
             / 1_000_000.0
