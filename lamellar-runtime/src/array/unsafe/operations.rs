@@ -284,6 +284,53 @@ crate::inventory::collect!(single_val_multi_idx_ops);
 crate::inventory::collect!(multi_val_single_idx_ops);
 
 impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
+    /// If the element at global `index` lives on the calling PE, return its rdma offset (== index into the local
+    /// region). `UnsafeArray` promises no atomicity, so operations on our own elements are plain local read-modify-writes
+    /// instead of a NIC loopback.
+    fn local_offset_for(&self, index: usize) -> Option<usize> {
+        match self.pe_and_rdma_offset_for_global_index(index) {
+            Some((pe, offset)) if pe == self.inner.data.my_pe => Some(offset),
+            _ => None,
+        }
+    }
+
+    /// Replace the element at region `offset` with `f(old)` and return `old`.
+    unsafe fn local_rmw(&self, offset: usize, f: impl FnOnce(T) -> T) -> T {
+        let slot = &mut self.mem_region.as_mut_slice()[offset];
+        let old = *slot;
+        *slot = f(old);
+        old
+    }
+
+    /// An already-complete unit-op handle.
+    fn ready_op(&self) -> ArrayOpHandle<T> {
+        ArrayOpHandle {
+            array: self.clone().into(),
+            state: OpState::Spawned,
+        }
+    }
+
+    /// An already-complete fetch handle holding `val`.
+    fn ready_fetch(&self, val: T) -> ArrayFetchOpHandle<T> {
+        ArrayFetchOpHandle {
+            array: self.clone().into(),
+            state: FetchOpState::AmLaunched(self.team_rt().spawn(async move { vec![val] })),
+        }
+    }
+
+    /// An already-complete compare-exchange handle holding `val`.
+    fn ready_result(&self, val: Result<T, T>) -> ArrayResultOpHandle<T>
+    where
+        T: PartialEq,
+    {
+        ArrayResultOpHandle {
+            array: self.clone().into(),
+            state: ResultOpState::Launched(self.team_rt().spawn(async move { vec![val] })),
+        }
+    }
+}
+
+impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     pub(crate) fn dummy_val(&self) -> T {
         self.mem_region.as_slice()[0]
     }
@@ -1272,6 +1319,9 @@ impl<T: ElementOps + 'static> UnsafeAccessOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn swap<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x = val; x }) });
+        }
         // println!("in Network atomic swap");
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
             if self.atomic_support.swap {
@@ -1294,6 +1344,9 @@ impl<T: ElementOps + 'static> UnsafeAccessOps<T> for UnsafeArray<T> {
         }
     }
     unsafe fn blocking_swap(&self, index: usize, val: T) -> T {
+        if let Some(offset) = self.local_offset_for(index) {
+            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x = val; x }) };
+        }
         // println!("in Network atomic blocking swap");
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
             if self.atomic_support.swap {
@@ -1314,6 +1367,10 @@ impl<T: ElementOps + 'static> UnsafeAccessOps<T> for UnsafeArray<T> {
 
 impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T> {
     unsafe fn add<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x += val; x }) };
+            return self.ready_op();
+        }
         if !self.atomic_support.add {
             return self.initiate_op(val, index, ArrayOpCmd::Add, self.clone().into());
         }
@@ -1334,6 +1391,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn blocking_add(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x += val; x }) };
+            return;
+        }
         if !self.atomic_support.add {
             self.initiate_op(val, index, ArrayOpCmd::Add, self.clone().into())
                 .block();
@@ -1351,6 +1412,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn add_unmanaged(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x += val; x }) };
+            return;
+        }
         if !self.atomic_support.add {
             let _ = self
                 .initiate_op(val, index, ArrayOpCmd::Add, self.clone().into())
@@ -1369,6 +1434,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn sub<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x -= val; x }) };
+            return self.ready_op();
+        }
         if !self.atomic_support.add {
             return self.initiate_op(val, index, ArrayOpCmd::Sub, self.clone().into());
         }
@@ -1389,6 +1458,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn sub_unmanaged(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x -= val; x }) };
+            return;
+        }
         if !self.atomic_support.add {
             let _ = self
                 .initiate_op(val, index, ArrayOpCmd::Sub, self.clone().into())
@@ -1407,6 +1480,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn blocking_sub(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x -= val; x }) };
+            return;
+        }
         if !self.atomic_support.add {
             self.initiate_op(val, index, ArrayOpCmd::Sub, self.clone().into())
                 .block();
@@ -1424,6 +1501,9 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn fetch_add<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x += val; x }) });
+        }
         if !self.atomic_support.fetch_add {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchAdd, self.clone().into())
@@ -1446,6 +1526,9 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn blocking_fetch_add(&self, index: usize, val: T) -> T {
+        if let Some(offset) = self.local_offset_for(index) {
+            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x += val; x }) };
+        }
         if !self.atomic_support.fetch_add {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchAdd, self.clone().into())
@@ -1463,6 +1546,9 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn fetch_sub<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x -= val; x }) });
+        }
         if !self.atomic_support.fetch_add {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchSub, self.clone().into())
@@ -1485,6 +1571,9 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn blocking_fetch_sub(&self, index: usize, val: T) -> T {
+        if let Some(offset) = self.local_offset_for(index) {
+            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x -= val; x }) };
+        }
         if !self.atomic_support.fetch_add {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchSub, self.clone().into())
@@ -1502,6 +1591,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn mul<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x *= val; x }) };
+            return self.ready_op();
+        }
         if !self.atomic_support.prod {
             return self.initiate_op(val, index, ArrayOpCmd::Mul, self.clone().into());
         }
@@ -1522,6 +1615,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn blocking_mul(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x *= val; x }) };
+            return;
+        }
         if !self.atomic_support.prod {
             self.initiate_op(val, index, ArrayOpCmd::Mul, self.clone().into())
                 .block();
@@ -1539,6 +1636,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn mul_unmanaged(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x *= val; x }) };
+            return;
+        }
         if !self.atomic_support.prod {
             let _ = self
                 .initiate_op(val, index, ArrayOpCmd::Mul, self.clone().into())
@@ -1557,6 +1658,9 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn fetch_mul<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x *= val; x }) });
+        }
         if !self.atomic_support.fetch_prod {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchMul, self.clone().into())
@@ -1579,6 +1683,9 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     }
 
     unsafe fn blocking_fetch_mul(&self, index: usize, val: T) -> T {
+        if let Some(offset) = self.local_offset_for(index) {
+            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x *= val; x }) };
+        }
         if !self.atomic_support.fetch_prod {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchMul, self.clone().into())
@@ -1598,6 +1705,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
 
 impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn bit_and<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x &= val; x }) };
+            return self.ready_op();
+        }
         if !self.atomic_support.bit_and {
             return self.initiate_op(val, index, ArrayOpCmd::And, self.clone().into());
         }
@@ -1618,6 +1729,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn blocking_bit_and(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x &= val; x }) };
+            return;
+        }
         if !self.atomic_support.bit_and {
             self.initiate_op(val, index, ArrayOpCmd::And, self.clone().into())
                 .block();
@@ -1635,6 +1750,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn bit_and_unmanaged(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x &= val; x }) };
+            return;
+        }
         if !self.atomic_support.bit_and {
             let _ = self
                 .initiate_op(val, index, ArrayOpCmd::And, self.clone().into())
@@ -1653,6 +1772,9 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn blocking_fetch_bit_and(&self, index: usize, val: T) -> T {
+        if let Some(offset) = self.local_offset_for(index) {
+            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x &= val; x }) };
+        }
         if !self.atomic_support.fetch_bit_and {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchAnd, self.clone().into())
@@ -1673,6 +1795,9 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn fetch_bit_and<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x &= val; x }) });
+        }
         if !self.atomic_support.fetch_bit_and {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchAnd, self.clone().into())
@@ -1695,6 +1820,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn bit_or<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x |= val; x }) };
+            return self.ready_op();
+        }
         if !self.atomic_support.bit_or {
             return self.initiate_op(val, index, ArrayOpCmd::Or, self.clone().into());
         }
@@ -1715,6 +1844,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn blocking_bit_or(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x |= val; x }) };
+            return;
+        }
         if !self.atomic_support.bit_or {
             self.initiate_op(val, index, ArrayOpCmd::Or, self.clone().into())
                 .block();
@@ -1732,6 +1865,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn bit_or_unmanaged(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x |= val; x }) };
+            return;
+        }
         if !self.atomic_support.bit_or {
             let _ = self
                 .initiate_op(val, index, ArrayOpCmd::Or, self.clone().into())
@@ -1750,6 +1887,9 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn blocking_fetch_bit_or(&self, index: usize, val: T) -> T {
+        if let Some(offset) = self.local_offset_for(index) {
+            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x |= val; x }) };
+        }
         if !self.atomic_support.fetch_bit_or {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchOr, self.clone().into())
@@ -1770,6 +1910,9 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn fetch_bit_or<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x |= val; x }) });
+        }
         if !self.atomic_support.fetch_bit_or {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchOr, self.clone().into())
@@ -1792,6 +1935,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn bit_xor<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x ^= val; x }) };
+            return self.ready_op();
+        }
         if !self.atomic_support.bit_xor {
             return self.initiate_op(val, index, ArrayOpCmd::Xor, self.clone().into());
         }
@@ -1812,6 +1959,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn blocking_bit_xor(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x ^= val; x }) };
+            return;
+        }
         if !self.atomic_support.bit_xor {
             self.initiate_op(val, index, ArrayOpCmd::Xor, self.clone().into())
                 .block();
@@ -1829,6 +1980,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn bit_xor_unmanaged(&self, index: usize, val: T) {
+        if let Some(offset) = self.local_offset_for(index) {
+            unsafe { self.local_rmw(offset, |old| { let mut x = old; x ^= val; x }) };
+            return;
+        }
         if !self.atomic_support.bit_xor {
             let _ = self
                 .initiate_op(val, index, ArrayOpCmd::Xor, self.clone().into())
@@ -1847,6 +2002,9 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn fetch_bit_xor<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x ^= val; x }) });
+        }
         if !self.atomic_support.fetch_bit_xor {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchXor, self.clone().into())
@@ -1869,6 +2027,9 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     }
 
     unsafe fn blocking_fetch_bit_xor(&self, index: usize, val: T) -> T {
+        if let Some(offset) = self.local_offset_for(index) {
+            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x ^= val; x }) };
+        }
         if !self.atomic_support.fetch_bit_xor {
             return self
                 .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchXor, self.clone().into())
@@ -1898,6 +2059,20 @@ impl<T: ElementCompareEqOps + 'static> UnsafeCompareExchangeOps<T> for UnsafeArr
         current: T,
         new: T,
     ) -> ArrayResultOpHandle<T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            let mut res = Ok(current);
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    if old == current {
+                        new
+                    } else {
+                        res = Err(old);
+                        old
+                    }
+                })
+            };
+            return self.ready_result(res);
+        }
         if !self.atomic_support.cas {
             return self
                 .initiate_batch_result_op_2(
@@ -1925,6 +2100,20 @@ impl<T: ElementCompareEqOps + 'static> UnsafeCompareExchangeOps<T> for UnsafeArr
     }
 
     unsafe fn blocking_compare_exchange(&self, index: usize, current: T, new: T) -> Result<T, T> {
+        if let Some(offset) = self.local_offset_for(index) {
+            let mut res = Ok(current);
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    if old == current {
+                        new
+                    } else {
+                        res = Err(old);
+                        old
+                    }
+                })
+            };
+            return res;
+        }
         if !self.atomic_support.cas {
             return self
                 .initiate_batch_result_op_2(

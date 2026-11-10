@@ -72,7 +72,8 @@ impl<T: Dist> ArrayOpHandle<T> {
             OpState::Am(am_handle) => am_handle.spawn(),
             OpState::Rdma(op_handle) => op_handle.spawn(),
             OpState::Network(op_handle) => op_handle.spawn(),
-            _ => panic!("ArrayOpHandle should already have been spawned"),
+            // completed when it was created (e.g. a local-PE operation)
+            OpState::Spawned => self.array.team().spawn(async {}),
         }
     }
 
@@ -347,7 +348,10 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
                 task
             }
             FetchOpState::Network(op_handle) => op_handle.spawn(),
-            _ => panic!("ArrayBatchOpHandle should already have been spawned"),
+            // already launched (or completed at creation): driving the handle yields the value
+            FetchOpState::AmLaunched(_) | FetchOpState::OneSidedMemoryRegionLaunched(_) => {
+                self.array.team().spawn(self)
+            }
         }
     }
 
@@ -870,7 +874,9 @@ impl<R: Dist + PartialEq> ArrayResultOpHandle<R> {
                 task
             }
             ResultOpState::Network(handle) => handle.spawn(),
-            _ => panic!("ArrayResultOpHandle should already have been spawned"),
+            ResultOpState::Launched(_) | ResultOpState::OneSidedMemoryRegionLaunched(_) => {
+                self.array.team().spawn(self)
+            }
         }
     }
 
