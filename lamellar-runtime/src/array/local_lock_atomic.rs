@@ -780,6 +780,14 @@ impl<T: Dist + 'static> LocalLockArray<T> {
         //     outstanding_future: Box::pin(self.array.async_into()),
         // }
     }
+
+    /// Convert this array into a strict [NetworkAtomicArray], where every element update is performed by the NIC.
+    ///
+    /// # Collective Operation
+    /// Requires all PEs associated with the array to await/block the handle, otherwise deadlock will occur.
+    pub fn into_network_atomic(self) -> IntoNetworkAtomicArrayHandle<T> {
+        self.array.clone().into_network_atomic()
+    }
 }
 
 impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for LocalLockArray<T> {

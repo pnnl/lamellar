@@ -13,7 +13,7 @@ use crate::lamellar_request::LamellarRequest;
 use crate::Remote;
 use crate::{scheduler::LamellarTask, warnings::RuntimeWarning, AmDist, Dist, LamellarTeamRT};
 
-use super::{AtomicArray, GlobalLockArray, LocalLockArray, ReadOnlyArray, UnsafeArray};
+use super::{AtomicArray, NetworkAtomicArray, GlobalLockArray, LocalLockArray, ReadOnlyArray, UnsafeArray};
 
 // #[pin_project(project = InnerRdmaHandleProj)]
 // pub(crate) enum InnerRdmaHandle<T: Dist> {
@@ -1110,3 +1110,102 @@ impl<T: AmDist> Future for ArrayReduceHandle<T> {
         }
     }
 }
+
+#[must_use = " Array 'into' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]
+#[pin_project(PinnedDrop)]
+#[doc(alias = "Collective")]
+/// This is a handle representing the operation of changing from a some other LamellarArray type into an [NetworkAtomicArray].
+/// This handled must either be awaited in an async context or blocked on in a non-async context for the operation to be performed.
+/// Awaiting/blocking on the handle is a blocking collective call amongst all PEs in the Arrays's team, only returning once every PE in the team has completed the call.
+///
+/// Furthermore, the handle will not return while any additional references outside of the one making this call exist on each PE. It is not possible for the
+/// pointed to object to respresented as more than one array type simultaneously (on any PE).
+///
+/// # Collective Operation
+/// Requires all PEs associated with the `darc` to await/block the handle otherwise deadlock will occur (i.e. team barriers are being called internally)
+///
+/// # Examples
+/// ```
+/// use lamellar::array::prelude::*;
+///
+/// let world = LamellarWorldBuilder::new().build();
+///
+/// let array = GlobalLockArray::<usize>::new(&world,100, Distribution::Block).block();
+/// let network_atomic_array = array.into_network_atomic().block();
+/// /* alternatively something like the following is valid as well
+/// let network_atomic_array = world.block_on(async move{
+///     array.into_network_atomic().await
+/// })
+///  */
+/// ```
+pub struct IntoNetworkAtomicArrayHandle<T: Dist> {
+    pub(crate) team: Darc<LamellarTeamRT>,
+    pub(crate) launched: bool,
+    #[pin]
+    pub(crate) outstanding_future: Pin<Box<dyn Future<Output = NetworkAtomicArray<T>> + Send>>,
+}
+
+#[pinned_drop]
+impl<T: Dist> PinnedDrop for IntoNetworkAtomicArrayHandle<T> {
+    fn drop(self: Pin<&mut Self>) {
+        if !self.launched {
+            RuntimeWarning::DroppedHandle("a IntoNetworkAtomicArrayHandle").print();
+        }
+    }
+}
+
+impl<T: Dist + 'static> IntoNetworkAtomicArrayHandle<T> {
+    /// Used to drive the cconversion of another LamellarArray into an [NetworkAtomicArray]
+    ///
+    /// # Examples
+    /// ```
+    /// use lamellar::array::prelude::*;
+    ///
+    /// let world = LamellarWorldBuilder::new().build();
+    ///
+    /// let array = GlobalLockArray::<usize>::new(&world,100, Distribution::Block).block();
+    /// let network_atomic_array = array.into_network_atomic().block();
+    pub fn block(mut self) -> NetworkAtomicArray<T> {
+        self.launched = true;
+        RuntimeWarning::BlockingCall(
+            "IntoNetworkAtomicArrayHandle::block",
+            "<handle>.spawn() or <handle>.await",
+        )
+        .print();
+        self.team.clone().block_on(self)
+    }
+
+    /// This method will spawn the conversion  into the AtomicArray on the work queue.
+    ///
+    /// This function returns a handle that can be used to wait for the operation to complete
+    /// # Examples
+    /// ```
+    /// use lamellar::array::prelude::*;
+    ///
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array = GlobalLockArray::<usize>::new(&world,100, Distribution::Block).block();
+    /// let network_atomic_array_task = array.into_network_atomic().spawn();
+    /// let network_atomic_array = network_atomic_array_task.block();
+    /// ```
+    #[must_use = "this function returns a future [LamellarTask] used to poll for completion. Call '.await' on the returned future in an async context or '.block()' in a non async context.  Alternatively it may be acceptable to call '.block()' instead of 'spawn()' on this handle"]
+    pub fn spawn(mut self) -> LamellarTask<NetworkAtomicArray<T>> {
+        self.launched = true;
+        self.team.clone().spawn(self)
+    }
+}
+
+impl<T: Dist> Future for IntoNetworkAtomicArrayHandle<T> {
+    type Output = NetworkAtomicArray<T>;
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.launched = true;
+        let mut this = self.project();
+        match this.outstanding_future.as_mut().poll(cx) {
+            Poll::Pending => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            Poll::Ready(array) => Poll::Ready(array),
+        }
+    }
+}
+

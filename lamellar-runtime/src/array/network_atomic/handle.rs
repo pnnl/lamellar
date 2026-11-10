@@ -2,6 +2,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use super::{ArrayOps, NetworkAtomicArray, NetworkAtomicType};
+use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
 use crate::{Darc, Dist, LamellarTeamRT, UnsafeArray};
 
@@ -11,7 +12,7 @@ use pin_project::{pin_project, pinned_drop};
 #[must_use = " NetworkAtomicArray 'new' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]
 #[pin_project(PinnedDrop)]
 #[doc(alias = "Collective")]
-pub(crate) struct NetworkAtomicArrayHandle<T: Dist + ArrayOps + 'static> {
+pub struct NetworkAtomicArrayHandle<T: Dist + ArrayOps + 'static> {
     pub(crate) team: Darc<LamellarTeamRT>,
     pub(crate) launched: bool,
     #[pin]
@@ -39,5 +40,25 @@ impl<T: Dist + ArrayOps + 'static> Future for NetworkAtomicArrayHandle<T> {
             array,
             orig_t: NetworkAtomicType::of::<T>(),
         })
+    }
+}
+
+impl<T: Dist + ArrayOps + 'static> NetworkAtomicArrayHandle<T> {
+    /// Block the calling thread until the creation of the NetworkAtomicArray completes.
+    pub fn block(mut self) -> NetworkAtomicArray<T> {
+        self.launched = true;
+        RuntimeWarning::BlockingCall(
+            "NetworkAtomicArrayHandle::block",
+            "<handle>.spawn() or<handle>.await",
+        )
+        .print();
+        self.team.clone().block_on(self)
+    }
+
+    /// Spawn the creation of the NetworkAtomicArray on the work queue.
+    #[must_use = "this function returns a future [LamellarTask] used to poll for completion. Call '.await' on the returned future in an async context or '.block()' in a non async context.  Alternatively it may be acceptable to call '.block()' instead of 'spawn()' on this handle"]
+    pub fn spawn(mut self) -> LamellarTask<NetworkAtomicArray<T>> {
+        self.launched = true;
+        self.team.clone().spawn(self)
     }
 }

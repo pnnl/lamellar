@@ -298,7 +298,7 @@ pub(crate) mod native_atomic;
 pub use native_atomic::{NativeAtomicArray, __NativeAtomicByteArray, __NativeAtomicLocalData};
 
 pub(crate) mod network_atomic;
-pub use network_atomic::{NetworkAtomicArray, __NetworkAtomicByteArray, __NetworkAtomicLocalData};
+pub use network_atomic::{NetworkAtomicArray, NetworkAtomicArrayHandle, __NetworkAtomicByteArray, __NetworkAtomicLocalData};
 
 pub(crate) mod local_lock_atomic;
 pub use local_lock_atomic::{

@@ -1,5 +1,5 @@
 mod handle;
-pub(crate) use handle::NetworkAtomicArrayHandle;
+pub use handle::NetworkAtomicArrayHandle;
 
 pub(crate) mod collective;
 pub(crate) mod iteration;
@@ -1359,6 +1359,21 @@ impl<'a, T: Dist> Iterator for __NetworkAtomicLocalDataIter<'a, T> {
 }
 
 impl<T: Dist + ArrayOps + std::default::Default> NetworkAtomicArray<T> {
+    #[doc(alias = "Collective")]
+    /// Construct a new strict NetworkAtomicArray of `array_size` elements laid out with `distribution` on the PEs of `team`.
+    ///
+    /// Unlike [AtomicArray], every element update is performed by the NIC (including updates to elements owned by
+    /// the calling PE), so it stays coherent with remote NIC atomics. On backends whose atomics are executed by the
+    /// target CPU this behaves like any other atomic array. Operations the NIC has no atomic for are emulated with a
+    /// compare-and-swap loop (with a one-time warning), or panic if the NIC has no compare-and-swap for `T`.
+    pub fn new<U: Clone + Into<IntoLamellarTeam>>(
+        team: U,
+        array_size: usize,
+        distribution: Distribution,
+    ) -> NetworkAtomicArrayHandle<T> {
+        Self::new_internal(team, array_size, distribution)
+    }
+
     // Send + Copy  == Dist
     pub(crate) fn new_internal<U: Clone + Into<IntoLamellarTeam>>(
         team: U,
@@ -1389,6 +1404,44 @@ impl<T: Dist + ArrayOps + std::default::Default> NetworkAtomicArray<T> {
 
 #[doc(hidden)]
 impl<T: Dist> NetworkAtomicArray<T> {
+    /// Print, per operation, how this array performs it on the current backend.
+    pub fn print_network_atomic_avail(&self) {
+        use crate::lamellae::CommInfo;
+        let comm = self.array.inner.data.team.lamellae.comm();
+        let domain = comm.atomic_domain();
+        let ops = self.op_support;
+        let native = "[NIC atomic]";
+        let other = if domain.is_cpu_coherent() {
+            "[Comm: AM, Op: CPU atomic]"
+        } else if ops.cas {
+            "[emulated: NIC compare-and-swap loop]"
+        } else {
+            "[unsupported: panics]"
+        };
+        let pick = |b: bool| if b { native } else { other };
+        println!(
+            "[LAMELLAR ATOMIC] NetworkAtomicArray<{}> (atomic domain: {:?}):\n load={}\n store={}\n swap={}\n compare_exchange={}\n add={}\n sub={}\n fetch_add={}\n fetch_sub={}\n prod={}\n fetch_prod={}\n bit_or={}\n fetch_bit_or={}\n bit_xor={}\n fetch_bit_xor={}\n bit_and={}\n fetch_bit_and={}",
+            std::any::type_name::<T>(),
+            domain,
+            pick(ops.load),
+            pick(ops.store),
+            pick(ops.swap),
+            pick(ops.cas),
+            pick(ops.add),
+            pick(ops.add),
+            pick(ops.fetch_add),
+            pick(ops.fetch_add),
+            pick(ops.prod),
+            pick(ops.fetch_prod),
+            pick(ops.bit_or),
+            pick(ops.fetch_bit_or),
+            pick(ops.bit_xor),
+            pick(ops.fetch_bit_xor),
+            pick(ops.bit_and),
+            pick(ops.fetch_bit_and),
+        );
+    }
+
     pub(crate) fn detect_op_support(array: &UnsafeArray<T>) -> UnsafeAtomicOpSupport {
         let comm = array.inner.data.team.lamellae.comm();
         let dummy_val = array.dummy_val();
@@ -1488,6 +1541,14 @@ impl<T: Dist> NetworkAtomicArray<T> {
             launched: false,
             outstanding_future: Box::pin(self.async_into()),
         }
+    }
+
+    /// Convert this array into an [AtomicArray] (Native or Generic, whose updates are executed by the owning PE's CPU).
+    ///
+    /// # Collective Operation
+    /// Requires all PEs associated with the array to await/block the handle, otherwise deadlock will occur.
+    pub fn into_atomic(self) -> IntoAtomicArrayHandle<T> {
+        self.array.into_atomic()
     }
 
     pub fn into_read_only(self) -> IntoReadOnlyArrayHandle<T> {

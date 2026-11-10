@@ -416,6 +416,14 @@ impl<T: Dist + 'static> ReadOnlyArray<T> {
     pub fn into_atomic(self) -> IntoAtomicArrayHandle<T> {
         self.array.into_atomic()
     }
+
+    /// Convert this array into a strict [NetworkAtomicArray], where every element update is performed by the NIC.
+    ///
+    /// # Collective Operation
+    /// Requires all PEs associated with the array to await/block the handle, otherwise deadlock will occur.
+    pub fn into_network_atomic(self) -> IntoNetworkAtomicArrayHandle<T> {
+        self.array.into_network_atomic()
+    }
 }
 
 // #[async_trait]

@@ -1216,7 +1216,17 @@ impl<T: Dist> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.into_unsafe(),
             AtomicArray::GenericAtomicArray(array) => array.into_unsafe(),
-            AtomicArray::NetworkAtomicArray(array) => array.into_unsafe(),
+        }
+    }
+
+    /// Convert this array into a strict [NetworkAtomicArray], where every element update is performed by the NIC.
+    ///
+    /// # Collective Operation
+    /// Requires all PEs associated with the array to await/block the handle, otherwise deadlock will occur.
+    pub fn into_network_atomic(self) -> IntoNetworkAtomicArrayHandle<T> {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.into_network_atomic(),
+            AtomicArray::GenericAtomicArray(array) => array.into_network_atomic(),
         }
     }
     // pub fn into_local_only(self) -> LocalOnlyArray<T> {
