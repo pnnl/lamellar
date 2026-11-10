@@ -47,7 +47,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     ///```
     pub unsafe fn sum_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.sum_all(index, len),
             AtomicArray::NativeAtomicArray(array) => array.sum_all(index, len),
             AtomicArray::GenericAtomicArray(array) => array.sum_all(index, len),
         }
@@ -74,7 +73,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     ///```
     pub unsafe fn prod_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.prod_all(index, len),
             AtomicArray::NativeAtomicArray(array) => array.prod_all(index, len),
             AtomicArray::GenericAtomicArray(array) => array.prod_all(index, len),
         }
@@ -103,7 +101,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
     ///```
     pub unsafe fn max_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.max_all(index, len),
             AtomicArray::NativeAtomicArray(array) => array.max_all(index, len),
             AtomicArray::GenericAtomicArray(array) => array.max_all(index, len),
         }
@@ -130,7 +127,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
     ///```
     pub unsafe fn min_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.min_all(index, len),
             AtomicArray::NativeAtomicArray(array) => array.min_all(index, len),
             AtomicArray::GenericAtomicArray(array) => array.min_all(index, len),
         }
@@ -163,7 +159,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_and_all(index, len),
             AtomicArray::NativeAtomicArray(array) => array.bit_and_all(index, len),
             AtomicArray::GenericAtomicArray(array) => array.bit_and_all(index, len),
         }
@@ -194,7 +189,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_xor_all(index, len),
             AtomicArray::NativeAtomicArray(array) => array.bit_xor_all(index, len),
             AtomicArray::GenericAtomicArray(array) => array.bit_xor_all(index, len),
         }
@@ -221,7 +215,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     ///```
     pub unsafe fn bit_or_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_or_all(index, len),
             AtomicArray::NativeAtomicArray(array) => array.bit_or_all(index, len),
             AtomicArray::GenericAtomicArray(array) => array.bit_or_all(index, len),
         }
@@ -258,7 +251,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.sum_all_into_buffer(index, len, buffer),
             AtomicArray::NativeAtomicArray(array) => array.sum_all_into_buffer(index, len, buffer),
             AtomicArray::GenericAtomicArray(array) => array.sum_all_into_buffer(index, len, buffer),
         }
@@ -293,9 +285,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.prod_all_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => array.prod_all_into_buffer(index, len, buffer),
             AtomicArray::GenericAtomicArray(array) => {
                 array.prod_all_into_buffer(index, len, buffer)
@@ -334,7 +323,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.max_all_into_buffer(index, len, buffer),
             AtomicArray::NativeAtomicArray(array) => array.max_all_into_buffer(index, len, buffer),
             AtomicArray::GenericAtomicArray(array) => array.max_all_into_buffer(index, len, buffer),
         }
@@ -369,7 +357,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.min_all_into_buffer(index, len, buffer),
             AtomicArray::NativeAtomicArray(array) => array.min_all_into_buffer(index, len, buffer),
             AtomicArray::GenericAtomicArray(array) => array.min_all_into_buffer(index, len, buffer),
         }
@@ -406,9 +393,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.bit_and_all_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.bit_and_all_into_buffer(index, len, buffer)
             }
@@ -447,9 +431,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.bit_xor_all_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.bit_xor_all_into_buffer(index, len, buffer)
             }
@@ -488,9 +469,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.bit_or_all_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.bit_or_all_into_buffer(index, len, buffer)
             }
@@ -529,7 +507,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.sum_all_in_place(src_and_dst),
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -572,7 +549,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.max_all_in_place(src_and_dst),
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -615,7 +591,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.min_all_in_place(src_and_dst),
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -658,7 +633,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.prod_all_in_place(src_and_dst),
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -703,7 +677,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_and_all_in_place(src_and_dst),
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -739,7 +712,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_xor_all_in_place(src_and_dst),
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -775,7 +747,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_or_all_in_place(src_and_dst),
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -812,7 +783,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.sum_at_pe(index, len, pe),
             AtomicArray::NativeAtomicArray(array) => array.sum_at_pe(index, len, pe),
             AtomicArray::GenericAtomicArray(array) => array.sum_at_pe(index, len, pe),
         }
@@ -844,7 +814,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.prod_at_pe(index, len, pe),
             AtomicArray::NativeAtomicArray(array) => array.prod_at_pe(index, len, pe),
             AtomicArray::GenericAtomicArray(array) => array.prod_at_pe(index, len, pe),
         }
@@ -878,7 +847,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.max_at_pe(index, len, pe),
             AtomicArray::NativeAtomicArray(array) => array.max_at_pe(index, len, pe),
             AtomicArray::GenericAtomicArray(array) => array.max_at_pe(index, len, pe),
         }
@@ -910,7 +878,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.min_at_pe(index, len, pe),
             AtomicArray::NativeAtomicArray(array) => array.min_at_pe(index, len, pe),
             AtomicArray::GenericAtomicArray(array) => array.min_at_pe(index, len, pe),
         }
@@ -944,7 +911,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_and_at_pe(index, len, pe),
             AtomicArray::NativeAtomicArray(array) => array.bit_and_at_pe(index, len, pe),
             AtomicArray::GenericAtomicArray(array) => array.bit_and_at_pe(index, len, pe),
         }
@@ -976,7 +942,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_xor_at_pe(index, len, pe),
             AtomicArray::NativeAtomicArray(array) => array.bit_xor_at_pe(index, len, pe),
             AtomicArray::GenericAtomicArray(array) => array.bit_xor_at_pe(index, len, pe),
         }
@@ -1008,7 +973,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_or_at_pe(index, len, pe),
             AtomicArray::NativeAtomicArray(array) => array.bit_or_at_pe(index, len, pe),
             AtomicArray::GenericAtomicArray(array) => array.bit_or_at_pe(index, len, pe),
         }
@@ -1045,9 +1009,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.sum_at_pe_into_buffer(index, len, target)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.sum_at_pe_into_buffer(index, len, target)
             }
@@ -1086,9 +1047,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.prod_at_pe_into_buffer(index, len, target)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.prod_at_pe_into_buffer(index, len, target)
             }
@@ -1129,9 +1087,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.max_at_pe_into_buffer(index, len, target)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.max_at_pe_into_buffer(index, len, target)
             }
@@ -1170,9 +1125,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.min_at_pe_into_buffer(index, len, target)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.min_at_pe_into_buffer(index, len, target)
             }
@@ -1213,9 +1165,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.bit_and_at_pe_into_buffer(index, len, target)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.bit_and_at_pe_into_buffer(index, len, target)
             }
@@ -1254,9 +1203,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.bit_xor_at_pe_into_buffer(index, len, target)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.bit_xor_at_pe_into_buffer(index, len, target)
             }
@@ -1295,9 +1241,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.bit_or_at_pe_into_buffer(index, len, target)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.bit_or_at_pe_into_buffer(index, len, target)
             }
@@ -1402,7 +1345,6 @@ impl<T: Dist + Default> AtomicArray<T> {
     ///```
     pub unsafe fn gather_all(&self, index: usize, len: usize) -> ArrayCollectiveAllGatherHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.gather_all(index, len),
             AtomicArray::NativeAtomicArray(array) => array.gather_all(index, len),
             AtomicArray::GenericAtomicArray(array) => array.gather_all(index, len),
         }
@@ -1437,9 +1379,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllGatherIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.gather_all_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.gather_all_into_buffer(index, len, buffer)
             }
@@ -1477,7 +1416,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveGatherHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.gather_at_pe(index, len, pe),
             AtomicArray::NativeAtomicArray(array) => array.gather_at_pe(index, len, pe),
             AtomicArray::GenericAtomicArray(array) => array.gather_at_pe(index, len, pe),
         }
@@ -1513,9 +1451,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveGatherIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.gather_at_pe_into_buffer(index, len, target)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.gather_at_pe_into_buffer(index, len, target)
             }
@@ -1548,7 +1483,6 @@ impl<T: Dist + Default> AtomicArray<T> {
     ///```
     pub unsafe fn alltoall(&self, index: usize, len: usize) -> ArrayCollectiveAllToAllHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.alltoall(index, len),
             AtomicArray::NativeAtomicArray(array) => array.alltoall(index, len),
             AtomicArray::GenericAtomicArray(array) => array.alltoall(index, len),
         }
@@ -1582,9 +1516,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllToAllIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.alltoall_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => array.alltoall_into_buffer(index, len, buffer),
             AtomicArray::GenericAtomicArray(array) => {
                 array.alltoall_into_buffer(index, len, buffer)
@@ -1619,7 +1550,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveBroadcastHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.broadcast_from_pe(src_or_root_pe, len),
             AtomicArray::NativeAtomicArray(array) => array.broadcast_from_pe(src_or_root_pe, len),
             AtomicArray::GenericAtomicArray(array) => array.broadcast_from_pe(src_or_root_pe, len),
         }
@@ -1651,9 +1581,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveBroadcastIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.broadcast_from_pe_into_buffer(target, len)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.broadcast_from_pe_into_buffer(target, len)
             }
@@ -1690,7 +1617,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveScatterHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.scatter_from_pe(src_or_root_pe, len),
             AtomicArray::NativeAtomicArray(array) => array.scatter_from_pe(src_or_root_pe, len),
             AtomicArray::GenericAtomicArray(array) => array.scatter_from_pe(src_or_root_pe, len),
         }
@@ -1725,9 +1651,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveScatterIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.scatter_from_pe_into_buffer(buf, src_or_root_pe, len)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.scatter_from_pe_into_buffer(buf, src_or_root_pe, len)
             }
@@ -1764,7 +1687,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.sum_scatter(index, len),
             AtomicArray::NativeAtomicArray(array) => array.sum_scatter(index, len),
             AtomicArray::GenericAtomicArray(array) => array.sum_scatter(index, len),
         }
@@ -1795,7 +1717,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.prod_scatter(index, len),
             AtomicArray::NativeAtomicArray(array) => array.prod_scatter(index, len),
             AtomicArray::GenericAtomicArray(array) => array.prod_scatter(index, len),
         }
@@ -1828,7 +1749,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.max_scatter(index, len),
             AtomicArray::NativeAtomicArray(array) => array.max_scatter(index, len),
             AtomicArray::GenericAtomicArray(array) => array.max_scatter(index, len),
         }
@@ -1859,7 +1779,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.min_scatter(index, len),
             AtomicArray::NativeAtomicArray(array) => array.min_scatter(index, len),
             AtomicArray::GenericAtomicArray(array) => array.min_scatter(index, len),
         }
@@ -1892,7 +1811,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_and_scatter(index, len),
             AtomicArray::NativeAtomicArray(array) => array.bit_and_scatter(index, len),
             AtomicArray::GenericAtomicArray(array) => array.bit_and_scatter(index, len),
         }
@@ -1923,7 +1841,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_xor_scatter(index, len),
             AtomicArray::NativeAtomicArray(array) => array.bit_xor_scatter(index, len),
             AtomicArray::GenericAtomicArray(array) => array.bit_xor_scatter(index, len),
         }
@@ -1954,7 +1871,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => array.bit_or_scatter(index, len),
             AtomicArray::NativeAtomicArray(array) => array.bit_or_scatter(index, len),
             AtomicArray::GenericAtomicArray(array) => array.bit_or_scatter(index, len),
         }
@@ -1990,9 +1906,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.sum_scatter_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.sum_scatter_into_buffer(index, len, buffer)
             }
@@ -2031,9 +1944,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.prod_scatter_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.prod_scatter_into_buffer(index, len, buffer)
             }
@@ -2074,9 +1984,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.max_scatter_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.max_scatter_into_buffer(index, len, buffer)
             }
@@ -2115,9 +2022,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.min_scatter_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.min_scatter_into_buffer(index, len, buffer)
             }
@@ -2158,9 +2062,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.bit_and_scatter_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.bit_and_scatter_into_buffer(index, len, buffer)
             }
@@ -2199,9 +2100,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.bit_xor_scatter_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.bit_xor_scatter_into_buffer(index, len, buffer)
             }
@@ -2240,9 +2138,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.bit_or_scatter_into_buffer(index, len, buffer)
-            }
             AtomicArray::NativeAtomicArray(array) => {
                 array.bit_or_scatter_into_buffer(index, len, buffer)
             }

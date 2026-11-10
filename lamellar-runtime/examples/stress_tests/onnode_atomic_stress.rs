@@ -76,7 +76,6 @@ fn main() {
     if my_pe == 0 {
         let expect: usize = (0..num_pes).map(|pe| if uses_batch(pe) { biters } else { iters }).sum();
         let kind = match &array {
-            AtomicArray::NetworkAtomicArray(_) => "network",
             AtomicArray::NativeAtomicArray(_) => "native",
             AtomicArray::GenericAtomicArray(_) => "generic",
         };

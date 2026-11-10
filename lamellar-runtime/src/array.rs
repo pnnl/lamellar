@@ -1000,9 +1000,6 @@ impl LamellarByteArray {
                 AtomicArray::GenericAtomicArray(array) => {
                     __LamellarLocalData::GenericAtomic(array.local_data())
                 }
-                AtomicArray::NetworkAtomicArray(array) => {
-                    __LamellarLocalData::NetworkAtomic(array.local_data())
-                }
             },
             LamellarByteArray::NativeAtomicArray(array) => {
                 __LamellarLocalData::NativeAtomic(NativeAtomicArray::from(array).local_data())
@@ -1036,9 +1033,6 @@ impl LamellarByteArray {
                 }
                 AtomicArray::GenericAtomicArray(ref mut array) => {
                     __LamellarMutLocalData::GenericAtomic(array.mut_local_data())
-                }
-                AtomicArray::NetworkAtomicArray(ref mut array) => {
-                    __LamellarMutLocalData::NetworkAtomic(array.mut_local_data())
                 }
             },
             LamellarByteArray::NativeAtomicArray(ref mut array) => {

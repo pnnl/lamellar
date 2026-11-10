@@ -661,12 +661,6 @@ pub struct NetworkAtomicElement<T: Remote> {
     local_index: usize,
 }
 
-impl<T: Dist> From<NetworkAtomicElement<T>> for AtomicElement<T> {
-    fn from(element: NetworkAtomicElement<T>) -> AtomicElement<T> {
-        AtomicElement::NetworkAtomicElement(element)
-    }
-}
-
 impl<T: Dist> NetworkAtomicElement<T> {
     /// Returns the value of the atomic element.
     ///
@@ -1569,16 +1563,6 @@ impl From<__NetworkAtomicByteArray> for __NativeAtomicByteArray {
 }
 
 //#[doc(hidden)]
-impl<T: Dist> From<NetworkAtomicArray<T>> for __AtomicByteArray {
-    fn from(array: NetworkAtomicArray<T>) -> Self {
-        __AtomicByteArray::NetworkAtomicByteArray(__NetworkAtomicByteArray {
-            array: array.array.into(),
-            orig_t: array.orig_t,
-        })
-    }
-}
-
-//#[doc(hidden)]
 impl<T: Dist> From<__NetworkAtomicByteArray> for NetworkAtomicArray<T> {
     fn from(array: __NetworkAtomicByteArray) -> Self {
         let array: UnsafeArray<T> = array.array.into();
@@ -1597,30 +1581,6 @@ impl<T: Dist> From<&__NetworkAtomicByteArray> for NetworkAtomicArray<T> {
     }
 }
 impl<T: Dist> From<&mut __NetworkAtomicByteArray> for NetworkAtomicArray<T> {
-    fn from(array: &mut __NetworkAtomicByteArray) -> Self {
-        array.clone().into()
-    }
-}
-
-//#[doc(hidden)]
-impl<T: Dist> From<__NetworkAtomicByteArray> for AtomicArray<T> {
-    fn from(array: __NetworkAtomicByteArray) -> Self {
-        let array: UnsafeArray<T> = array.array.into();
-        NetworkAtomicArray {
-            orig_t: NetworkAtomicType::of::<T>(),
-            op_support: NetworkAtomicArray::<T>::detect_op_support(&array),
-            collective_support: NetworkAtomicArray::<T>::detect_collective_support(&array),
-            array,
-        }
-        .into()
-    }
-}
-impl<T: Dist> From<&__NetworkAtomicByteArray> for AtomicArray<T> {
-    fn from(array: &__NetworkAtomicByteArray) -> Self {
-        array.clone().into()
-    }
-}
-impl<T: Dist> From<&mut __NetworkAtomicByteArray> for AtomicArray<T> {
     fn from(array: &mut __NetworkAtomicByteArray) -> Self {
         array.clone().into()
     }

@@ -1063,7 +1063,6 @@ impl<T: Dist> AsyncFrom<AtomicArray<T>> for UnsafeArray<T> {
         match array {
             AtomicArray::NativeAtomicArray(array) => UnsafeArray::<T>::async_from(array).await,
             AtomicArray::GenericAtomicArray(array) => UnsafeArray::<T>::async_from(array).await,
-            AtomicArray::NetworkAtomicArray(array) => UnsafeArray::<T>::async_from(array).await,
         }
     }
 }
