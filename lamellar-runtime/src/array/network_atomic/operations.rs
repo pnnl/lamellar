@@ -818,7 +818,7 @@ impl<T: ElementComparePartialEqOps + 'static> CompareExchangeEpsilonOps<T>
 {
 }
 
-trait NetworkAtomicOps<T, A> {
+trait NetworkAtomicOps<T: Dist, A> {
     unsafe fn local_load(&self, _val: *const T, res: *mut T);
     unsafe fn local_store(&self, val: *const T, _res: *mut T);
     unsafe fn local_swap(&self, val: *const T, res: *mut T);
@@ -840,6 +840,115 @@ trait NetworkAtomicOps<T, A> {
         current: *const T,
         eps: *const T,
     ) -> bool;
+    /// The same operations as the `local_*` family, but performed as blocking NIC atomics (loopback to our own PE)
+    /// so they stay coherent with remote NIC atomics on device-only backends.
+    unsafe fn nic_local(
+        data: &__NetworkAtomicLocalData<T>,
+        i: usize,
+        kind: LocalOpKind,
+        val: *const T,
+        res: *mut T,
+    );
+    unsafe fn nic_compare_exchange(
+        data: &__NetworkAtomicLocalData<T>,
+        i: usize,
+        val: *const T,
+        res: *mut T,
+        current: *const T,
+    ) -> bool;
+    unsafe fn nic_compare_exchange_epsilon(
+        data: &__NetworkAtomicLocalData<T>,
+        i: usize,
+        val: *const T,
+        res: *mut T,
+        current: *const T,
+        eps: *const T,
+    ) -> bool;
+}
+
+/// Which local operation a leaf call performs (used to select the NIC implementation).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LocalOpKind {
+    Load,
+    Store,
+    Swap,
+    FetchAdd,
+    FetchSub,
+    FetchMul,
+    FetchDiv,
+    FetchRem,
+    FetchBitAnd,
+    FetchBitOr,
+    FetchBitXor,
+    FetchShl,
+    FetchShr,
+}
+
+impl LocalOpKind {
+    pub(crate) fn from_name(name: &str) -> LocalOpKind {
+        match name {
+            "load" => LocalOpKind::Load,
+            "store" => LocalOpKind::Store,
+            "swap" => LocalOpKind::Swap,
+            "fetch_add" => LocalOpKind::FetchAdd,
+            "fetch_sub" => LocalOpKind::FetchSub,
+            "fetch_mul" => LocalOpKind::FetchMul,
+            "fetch_div" => LocalOpKind::FetchDiv,
+            "fetch_rem" => LocalOpKind::FetchRem,
+            "fetch_bit_and" => LocalOpKind::FetchBitAnd,
+            "fetch_bit_or" => LocalOpKind::FetchBitOr,
+            "fetch_bit_xor" => LocalOpKind::FetchBitXor,
+            "fetch_shl" => LocalOpKind::FetchShl,
+            "fetch_shr" => LocalOpKind::FetchShr,
+            _ => panic!("unknown local op {name}"),
+        }
+    }
+}
+
+/// Print `msg` the first time `key` is seen in this process.
+fn warn_once(key: String, msg: impl FnOnce() -> String) {
+    #[cfg(not(feature = "disable-runtime-warnings"))]
+    {
+        use std::collections::HashSet;
+        use std::sync::{Mutex, OnceLock};
+        static SEEN: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
+        let seen = SEEN.get_or_init(|| Mutex::new(HashSet::new()));
+        if seen.lock().unwrap().insert(key) {
+            eprintln!("[LAMELLAR WARNING] {}", msg());
+        }
+    }
+    #[cfg(feature = "disable-runtime-warnings")]
+    {
+        let _ = (key, msg);
+    }
+}
+
+fn nic_batch_warning(lamellae: &str) {
+    warn_once("nic-batch".to_string(), || {
+        format!(
+            "Operations executed on behalf of a `NetworkAtomicArray` (batched operations, or operations without a \
+             native single-element path) with the `{lamellae}` lamellae (device atomics) are issued as individual \
+             blocking NIC atomics, including loopback to the local PE, to stay coherent with NIC atomics. This is \
+             much slower than the owner-side batch path of `AtomicArray`."
+        )
+    });
+}
+
+fn nic_emulation_warning(op: LocalOpKind, ty: &str) {
+    warn_once(format!("nic-emulated-{op:?}-{ty}"), || {
+        format!(
+            "`{op:?}` on `{ty}` is emulated with a compare-and-swap loop on the NIC and is likely slower than \
+             expected (at least two round trips, plus retries under contention)."
+        )
+    });
+}
+
+fn nic_unsupported_panic(lamellae: &str, op: &str, ty: &str) -> ! {
+    panic!(
+        "You are using the `{lamellae}` lamellae with device atomics. The operation `{op}` on `{ty}` has no native \
+         NIC atomic (and no CAS emulation). Either run with `UCX_ATOMIC_MODE=cpu` (UCX then performs ALL atomics as \
+         software atomics executed by the target CPU) or use `AtomicArray` (`array.into_atomic()`)."
+    )
 }
 
 macro_rules! ImplNetworkAtomicOps {
@@ -997,6 +1106,108 @@ macro_rules! ImplNetworkAtomicOps {
                 }
 
             }
+
+            unsafe fn nic_local(data: &__NetworkAtomicLocalData<T>, i: usize, kind: LocalOpKind, val: *const T, res: *mut T) {
+                let (pe, off) = data.nic_target(i);
+                let mr = &data.array.array.mem_region;
+                let sup = &data.array.op_support;
+                let lamellae = data.nic_lamellae_name();
+                let lamellae = lamellae.as_str();
+                let v = *(val as *const $t);
+                let fetch = |op: AtomicOp<$t>| mr.atomic_fetch_op_blocking::<$t>(pe, off, op);
+                let native: Option<$t> = match kind {
+                    LocalOpKind::Load if sup.load => Some(fetch(AtomicOp::Read(Box::pin(0)))),
+                    LocalOpKind::Store if sup.store => {
+                        mr.atomic_op_blocking::<$t>(pe, off, AtomicOp::Write(Box::pin(v)));
+                        Some(v)
+                    }
+                    LocalOpKind::Swap if sup.swap => Some(fetch(AtomicOp::Write(Box::pin(v)))),
+                    LocalOpKind::FetchAdd if sup.fetch_add => Some(fetch(AtomicOp::FetchSum(Box::pin(v)))),
+                    LocalOpKind::FetchSub if sup.fetch_add => Some(fetch(AtomicOp::FetchSub(Box::pin(v)))),
+                    LocalOpKind::FetchMul if sup.fetch_prod => Some(fetch(AtomicOp::FetchProd(Box::pin(v)))),
+                    LocalOpKind::FetchBitAnd if sup.fetch_bit_and => Some(fetch(AtomicOp::FetchBitAnd(Box::pin(v)))),
+                    LocalOpKind::FetchBitOr if sup.fetch_bit_or => Some(fetch(AtomicOp::FetchBitOr(Box::pin(v)))),
+                    LocalOpKind::FetchBitXor if sup.fetch_bit_xor => Some(fetch(AtomicOp::FetchBitXor(Box::pin(v)))),
+                    _ => None,
+                };
+                let out = match native {
+                    Some(out) => {
+                        nic_batch_warning(lamellae);
+                        out
+                    }
+                    None => {
+                        if !sup.cas {
+                            nic_unsupported_panic(lamellae, &format!("{kind:?}"), std::any::type_name::<T>());
+                        }
+                        nic_emulation_warning(kind, std::any::type_name::<T>());
+                        if matches!(kind, LocalOpKind::FetchDiv | LocalOpKind::FetchRem) && v == 0 {
+                            panic!("attempt to divide by zero");
+                        }
+                        let f = |old: $t| -> $t {
+                            match kind {
+                                LocalOpKind::Load => old,
+                                LocalOpKind::Store | LocalOpKind::Swap => v,
+                                LocalOpKind::FetchAdd => old.wrapping_add(v),
+                                LocalOpKind::FetchSub => old.wrapping_sub(v),
+                                LocalOpKind::FetchMul => old.wrapping_mul(v),
+                                LocalOpKind::FetchDiv => old.wrapping_div(v),
+                                LocalOpKind::FetchRem => old.wrapping_rem(v),
+                                LocalOpKind::FetchBitAnd => old & v,
+                                LocalOpKind::FetchBitOr => old | v,
+                                LocalOpKind::FetchBitXor => old ^ v,
+                                LocalOpKind::FetchShl => old.wrapping_shl(v as u32),
+                                LocalOpKind::FetchShr => old.wrapping_shr(v as u32),
+                            }
+                        };
+                        let mut old: $t = 0;
+                        loop {
+                            match mr.atomic_compare_exchange_blocking::<$t>(pe, off, old, f(old)) {
+                                Ok(prev) => break prev,
+                                Err(cur) => old = cur,
+                            }
+                        }
+                    }
+                };
+                *res = *(&out as *const $t as *const T);
+            }
+            unsafe fn nic_compare_exchange(data: &__NetworkAtomicLocalData<T>, i: usize, val: *const T, res: *mut T, current: *const T) -> bool {
+                let (pe, off) = data.nic_target(i);
+                if !data.array.op_support.cas {
+                    nic_unsupported_panic(&data.nic_lamellae_name(), "compare_exchange", std::any::type_name::<T>());
+                }
+                nic_batch_warning(&data.nic_lamellae_name());
+                let mr = &data.array.array.mem_region;
+                match mr.atomic_compare_exchange_blocking::<$t>(pe, off, *(current as *const $t), *(val as *const $t)) {
+                    Ok(old) => { *res = *(&old as *const $t as *const T); true }
+                    Err(cur) => { *res = *(&cur as *const $t as *const T); false }
+                }
+            }
+            unsafe fn nic_compare_exchange_epsilon(data: &__NetworkAtomicLocalData<T>, i: usize, val: *const T, res: *mut T, current: *const T, epsilon: *const T) -> bool {
+                let (pe, off) = data.nic_target(i);
+                if !data.array.op_support.cas {
+                    nic_unsupported_panic(&data.nic_lamellae_name(), "compare_exchange_epsilon", std::any::type_name::<T>());
+                }
+                nic_batch_warning(&data.nic_lamellae_name());
+                let mr = &data.array.array.mem_region;
+                let current_t = *(current as *const $t);
+                let epsilon_t = *(epsilon as *const $t);
+                let val_t = *(val as *const $t);
+                match mr.atomic_compare_exchange_blocking::<$t>(pe, off, current_t, val_t) {
+                    Ok(old) => { *res = *(&old as *const $t as *const T); true }
+                    Err(new) => {
+                        let mut done = false;
+                        let mut cur = new;
+                        while cur.abs_diff(current_t) as $t < epsilon_t && !done {
+                            cur = match mr.atomic_compare_exchange_blocking::<$t>(pe, off, new, val_t) {
+                                Ok(cur) => { done = true; cur }
+                                Err(cur) => { std::thread::yield_now(); cur }
+                            }
+                        }
+                        *res = *(&cur as *const $t as *const T);
+                        done
+                    }
+                }
+            }
         }
     };
 }
@@ -1017,20 +1228,64 @@ ImplNetworkAtomicOps!(i64, AtomicI64);
 ImplNetworkAtomicOps!(isize, AtomicIsize);
 
 impl<T: Dist> __NetworkAtomicLocalData<T> {
+    /// True when this array's element updates must go through the NIC even for our own PE, because the
+    /// backend's atomics are not coherent with CPU atomics.
+    fn use_nic(&self) -> bool {
+        use crate::lamellae::CommInfo;
+        !self
+            .array
+            .array
+            .inner
+            .data
+            .team
+            .lamellae
+            .comm()
+            .atomic_domain()
+            .is_cpu_coherent()
+    }
+
+    fn nic_lamellae_name(&self) -> String {
+        use crate::lamellae::CommInfo;
+        format!("{:?}", self.array.array.inner.data.team.lamellae.comm().backend())
+    }
+
+    /// (world pe, rdma offset) of the element at local index `i` on this PE.
+    fn nic_target(&self, i: usize) -> (usize, usize) {
+        let inner = &self.array.array.inner;
+        let start = unsafe {
+            let base = inner
+                .data
+                .mem_region
+                .as_casted_mut_ptr::<u8>()
+                .expect("memory exists on this pe") as usize;
+            (inner.local_as_mut_ptr() as usize - base) / inner.elem_size
+        };
+        (self.array.array.world_pe(inner.data.my_pe), start + i)
+    }
+
     fn inner_op<A: NetworkAtomicOps<T, A>>(
         &self,
         idx_vals: impl Iterator<Item = (usize, T)>,
         results: &mut Option<Vec<T>>,
+        kind: LocalOpKind,
         op: unsafe fn(&A, *const T, *mut T),
     ) {
         let data = self
             .as_slice::<A>()
             .expect("Slice to be equivalent of underlying Network atomic type");
+        let nic = self.use_nic();
+        let op = |a: &A, i: usize, val: *const T, res: *mut T| unsafe {
+            if nic {
+                A::nic_local(self, i, kind, val, res)
+            } else {
+                op(a, val, res)
+            }
+        };
         if let Some(results) = results.as_mut() {
             let mut new_res = idx_vals
                 .map(|(i, val)| {
                     let mut res = val;
-                    unsafe { op(&data[i], &val as *const T, &mut res as *mut T) }
+                    op(&data[i], i, &val as *const T, &mut res as *mut T);
                     res
                 })
                 .collect();
@@ -1038,7 +1293,7 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         } else {
             idx_vals.for_each(|(i, val)| {
                 let mut res = val;
-                unsafe { op(&data[i], &val as *const T, &mut res as *mut T) }
+                op(&data[i], i, &val as *const T, &mut res as *mut T);
             });
         }
     }
@@ -1051,16 +1306,27 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         let data = self
             .as_slice::<A>()
             .expect("Slice to be equivalent of underlying Network atomic type");
+        let nic = self.use_nic();
         idx_vals
             .map(|(i, val)| {
                 let mut res = val;
                 let success = unsafe {
-                    op(
-                        &data[i],
-                        &val as *const T,
-                        &mut res as *mut T,
-                        &current as *const T,
-                    )
+                    if nic {
+                        A::nic_compare_exchange(
+                            self,
+                            i,
+                            &val as *const T,
+                            &mut res as *mut T,
+                            &current as *const T,
+                        )
+                    } else {
+                        op(
+                            &data[i],
+                            &val as *const T,
+                            &mut res as *mut T,
+                            &current as *const T,
+                        )
+                    }
                 };
                 match success {
                     true => Ok(res),
@@ -1079,17 +1345,29 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         let data = self
             .as_slice::<A>()
             .expect("Slice to be equivalent of underlying Network atomic type");
+        let nic = self.use_nic();
         idx_vals
             .map(|(i, val)| {
                 let mut res = val;
                 let success = unsafe {
-                    op(
-                        &data[i],
-                        &val as *const T,
-                        &mut res as *mut T,
-                        &current as *const T,
-                        &epsilon as *const T,
-                    )
+                    if nic {
+                        A::nic_compare_exchange_epsilon(
+                            self,
+                            i,
+                            &val as *const T,
+                            &mut res as *mut T,
+                            &current as *const T,
+                            &epsilon as *const T,
+                        )
+                    } else {
+                        op(
+                            &data[i],
+                            &val as *const T,
+                            &mut res as *mut T,
+                            &current as *const T,
+                            &epsilon as *const T,
+                        )
+                    }
                 };
                 match success {
                     true => Ok(res),
@@ -1109,25 +1387,25 @@ macro_rules! local_op {
         let t = std::any::TypeId::of::<T>();
         paste::paste! {
             if t == std::any::TypeId::of::<i8>() {
-                $self.inner_op::<AtomicI8>($idx_vals, &mut results, AtomicI8::[<local_ $op>]);
+                $self.inner_op::<AtomicI8>($idx_vals, &mut results, LocalOpKind::from_name(stringify!($op)), AtomicI8::[<local_ $op>]);
             } else if t == std::any::TypeId::of::<i16>() {
-                $self.inner_op::<AtomicI16>($idx_vals, &mut results, AtomicI16::[<local_ $op>]);
+                $self.inner_op::<AtomicI16>($idx_vals, &mut results, LocalOpKind::from_name(stringify!($op)), AtomicI16::[<local_ $op>]);
             } else if t == std::any::TypeId::of::<i32>() {
-                $self.inner_op::<AtomicI32>($idx_vals, &mut results, AtomicI32::[<local_ $op>]);
+                $self.inner_op::<AtomicI32>($idx_vals, &mut results, LocalOpKind::from_name(stringify!($op)), AtomicI32::[<local_ $op>]);
             } else if t == std::any::TypeId::of::<i64>() {
-                $self.inner_op::<AtomicI64>($idx_vals, &mut results, AtomicI64::[<local_ $op>]);
+                $self.inner_op::<AtomicI64>($idx_vals, &mut results, LocalOpKind::from_name(stringify!($op)), AtomicI64::[<local_ $op>]);
             } else if t == std::any::TypeId::of::<isize>() {
-                $self.inner_op::<AtomicIsize>($idx_vals, &mut results, AtomicIsize::[<local_ $op>]);
+                $self.inner_op::<AtomicIsize>($idx_vals, &mut results, LocalOpKind::from_name(stringify!($op)), AtomicIsize::[<local_ $op>]);
             } else if t == std::any::TypeId::of::<u8>() {
-                $self.inner_op::<AtomicU8>($idx_vals, &mut results, AtomicU8::[<local_ $op>]);
+                $self.inner_op::<AtomicU8>($idx_vals, &mut results, LocalOpKind::from_name(stringify!($op)), AtomicU8::[<local_ $op>]);
             } else if t == std::any::TypeId::of::<u16>() {
-                $self.inner_op::<AtomicU16>($idx_vals, &mut results, AtomicU16::[<local_ $op>]);
+                $self.inner_op::<AtomicU16>($idx_vals, &mut results, LocalOpKind::from_name(stringify!($op)), AtomicU16::[<local_ $op>]);
             } else if t == std::any::TypeId::of::<u32>() {
-                $self.inner_op::<AtomicU32>($idx_vals, &mut results, AtomicU32::[<local_ $op>]);
+                $self.inner_op::<AtomicU32>($idx_vals, &mut results, LocalOpKind::from_name(stringify!($op)), AtomicU32::[<local_ $op>]);
             } else if t == std::any::TypeId::of::<u64>() {
-                $self.inner_op::<AtomicU64>($idx_vals, &mut results, AtomicU64::[<local_ $op>]);
+                $self.inner_op::<AtomicU64>($idx_vals, &mut results, LocalOpKind::from_name(stringify!($op)), AtomicU64::[<local_ $op>]);
             } else if t == std::any::TypeId::of::<usize>() {
-                $self.inner_op::<AtomicUsize>($idx_vals, &mut results, AtomicUsize::[<local_ $op>]);
+                $self.inner_op::<AtomicUsize>($idx_vals, &mut results, LocalOpKind::from_name(stringify!($op)), AtomicUsize::[<local_ $op>]);
             }
             else {
                 panic!("invalid Network atomic type!");
