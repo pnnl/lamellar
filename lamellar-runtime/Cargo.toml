@@ -979,6 +979,14 @@ path = "examples/array_examples/atomic_compare_exchange.rs"
 name = "network_atomics"
 path = "examples/array_examples/network_atomics.rs"
 
+[[example]]
+name = "network_atomic_coherence"
+path = "examples/array_examples/network_atomic_coherence.rs"
+
+[[example]]
+name = "unsafe_array_local_ops"
+path = "examples/array_examples/unsafe_array_local_ops.rs"
+
 #[[example]]
 #name = "network_atomic_ops"
 #path = "examples/array_examples/network_atomic_ops.rs"
