@@ -1475,16 +1475,6 @@ impl UcxOptAlloc {
         if offset + size > self.num_bytes() {
             return Err(AllocError::InvalidSubAlloc(offset, size));
         }
-        let remote_keys = self
-            .remote_keys
-            .iter()
-            .map(|remote| {
-                remote.as_ref().map(|remote| RemoteAddressInfo {
-                    addr: remote.addr + offset,
-                    rkeys: remote.rkeys.clone(),
-                })
-            })
-            .collect::<Vec<Option<RemoteAddressInfo>>>();
         self.increment_fabric_ref_count();
         if let AllocTable::Runtime(_, _, _, _) = &self.alloc_table {
             self.increment_rt_ref_count();
@@ -1528,17 +1518,6 @@ impl UcxOptAlloc {
             return Err(AllocError::InvalidSubAlloc(offset, size));
         }
         let data_bytes = size - padding - std::mem::size_of::<AtomicUsize>();
-        let my_remote_keys = self
-            .remote_keys
-            .iter()
-            .map(|remote| {
-                remote.as_ref().map(|remote| RemoteAddressInfo {
-                    addr: remote.addr + offset,
-                    rkeys: remote.rkeys.clone(),
-                })
-            })
-            .collect::<Vec<Option<RemoteAddressInfo>>>();
-
         self.increment_fabric_ref_count();
         let ref_cnt_offset = offset + data_bytes + padding;
         let encoded = encode_ref_count_and_padding(1, padding);
@@ -1834,7 +1813,7 @@ impl UcxOptAlloc {
         }
         let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
             trace!(target: "ucx", "Found remote key for pe {}: addr {:x} rkey {:?}", pe, remote_info.addr, remote_info.rkeys[0]);
-            (remote_info.addr, remote_info.rkey_for(shard))
+            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
         } else {
             trace!(target: "ucx", "Missing remote key for pe {}", pe);
             panic!("put_inner missing remote key for pe {}", pe);
@@ -1912,7 +1891,7 @@ impl UcxOptAlloc {
             return None;
         }
         let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-            (remote_info.addr, remote_info.rkey_for(shard))
+            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
         } else {
             panic!("inner_get missing remote key for pe {}", pe);
         };
@@ -2047,7 +2026,7 @@ impl UcxOptAlloc {
         let offset = offset * std::mem::size_of::<T>();
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-            (remote_info.addr, remote_info.rkey_for(shard))
+            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
         } else {
             panic!("inner_atomic_op missing remote key for pe {}", pe);
         };
@@ -2105,7 +2084,7 @@ impl UcxOptAlloc {
         let req = match op {
             AtomicOp::Read(zero) => {
                 let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-                    (remote_info.addr, remote_info.rkey_for(shard))
+                    (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
                 } else {
                     panic!(
                         "inner_atomic_fetch_op missing remote key for pe {} (read)",
@@ -2127,7 +2106,7 @@ impl UcxOptAlloc {
             | AtomicOp::FetchBitXor(_) => {
                 let (ucx_op, val) = Self::ucx_atomic_update(op);
                 let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-                    (remote_info.addr, remote_info.rkey_for(shard))
+                    (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
                 } else {
                     panic!("inner_atomic_fetch_op missing remote key for pe {}", pe);
                 };
@@ -2174,7 +2153,7 @@ impl UcxOptAlloc {
         let offset = offset * std::mem::size_of::<T>();
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-            (remote_info.addr, remote_info.rkey_for(shard))
+            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
         } else {
             panic!(
                 "inner_atomic_compare_exchange_op missing remote key for pe {}",

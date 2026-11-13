@@ -187,7 +187,33 @@ impl CommAllocInner {
         }
     }
 
+    /// Hot-path accessor: a small match over the commonly used variants that the compiler always inlines, falling back to
+    /// the full match (`addr_full`) for the rest.  With every backend compiled in the full match has ~25 arms and is no
+    /// longer inlined, which made this call a measurable cost in the command-queue polling loops (batch ops ~2x slower).
+    #[inline(always)]
+    #[allow(unreachable_patterns)]
     pub(crate) fn addr(&self) -> CommAllocAddr {
+        match self {
+            CommAllocInner::Raw(a, _) => CommAllocAddr(*a),
+            CommAllocInner::LocalAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::ShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            #[cfg(feature = "enable-shmem-opt")]
+            CommAllocInner::ShmemOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            #[cfg(feature = "enable-shmem-opt")]
+            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::UcxOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::OneSidedUcxOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            _ => self.addr_full(),
+        }
+    }
+
+    /// Full match over every compiled-in backend; reached only for the less common variants (see `addr`).
+    #[cold]
+    #[inline(never)]
+    fn addr_full(&self) -> CommAllocAddr {
         match self {
             CommAllocInner::Raw(addr, _) => CommAllocAddr(*addr),
             CommAllocInner::LocalAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
@@ -286,7 +312,33 @@ impl CommAllocInner {
             }
         }
     }
+    /// Hot-path accessor: a small match over the commonly used variants that the compiler always inlines, falling back to
+    /// the full match (`size_full`) for the rest.  With every backend compiled in the full match has ~25 arms and is no
+    /// longer inlined, which made this call a measurable cost in the command-queue polling loops (batch ops ~2x slower).
+    #[inline(always)]
+    #[allow(unreachable_patterns)]
     pub(crate) fn size(&self) -> usize {
+        match self {
+            CommAllocInner::Raw(_, sz) => *sz,
+            CommAllocInner::LocalAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::ShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            #[cfg(feature = "enable-shmem-opt")]
+            CommAllocInner::ShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            #[cfg(feature = "enable-shmem-opt")]
+            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::UcxOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::OneSidedUcxOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            _ => self.size_full(),
+        }
+    }
+
+    /// Full match over every compiled-in backend; reached only for the less common variants (see `size`).
+    #[cold]
+    #[inline(never)]
+    fn size_full(&self) -> usize {
         match self {
             CommAllocInner::Raw(_, size) => *size,
             CommAllocInner::LocalAlloc(inner_alloc) => inner_alloc.num_bytes(),
