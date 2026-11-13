@@ -596,7 +596,8 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                         };
                         buffs[pe].push(local_index);
                         res_buffs[pe].push(j);
-                        if buffs[pe].len() >= num_per_batch {
+                        // `len()` counts bytes of packed indices, so the flush point is `num_per_batch` indices
+                        if buffs[pe].len() >= num_per_batch * index_size {
                             // let mut new_buffer = PackedIndicies::new_with_capacity(index_size, num_per_batch);
                             // std::mem::swap(&mut buffs[pe], &mut new_buffer);
                             let mut new_res_buffer = Vec::with_capacity(num_per_batch);

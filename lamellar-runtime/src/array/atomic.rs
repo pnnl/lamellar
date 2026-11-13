@@ -915,7 +915,14 @@ impl crate::active_messaging::DarcSerde for __AtomicByteArray {
 /// It may be useful (albeit incorrect) to think of this as a slice of the PEs local data.
 pub struct AtomicLocalData<T: Dist> {
     pub(crate) array: AtomicArray<T>,
+    /// pointer and length of this PE's local slice, computed once when the handle is created (network-atomic arrays
+    /// only), so that `at_ref` does not have to recompute them for every element
+    pub(crate) cache: Option<(*mut T, usize)>,
 }
+
+// SAFETY: `cache` points into the local memory of `array`, which this handle keeps alive, and all access through it is atomic.
+unsafe impl<T: Dist> Send for AtomicLocalData<T> {}
+unsafe impl<T: Dist> Sync for AtomicLocalData<T> {}
 
 /// An iterator over the elements in an [AtomicLocalData].
 /// Holds a reference to the array — no Darc operations occur per element.
@@ -1039,6 +1046,43 @@ impl<'a, T: Dist + 'static> Iterator for AtomicLocalDataIter<'a, T> {
     }
 }
 
+impl<T: Dist + 'static> AtomicLocalData<T> {
+    /// Returns a borrowed reference to the element at local `index`.
+    ///
+    /// Unlike [`at`](AtomicLocalData::at), which returns an owned [AtomicElement] and so clones the array handle
+    /// (reference counts shared by every thread touching the array) for every element, this performs no reference
+    /// counting. Prefer it in loops that touch many elements, e.g. an active message that applies a batch of updates.
+    ///
+    /// # Panics
+    /// Panics if `index` is out of bounds
+    ///```
+    /// use lamellar::array::prelude::*;
+    ///
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array: AtomicArray<usize> = AtomicArray::new(&world,100,Distribution::Cyclic).block();
+    /// let local_data = array.local_data();
+    /// local_data.at_ref(0).fetch_add(1);
+    ///```
+    pub fn at_ref(&self, index: usize) -> AtomicElementRef<'_, T> {
+        if let (Some((ptr, len)), AtomicArray::NetworkAtomicArray(array)) = (self.cache, &self.array) {
+            assert!(index < len, "AtomicLocalData index {index} out of bounds");
+            return AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref_cached(index, ptr, len));
+        }
+        let Some(val) = self.array.get_element_ref(index) else {
+            panic!("AtomicLocalData index {index} out of bounds");
+        };
+        val
+    }
+
+    /// Like [`at_ref`](AtomicLocalData::at_ref), but returns `None` if `index` is out of bounds.
+    pub fn get_ref(&self, index: usize) -> Option<AtomicElementRef<'_, T>> {
+        if let (Some((ptr, len)), AtomicArray::NetworkAtomicArray(array)) = (self.cache, &self.array) {
+            return (index < len).then(|| AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref_cached(index, ptr, len)));
+        }
+        self.array.get_element_ref(index)
+    }
+}
+
 impl<T: Dist + ArrayOps + std::default::Default + 'static> AtomicArray<T> {
     /// Prints a summary of which atomic operations on this array are backed by NIC hardware atomics
     /// vs. software (CPU atomic or Active Message) fallbacks.
@@ -1139,6 +1183,17 @@ impl<T: Dist + 'static> AtomicArray<T> {
         }
     }
 
+    /// Pointer and length of this PE's local slice, for the network-atomic variant (see `AtomicLocalData::cache`).
+    pub(crate) fn local_slice_cache(&self) -> Option<(*mut T, usize)> {
+        match self {
+            AtomicArray::NetworkAtomicArray(array) => {
+                let slice = unsafe { array.__local_as_mut_slice() };
+                Some((slice.as_mut_ptr(), slice.len()))
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn get_element_ref(&self, index: usize) -> Option<AtomicElementRef<'_, T>> {
         match self {
             AtomicArray::NativeAtomicArray(array) => Some(
@@ -1198,6 +1253,7 @@ impl<T: Dist> AtomicArray<T> {
     pub fn local_data(&self) -> AtomicLocalData<T> {
         AtomicLocalData {
             array: self.clone(),
+            cache: self.local_slice_cache(),
         }
     }
 
@@ -1222,6 +1278,7 @@ impl<T: Dist> AtomicArray<T> {
     pub fn mut_local_data(&self) -> AtomicLocalData<T> {
         AtomicLocalData {
             array: self.clone(),
+            cache: self.local_slice_cache(),
         }
     }
 
