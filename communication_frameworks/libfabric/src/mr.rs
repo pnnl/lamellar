@@ -159,7 +159,7 @@ impl Drop for MappedMemoryRegionKeyImpl {
     fn drop(&mut self) {
         match self {
             MappedMemoryRegionKeyImpl::Key(_) => {}
-            MappedMemoryRegionKeyImpl::MappedRawKey((key, ref domain_impl)) => {
+            MappedMemoryRegionKeyImpl::MappedRawKey((key, domain_impl)) => {
                 domain_impl.unmap_key(*key).unwrap();
             }
         }

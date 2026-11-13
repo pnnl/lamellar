@@ -177,10 +177,10 @@ impl Profile {
             closure: Box::new(callback),
         });
         match &mut ctx.0 {
-            crate::ContextType::Context1(ref mut context1) => {
+            crate::ContextType::Context1(context1) => {
                 context1.c_val.internal[0] = Box::into_raw(boxed_closure) as *mut c_void;
             }
-            crate::ContextType::Context2(ref mut context2) => {
+            crate::ContextType::Context2(context2) => {
                 context2.c_val.internal[0] = Box::into_raw(boxed_closure) as *mut c_void;
             }
         }

@@ -6,7 +6,7 @@ pub mod sync_collective {
     use crate::sync_::tests::{enable_ep_mr, handshake, handshake_connectionless, MyEndpoint, Ofi};
 
 
-    fn collective(server: bool, name: &str, connected: bool) -> (Ofi<impl CollCap>, MultiCastGroup) {
+    fn collective(server: bool, name: &str, connected: bool) -> (Ofi<impl CollCap + use<>>, MultiCastGroup) {
         let mut ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().collective()))
         } else {
@@ -546,7 +546,7 @@ pub mod async_collective {
         server: bool,
         name: &str,
         connected: bool,
-    ) -> (Ofi<impl CollCap>, MultiCastGroup) {
+    ) -> (Ofi<impl CollCap + use<>>, MultiCastGroup) {
         let mut ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().collective()))
         } else {

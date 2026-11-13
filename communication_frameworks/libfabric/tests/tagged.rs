@@ -64,7 +64,7 @@ pub mod sync_tagged {
             drop(reg_mem);
             // Send a single buffer
             if let Some(mr) = mr {
-                ofi.tsend_mr(unsafe{&mr.slice(..512)}, 0, None, false);
+                ofi.tsend_mr(&unsafe{mr.slice(..512)}, 0, None, false);
             }
             else {
                 ofi.tsend(0..512, 0, None, false);
@@ -130,7 +130,7 @@ pub mod sync_tagged {
             drop(reg_mem);
             // Send a single buffer
             if let Some(ref mut mr_) = mr {
-                ofi.trecv_mr(unsafe{&mut mr_.slice_mut(..512)}, 0, false);
+                ofi.trecv_mr(&mut unsafe{mr_.slice_mut(..512)}, 0, false);
             }
             else {
                 drop(borrow);

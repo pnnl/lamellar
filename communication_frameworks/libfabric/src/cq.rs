@@ -33,11 +33,11 @@ macro_rules! read_cq_entry_ {
 macro_rules! read_cq_entry {
     ($read_fn: expr, $handle: expr, $count: expr, $entries: expr, $( $x:ident),*) => {
         match $entries {
-            Completion::Unspec(ref mut cv) => {read_cq_entry_!($read_fn,  $handle, $count, cv, $( $x),*)},
-            Completion::Ctx(ref mut cv) => read_cq_entry_!($read_fn,  $handle, $count, cv, $( $x),*),
-            Completion::Msg(ref mut mv) => read_cq_entry_!($read_fn,  $handle, $count, mv, $( $x),*),
-            Completion::Data(ref mut dv) => read_cq_entry_!($read_fn,  $handle, $count, dv, $( $x),*),
-            Completion::Tagged(ref mut tv) => read_cq_entry_!($read_fn,  $handle, $count, tv, $( $x),*),
+            Completion::Unspec(cv) => {read_cq_entry_!($read_fn,  $handle, $count, cv, $( $x),*)},
+            Completion::Ctx(cv) => read_cq_entry_!($read_fn,  $handle, $count, cv, $( $x),*),
+            Completion::Msg(mv) => read_cq_entry_!($read_fn,  $handle, $count, mv, $( $x),*),
+            Completion::Data(dv) => read_cq_entry_!($read_fn,  $handle, $count, dv, $( $x),*),
+            Completion::Tagged(tv) => read_cq_entry_!($read_fn,  $handle, $count, tv, $( $x),*),
         }
     }
 }

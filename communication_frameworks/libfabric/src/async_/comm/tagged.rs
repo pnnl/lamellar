@@ -315,8 +315,8 @@ pub(crate) trait AsyncTagSendEpImpl: AsyncTxEp + TagSendEpImpl {
         options: TaggedSendMsgOptions,
     ) -> Result<SingleCompletion, crate::error::Error> {
         let imm_msg = match &msg {
-            Either::Left(ref msg) => Either::<&MsgTagged, &MsgTaggedConnected>::Left(msg),
-            Either::Right(ref msg) => Either::<&MsgTagged, &MsgTaggedConnected>::Right(msg),
+            Either::Left(msg) => Either::<&MsgTagged, &MsgTaggedConnected>::Left(msg),
+            Either::Right(msg) => Either::<&MsgTagged, &MsgTaggedConnected>::Right(msg),
         };
         let cq = self.retrieve_tx_cq();
 

@@ -315,7 +315,7 @@ impl AsyncFid for AsyncCompletionQueueImpl {
                 ._domain_rc
                 .fabric_impl()
                 .trywait(async_cq.get_ref()),
-            AsyncCompletionQueueImplBase::SpinningCQ(ref cq) => {
+            AsyncCompletionQueueImplBase::SpinningCQ(cq) => {
                 cq._domain_rc.fabric_impl().trywait(cq)
             }
         }
