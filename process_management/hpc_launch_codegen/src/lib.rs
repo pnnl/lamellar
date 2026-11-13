@@ -128,7 +128,7 @@ pub fn check_main_signature(func: &ItemFn) -> Option<TokenStream> {
     match func.sig.output {
         syn::ReturnType::Default => None,
         syn::ReturnType::Type(_rarrow, ref t) => match t.as_ref() {
-            syn::Type::Path(ref type_path) => {
+            syn::Type::Path(type_path) => {
                 assert!(
                     type_path.path.segments.first().unwrap().ident == "Result",
                     "Only Result<(),...> is supported as return type"

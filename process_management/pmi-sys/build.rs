@@ -75,6 +75,7 @@ fn main(){
 
     // Generate the rust bindings
     let bindings = bindgen::Builder::default()
+        .wrap_unsafe_ops(true)
         .header(artifacts.1.join("pmi.h").to_str().unwrap())
         .clang_arg(format!("-I{}", artifacts.1.to_str().unwrap()))
         .generate()

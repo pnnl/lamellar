@@ -17,7 +17,14 @@ fn main() {
     );
 
     // Generate the rust bindings
-    let bindings = bindgen::Builder::default()
+    let mut builder = bindgen::Builder::default().wrap_unsafe_ops(true);
+    for func in [
+        "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "malloc", "realloc", "calloc",
+        "free",
+    ] {
+        builder = builder.blocklist_function(func);
+    }
+    let bindings = builder
         // .clang_arg(format!("-I{}", ofi_include_path.to_str().unwrap()))
         // .header(out_path.to_str().unwrap().to_owned() + "/fabric_sys.h")
         // .blocklist_function("qgcvt")

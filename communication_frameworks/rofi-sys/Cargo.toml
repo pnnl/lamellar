@@ -6,7 +6,8 @@ authors = [
     "Ryan D. Friese <ryan.friese@pnnl.gov>",
     "Roberto Gioiosa <roberto.gioiosa@pnnl.gov>",
 ]
-edition = "2021"
+edition = "2024"
+rust-version = "1.100"
 description = "This system crate provides Rust language bindings (via the use of Bindgen) to the Rust-OFI library."
 readme = "README.md"
 repository = "https://github.com/pnnl/lamellar"

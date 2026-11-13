@@ -28,7 +28,11 @@ pub fn init_tracing_from_env_var(var: &str) {
 
     if let Ok(filter) = std::env::var(var) {
         if !filter.trim().is_empty() {
-            std::env::set_var("RUST_LOG", &filter);
+            // SAFETY: Called once at process start-up from `#[hpc_launch::main]` / `#[lamellar::main]`
+            // before worker threads are spawned.
+            unsafe {
+                std::env::set_var("RUST_LOG", &filter);
+            }
             let _ = tracing_subscriber::registry()
                 .with(tracing_subscriber::EnvFilter::from_default_env())
                 .with(
@@ -431,14 +435,21 @@ mod already_launched_tests {
     #[test]
     fn recognizes_launchers() {
         let vars = ["HPC_LAUNCH_TEST_OWN", "FLUX_TASK_RANK", "PMIX_RANK", "PMI_RANK", "OMPI_COMM_WORLD_RANK"];
+        // SAFETY: Single test in `already_launched_tests` exercising env-var detection.
         for v in vars {
-            std::env::remove_var(v);
+            unsafe {
+                std::env::remove_var(v);
+            }
         }
         assert!(!already_launched("HPC_LAUNCH_TEST_OWN"));
         for v in vars {
-            std::env::set_var(v, "0");
+            unsafe {
+                std::env::set_var(v, "0");
+            }
             assert!(already_launched("HPC_LAUNCH_TEST_OWN"), "{v} should count as launched");
-            std::env::remove_var(v);
+            unsafe {
+                std::env::remove_var(v);
+            }
         }
         assert!(!already_launched("HPC_LAUNCH_TEST_OWN"));
     }

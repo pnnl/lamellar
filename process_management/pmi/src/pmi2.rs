@@ -300,7 +300,7 @@ impl Pmi for Pmi2 {
                 .into_raw();
             
             let mut len = 0i32;
-            let mut kvs_val_max_len = pmi2_sys::PMI2_MAX_VALLEN;
+            let kvs_val_max_len = pmi2_sys::PMI2_MAX_VALLEN;
             let mut kvs_val: Vec<u8> = vec![0; kvs_val_max_len as usize];
             check_error!(unsafe {
                 pmi2_sys::PMI2_KVS_Get(

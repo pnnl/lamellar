@@ -306,6 +306,7 @@ fn build_bindings() {
     builder.compile("wrapper");
 
     let bindings = bindgen::Builder::default()
+        .wrap_unsafe_ops(true)
         .header("wrapper.h")
         .clang_arg(format!("-I{}", ucc_path.join("include").display()))
         .generate()

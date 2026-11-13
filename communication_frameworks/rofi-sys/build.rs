@@ -465,6 +465,7 @@ fn build_bindings() {
     println!("cargo:rustc-link-lib=pmi_simple");
 
     let bindings = bindgen::Builder::default()
+        .wrap_unsafe_ops(true)
         .header("wrapper.h")
         .clang_arg("-I/usr/include")
         .clang_arg(format! {"-I{}", ofi_inc_dir.display()})

@@ -173,7 +173,14 @@ fn main(){
     let artifacts = find_pmix(&out_path);
 
     // Generate the rust bindings
-    let bindings = bindgen::Builder::default()
+    let mut builder = bindgen::Builder::default().wrap_unsafe_ops(true);
+    for func in [
+        "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "malloc", "realloc", "calloc",
+        "free",
+    ] {
+        builder = builder.blocklist_function(func);
+    }
+    let bindings = builder
         .header(artifacts.1.join("pmix.h").to_str().unwrap())
         .clang_arg(format!("-I{}", artifacts.1.to_str().unwrap()))
         .generate()
