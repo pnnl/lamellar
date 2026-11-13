@@ -13,7 +13,7 @@ pub(crate) use endpoint::UcxRequest;
 use crate::lamellae::comm::staging::Try as StagingTry;
 pub(crate) use crate::lamellae::comm::ucx_staging::{GetWait, StagedGet, UcxSlabBacking, UcxStagingWait};
 use endpoint::ATOMIC_PUT_TMP;
-use memory_region::{MemoryHandle, MemoryHandleInner, RemoteAddressInfo};
+use memory_region::{MemoryHandle, MemoryHandleInner, RemoteAddressInfo, SLOT_TOKEN_BYTES};
 use worker::{FlushState, Worker};
 
 use crate::{
@@ -28,7 +28,9 @@ use crate::{
 };
 
 #[cfg(feature = "enable-on-node-shmem")]
-use crate::lamellae::shmem_utils::{attach_shmem_segment, ShmemSegment};
+use crate::lamellae::shmem_utils::{
+    attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem, ShmemSegment,
+};
 
 use pmi::pmi::{Pmi, PmiBuilder};
 #[cfg(feature = "enable-on-node-shmem")]
@@ -525,6 +527,8 @@ impl UcxWorld {
             let mem_handle = MemoryHandleInner::alloc(context, 1024); //dummy allocation to get the size of the exchange buffer
             let mut data_size = mem_handle.addr.to_ne_bytes().len();
             data_size += mem_handle.pack().as_ref().len();
+            // every slot also carries the on-node token (0 bytes without enable-on-node-shmem)
+            data_size += SLOT_TOKEN_BYTES;
             data_size * num_pes
         } else {
             //we are the barrier buffer
@@ -545,12 +549,26 @@ impl UcxWorld {
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let mem_handle = MemoryHandleInner::alloc(context, size);
         #[cfg(feature = "enable-on-node-shmem")]
-        let (mem_handle, same_node_bases, same_node_segments) = if disable_on_node_shmem {
+        let (mem_handle, mut same_node_bases, mut same_node_segments, token) = if disable_on_node_shmem {
             (
                 MemoryHandleInner::alloc(context, size * num_pes),
                 vec![None; num_pes],
                 vec![None; num_pes],
+                0u64,
             )
+        } else if use_xpmem() {
+            // owner: ordinary anonymous memory, exported with xpmem_make; the segid travels in the key exchange
+            let (local_segment, token) = create_xpmem_segment(size * num_pes);
+            let mem_handle = MemoryHandleInner::map_existing(
+                context,
+                local_segment.base_ptr() as *mut c_void,
+                size * num_pes,
+            );
+            let mut same_node_bases = vec![None; num_pes];
+            let mut same_node_segments = vec![None; num_pes];
+            same_node_bases[my_pe] = Some(local_segment.base_ptr() as usize);
+            same_node_segments[my_pe] = Some(Arc::new(local_segment));
+            (mem_handle, same_node_bases, same_node_segments, token)
         } else {
             let alloc_id = UCX_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
             let shmem_id = format!("ucx_alloc_{}_pe_{}", alloc_id, my_pe);
@@ -566,9 +584,17 @@ impl UcxWorld {
             let mut same_node_segments = same_node_segments;
             same_node_bases[my_pe] = Some(local_segment.base_ptr() as usize);
             same_node_segments[my_pe] = Some(Arc::new(local_segment));
-            (mem_handle, same_node_bases, same_node_segments)
+            (mem_handle, same_node_bases, same_node_segments, 0u64)
         };
-        let buffer_keys = mem_handle.exchange_key_pmi(endpoints, &pmi).unwrap();
+        #[cfg(not(feature = "enable-on-node-shmem"))]
+        let token = 0u64;
+        let (buffer_keys, tokens) = mem_handle.exchange_key_pmi(endpoints, &pmi, token).unwrap();
+        #[cfg(feature = "enable-on-node-shmem")]
+        if !disable_on_node_shmem && use_xpmem() {
+            attach_xpmem_peers(&mut same_node_bases, &mut same_node_segments, same_node_pes, &tokens, size * num_pes, my_pe);
+        }
+        #[cfg(not(feature = "enable-on-node-shmem"))]
+        let _ = tokens;
 
         let mem = MemoryHandle {
             addr: mem_handle.addr,
@@ -625,12 +651,26 @@ impl UcxWorld {
         let mem_handle = MemoryHandleInner::alloc(&self.context, size);
 
         #[cfg(feature = "enable-on-node-shmem")]
-        let (mem_handle, same_node_bases, same_node_segments) = if self.disable_on_node_shmem {
+        let (mem_handle, mut same_node_bases, mut same_node_segments, token) = if self.disable_on_node_shmem {
             (
                 MemoryHandleInner::alloc(&self.context, size),
                 vec![None; self.num_pes],
                 vec![None; self.num_pes],
+                0u64,
             )
+        } else if use_xpmem() {
+            // owner: anonymous memory exported with xpmem_make BEFORE the exchange; peers attach after it
+            let (local_segment, token) = create_xpmem_segment(size);
+            let mem_handle = MemoryHandleInner::map_existing(
+                &self.context,
+                local_segment.base_ptr() as *mut c_void,
+                size,
+            );
+            let mut same_node_bases = vec![None; self.num_pes];
+            let mut same_node_segments = vec![None; self.num_pes];
+            same_node_bases[self.my_pe] = Some(local_segment.base_ptr() as usize);
+            same_node_segments[self.my_pe] = Some(Arc::new(local_segment));
+            (mem_handle, same_node_bases, same_node_segments, token)
         } else {
             let alloc_id = UCX_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
             let shmem_id = format!("ucx_alloc_{}_pe_{}", alloc_id, self.my_pe);
@@ -652,16 +692,25 @@ impl UcxWorld {
             let mut same_node_segments = same_node_segments;
             same_node_bases[self.my_pe] = Some(local_segment.base_ptr() as usize);
             same_node_segments[self.my_pe] = Some(Arc::new(local_segment));
-            (mem_handle, same_node_bases, same_node_segments)
+            (mem_handle, same_node_bases, same_node_segments, 0u64)
         };
-        let buffer_keys = mem_handle
+        #[cfg(not(feature = "enable-on-node-shmem"))]
+        let token = 0u64;
+        let (buffer_keys, tokens) = mem_handle
             .exchange_key_alloc(
                 &self.endpoints,
                 // &self.pmi,
                 &self.barrier.as_ref().unwrap().lock().unwrap(),
                 &self.exchange_buffer.as_ref().unwrap(),
+                token,
             )
             .unwrap();
+        #[cfg(feature = "enable-on-node-shmem")]
+        if !self.disable_on_node_shmem && use_xpmem() {
+            attach_xpmem_peers(&mut same_node_bases, &mut same_node_segments, &self.same_node_pes, &tokens, size, self.my_pe);
+        }
+        #[cfg(not(feature = "enable-on-node-shmem"))]
+        let _ = tokens;
 
         let mem = MemoryHandle {
             addr: mem_handle.addr,
@@ -709,7 +758,7 @@ impl UcxWorld {
     pub(crate) fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<UcxAlloc> {
         let mem_handle = MemoryHandleInner::register_external(&self.context, ptr as *mut std::ffi::c_void, len);
         let exchange_buffer = self.exchange_buffer.as_ref().unwrap();
-        let needed = (std::mem::size_of::<usize>() + mem_handle.pack().as_ref().len()) * self.num_pes;
+        let needed = (std::mem::size_of::<usize>() + mem_handle.pack().as_ref().len() + SLOT_TOKEN_BYTES) * self.num_pes;
         if needed > exchange_buffer.num_bytes() {
             return Err(AllocError::Unsupported(
                 "packed rkey of external memory is larger than the key-exchange buffer",
@@ -720,8 +769,10 @@ impl UcxWorld {
                 &self.endpoints,
                 &self.barrier.as_ref().unwrap().lock().unwrap(),
                 exchange_buffer,
+                0, // external memory is not exported to same-node peers
             )
-            .map_err(|_| AllocError::Unsupported("rkey exchange for external memory failed"))?;
+            .map_err(|_| AllocError::Unsupported("rkey exchange for external memory failed"))?
+            .0;
 
         let mem = MemoryHandle {
             addr: ptr as usize,

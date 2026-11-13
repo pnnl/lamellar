@@ -30,6 +30,7 @@ lamellar-prof = { version = "0.2.0", path = "./lamellar-prof" }
 
 # --- HPC network/process-management backends (all optional, feature-gated) ---
 lamellar-ucc-sys = { version = "0.1.0", optional = true }
+lamellar-xpmem-sys = { version = "0.1.0", optional = true }
 lamellar-ucx-sys = { version = "0.1.0", optional = true }
 libfabric = { package = "lamellar-libfabric", version = "0.1.0", features = [
     # "use-async-std",
@@ -219,6 +220,7 @@ enable-libfabric = ["libfabric", "pmi", "dep:libc"]
 enable-libfabric-sys = ["libfabric-sys", "pmi", "dep:libc"]
 enable-libfabric-sys-opt = ["libfabric-sys", "pmi", "dep:libc"]
 enable-shmem-opt = ["dep:libc"]
+enable-xpmem = ["enable-on-node-shmem", "dep:lamellar-xpmem-sys"]
 enable-ucx = [
     "dep:lamellar-ucx-sys",
     "dep:lamellar-ucc-sys",
@@ -240,7 +242,7 @@ tokio-executor = ["dep:tokio"]
 disable-runtime-warnings = []
 runtime-warnings-panic = []
 enable-stats = []
-enable-on-node-shmem = []
+enable-on-node-shmem = ["dep:libc"]
 slurm-test = []
 enable-prof = [
     "lamellar-prof/use-lamellar",
@@ -316,6 +318,7 @@ lamellar-libfabric-sys = { path = "../communication_frameworks/libfabric-sys" }
 lamellar-libfabric-src = { path = "../communication_frameworks/libfabric-src" }
 lamellar-ucx-sys = { path = "../communication_frameworks/lamellar-ucx-sys" }
 lamellar-ucc-sys = { path = "../communication_frameworks/lamellar-ucc-sys" }
+lamellar-xpmem-sys = { path = "../communication_frameworks/lamellar-xpmem-sys" }
 
 #[[test]]
 #name= "tests"
