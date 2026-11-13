@@ -37,7 +37,7 @@ fn type_name(ty: &syn::Type) -> Option<String> {
 #[allow(dead_code)]
 fn get_impl_associated_type(name: String, tys: &Vec<syn::ImplItem>) -> Option<syn::Type> {
     for ty in tys {
-        if let syn::ImplItem::Type(ref item) = ty {
+        if let syn::ImplItem::Type(item) = ty {
             if item.ident == name {
                 return Some(item.ty.clone());
             }
@@ -48,7 +48,7 @@ fn get_impl_associated_type(name: String, tys: &Vec<syn::ImplItem>) -> Option<sy
 
 fn get_return_of_method(name: String, tys: &Vec<syn::ImplItem>) -> Option<syn::Type> {
     for ty in tys {
-        if let syn::ImplItem::Fn(ref item) = ty {
+        if let syn::ImplItem::Fn(item) = ty {
             if item.sig.asyncness.is_some() {
                 if item.sig.ident == name {
                     return match item.sig.output.clone() {
@@ -66,7 +66,7 @@ fn get_return_of_method(name: String, tys: &Vec<syn::ImplItem>) -> Option<syn::T
 
 fn get_impl_method(name: String, tys: &Vec<syn::ImplItem>) -> Option<syn::Block> {
     for ty in tys {
-        if let syn::ImplItem::Fn(ref item) = ty {
+        if let syn::ImplItem::Fn(item) = ty {
             if item.sig.ident == name {
                 return Some(item.block.clone());
             }

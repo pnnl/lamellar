@@ -113,7 +113,7 @@ impl FieldInfo {
         let field_name = field.ident.as_ref().unwrap();
         let mut ind = 0;
         for elem in &ty.elems {
-            if let syn::Type::Path(ref _ty) = elem {
+            if let syn::Type::Path(_ty) = elem {
                 let temp_ind = syn::Index {
                     index: ind,
                     span: field.span(),

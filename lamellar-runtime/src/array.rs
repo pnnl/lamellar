@@ -347,7 +347,7 @@ pub(crate) static REDUCE_OPS: LazyLock<HashMap<(std::any::TypeId, &'static str),
         for reduction_type in crate::inventory::iter::<ReduceKey> {
             temp.insert(
                 ((reduction_type.id)(), reduction_type.name),
-                reduction_type.gen,
+                reduction_type.generate,
             );
         }
         temp
@@ -358,7 +358,7 @@ type ReduceIdGen = fn() -> std::any::TypeId;
 pub struct ReduceKey {
     pub id: ReduceIdGen,
     pub name: &'static str,
-    pub gen: ReduceGen,
+    pub generate: ReduceGen,
 }
 crate::inventory::collect!(ReduceKey);
 

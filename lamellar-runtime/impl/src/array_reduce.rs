@@ -103,7 +103,7 @@ fn create_reduction(
             #lamellar::array::ReduceKey{
                 id: #reduction_id_gen,
                 name: stringify!(#reduction),//.to_string(),
-                gen: #reduction_gen
+                generate: #reduction_gen
             }
         }
 

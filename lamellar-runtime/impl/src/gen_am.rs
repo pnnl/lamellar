@@ -336,7 +336,7 @@ fn gen_return_stmt(
             #last_stmt
             #lamellar::active_messaging::LamellarReturn::Unit
         },
-        AmType::ReturnData(ref ret) => {
+        AmType::ReturnData(ret) => {
             let last_expr = get_expr(last_stmt)
                 .expect("failed to get exec return value (try removing the last \";\")");
             let last_expr =

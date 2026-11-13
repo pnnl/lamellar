@@ -46,6 +46,8 @@ jobs:
         run: |
           cd impl
           cargo test --verbose
+      - name: Check downstream Rust editions
+        run: cargo test --profile release-dev --manifest-path tests/edition_compat/Cargo.toml --workspace --lib
 
   audit:
     runs-on: ubuntu-latest

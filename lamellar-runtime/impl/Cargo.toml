@@ -8,11 +8,11 @@ authors = [
     "Greg Roek <gregory.roek@pnnl.gov>",
     "Erdal Mutlu <erdal.mutlu@pnnl.gov>",
 ]
-edition = "2021"
+edition = "2024"
+rust-version = "1.100"
 description = "Lamellar is an asynchronous tasking runtime for HPC systems developed in RUST."
 readme = "README.md"
 repository = "https://github.com/pnnl/lamellar"
-homepage = "https://github.com/pnnl/lamellar"
 license-file = "LICENSE"
 keywords = ["hpc", "runtime", "pgas", "distributed", "asynchronous"]
 categories = ["asynchronous", "concurrency", "network-programming", "science"]
@@ -31,3 +31,8 @@ syn = { version = "2.0.106", features = [
     "fold",
     "visit-mut",
 ] }
+
+[lints.clippy]
+# Phase 1: defer let-chain and tail-expression rewrites to Phase 2.
+collapsible_if = "allow"
+let_and_return = "allow"

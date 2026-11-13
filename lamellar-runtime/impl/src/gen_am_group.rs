@@ -116,7 +116,7 @@ fn gen_am_group_return_stmt(
                 )
             }
         }
-        AmType::ReturnData(ref _ret) => {
+        AmType::ReturnData(_ret) => {
             if !local {
                 (
                     quote! {let mut __res_vec = Vec::new();},
@@ -144,7 +144,7 @@ fn gen_am_group_return_stmt(
                 )
             }
         }
-        AmType::ReturnAm(ref am, ref _output) => {
+        AmType::ReturnAm(am, _output) => {
             let return_am_name: syn::Ident = format_ident!("{}", am.to_token_stream().to_string());
             let return_am_group_name = get_am_group_name(&return_am_name);
             if !local {
@@ -272,7 +272,7 @@ fn impl_am_group_user(
             quote! {#lamellar::BaseAmGroupReq::AllPeUnit},
             quote! {#lamellar::BaseAmGroupReq::SinglePeUnit},
         ),
-        AmType::ReturnData(ref _output) => (
+        AmType::ReturnData(_output) => (
             quote! {
                 #lamellar::TypedAmGroupResult::val(
                     results,
@@ -283,7 +283,7 @@ fn impl_am_group_user(
             quote! {#lamellar::BaseAmGroupReq::AllPeVal},
             quote! {#lamellar::BaseAmGroupReq::SinglePeVal},
         ),
-        AmType::ReturnAm(ref _am, ref output) => {
+        AmType::ReturnAm(_am, output) => {
             if output.to_string() == "()" {
                 (
                     quote! {
