@@ -422,19 +422,18 @@ impl InnerCQ {
         stats!(PE_SENDS[0][dst].fetch_add(1, Ordering::SeqCst));
         debug!("want to send data {:?} {:?} {:x}", data, dst, hash);
         let mut printed = false;
-        let mut stall_timer = std::time::Instant::now();
+        let mut stall_timer = crate::coarse_timer::CoarseTimer::new();
         loop {
             if self.active.load(Ordering::SeqCst) == CmdQStatus::Panic as u8 {
                 break;
             }
-            if stall_timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
+            if stall_timer.exceeded(config().deadlock_warning_timeout) {
                 warn!(
                     "send to dst({dst}) stalled waiting for its (only) slot -- sent_cnt: {:?} recv_cnt: {:?} slot: {:?}",
                     self.sent_cnt.load(Ordering::SeqCst),
                     self.recv_cnt.load(Ordering::SeqCst),
                     self.send_buffer[dst].lock_blocking()[0],
                 );
-                stall_timer = std::time::Instant::now();
             }
             {
                 let mut send_buf = self.send_buffer[dst].lock_blocking();
@@ -546,21 +545,20 @@ impl InnerCQ {
                 }
             }
 
-            let mut start = std::time::Instant::now();
+            let mut start = crate::coarse_timer::CoarseTimer::new();
             for pe in 0..self.num_pes {
                 if pe != self.my_pe {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Alloc {
                         self.comm.thread_flush();
                         async_std::task::yield_now().await;
-                        if start.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
+                        if start.exceeded(config().deadlock_warning_timeout) {
                             info!(
                                 "waiting to alloc from[{pe}]: {:?} {:?} {:?}",
                                 alloc_buf[0].cmd,
                                 alloc_buf.as_slice(),
                                 alloc_id,
                             );
-                            start = std::time::Instant::now();
                         }
                     }
                     info!(" pe {:?} ready to alloc {:?} {:?}", pe, alloc_id, min_size);
@@ -951,14 +949,13 @@ impl CQGet {
 
     //#[tracing::instrument(skip_all, level = "debug")]
     async fn alloc_task(&self) {
-        let mut timer = std::time::Instant::now();
+        let mut timer = crate::coarse_timer::CoarseTimer::new();
         let mut print = false;
         while self.scheduler.active(0)
             && self.active.load(Ordering::SeqCst) != CmdQStatus::Panic as u8
         {
-            if timer.elapsed().as_secs_f64() > 10.0 {
+            if timer.exceeded(10.0) {
                 trace!("alloc_task still running");
-                timer = std::time::Instant::now();
                 print = true;
             }
             self.cq.check_alloc(print).await;
@@ -985,18 +982,17 @@ impl CQGet {
         let comm = lamellae.comm();
         let num_pes = comm.num_pes();
         let my_pe = comm.my_pe();
-        let mut timer = std::time::Instant::now();
+        let mut timer = crate::coarse_timer::CoarseTimer::new();
         while self.active.load(Ordering::SeqCst) == CmdQStatus::Active as u8
             || !self.cq.empty().await
             || self.scheduler.active(0)
         {
-            if timer.elapsed().as_secs_f64() > 5.0 {
+            if timer.exceeded(5.0) {
                 trace!(
                     "recv_data still running -- cq empty? {:?}  scheduler active? {:?}",
                     self.cq.empty().await,
                     self.scheduler.active(0)
                 );
-                timer = std::time::Instant::now();
             }
             for src in 0..num_pes {
                 if src != my_pe {

@@ -111,7 +111,7 @@ impl VecSimpleBatcher {
     ) {
         let cur_stall_mark = self.inner.stall_mark.clone();
         self.executor.submit_io_task(async move {
-            let mut timer = std::time::Instant::now();
+            let mut timer = crate::coarse_timer::CoarseTimer::new();
             loop {
                 let cur = cur_stall_mark.load(Ordering::Acquire);
                 let batch_size = {
@@ -130,12 +130,11 @@ impl VecSimpleBatcher {
                     break;
                 }
                 stall_mark = cur;
-                if timer.elapsed().as_secs_f32() > 10.0 {
+                if timer.exceeded(10.0) {
                     debug!(
                         "vec_simple_batcher: waiting to flush batch {} to pe {}, size {}",
                         batch_id, pe, batch_size
                     );
-                    timer = std::time::Instant::now();
                 }
                 async_std::task::yield_now().await;
             }

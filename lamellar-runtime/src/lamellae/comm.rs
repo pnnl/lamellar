@@ -199,6 +199,11 @@ pub(crate) fn background_progress_due() -> bool {
     }
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     static LAST: AtomicU64 = AtomicU64::new(0);
+    // look at the clock on one call in eight only (this runs once per receive-loop iteration, every few microseconds)
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if CALLS.fetch_add(1, Ordering::Relaxed) & 7 != 0 {
+        return false;
+    }
     let now = START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64 + 1;
     if now.saturating_sub(LAST.load(Ordering::Relaxed)) < FLOOR_NS {
         return false;
