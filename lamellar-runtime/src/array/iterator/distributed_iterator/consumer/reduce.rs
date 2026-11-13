@@ -162,7 +162,7 @@ where
         }
         let mut this = self.project();
         match &mut this.state {
-            InnerState::ReqsPending(mut val) => {
+            &mut &mut InnerState::ReqsPending(mut val) => {
                 while let Some(mut req) = this.reqs.pop_front() {
                     if !req.ready_or_set_waker(cx.waker()) {
                         this.reqs.push_front(req);

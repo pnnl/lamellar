@@ -1,7 +1,6 @@
 // use crate::active_messaging::LamellarArcAm;
 use crate::array::atomic::*;
 use crate::array::generic_atomic::*;
-use crate::array::global_lock_atomic::*;
 use crate::array::local_lock_atomic::*;
 use crate::array::native_atomic::*;
 use crate::array::network_atomic::*;
@@ -44,7 +43,6 @@ pub use shift::{ElementShiftOps, LocalShiftOps, ShiftOps, UnsafeShiftOps};
 // use std::pin::Pin;
 // use std::sync::atomic::{AtomicBool, Ordering};
 // use std::sync::Arc;
-use std::u8;
 
 /// A marker trait for types that can be used as an array
 /// Users should not implement this directly, rather they should use the [trait@ArrayOps] derive macro
@@ -1047,17 +1045,17 @@ macro_rules! local_ops_fn {
         fn $function_name(&mut self, $($param_name: $param_type),*){
             match self {
                 __LamellarMutLocalData::Slice(d) => d.$function_name($($param_name),*),
-                __LamellarMutLocalData::LocalLock(ref mut d) => {
+                __LamellarMutLocalData::LocalLock(d) => {
                     let mut slice: &mut [T] = &mut *d;
                     slice.$function_name($($param_name),*)
                 },
-                __LamellarMutLocalData::GlobalLock(ref mut d) => {
+                __LamellarMutLocalData::GlobalLock(d) => {
                     let mut slice: &mut [T] = &mut *d;
                     slice.$function_name($($param_name),*)
                 },
-                __LamellarMutLocalData::NativeAtomic(ref mut d) => d.$function_name($($param_name),*),
-                __LamellarMutLocalData::GenericAtomic(ref mut d) => d.$function_name($($param_name),*),
-                __LamellarMutLocalData::NetworkAtomic(ref mut d) => d.$function_name($($param_name),*),
+                __LamellarMutLocalData::NativeAtomic(d) => d.$function_name($($param_name),*),
+                __LamellarMutLocalData::GenericAtomic(d) => d.$function_name($($param_name),*),
+                __LamellarMutLocalData::NetworkAtomic(d) => d.$function_name($($param_name),*),
             }
         }
     };
@@ -1065,17 +1063,17 @@ macro_rules! local_ops_fn {
         fn $function_name(&mut self, $($param_name: $param_type),*) -> $return_type {
             match self {
                 __LamellarMutLocalData::Slice(d) => d.$function_name($($param_name),*),
-                __LamellarMutLocalData::LocalLock(ref mut d) => {
+                __LamellarMutLocalData::LocalLock(d) => {
                     let mut slice: &mut [T] = &mut *d;
                     slice.$function_name($($param_name),*)
                 },
-                __LamellarMutLocalData::GlobalLock(ref mut d) => {
+                __LamellarMutLocalData::GlobalLock(d) => {
                     let mut slice: &mut [T] = &mut *d;
                     slice.$function_name($($param_name),*)
                 },
-                __LamellarMutLocalData::NativeAtomic(ref mut d) => d.$function_name($($param_name),*),
-                __LamellarMutLocalData::GenericAtomic(ref mut d) => d.$function_name($($param_name),*),
-                __LamellarMutLocalData::NetworkAtomic(ref mut d) => d.$function_name($($param_name),*),
+                __LamellarMutLocalData::NativeAtomic(d) => d.$function_name($($param_name),*),
+                __LamellarMutLocalData::GenericAtomic(d) => d.$function_name($($param_name),*),
+                __LamellarMutLocalData::NetworkAtomic(d) => d.$function_name($($param_name),*),
             }
         }
     };

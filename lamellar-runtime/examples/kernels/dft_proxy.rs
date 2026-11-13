@@ -16,7 +16,7 @@ use rand::{Rng, SeedableRng};
 use rayon::prelude::*;
 use std::time::Instant;
 
-const MAGIC: f64 = std::f64::MAX;
+const MAGIC: f64 = f64::MAX;
 
 static LOCK: Mutex<()> = Mutex::new(());
 

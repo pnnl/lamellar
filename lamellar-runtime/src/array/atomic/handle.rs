@@ -110,18 +110,18 @@ impl<T: Dist + ArrayOps + 'static> Future for AtomicArrayHandle<T> {
         self.inner.set_launched(true);
         let this = self.project();
         match this.inner {
-            InnerAtomicArrayHandle::Generic(ref mut handle) => {
+            InnerAtomicArrayHandle::Generic(handle) => {
                 let array = ready!(handle.creation_future.as_mut().poll(cx));
                 Poll::Ready(AtomicArray::GenericAtomicArray(array))
             }
-            InnerAtomicArrayHandle::Native(ref mut handle) => {
+            InnerAtomicArrayHandle::Native(handle) => {
                 let array = ready!(handle.creation_future.as_mut().poll(cx));
                 Poll::Ready(AtomicArray::NativeAtomicArray(NativeAtomicArray {
                     array,
                     orig_t: NativeAtomicType::of::<T>(),
                 }))
             }
-            InnerAtomicArrayHandle::Network(ref mut handle) => {
+            InnerAtomicArrayHandle::Network(handle) => {
                 let array = ready!(handle.creation_future.as_mut().poll(cx));
                 Poll::Ready(AtomicArray::NetworkAtomicArray(NetworkAtomicArray {
                     op_support: NetworkAtomicArray::detect_op_support(&array),

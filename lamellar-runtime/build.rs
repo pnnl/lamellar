@@ -197,9 +197,6 @@ fn copy_dependency_libs(lib_paths: &[String], out_dir: &Path) -> Option<PathBuf>
         shared_libs_dir.display()
     );
 
-    std::env::set_var("LAMELLAR_SHARED_LIBS_DIR", &shared_libs_dir);
-    // std::env::set_var("LD_LIBRARY_PATH", format!("{}:{}", shared_libs_dir.display(), std::env::var("LD_LIBRARY_PATH").unwrap_or_default()));
-
     let mut candidates = HashMap::<String, Candidate>::new();
     for lib_path in lib_paths {
         let lib_dir = PathBuf::from(lib_path);

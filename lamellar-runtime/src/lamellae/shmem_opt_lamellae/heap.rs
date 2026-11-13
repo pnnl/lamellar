@@ -482,12 +482,12 @@ impl ShmemOptHeap {
     // TODO(M5): dissemination barrier
     pub(crate) fn barrier(&self) {
         let hdr = self.hdr();
-        let gen = hdr.bar_gen.load(Ordering::Acquire);
+        let generation = hdr.bar_gen.load(Ordering::Acquire);
         if hdr.bar_count.fetch_add(1, Ordering::AcqRel) + 1 == self.num_pes {
             hdr.bar_count.store(0, Ordering::Relaxed);
-            hdr.bar_gen.store(gen.wrapping_add(1), Ordering::Release);
+            hdr.bar_gen.store(generation.wrapping_add(1), Ordering::Release);
         } else {
-            spin_until(|| hdr.bar_gen.load(Ordering::Acquire) != gen);
+            spin_until(|| hdr.bar_gen.load(Ordering::Acquire) != generation);
         }
     }
 

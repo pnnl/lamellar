@@ -270,6 +270,28 @@ Before launching, `#[lamellar::main]` also patches the binary's `RPATH`/`RUNPATH
 source lamellar_env.sh
 ```
 
+### UCX and libfabric environment setup
+
+When UCX and libfabric support are linked into the same program, UCX's load-time
+memory hooks can invalidate libfabric's memory-registration cache. Self-launched
+`#[lamellar::main]` programs using `libfabric*` or `rofi_c` set `UCX_MEM_EVENTS=no`
+in the child environment unless it was already set. If hooks are explicitly
+left enabled and no `FI_MR_CACHE_MONITOR` or `FI_MR_CACHE_MAX_COUNT` override was
+provided, the launcher instead sets child `FI_MR_CACHE_MAX_COUNT=0`.
+
+External launchers, already-launched processes, `#[lamellar::test]`, and dynamic
+backend choices missed by the launcher must receive these settings **before
+process startup**, for example by exporting `UCX_MEM_EVENTS=no` (or
+`FI_MR_CACHE_MAX_COUNT=0`) in the job environment. Runtime initialization now
+rejects the conflicting default configuration rather than mutating process
+environment after PMI or application threads may have started. Explicit MR-cache
+overrides remain the user's responsibility.
+
+For self-launched `libfabric*` programs, an unset `FI_MR_CACHE_MAX_SIZE` defaults
+to the launching parent's physical memory. On heterogeneous allocations, set it
+explicitly for the intended nodes. External/test launches that leave it unset
+use the provider default; the runtime no longer sets a per-rank value.
+
 ## local / shmem (single system, one or many processes)
 Launch directly, no separate launcher required:
 ```cargo run --release-dev --example <example-name> -- <app args>```

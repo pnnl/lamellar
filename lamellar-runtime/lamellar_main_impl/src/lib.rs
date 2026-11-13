@@ -23,10 +23,9 @@ const LAUNCHER: Launcher = Launcher::Srun;
 #[cfg(not(feature = "use-srun"))]
 const LAUNCHER: Launcher = Launcher::Prterun;
 
-/// Lamellar's launch settings. `explicit_libfabric` is what the program's own
-/// `with_lamellae(Backend::..)` call picks, if its `main` contains one with a
-/// literal backend; it takes precedence over `--lamellae` and `LAMELLAR_BACKEND`.
-fn config(explicit_libfabric: Option<bool>) -> LaunchConfig {
+/// Lamellar's launch settings. A literal `with_lamellae(Backend::..)` in `main` takes precedence over launch flags
+/// for child environment defaults. Dynamic backend selection is still checked at runtime before fabric opening.
+fn config(explicit_backend: Option<&str>) -> LaunchConfig {
     let mut cfg = LaunchConfig::new(
         "lamellar_main",
         "LAMELLAR",
@@ -53,21 +52,17 @@ fn config(explicit_libfabric: Option<bool>) -> LaunchConfig {
         println!("  --heap-size <bytes>    initial size of the RDMAable runtime memory pool [env: LAMELLAR_HEAP_SIZE]");
     };
     cfg.single_pe_default = quote! { ::lamellar::config().backend == "local" };
-    let explicit_libfabric = match explicit_libfabric {
-        Some(b) => quote! { Some(#b) },
-        None => quote! { None::<bool> },
+    let explicit_backend = match explicit_backend {
+        Some(backend) => quote! { Some(#backend) },
+        None => quote! { None::<&str> },
     };
     cfg.extra_launcher_env = quote! {
-        // UCX's memory hooks (installed when the program starts, if UCX is compiled in) break libfabric's memory
-        // registration cache, so a libfabric run has them switched off. They can only be switched off before the
-        // process starts, which is why it is done here. Left alone if the user has set it.
-        let __explicit_libfabric: Option<bool> = #explicit_libfabric;
-        let __uses_libfabric = __explicit_libfabric.unwrap_or_else(|| {
-            lamellae.clone().unwrap_or_else(|| ::lamellar::config().backend.clone()).starts_with("libfabric")
-        });
-        if __uses_libfabric && std::env::var_os("UCX_MEM_EVENTS").is_none() {
-            launcher_cmd.env("UCX_MEM_EVENTS", "no");
-        }
+        let __explicit_backend: Option<&str> = #explicit_backend;
+        let __launch_backend = __explicit_backend.map(str::to_owned)
+            .unwrap_or_else(|| lamellae.clone().unwrap_or_else(|| ::lamellar::config().backend.clone()));
+        // Child-only env: process env mutation here or at world construction is not safe in general. This main
+        // self-launch hook is bypassed by external launchers and #[lamellar::test], which need pre-start exports.
+        ::lamellar::configure_libfabric_launch_env(&mut launcher_cmd, &__launch_backend);
 
         // The `local` backend has no communication: every process it launches is its own 1-PE world. It is only
         // the default when no other backend was compiled in, so more than one PE on it is never what was meant.
@@ -75,7 +70,7 @@ fn config(explicit_libfabric: Option<bool>) -> LaunchConfig {
         {
             let total_pes = pes.or_else(|| pes_per_node.map(|p| p * nodes.unwrap_or(1))).unwrap_or(1);
             let backend = lamellae.clone().unwrap_or_else(|| ::lamellar::config().backend.clone());
-            if __explicit_libfabric.is_none() && total_pes > 1 && backend == "local" {
+            if __explicit_backend.is_none() && total_pes > 1 && backend == "local" {
                 let backend_chosen = lamellae.is_some() || std::env::var_os("LAMELLAR_BACKEND").is_some();
                 if backend_chosen {
                     eprintln!("lamellar_main: warning: the `local` backend does not connect PEs, so {} PEs will each run as an independent 1-PE world; pass --lamellae shmem (single node) or a network backend", total_pes);
@@ -91,9 +86,9 @@ fn config(explicit_libfabric: Option<bool>) -> LaunchConfig {
     cfg
 }
 
-/// Whether the `with_lamellae(Backend::X)` call in this function selects a libfabric backend: `Some(true/false)` for a
-/// literal `Backend::X` argument, `None` if there is no such call or its argument is not a literal variant.
-fn explicit_backend_is_libfabric(func: &ItemFn) -> Option<bool> {
+/// Backend named by a literal `with_lamellae(Backend::X)` argument, if recognizable. This is a launch hint, not a
+/// safety invariant; dynamic selection and external launches must also pass the runtime's read-only validation.
+fn explicit_backend(func: &ItemFn) -> Option<&'static str> {
     let text = quote!(#func).to_string();
     let call = text.find("with_lamellae")?;
     let rest = &text[call + "with_lamellae".len()..];
@@ -109,7 +104,18 @@ fn explicit_backend_is_libfabric(func: &ItemFn) -> Option<bool> {
                 .chars()
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
                 .collect();
-            return Some(variant.starts_with("Libfabric"));
+            return match variant.as_str() {
+                "Libfabric" => Some("libfabric"),
+                "LibfabricSys" => Some("libfabric-sys"),
+                "LibfabricSysOpt" => Some("libfabric-sys-opt"),
+                "Rofi" | "RofiC" => Some("rofi_c"),
+                "Ucx" => Some("ucx"),
+                "UcxOpt" => Some("ucx-opt"),
+                "Local" => Some("local"),
+                "Shmem" => Some("shmem"),
+                "ShmemOpt" => Some("shmem-opt"),
+                _ => None,
+            };
         }
         prev = part;
     }
@@ -182,7 +188,7 @@ fn build_timed_body(stmts: &[syn::Stmt]) -> proc_macro2::TokenStream {
 #[proc_macro_attribute]
 pub fn main(_args: TokenStream, item: TokenStream) -> TokenStream {
     let func = parse_macro_input!(item as ItemFn);
-    let cfg = config(explicit_backend_is_libfabric(&func));
+    let cfg = config(explicit_backend(&func));
 
     let (pre, post) = if cfg!(feature = "enable-prof") {
         (
@@ -204,4 +210,31 @@ pub fn main(_args: TokenStream, item: TokenStream) -> TokenStream {
 pub fn test(_args: TokenStream, item: TokenStream) -> TokenStream {
     let func = parse_macro_input!(item as ItemFn);
     TokenStream::from(codegen::expand_test(&config(None), &func))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{codegen, config, explicit_backend, ItemFn};
+
+    #[test]
+    fn literal_backend_hints_include_rofi() {
+        for (variant, expected) in [
+            ("Libfabric", "libfabric"),
+            ("LibfabricSys", "libfabric-sys"),
+            ("LibfabricSysOpt", "libfabric-sys-opt"),
+            ("RofiC", "rofi_c"),
+            ("Ucx", "ucx"),
+            ("Local", "local"),
+        ] {
+            let func: ItemFn = syn::parse_str(&format!(
+                "fn main() {{ LamellarWorldBuilder::new().with_lamellae(lamellar::Backend::{variant}).build(); }}"
+            )).unwrap();
+            assert_eq!(explicit_backend(&func), Some(expected));
+            let cfg = config(explicit_backend(&func));
+            syn::parse2::<ItemFn>(codegen::expand_main(&cfg, &func, codegen::default_main_body(&cfg, &func)))
+                .expect("main environment setup must expand to valid Rust");
+        }
+        let func: ItemFn = syn::parse_quote! { fn main() { builder.with_lamellae(backend); } };
+        assert_eq!(explicit_backend(&func), None);
+    }
 }

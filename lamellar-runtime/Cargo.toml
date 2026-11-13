@@ -9,14 +9,14 @@ authors = [
     "Greg Roek <gregory.roek@pnnl.gov>",
     "Erdal Mutlu <erdal.mutlu@pnnl.gov>",
 ]
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 # Lets downstream build scripts read DEP_LAMELLAR_RPATH_DIRS (see README, "Shared
 # libraries and your own build.rs"). The native libs themselves are linked by the -sys crates.
 links = "lamellar"
 description = "Lamellar is an asynchronous tasking runtime for HPC systems developed in RUST."
 readme = "README.md"
 repository = "https://github.com/pnnl/lamellar"
-homepage = "https://github.com/pnnl/lamellar"
 license-file = "LICENSE"
 keywords = ["hpc", "runtime", "pgas", "distributed", "asynchronous"]
 categories = ["asynchronous", "concurrency", "network-programming", "science"]
@@ -111,11 +111,20 @@ trybuild = "1.0.71"
 
 
 [workspace]
+resolver = "3"
 members = [
     "impl",
     "lamellar_main_impl",
     "lamellar_main",
 ]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+
+[lints.rust]
+# Phase 1: retain existing unsafe bodies; introduce narrow blocks in Phase 2.
+unsafe_op_in_unsafe_fn = "allow"
 
 # Set the settings for build scripts and proc-macros.
 [profile.dev.build-override]

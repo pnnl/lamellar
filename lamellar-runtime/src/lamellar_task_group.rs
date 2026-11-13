@@ -94,10 +94,10 @@ impl<T: AmDist> TaskGroupAmHandle<T> {
     fn process_result(&self, data: InternalResult) -> T {
         match data {
             InternalResult::Local(x) => {
-                if let Ok(result) = x.downcast::<T>() {
-                    *result
-                } else {
-                    panic!("unexpected result type");
+                // Keep a failed payload alive through the panic hook, as in edition 2021.
+                match x.downcast::<T>() {
+                    Ok(result) => *result,
+                    _ => panic!("unexpected result type"),
                 }
             }
             // InternalResult::Remote(result, darcs) => {
@@ -397,10 +397,10 @@ impl<T: AmDist> TaskGroupMultiAmHandle<T> {
     fn process_result(&self, data: InternalResult) -> T {
         match data {
             InternalResult::Local(x) => {
-                if let Ok(result) = x.downcast::<T>() {
-                    *result
-                } else {
-                    panic!("unexpected result type");
+                // Keep a failed payload alive through the panic hook, as in edition 2021.
+                match x.downcast::<T>() {
+                    Ok(result) => *result,
+                    _ => panic!("unexpected result type"),
                 }
             }
             // InternalResult::Remote(result, darcs) => {
@@ -677,10 +677,10 @@ impl<T: 'static> TaskGroupLocalAmHandle<T> {
     fn process_result(&self, data: InternalResult) -> T {
         match data {
             InternalResult::Local(x) => {
-                if let Ok(result) = x.downcast::<T>() {
-                    *result
-                } else {
-                    panic!("unexpected result type");
+                // Keep a failed payload alive through the panic hook, as in edition 2021.
+                match x.downcast::<T>() {
+                    Ok(result) => *result,
+                    _ => panic!("unexpected result type"),
                 }
             }
             // InternalResult::Remote(_result, _darcs) => {

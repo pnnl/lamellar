@@ -94,10 +94,10 @@ impl<T: AmDist> AmHandle<T> {
     fn process_result(&self, data: InternalResult) -> T {
         match data {
             InternalResult::Local(x) => {
-                if let Ok(result) = x.downcast::<T>() {
-                    *result
-                } else {
-                    panic!("unexpected local result  of type ");
+                // Keep a failed payload alive through the panic hook, as in edition 2021.
+                match x.downcast::<T>() {
+                    Ok(result) => *result,
+                    _ => panic!("unexpected local result  of type "),
                 }
             }
             // InternalResult::Remote(x, darcs) => {
@@ -313,10 +313,10 @@ impl<T: 'static> LocalAmHandle<T> {
     fn process_result(&self, data: InternalResult) -> T {
         match data {
             InternalResult::Local(x) => {
-                if let Ok(result) = x.downcast::<T>() {
-                    *result
-                } else {
-                    panic!("unexpected local result  of type ");
+                // Keep a failed payload alive through the panic hook, as in edition 2021.
+                match x.downcast::<T>() {
+                    Ok(result) => *result,
+                    _ => panic!("unexpected local result  of type "),
                 }
             }
             // InternalResult::Remote(_x, _darcs) => {
@@ -541,10 +541,10 @@ impl<T: AmDist> MultiAmHandle<T> {
     fn process_result(&self, data: InternalResult) -> T {
         match data {
             InternalResult::Local(x) => {
-                if let Ok(result) = x.downcast::<T>() {
-                    *result
-                } else {
-                    panic!("unexpected local result  of type ");
+                // Keep a failed payload alive through the panic hook, as in edition 2021.
+                match x.downcast::<T>() {
+                    Ok(result) => *result,
+                    _ => panic!("unexpected local result  of type "),
                 }
             }
             // InternalResult::Remote(x, darcs) => {

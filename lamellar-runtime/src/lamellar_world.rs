@@ -800,10 +800,9 @@ impl LamellarWorldBuilder {
 
             let mut shutdown = false;
             for lamellae in LAMELLAES.read().values() {
-                if let Ok(_) = lamellae
-                    .comm()
-                    .local_rt_alloc_from_local_addr(team_rt_ptr_addr)
-                {
+                // Hold the allocation lookup until the reconstructed team Darc has dropped.
+                let lookup = lamellae.comm().local_rt_alloc_from_local_addr(team_rt_ptr_addr);
+                if let Ok(_) = lookup {
                     let rt = unsafe {
                         Darc::team_from_raw(team_rt_ptr_addr as *const DarcInner<LamellarTeamRT>)
                     };

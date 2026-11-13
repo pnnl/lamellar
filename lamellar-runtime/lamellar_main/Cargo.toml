@@ -1,8 +1,8 @@
 [package]
 name = "lamellar_main"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.100"
+edition.workspace = true
+rust-version.workspace = true
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
 description = "Lamellar-specific launcher wrapper (#[lamellar_main::main]) around hpc_launch, used by lamellar's #[lamellar::main]/#[lamellar::test]."
 readme = "README.md"

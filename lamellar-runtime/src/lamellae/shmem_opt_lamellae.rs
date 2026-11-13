@@ -81,7 +81,11 @@ impl LamellaeInit for ShmemOptBuilder {
                 }
                 match (la.upgrade(), sc.upgrade()) {
                     (Some(la), Some(sc)) => mb.progress(&la, &sc),
-                    _ => 0,
+                    _ => {
+                        // Retain the 2021 shutdown order: mailbox before unmatched runtime owners.
+                        drop(mb);
+                        0
+                    }
                 }
             }));
         }

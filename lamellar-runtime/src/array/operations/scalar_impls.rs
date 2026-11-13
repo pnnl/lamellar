@@ -189,33 +189,44 @@ macro_rules! scalar_op_ret {
     (true) => { OneSidedMemoryRegion<u8> };
 }
 
+// Iterator-backed inputs have a named iterator type so precise capture bounds can exclude `&self`.
+// `$extra` supplies its inferred type argument only for those helpers.
+macro_rules! scalar_idx_vals {
+    ($this:ident, $ty:ty, $bytes:expr, [$($extra:ty),*]) => {
+        $this.idx_vals::<$ty $(, $extra)*>($bytes)
+    };
+}
+
 /// Generates `async fn bare_type(&self, bytes, array)`, dispatching on
 /// `self.scalar_type`. `$bytes` is the name of the bytes parameter and `$bytes_expr`
 /// the expression passed to `self.idx_vals` (it must refer to that parameter).
 macro_rules! impl_ops_scalar_type_match {
     ($bytes:ident : $bytes_type:ty, $bytes_expr:expr, $result:tt) => {
-        impl_ops_scalar_type_match! {@gen $bytes, $bytes_type, $bytes_expr, $result,
+        impl_ops_scalar_type_match!($bytes: $bytes_type, $bytes_expr, $result, []);
+    };
+    ($bytes:ident : $bytes_type:ty, $bytes_expr:expr, $result:tt, $idx_args:tt) => {
+        impl_ops_scalar_type_match! {@generate $bytes, $bytes_type, $bytes_expr, $result, $idx_args,
             ints: [u8, u16, u32, u64, usize, u128, i8, i16, i32, i64, isize, i128],
             floats: [f32, f64],
             bools: [bool]}
     };
-    (@gen $bytes:ident, $bytes_type:ty, $bytes_expr:expr, $result:tt,
+    (@generate $bytes:ident, $bytes_type:ty, $bytes_expr:expr, $result:tt, $idx_args:tt,
      ints: [$($int:ident),*], floats: [$($float:ident),*], bools: [$($bool:ident),*]) => {
         #[allow(unused_variables, unused_mut, unreachable_patterns)] // fallback arms / `_` arm may be dead depending on the type class
         async fn bare_type(&self, mut $bytes: $bytes_type, mut array: LamellarByteArray) -> scalar_op_ret!($result) {
             match self.scalar_type {
                 $( ScalarType::$int => {
-                    let idx_vals = self.idx_vals::<$int>($bytes_expr);
+                    let idx_vals = scalar_idx_vals!(self, $int, $bytes_expr, $idx_args);
                     let op: ArrayOpCmd<$int> = self.op.clone().into();
                     scalar_op_match!(ints $result [op array idx_vals self])
                 } )*
                 $( ScalarType::$float => {
-                    let idx_vals = self.idx_vals::<$float>($bytes_expr);
+                    let idx_vals = scalar_idx_vals!(self, $float, $bytes_expr, $idx_args);
                     let op: ArrayOpCmd<$float> = self.op.clone().into();
                     scalar_op_match!(floats $result [op array idx_vals self])
                 } )*
                 $( ScalarType::$bool => {
-                    let idx_vals = self.idx_vals::<$bool>($bytes_expr);
+                    let idx_vals = scalar_idx_vals!(self, $bool, $bytes_expr, $idx_args);
                     let op: ArrayOpCmd<$bool> = self.op.clone().into();
                     scalar_op_match!(bools $result [op array idx_vals self])
                 } )*
@@ -229,22 +240,25 @@ macro_rules! impl_ops_scalar_type_match {
 /// `async fn option_type(&self, bytes, array)`.
 macro_rules! impl_ops_option_scalar_type_match {
     ($bytes:ident : $bytes_type:ty, $bytes_expr:expr, $result:tt) => {
-        impl_ops_option_scalar_type_match! {@gen $bytes, $bytes_type, $bytes_expr, $result,
+        impl_ops_option_scalar_type_match!($bytes: $bytes_type, $bytes_expr, $result, []);
+    };
+    ($bytes:ident : $bytes_type:ty, $bytes_expr:expr, $result:tt, $idx_args:tt) => {
+        impl_ops_option_scalar_type_match! {@generate $bytes, $bytes_type, $bytes_expr, $result, $idx_args,
             ints: [u8, u16, u32, u64, usize, u128, i8, i16, i32, i64, isize, i128, bool],
             floats: [f32, f64]}
     };
-    (@gen $bytes:ident, $bytes_type:ty, $bytes_expr:expr, $result:tt,
+    (@generate $bytes:ident, $bytes_type:ty, $bytes_expr:expr, $result:tt, $idx_args:tt,
      ints: [$($int:ident),*], floats: [$($float:ident),*]) => {
         #[allow(unused_variables, unused_mut, unreachable_patterns)]
         async fn option_type(&self, mut $bytes: $bytes_type, mut array: LamellarByteArray) -> scalar_op_ret!($result) {
             match self.scalar_type {
                 $( ScalarType::$int => {
-                    let idx_vals = self.idx_vals::<Option<$int>>($bytes_expr);
+                    let idx_vals = scalar_idx_vals!(self, Option<$int>, $bytes_expr, $idx_args);
                     let op: ArrayOpCmd<Option<$int>> = self.op.clone().into();
                     scalar_op_match!(option_ints $result [op array idx_vals self])
                 } )*
                 $( ScalarType::$float => {
-                    let idx_vals = self.idx_vals::<Option<$float>>($bytes_expr);
+                    let idx_vals = scalar_idx_vals!(self, Option<$float>, $bytes_expr, $idx_args);
                     let op: ArrayOpCmd<Option<$float>> = self.op.clone().into();
                     scalar_op_match!(option_floats $result [op array idx_vals self])
                 } )*
@@ -396,7 +410,7 @@ impl ScalarSingleIdxMultiValAm {
     fn idx_vals<'a, T: Dist + Sized>(
         &self,
         bytes: &'a [u8],
-    ) -> impl Iterator<Item = (usize, T)> + 'a {
+    ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T> {
         let vals = bytes
             .chunks_exact(std::mem::size_of::<T>())
             .map(|chunk| unsafe { std::ptr::read_unaligned(chunk.as_ptr() as *const T) });
@@ -434,7 +448,7 @@ impl ScalarSingleIdxMultiValAmReturn {
     fn idx_vals<'a, T: Dist + Sized>(
         &self,
         bytes: &'a [u8],
-    ) -> impl Iterator<Item = (usize, T)> + 'a {
+    ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T> {
         let vals = bytes
             .chunks_exact(std::mem::size_of::<T>())
             .map(|chunk| unsafe { std::ptr::read_unaligned(chunk.as_ptr() as *const T) });
@@ -471,15 +485,15 @@ pub(crate) struct ScalarMultiIdxSingleValAm {
 }
 
 impl ScalarMultiIdxSingleValAm {
-    fn idx_vals<'a, T: Dist + Sized>(
+    fn idx_vals<'a, T: Dist + Sized, I: Iterator<Item = usize> + 'a>(
         &self,
-        indices: impl Iterator<Item = usize> + 'a,
-    ) -> impl Iterator<Item = (usize, T)> + 'a {
+        indices: I,
+    ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T, I> {
         let val = unsafe { std::ptr::read_unaligned(self.val.as_ptr() as *const T) };
         indices.zip(std::iter::repeat(val))
     }
-    impl_ops_option_scalar_type_match!(bytes: impl Iterator<Item = usize>, bytes, false);
-    impl_ops_scalar_type_match!(bytes: impl Iterator<Item = usize>, bytes, false);
+    impl_ops_option_scalar_type_match!(bytes: impl Iterator<Item = usize>, bytes, false, [_]);
+    impl_ops_scalar_type_match!(bytes: impl Iterator<Item = usize>, bytes, false, [_]);
 }
 
 #[lamellar_impl::rt_am]
@@ -530,16 +544,16 @@ pub(crate) struct ScalarMultiIdxSingleValAmReturn {
 }
 
 impl ScalarMultiIdxSingleValAmReturn {
-    fn idx_vals<'a, T: Dist + Sized>(
+    fn idx_vals<'a, T: Dist + Sized, I: Iterator<Item = usize> + 'a>(
         &self,
-        indices: impl Iterator<Item = usize> + 'a,
-    ) -> impl Iterator<Item = (usize, T)> + 'a {
+        indices: I,
+    ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T, I> {
         let val = unsafe { std::ptr::read_unaligned(self.val.as_ptr() as *const T) };
         indices.zip(std::iter::repeat(val))
     }
     impl_vec_to_bytes!();
-    impl_ops_option_scalar_type_match!(bytes: impl Iterator<Item = usize>, bytes, true);
-    impl_ops_scalar_type_match!(bytes: impl Iterator<Item = usize>, bytes, true);
+    impl_ops_option_scalar_type_match!(bytes: impl Iterator<Item = usize>, bytes, true, [_]);
+    impl_ops_scalar_type_match!(bytes: impl Iterator<Item = usize>, bytes, true, [_]);
 }
 
 #[lamellar_impl::rt_am]
@@ -592,7 +606,7 @@ impl ScalarMultiIdxMultiValAm {
     fn idx_vals<'a, T: Dist + Sized>(
         &self,
         bytes: &'a [u8],
-    ) -> impl Iterator<Item = (usize, T)> + 'a {
+    ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T> {
         PackedIdxVal::slice_as_iter::<T>(self.idx_size, bytes)
     }
 
@@ -628,7 +642,7 @@ impl ScalarMultiIdxMultiValAmReturn {
     fn idx_vals<'a, T: Dist + Sized>(
         &self,
         bytes: &'a [u8],
-    ) -> impl Iterator<Item = (usize, T)> + 'a {
+    ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T> {
         PackedIdxVal::slice_as_iter::<T>(self.idx_size, bytes)
     }
 

@@ -26,7 +26,7 @@ impl DistHashMap {
     fn get_key_pe(&self, k: i32) -> usize {
         k as usize % self.num_pes
     }
-    fn add(&self, k: i32, v: i32) -> impl Future {
+    fn add(&self, k: i32, v: i32) -> impl Future + use<> {
         let dest_pe = self.get_key_pe(k);
         self.team.exec_am_pe(
             dest_pe,
@@ -37,7 +37,7 @@ impl DistHashMap {
         )
     }
 
-    fn get(&self, k: i32) -> impl Future<Output = DistCmdResult> {
+    fn get(&self, k: i32) -> impl Future<Output = DistCmdResult> + use<> {
         let dest_pe = self.get_key_pe(k);
         self.team.exec_am_pe(
             dest_pe,

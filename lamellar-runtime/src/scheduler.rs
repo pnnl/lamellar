@@ -16,7 +16,7 @@ use crate::warnings::RuntimeWarning;
 use enum_dispatch::enum_dispatch;
 use futures_util::Future;
 use pin_project::pin_project;
-use std::pin::{pin, Pin};
+use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};

@@ -10,7 +10,6 @@ mod rdma;
 pub use handle::UnsafeArrayHandle;
 
 use crate::active_messaging::ActiveMessaging;
-use crate::active_messaging::*;
 use crate::array::private::{ArrayExecAm, LamellarArrayPrivate};
 use crate::array::*;
 use crate::array::{LamellarRead, LamellarWrite};

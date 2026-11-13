@@ -597,9 +597,11 @@ where
     let local = array.my_pe();
     let num_pes = array.num_pes();
     let count = local_length; // number of elements in the array each PE is responsible for
-    unsafe { sync_alloc.as_comm_slice::<AtomicUsize>().as_mut_slice() }
-        .iter_mut()
-        .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    unsafe {
+        sync_alloc.as_comm_slice::<AtomicUsize>().as_mut_slice()
+            .iter_mut()
+            .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    }
     let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
     let sync_slice = unsafe { comm_slice.as_mut_slice() };
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the scatter
@@ -1028,9 +1030,11 @@ pub(crate) async fn do_all_gather_impl<A, T>(
     let num_pes = array.num_pes();
     let count = local_length; // number of elements in the array each PE is responsible for
 
-    unsafe { sync_alloc.as_comm_slice::<AtomicUsize>().as_mut_slice() }
-        .iter_mut()
-        .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    unsafe {
+        sync_alloc.as_comm_slice::<AtomicUsize>().as_mut_slice()
+            .iter_mut()
+            .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    }
     let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
     let sync_slice = unsafe { comm_slice.as_mut_slice() };
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the gather
@@ -1105,9 +1109,11 @@ async fn do_all_reduce_impl<A, T, F>(
     let mut mask = 1;
     let count = local_length; // number of elements in the array each PE is responsible for reducing
 
-    unsafe { sync_alloc.as_comm_slice::<AtomicUsize>().as_mut_slice() }
-        .iter_mut()
-        .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    unsafe {
+        sync_alloc.as_comm_slice::<AtomicUsize>().as_mut_slice()
+            .iter_mut()
+            .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    }
     let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
     let sync_slice = unsafe { comm_slice.as_mut_slice() };
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the gather
@@ -1788,8 +1794,8 @@ pub(crate) async fn do_reduce_bitwise_in_buffer<
                     },
                     &mut result.as_mut_slice(),
                 )
+                .await
             }
-            .await
         }
         RootOrLamellarBuffer::NotRoot(root) => {
             {
@@ -1805,8 +1811,8 @@ pub(crate) async fn do_reduce_bitwise_in_buffer<
                     },
                     &mut Vec::new(),
                 )
+                .await
             }
-            .await
         }
     };
     now_serving.release(); // release the next ticket holder
@@ -1893,8 +1899,8 @@ pub(crate) async fn do_reduce_comparison_in_buffer<
                     },
                     &mut result.as_mut_slice(),
                 )
+                .await
             }
-            .await
         }
         RootOrLamellarBuffer::NotRoot(root) => {
             {
@@ -1910,8 +1916,8 @@ pub(crate) async fn do_reduce_comparison_in_buffer<
                     },
                     &mut Vec::new(),
                 )
+                .await
             }
-            .await
         }
     };
     now_serving.release(); // release the next ticket holder

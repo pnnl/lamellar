@@ -17,6 +17,7 @@ pub(crate) trait LamellarAlloc {
     fn fake_malloc(&self, size: usize, align: usize) -> bool;
     fn free(&self, addr: usize) -> Result<(), usize>;
     fn find(&self, addr: usize) -> Option<usize>;
+    #[allow(dead_code)] // Used by allocator implementations outside the default BTreeAlloc path.
     fn space_avail(&self) -> usize;
     fn occupied(&self) -> usize;
 }

@@ -17,16 +17,18 @@
 //! choice: with it, libfabric runs failed intermittently (a runtime allocation reporting out of memory, or a
 //! segfault) in tests that create many arrays, with or without UCX's hooks.
 //!
-//! So, in a build that links UCX and while UCX's hooks are active, turn the registration cache off and warn: slower
-//! for registrations that would have hit the cache, but correct. Nothing is changed in a build without UCX, or when
-//! the hooks are switched off (`UCX_MEM_EVENTS=no` or `UCX_MEM_MMAP_HOOK_MODE=none`, which has to be in the
-//! environment when the process starts, because UCX installs its hooks from a load-time constructor, e.g. exported
-//! by the launcher), and anything the user has set (`FI_MR_CACHE_MONITOR` or `FI_MR_CACHE_MAX_COUNT`) is left alone.
+//! The self-launching `#[lamellar::main]` configures its children's environment before exec: hooks off by default,
+//! or the cache off if the user explicitly enables hooks without an MR-cache override. Fabric initialization cannot
+//! safely mutate process environment: the caller or PMI may already have created threads. It instead rejects the
+//! conflicting default configuration before opening the fabric. External launches and `#[lamellar::test]` must set
+//! `UCX_MEM_EVENTS=no` (or `UCX_MEM_MMAP_HOOK_MODE=none`) or `FI_MR_CACHE_MAX_COUNT=0` in the pre-start environment.
+//! UCX installs its hooks in a load-time constructor, so changing its settings after startup is too late. Explicit
+//! `FI_MR_CACHE_MONITOR` or `FI_MR_CACHE_MAX_COUNT` values remain the user's responsibility and are left alone.
 
 use std::env;
 
 /// This process's rank as the launcher reports it, for backends that learn their rank only after the fabric is open
-/// (rofi). Only used to pick the PE that prints the warning, so an unset or unparsable variable just means rank 0.
+/// (rofi). Only used in the validation diagnostic, so an unset or unparsable variable just means rank 0.
 #[cfg(feature = "enable-rofi-c")]
 pub(crate) fn launcher_rank() -> usize {
     ["PMIX_RANK", "PMI_RANK", "SLURM_PROCID"]
@@ -35,36 +37,45 @@ pub(crate) fn launcher_rank() -> usize {
         .unwrap_or(0)
 }
 
-/// Disable libfabric's registration cache before the fabric is opened if UCX's memory hooks would break it. `my_pe`
-/// only decides who prints the warning.
+/// Validate, without mutating process environment, before opening any libfabric endpoint (including ROFI's).
+/// Explicit MR-cache overrides retain their existing user-responsibility semantics.
 pub(crate) fn configure_mr_cache_monitor(my_pe: usize) {
-    if env::var_os("FI_MR_CACHE_MONITOR").is_some() || env::var_os("FI_MR_CACHE_MAX_COUNT").is_some() {
-        return;
-    }
-    if !ucx_memory_hooks_active() {
-        return;
-    }
-    env::set_var("FI_MR_CACHE_MAX_COUNT", "0");
-    if my_pe == 0 {
-        eprintln!(
-            "[LAMELLAR WARNING] Lamellar was compiled with both ucx and libfabric support. UCX's memory hooks break \
-             libfabric's memory registration cache, so the cache has been disabled (FI_MR_CACHE_MAX_COUNT=0) and some \
-             operations will register memory every time. To keep the cache, either set UCX_MEM_EVENTS=no in the \
-             environment before the program starts, annotate your main with #[lamellar::main] (its launcher sets it \
-             for libfabric runs), or recompile without ucx support."
-        );
-    }
+    let events = env::var("UCX_MEM_EVENTS").ok();
+    let hook_mode = env::var("UCX_MEM_MMAP_HOOK_MODE").ok();
+    assert!(
+        !configuration_conflicts(
+            cfg!(any(feature = "enable-ucx", feature = "enable-ucx-opt")),
+            env::var_os("FI_MR_CACHE_MONITOR").is_some() || env::var_os("FI_MR_CACHE_MAX_COUNT").is_some(),
+            events.as_deref(),
+            hook_mode.as_deref(),
+        ),
+        "[LAMELLAR ERROR] PE {my_pe}: UCX memory hooks conflict with libfabric's MR cache and can produce incorrect \
+         results. Set UCX_MEM_EVENTS=no or FI_MR_CACHE_MAX_COUNT=0 in the environment BEFORE starting the program \
+         (including external launches and #[lamellar::test]), or recompile without UCX support. The self-launching \
+         #[lamellar::main] configures its children; an already-launched process bypasses that setup."
+    );
 }
 
-/// Whether UCX's memory hooks (ucm) are installed in this process: UCX is linked in (the `enable-ucx` and
-/// `enable-ucx-opt` features, whichever backend is selected) and the user has not turned them off.
-fn ucx_memory_hooks_active() -> bool {
-    if !cfg!(any(feature = "enable-ucx", feature = "enable-ucx-opt")) {
-        return false;
+fn configuration_conflicts(
+    ucx_linked: bool,
+    explicit_mr_override: bool,
+    events: Option<&str>,
+    hook_mode: Option<&str>,
+) -> bool {
+    ucx_linked && !explicit_mr_override && crate::launch_env::ucx_memory_hooks_active(events, hook_mode)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validation_requires_prestart_setup_or_explicit_override() {
+        assert!(configuration_conflicts(true, false, None, None));
+        assert!(configuration_conflicts(true, false, Some("yes"), None));
+        assert!(!configuration_conflicts(false, false, None, None));
+        assert!(!configuration_conflicts(true, true, None, None));
+        assert!(!configuration_conflicts(true, false, Some(" NO "), None));
+        assert!(!configuration_conflicts(true, false, None, Some("none")));
     }
-    let is = |name: &str, values: &[&str]| {
-        env::var(name).map_or(false, |v| values.contains(&v.trim().to_ascii_lowercase().as_str()))
-    };
-    // UCX boolean spellings for "off", and the mmap hook mode that installs no hook
-    !is("UCX_MEM_EVENTS", &["n", "no", "off", "0", "f", "false"]) && !is("UCX_MEM_MMAP_HOOK_MODE", &["none"])
 }

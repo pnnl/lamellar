@@ -1024,13 +1024,13 @@ impl LamellarByteArray {
 
     async fn mut_local_data<'a, T: Dist>(&'a mut self) -> __LamellarMutLocalData<'a, T> {
         match self {
-            LamellarByteArray::UnsafeArray(ref mut array) => {
+            LamellarByteArray::UnsafeArray(array) => {
                 __LamellarMutLocalData::Slice(array.mut_local_data())
             }
-            LamellarByteArray::ReadOnlyArray(ref mut _array) => {
+            LamellarByteArray::ReadOnlyArray(_array) => {
                 panic!("ReadOnlyArray does not support mut_local_data")
             }
-            LamellarByteArray::AtomicArray(ref mut array) => match AtomicArray::from(array) {
+            LamellarByteArray::AtomicArray(array) => match AtomicArray::from(array) {
                 AtomicArray::NativeAtomicArray(ref mut array) => {
                     __LamellarMutLocalData::NativeAtomic(array.mut_local_data())
                 }
@@ -1041,25 +1041,25 @@ impl LamellarByteArray {
                     __LamellarMutLocalData::NetworkAtomic(array.mut_local_data())
                 }
             },
-            LamellarByteArray::NativeAtomicArray(ref mut array) => {
+            LamellarByteArray::NativeAtomicArray(array) => {
                 __LamellarMutLocalData::NativeAtomic(
                     NativeAtomicArray::from(array).mut_local_data(),
                 )
             }
-            LamellarByteArray::GenericAtomicArray(ref mut array) => {
+            LamellarByteArray::GenericAtomicArray(array) => {
                 __LamellarMutLocalData::GenericAtomic(
                     GenericAtomicArray::from(array).mut_local_data(),
                 )
             }
-            LamellarByteArray::LocalLockArray(ref mut array) => __LamellarMutLocalData::LocalLock(
+            LamellarByteArray::LocalLockArray(array) => __LamellarMutLocalData::LocalLock(
                 LocalLockArray::from(array).write_local_data().await,
             ),
-            LamellarByteArray::GlobalLockArray(ref mut array) => {
+            LamellarByteArray::GlobalLockArray(array) => {
                 __LamellarMutLocalData::GlobalLock(
                     GlobalLockArray::from(array).write_local_data().await,
                 )
             }
-            LamellarByteArray::NetworkAtomicArray(ref mut array) => {
+            LamellarByteArray::NetworkAtomicArray(array) => {
                 __LamellarMutLocalData::NetworkAtomic(
                     NetworkAtomicArray::from(array).mut_local_data(),
                 )

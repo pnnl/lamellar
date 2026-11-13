@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    env,
     mem::MaybeUninit,
     ops::{Range, RangeFrom, RangeFull, RangeTo},
     sync::{
@@ -10,23 +9,10 @@ use std::{
     task::Poll,
 };
 
-use libc::{sysconf, _SC_PAGESIZE, _SC_PHYS_PAGES};
 use libfabric_sys;
 use parking_lot::{Mutex, RwLock};
 use pmi::{Pmi, PmiBuilder};
 use tracing::{debug, trace};
-
-fn node_total_memory_bytes() -> Option<u64> {
-    let pages = unsafe { sysconf(_SC_PHYS_PAGES) };
-    let page_size = unsafe { sysconf(_SC_PAGESIZE) };
-    if pages <= 0 || page_size <= 0 {
-        return None;
-    }
-
-    let pages = pages as u64;
-    let page_size = page_size as u64;
-    pages.checked_mul(page_size)
-}
 
 // only the on-node shared-memory path reads the config here
 #[cfg(feature = "enable-on-node-shmem")]
@@ -569,22 +555,8 @@ impl Ofi {
         })?);
 
         let num_pes = my_pmi.ranks().len();
-        if env::var_os("FI_UNIVERSE").is_none() {
-            env::set_var("FI_UNIVERSE", num_pes.to_string());
-        }
-
-        if env::var_os("FI_MR_CACHE_MAX_SIZE").is_none() {
-            if let Some(total_bytes) = node_total_memory_bytes() {
-                env::set_var("FI_MR_CACHE_MAX_SIZE", total_bytes.to_string());
-            } else {
-                eprintln!(
-                    "Warning: unable to determine total system memory for FI_MR_CACHE_MAX_SIZE"
-                );
-            }
-        }
-
-        // libfabric's default memory monitor misses reused buffers, which makes the registration cache serve stale
-        // entries (see comm::ofi_mr_cache)
+        // PMI (and the caller) may already have started threads. Environment defaults belong to the launcher,
+        // before child exec; fabric initialization only validates the cache configuration (see comm::ofi_mr_cache).
         crate::lamellae::comm::ofi_mr_cache::configure_mr_cache_monitor(my_pmi.rank());
 
         #[cfg(feature = "enable-on-node-shmem")]

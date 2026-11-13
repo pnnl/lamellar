@@ -47,7 +47,6 @@ use crate::{
 #[cfg(feature = "enable-on-node-shmem")]
 use crate::lamellae::shmem_utils::{attach_shmem_segment, ShmemSegment};
 
-use libc::{sysconf, _SC_PAGESIZE, _SC_PHYS_PAGES};
 use parking_lot::{Mutex, RwLock};
 use pmi::{pmi::Pmi, pmi::PmiBuilder};
 use std::{
@@ -66,18 +65,6 @@ type WaitableCq = libfabric::cq_caps_type!(CqCaps::WAIT);
 type WaitableCntr = libfabric::cntr_caps_type!(CntrCaps::WAIT);
 type RmaAtomicCollEp =
     libfabric::info_caps_type!(FabInfoCaps::ATOMIC, FabInfoCaps::RMA, FabInfoCaps::COLL);
-
-fn node_total_memory_bytes() -> Option<u64> {
-    let pages = unsafe { sysconf(_SC_PHYS_PAGES) };
-    let page_size = unsafe { sysconf(_SC_PAGESIZE) };
-    if pages <= 0 || page_size <= 0 {
-        return None;
-    }
-
-    let pages = pages as u64;
-    let page_size = page_size as u64;
-    pages.checked_mul(page_size)
-}
 
 enum BarrierImpl {
     Uninit,
@@ -684,22 +671,8 @@ impl Ofi {
         })?);
 
         let num_pes = my_pmi.ranks().len();
-        if env::var_os("FI_UNIVERSE").is_none() {
-            env::set_var("FI_UNIVERSE", num_pes.to_string());
-        }
-
-        if env::var_os("FI_MR_CACHE_MAX_SIZE").is_none() {
-            if let Some(total_bytes) = node_total_memory_bytes() {
-                env::set_var("FI_MR_CACHE_MAX_SIZE", total_bytes.to_string());
-            } else {
-                eprintln!(
-                    "Warning: unable to determine total system memory for FI_MR_CACHE_MAX_SIZE"
-                );
-            }
-        }
-
-        // libfabric's default memory monitor misses reused buffers, which makes the registration cache serve stale
-        // entries (see comm::ofi_mr_cache)
+        // PMI (and the caller) may already have started threads. Environment defaults belong to the launcher,
+        // before child exec; fabric initialization only validates the cache configuration (see comm::ofi_mr_cache).
         crate::lamellae::comm::ofi_mr_cache::configure_mr_cache_monitor(my_pmi.rank());
 
         #[cfg(feature = "enable-on-node-shmem")]
@@ -1272,13 +1245,14 @@ impl Ofi {
         let ctx = cached_ctx.context.as_mut().unwrap();
         // One join in flight per PE: held across issue and the wait.
         let _join_guard = cg.join_lock.lock();
+        // Keep pending-group destruction outside cg.lock, including on join failure.
+        let pending;
         let mc = {
             let _lock = cg.lock.lock();
-            MulticastGroupBuilder::from_av_set(&av_set)
-                .build()
-                .join_collective_with_context(&cg.ep, JoinOptions::new(), ctx)
-                .unwrap()
+            pending = MulticastGroupBuilder::from_av_set(&av_set).build();
+            pending.join_collective_with_context(&cg.ep, JoinOptions::new(), ctx).unwrap()
         };
+        drop(pending);
         let join_event = cg.wait_for_join_event(&ctx).unwrap();
         let mc = mc.join_complete(join_event);
         // trace!("Done Creating MC group");

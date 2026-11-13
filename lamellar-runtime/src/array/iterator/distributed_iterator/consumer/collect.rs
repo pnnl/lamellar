@@ -215,7 +215,7 @@ impl<T: Dist + ArrayOps, A: AsyncTeamFrom<(Vec<T>, Distribution)> + SyncSend + '
         }
         let mut this = self.project();
         match &mut this.state {
-            InnerState::ReqsPending(ref mut vals) => {
+            InnerState::ReqsPending(vals) => {
                 while let Some(mut req) = this.reqs.pop_front() {
                     if req.ready_or_set_waker(cx.waker()) {
                         vals.extend(req.val());

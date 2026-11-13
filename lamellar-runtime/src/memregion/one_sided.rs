@@ -353,7 +353,7 @@ impl Drop for MemRegionHandle {
         if self
             .inner
             .local_ref
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |c| if c > 1 { Some(c - 1) } else { None })
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |c| if c > 1 { Some(c - 1) } else { None })
             .is_ok()
         {
             return;
