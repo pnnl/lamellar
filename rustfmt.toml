@@ -1,0 +1,3 @@
+# Keep the 2021 formatting style during the Phase 1 edition migration so mechanical
+# edition fixes are not mixed with repository-wide formatting churn.
+style_edition = "2021"

@@ -551,7 +551,7 @@ fn create_buf_ops(
         multi_val_single_idx_id,
     ) = gen_array_names(&array_type, &typeident, "multi", "single");
 
-    let serde_bytes = format! {"{}::serde_bytes",lamellar};
+    let serde_bytes = format!("{}::serde_bytes", lamellar);
     if array_type != "ReadOnlyArray" {
         // Updating ops that dont return anything
         expanded.extend(quote! {
