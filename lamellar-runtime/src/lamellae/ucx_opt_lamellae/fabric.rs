@@ -29,7 +29,7 @@ use crate::{
 
 #[cfg(feature = "enable-on-node-shmem")]
 use crate::lamellae::shmem_utils::{
-    attach_shmem_segment, attach_xpmem_peer, create_xpmem_segment, use_xpmem, ShmemSegment,
+    attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem, ShmemSegment,
 };
 
 use pmi::pmi::{Pmi, PmiBuilder};
