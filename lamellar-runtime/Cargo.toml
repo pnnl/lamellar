@@ -495,6 +495,26 @@ name = "fetch_xor_test"
 path = "tests/array/bitwise_ops/fetch_xor_test.rs"
 
 [[example]]
+name = "min_test"
+path = "tests/array/minmax_ops/min_test.rs"
+
+[[example]]
+name = "fetch_min_test"
+path = "tests/array/minmax_ops/fetch_min_test.rs"
+
+[[example]]
+name = "max_test"
+path = "tests/array/minmax_ops/max_test.rs"
+
+[[example]]
+name = "fetch_max_test"
+path = "tests/array/minmax_ops/fetch_max_test.rs"
+
+[[example]]
+name = "minmax_random_test"
+path = "tests/array/minmax_ops/minmax_random_test.rs"
+
+[[example]]
 name = "load_store_test"
 path = "tests/array/atomic_ops/load_store_test.rs"
 

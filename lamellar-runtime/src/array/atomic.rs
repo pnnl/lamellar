@@ -542,6 +542,55 @@ impl<T: Dist + std::fmt::Debug> std::fmt::Debug for AtomicElement<T> {
     }
 }
 
+impl<T: ElementMinMaxOps + 'static> AtomicElement<T> {
+    /// Atomically sets the element to `val` if `val` is smaller than the current value, returning the previous value
+    ///
+    /// For floating point types the stored value is replaced iff `val < stored` (a stored `NaN` is never replaced and a `NaN` `val` never replaces).
+    ///
+    /// Note: for native atomic types, [SeqCst][std::sync::atomic::Ordering::SeqCst] ordering is used
+    ///
+    /// # Examples
+    ///```
+    /// use lamellar::array::prelude::*;
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array: AtomicArray<usize> = AtomicArray::new(&world,100,Distribution::Cyclic).block();
+    ///
+    /// let local_data = array.local_data();
+    /// let old_val = local_data.at(10).fetch_min(3);
+    ///```
+    pub fn fetch_min(&self, val: T) -> T {
+        match self {
+            AtomicElement::NativeAtomicElement(array) => array.fetch_min(val),
+            AtomicElement::GenericAtomicElement(array) => array.fetch_min(val),
+            AtomicElement::LocalGenericAtomicElement(array) => array.fetch_min(val),
+            AtomicElement::NetworkAtomicElement(array) => array.fetch_min(val),
+        }
+    }
+    /// Atomically sets the element to `val` if `val` is larger than the current value, returning the previous value
+    ///
+    /// For floating point types the stored value is replaced iff `val > stored` (a stored `NaN` is never replaced and a `NaN` `val` never replaces).
+    ///
+    /// Note: for native atomic types, [SeqCst][std::sync::atomic::Ordering::SeqCst] ordering is used
+    ///
+    /// # Examples
+    ///```
+    /// use lamellar::array::prelude::*;
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array: AtomicArray<usize> = AtomicArray::new(&world,100,Distribution::Cyclic).block();
+    ///
+    /// let local_data = array.local_data();
+    /// let old_val = local_data.at(10).fetch_max(3);
+    ///```
+    pub fn fetch_max(&self, val: T) -> T {
+        match self {
+            AtomicElement::NativeAtomicElement(array) => array.fetch_max(val),
+            AtomicElement::GenericAtomicElement(array) => array.fetch_max(val),
+            AtomicElement::LocalGenericAtomicElement(array) => array.fetch_max(val),
+            AtomicElement::NetworkAtomicElement(array) => array.fetch_max(val),
+        }
+    }
+}
+
 /// Borrowed reference to a single local element of an [AtomicArray].
 /// Zero Darc clone/drop cost per element — holds a plain reference to the underlying concrete array.
 pub enum AtomicElementRef<'a, T: Dist> {
@@ -650,6 +699,51 @@ impl<'a, T: ElementArithmeticOps> AtomicElementRef<'a, T> {
             AtomicElementRef::NativeAtomicElementRef(e) => e.fetch_sub(val),
             AtomicElementRef::GenericAtomicElementRef(e) => e.fetch_sub(val),
             AtomicElementRef::NetworkAtomicElementRef(e) => e.fetch_sub(val),
+        }
+    }
+}
+
+impl<'a, T: ElementMinMaxOps + 'static> AtomicElementRef<'a, T> {
+    /// Atomically sets the element to `val` if `val` is smaller than the current value, returning the previous value.
+    ///
+    /// For floating point types the stored value is replaced iff `val < stored`.
+    ///
+    /// # Examples
+    ///```no_run
+    /// use lamellar::array::prelude::*;
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
+    /// let local_data = array.local_data();
+    /// for elem in local_data.iter() {
+    ///     let old = elem.fetch_min(1);
+    /// }
+    ///```
+    pub fn fetch_min(&self, val: T) -> T {
+        match self {
+            AtomicElementRef::NativeAtomicElementRef(e) => e.fetch_min(val),
+            AtomicElementRef::GenericAtomicElementRef(e) => e.fetch_min(val),
+            AtomicElementRef::NetworkAtomicElementRef(e) => e.fetch_min(val),
+        }
+    }
+    /// Atomically sets the element to `val` if `val` is larger than the current value, returning the previous value.
+    ///
+    /// For floating point types the stored value is replaced iff `val > stored`.
+    ///
+    /// # Examples
+    ///```no_run
+    /// use lamellar::array::prelude::*;
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
+    /// let local_data = array.local_data();
+    /// for elem in local_data.iter() {
+    ///     let old = elem.fetch_max(1);
+    /// }
+    ///```
+    pub fn fetch_max(&self, val: T) -> T {
+        match self {
+            AtomicElementRef::NativeAtomicElementRef(e) => e.fetch_max(val),
+            AtomicElementRef::GenericAtomicElementRef(e) => e.fetch_max(val),
+            AtomicElementRef::NetworkAtomicElementRef(e) => e.fetch_max(val),
         }
     }
 }
@@ -1109,7 +1203,7 @@ impl<T: Dist + ArrayOps + std::default::Default + 'static> AtomicArray<T> {
                 let n_s = "[Comm: NIC RDMA, Op: NIC Atomic]";
                 let s = "[Comm: AM, Op: CPU atomic]";
                 println!(
-                    "[LAMELLAR ATOMIC] AtomicArray<{}> [CPU + NIC HW atomic support]:\n load={}\n store={}\n swap={}\n compare_exchange={}\n add={}\n sub={}\n fetch_add={}\n fetch_sub={}\n prod={}\n fetch_prod={}\n bit_or={}\n fetch_bit_or={}\n bit_xor={}\n fetch_bit_xor={}\n bit_and={}\n fetch_bit_and={}",
+                    "[LAMELLAR ATOMIC] AtomicArray<{}> [CPU + NIC HW atomic support]:\n load={}\n store={}\n swap={}\n compare_exchange={}\n add={}\n sub={}\n fetch_add={}\n fetch_sub={}\n prod={}\n fetch_prod={}\n bit_or={}\n fetch_bit_or={}\n bit_xor={}\n fetch_bit_xor={}\n bit_and={}\n fetch_bit_and={}\n min={}\n fetch_min={}\n max={}\n fetch_max={}",
                     type_name::<T>(),
                     if ops.load { n_s } else { s },
                     if ops.store { n_s } else { s },
@@ -1127,19 +1221,23 @@ impl<T: Dist + ArrayOps + std::default::Default + 'static> AtomicArray<T> {
                     if ops.fetch_bit_xor { n_s } else { s },
                     if ops.bit_and { n_s } else { s },
                     if ops.fetch_bit_and { n_s } else { s },
+                    if ops.min { n_s } else { s },
+                    if ops.fetch_min { n_s } else { s },
+                    if ops.max { n_s } else { s },
+                    if ops.fetch_max { n_s } else { s },
                 );
             }
             AtomicArray::NativeAtomicArray(_) => {
                 let s = "[Comm: AM, Op: CPU atomic]";
                 println!(
-                    "[LAMELLAR ATOMIC] AtomicArray<{}> [CPU atomic support]:\n load={s}\n store={s}\n swap={s}\n compare_exchange={s}\n add={s}\n sub={s}\n fetch_add={s}\n fetch_sub={s}\n prod={s}\n fetch_prod={s}\n bit_or={s}\n fetch_bit_or={s}\n bit_xor={s}\n fetch_bit_xor={s}\n bit_and={s}\n fetch_bit_and={s}",
+                    "[LAMELLAR ATOMIC] AtomicArray<{}> [CPU atomic support]:\n load={s}\n store={s}\n swap={s}\n compare_exchange={s}\n add={s}\n sub={s}\n fetch_add={s}\n fetch_sub={s}\n prod={s}\n fetch_prod={s}\n bit_or={s}\n fetch_bit_or={s}\n bit_xor={s}\n fetch_bit_xor={s}\n bit_and={s}\n fetch_bit_and={s}\n min={s}\n fetch_min={s}\n max={s}\n fetch_max={s}",
                     type_name::<T>(),
                 );
             }
             AtomicArray::GenericAtomicArray(_) => {
                 let s = "[Comm: AM, OP: Mutex]";
                 println!(
-                    "[LAMELLAR ATOMIC] AtomicArray<{}> [No HW atomic support]:\n load={s}\n store={s}\n swap={s}\n compare_exchange={s}\n add={s}\n sub={s}\n fetch_add={s}\n fetch_sub={s}\n prod={s}\n fetch_prod={s}\n bit_or={s}\n fetch_bit_or={s}\n bit_xor={s}\n fetch_bit_xor={s}\n bit_and={s}\n fetch_bit_and={s}",
+                    "[LAMELLAR ATOMIC] AtomicArray<{}> [No HW atomic support]:\n load={s}\n store={s}\n swap={s}\n compare_exchange={s}\n add={s}\n sub={s}\n fetch_add={s}\n fetch_sub={s}\n prod={s}\n fetch_prod={s}\n bit_or={s}\n fetch_bit_or={s}\n bit_xor={s}\n fetch_bit_xor={s}\n bit_and={s}\n fetch_bit_and={s}\n min={s}\n fetch_min={s}\n max={s}\n fetch_max={s}",
                     type_name::<T>(),
                 );
             }

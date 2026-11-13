@@ -9,6 +9,8 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for GenericAtomicArray<
 
 impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for GenericAtomicArray<T> {}
 
+impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for GenericAtomicArray<T> {}
+
 impl<T: ElementShiftOps + 'static> ShiftOps<T> for GenericAtomicArray<T> {}
 
 impl<T: ElementCompareEqOps + 'static> CompareExchangeOps<T> for GenericAtomicArray<T> {}
@@ -148,6 +150,38 @@ impl<T: Dist + ElementBitWiseOps> LocalBitWiseOps<T> for __GenericAtomicLocalDat
         } else {
             idx_vals.for_each(|(i, val)| {
                 self.at(i).fetch_xor(val);
+            });
+            None
+        }
+    }
+}
+
+impl<T: Dist + ElementMinMaxOps> LocalMinMaxOps<T> for __GenericAtomicLocalData<T> {
+    fn local_fetch_min(
+        &mut self,
+        idx_vals: impl Iterator<Item = (usize, T)>,
+        fetch: bool,
+    ) -> Option<Vec<T>> {
+        if fetch {
+            Some(idx_vals.map(|(i, val)| self.at(i).fetch_min(val)).collect())
+        } else {
+            idx_vals.for_each(|(i, val)| {
+                self.at(i).fetch_min(val);
+            });
+            None
+        }
+    }
+
+    fn local_fetch_max(
+        &mut self,
+        idx_vals: impl Iterator<Item = (usize, T)>,
+        fetch: bool,
+    ) -> Option<Vec<T>> {
+        if fetch {
+            Some(idx_vals.map(|(i, val)| self.at(i).fetch_max(val)).collect())
+        } else {
+            idx_vals.for_each(|(i, val)| {
+                self.at(i).fetch_max(val);
             });
             None
         }

@@ -92,6 +92,20 @@ macro_rules! scalar_op_group {
             $op => $next,
         }
     };
+    (minmax false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+        match $op {
+            ArrayOpCmd::Min => {$array.mut_local_data().await.local_min($iv);},
+            ArrayOpCmd::Max => {$array.mut_local_data().await.local_max($iv);},
+            $op => $next,
+        }
+    };
+    (minmax true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+        match $op {
+            ArrayOpCmd::FetchMin => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_min($iv,true).unwrap()).await},
+            ArrayOpCmd::FetchMax => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_max($iv,true).unwrap()).await},
+            $op => $next,
+        }
+    };
     (shift false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
             ArrayOpCmd::Shl => {$array.mut_local_data().await.local_shl($iv);},
@@ -149,6 +163,7 @@ macro_rules! scalar_op_match {
     (ints $r:tt $ctx:tt) => {
         scalar_op_group!(arith $r, $ctx,
         scalar_op_group!(bitwise $r, $ctx,
+        scalar_op_group!(minmax $r, $ctx,
         scalar_op_group!(shift $r, $ctx,
         scalar_op_group!(read $r, $ctx,
         scalar_op_group!(write $r, $ctx,
@@ -158,6 +173,7 @@ macro_rules! scalar_op_match {
     };
     (floats $r:tt $ctx:tt) => {
         scalar_op_group!(arith $r, $ctx,
+        scalar_op_group!(minmax $r, $ctx,
         scalar_op_group!(read $r, $ctx,
         scalar_op_group!(write $r, $ctx,
         scalar_op_group!(cmpxchg_eps $r, $ctx,

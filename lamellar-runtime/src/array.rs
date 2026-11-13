@@ -102,6 +102,8 @@ use std::sync::LazyLock;
 ///     - requires [PartialEq], [PartialOrd] to be implemented on your data type
 /// - `CompExEps` -- [CompareExchangeEpsilonOps]
 ///     - requires [PartialEq], [PartialOrd] to be implemented on your data type
+/// - `MinMax` -- [MinMaxOps]
+///     - requires [PartialOrd] to be implemented on your data type
 /// - `Shift` -- [ShiftOps]
 ///     - requires [ShlAssign][std::ops::ShlAssign], [ShrAssign][std::ops::ShrAssign] to be implemented on you data type
 ///

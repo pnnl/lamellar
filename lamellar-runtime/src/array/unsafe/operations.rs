@@ -332,10 +332,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         let (indices, i_len) = index.as_op_input();
         let (vals, v_len) = val.as_op_input();
 
-        let max_local_size = (0..self.num_pes())
-            .map(|pe| self.inner.num_elems_pe(pe))
-            .max()
-            .unwrap();
+        let max_local_size = self.inner.max_num_elems_pe_bound();
         // let index_size = IndexSize::from(max_local_size);
         let index_size = match config().array_index_size {
             IndexType::Dynamic => {
@@ -405,10 +402,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     ) -> ArrayFetchBatchOpHandle<T> {
         let (indices, i_len) = index.as_op_input();
         let (vals, v_len) = val.as_op_input();
-        let max_local_size = (0..self.num_pes())
-            .map(|pe| self.inner.num_elems_pe(pe))
-            .max()
-            .unwrap();
+        let max_local_size = self.inner.max_num_elems_pe_bound();
         // let index_size = IndexSize::from(max_local_size);
         let index_size = match config().array_index_size {
             IndexType::Dynamic => {
@@ -480,10 +474,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     ) -> ArrayResultBatchOpHandle<T> {
         let (indices, i_len) = index.as_op_input();
         let (vals, v_len) = val.as_op_input();
-        let max_local_size = (0..self.num_pes())
-            .map(|pe| self.inner.num_elems_pe(pe))
-            .max()
-            .unwrap();
+        let max_local_size = self.inner.max_num_elems_pe_bound();
         // let index_size = IndexSize::from(max_local_size);
         let index_size = match config().array_index_size {
             IndexType::Dynamic => {
@@ -579,9 +570,19 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             let the_array: UnsafeArray<T> = self.clone();
             self.inner.data.team.scheduler.submit_immediate_task(async move {
                     // let mut buffs = vec![index_size.create_buf(num_per_batch); num_pes];
-                    let mut buffs =
-                        vec![PackedIndicies::new_with_capacity(index_size, num_per_batch); num_pes];
-                    let mut res_buffs = vec![Vec::with_capacity(num_per_batch); num_pes];
+                    // Start the per-destination buffers small: with many destinations and a big batch, allocating
+                    // `num_per_batch` slots for each of them up front costs more than the whole operation.  They grow as
+                    // indices arrive.
+                    let init_elems = std::cmp::min(
+                        num_per_batch,
+                        std::cmp::max(num_per_batch / num_pes.max(1), 256 / index_size.max(1)),
+                    );
+                    let (mut buffs, mut res_buffs): (Vec<PackedIndicies>, Vec<Vec<usize>>) = (
+                        (0..num_pes)
+                            .map(|_| PackedIndicies::new_with_capacity(index_size, init_elems))
+                            .collect(),
+                        (0..num_pes).map(|_| Vec::with_capacity(init_elems)).collect(),
+                    );
                     let mut reqs: Vec<(AmHandle<R>, Vec<usize>)> = Vec::new();
 
                     for (ii, idx) in index_vec.iter().enumerate() {
@@ -776,12 +777,16 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             let vals_vec = val.to_vec();
             let the_array: UnsafeArray<T> = self.clone();
             self.inner.data.team.scheduler.submit_immediate_task(async move {
-                    let mut buffs =
-                        vec![
-                            PackedIdxVal::new_with_capacity::<T>(index_size, num_per_batch);
-                            num_pes
-                        ];
-                    let mut res_buffs = vec![Vec::with_capacity(num_per_batch); num_pes];
+                    let init_elems = std::cmp::min(
+                        num_per_batch,
+                        std::cmp::max(num_per_batch / num_pes.max(1), 256 / idx_val_bytes.max(1)),
+                    );
+                    let mut buffs: Vec<PackedIdxVal> = (0..num_pes)
+                        .map(|_| PackedIdxVal::new_with_capacity::<T>(index_size, init_elems))
+                        .collect();
+                    let mut res_buffs: Vec<Vec<usize>> = (0..num_pes)
+                        .map(|_| Vec::with_capacity(init_elems))
+                        .collect();
                     let mut reqs: Vec<(AmHandle<R>, Vec<usize>)> = Vec::new();
                     for (ii, (idx, val)) in
                         index_vec.into_iter().zip(vals_vec.into_iter()).enumerate()
@@ -1880,6 +1885,206 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
                 self.world_pe(pe),
                 offset,
                 AtomicOp::FetchBitXor(Box::pin(val)),
+            )
+        } else {
+            panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            );
+        }
+    }
+}
+
+impl<T: ElementMinMaxOps + 'static> UnsafeMinMaxOps<T> for UnsafeArray<T> {
+    unsafe fn min<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        if !self.atomic_support.min {
+            return self.initiate_op(val, index, ArrayOpCmd::Min, self.clone().into());
+        }
+        if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            let handle = self
+                .mem_region
+                .atomic_op(self.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+            ArrayOpHandle {
+                array: self.clone().into(),
+                state: OpState::Network(handle),
+            }
+        } else {
+            panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            );
+        }
+    }
+
+    unsafe fn blocking_min(&self, index: usize, val: T) {
+        if !self.atomic_support.min {
+            self.initiate_op(val, index, ArrayOpCmd::Min, self.clone().into())
+                .block();
+            return;
+        }
+        if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            self.mem_region
+                .atomic_op_blocking(self.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+        } else {
+            panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            );
+        }
+    }
+
+    unsafe fn min_unmanaged(&self, index: usize, val: T) {
+        if !self.atomic_support.min {
+            let _ = self
+                .initiate_op(val, index, ArrayOpCmd::Min, self.clone().into())
+                .spawn();
+            return;
+        }
+        if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            self.mem_region
+                .atomic_op_unmanaged(self.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+        } else {
+            panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            );
+        }
+    }
+
+    unsafe fn fetch_min<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if !self.atomic_support.fetch_min {
+            return self
+                .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchMin, self.clone().into())
+                .into();
+        }
+        if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            let handle = self.mem_region.atomic_fetch_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchMin(Box::pin(val)),
+            );
+            ArrayFetchOpHandle {
+                array: self.clone().into(),
+                state: FetchOpState::Network(handle),
+            }
+        } else {
+            panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            );
+        }
+    }
+
+    unsafe fn blocking_fetch_min(&self, index: usize, val: T) -> T {
+        if !self.atomic_support.fetch_min {
+            return self
+                .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchMin, self.clone().into())
+                .block()[0];
+        }
+        if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            self.mem_region.atomic_fetch_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchMin(Box::pin(val)),
+            )
+        } else {
+            panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            );
+        }
+    }
+
+    unsafe fn max<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        if !self.atomic_support.max {
+            return self.initiate_op(val, index, ArrayOpCmd::Max, self.clone().into());
+        }
+        if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            let handle = self
+                .mem_region
+                .atomic_op(self.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+            ArrayOpHandle {
+                array: self.clone().into(),
+                state: OpState::Network(handle),
+            }
+        } else {
+            panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            );
+        }
+    }
+
+    unsafe fn blocking_max(&self, index: usize, val: T) {
+        if !self.atomic_support.max {
+            self.initiate_op(val, index, ArrayOpCmd::Max, self.clone().into())
+                .block();
+            return;
+        }
+        if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            self.mem_region
+                .atomic_op_blocking(self.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+        } else {
+            panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            );
+        }
+    }
+
+    unsafe fn max_unmanaged(&self, index: usize, val: T) {
+        if !self.atomic_support.max {
+            let _ = self
+                .initiate_op(val, index, ArrayOpCmd::Max, self.clone().into())
+                .spawn();
+            return;
+        }
+        if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            self.mem_region
+                .atomic_op_unmanaged(self.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+        } else {
+            panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            );
+        }
+    }
+
+    unsafe fn fetch_max<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if !self.atomic_support.fetch_max {
+            return self
+                .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchMax, self.clone().into())
+                .into();
+        }
+        if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            let handle = self.mem_region.atomic_fetch_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchMax(Box::pin(val)),
+            );
+            ArrayFetchOpHandle {
+                array: self.clone().into(),
+                state: FetchOpState::Network(handle),
+            }
+        } else {
+            panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            );
+        }
+    }
+
+    unsafe fn blocking_fetch_max(&self, index: usize, val: T) -> T {
+        if !self.atomic_support.fetch_max {
+            return self
+                .initiate_batch_fetch_op_2(val, index, ArrayOpCmd::FetchMax, self.clone().into())
+                .block()[0];
+        }
+        if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            self.mem_region.atomic_fetch_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchMax(Box::pin(val)),
             )
         } else {
             panic!(

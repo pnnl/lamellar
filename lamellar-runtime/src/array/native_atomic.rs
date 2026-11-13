@@ -822,7 +822,7 @@ impl<T: ElementBitWiseOps + 'static> NativeAtomicElement<T> {
     }
 }
 
-impl<T: ElementComparePartialEqOps + 'static> NativeAtomicElement<T> {
+impl<T: std::cmp::PartialOrd + Dist + 'static> NativeAtomicElement<T> {
     /// Atomically sets the current value to the max of the current value and `val`, returning the old value.
     ///
     /// # Examples
@@ -983,7 +983,7 @@ impl<'a, T: ElementBitWiseOps + 'static> NativeAtomicElementRef<'a, T> {
     }
 }
 
-impl<'a, T: ElementComparePartialEqOps + 'static> NativeAtomicElementRef<'a, T> {
+impl<'a, T: std::cmp::PartialOrd + Dist + 'static> NativeAtomicElementRef<'a, T> {
     pub fn fetch_max(&self, val: T) -> T {
         impl_add_sub_and_or_xor!(self, fetch_max, val)
     }

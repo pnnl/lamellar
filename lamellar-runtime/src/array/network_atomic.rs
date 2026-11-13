@@ -925,7 +925,7 @@ impl<T: ElementBitWiseOps + 'static> NetworkAtomicElement<T> {
     }
 }
 
-impl<T: ElementComparePartialEqOps + 'static> NetworkAtomicElement<T> {
+impl<T: std::cmp::PartialOrd + Dist + 'static> NetworkAtomicElement<T> {
     /// Atomically sets the current value to the max of the current value and `val`, returning the old value.
     ///
     /// # Examples
@@ -1092,7 +1092,7 @@ impl<'a, T: Dist> NetworkAtomicElementRef<'a, T> {
     }
 }
 
-impl<'a, T: ElementComparePartialEqOps + 'static> NetworkAtomicElementRef<'a, T> {
+impl<'a, T: std::cmp::PartialOrd + Dist + 'static> NetworkAtomicElementRef<'a, T> {
     pub fn fetch_max(&self, val: T) -> T {
         impl_add_sub_and_or_xor!(self, fetch_max, val)
     }
@@ -1442,6 +1442,14 @@ impl<T: Dist> NetworkAtomicArray<T> {
             fetch_bit_xor: comm.atomic_op_avail::<T>(AtomicOp::BitXor(Box::pin(dummy_val))),
             bit_and: comm.atomic_op_avail::<T>(AtomicOp::BitAnd(Box::pin(dummy_val))),
             fetch_bit_and: comm.atomic_op_avail::<T>(AtomicOp::BitAnd(Box::pin(dummy_val))),
+            min: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::Min(Box::pin(dummy_val))),
+            fetch_min: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::FetchMin(Box::pin(dummy_val))),
+            max: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::Max(Box::pin(dummy_val))),
+            fetch_max: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::FetchMax(Box::pin(dummy_val))),
         }
     }
 
