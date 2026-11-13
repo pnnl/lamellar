@@ -2,7 +2,8 @@
 name = "triangle_count"
 version = "0.4.1"
 authors = ["frie869 <ryan.friese@pnnl.gov>"]
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 async-std = { workspace = true }

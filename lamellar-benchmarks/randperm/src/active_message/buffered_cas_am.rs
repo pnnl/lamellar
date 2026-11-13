@@ -25,8 +25,8 @@ struct BufferedCasDartU32Am {
 #[lamellar::am]
 impl LamellarAM for BufferedCasDartU32Am {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         let mut failed_darts = vec![Vec::with_capacity(self.buffer_size); lamellar::num_pes];
         for (dart_index, val) in &self.darts {
             if self.target[*dart_index as usize]
@@ -34,7 +34,7 @@ impl LamellarAM for BufferedCasDartU32Am {
                 .is_err()
             {
                 // if the slot is consumed, pick a new location to launch this dart!
-                let dart_index = rng.gen_range(0, self.target.len() * lamellar::num_pes);
+                let dart_index = rng.random_range(0..self.target.len() * lamellar::num_pes);
                 let pe_index = dart_index / lamellar::num_pes;
                 let pe = dart_index % lamellar::num_pes;
                 failed_darts[pe].push((pe_index as u32, *val));
@@ -81,8 +81,8 @@ struct BufferedCasDartUsizeAm {
 #[lamellar::am]
 impl LamellarAM for BufferedCasDartUsizeAm {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         let mut failed_darts = vec![Vec::with_capacity(self.buffer_size); lamellar::num_pes];
         for (dart_index, val) in &self.darts {
             if self.target[*dart_index]
@@ -90,7 +90,7 @@ impl LamellarAM for BufferedCasDartUsizeAm {
                 .is_err()
             {
                 // if the slot is consumed, pick a new location to launch this dart!
-                let dart_index = rng.gen_range(0, self.target.len() * lamellar::num_pes);
+                let dart_index = rng.random_range(0..self.target.len() * lamellar::num_pes);
                 let pe_index = dart_index / lamellar::num_pes;
                 let pe = dart_index % lamellar::num_pes;
                 failed_darts[pe].push((pe_index, *val));
@@ -146,12 +146,12 @@ struct LaunchU32Am {
 #[lamellar::local_am]
 impl LamellarAM for LaunchU32Am {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         let target_len = self.target.len();
         let mut buffered_darts = vec![Vec::new(); lamellar::num_pes];
         for val in self.val_start..self.val_end {
-            let dart_index = rng.gen_range(0, target_len * lamellar::num_pes);
+            let dart_index = rng.random_range(0..target_len * lamellar::num_pes);
             let pe_index = dart_index / lamellar::num_pes;
             let pe = dart_index % lamellar::num_pes;
             buffered_darts[pe].push((pe_index as u32, val));
@@ -199,12 +199,12 @@ struct LaunchUsizeAm {
 #[lamellar::local_am]
 impl LamellarAM for LaunchUsizeAm {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         let target_len = self.target.len();
         let mut buffered_darts = vec![Vec::new(); lamellar::num_pes];
         for val in self.val_start..self.val_end {
-            let dart_index = rng.gen_range(0, target_len * lamellar::num_pes);
+            let dart_index = rng.random_range(0..target_len * lamellar::num_pes);
             let pe_index = dart_index / lamellar::num_pes;
             let pe = dart_index % lamellar::num_pes;
             buffered_darts[pe].push((pe_index, val));

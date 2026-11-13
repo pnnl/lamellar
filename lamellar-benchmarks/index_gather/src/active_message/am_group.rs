@@ -291,10 +291,6 @@ pub fn index_gather(
 ) -> (Duration, Duration, Duration, Duration) {
     let num_pes = world.num_pes();
     let my_pe = world.my_pe();
-    std::env::set_var(
-        "LAMELLAR_BATCH_OP_SIZE",
-        format!("{}", ig_config.buffer_size),
-    );
     world.barrier();
     let mut timer = Instant::now();
     let (_init_time, launch_tasks) = if safe {

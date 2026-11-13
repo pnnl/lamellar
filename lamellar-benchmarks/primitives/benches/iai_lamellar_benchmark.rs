@@ -1,7 +1,7 @@
 use iai::black_box;
 use lamellar::active_messaging::prelude::*;
 use lamellar::array::prelude::*;
-use rand::{distributions::Distribution, rngs::StdRng, SeedableRng};
+use rand::{distr::Distribution, rngs::StdRng, SeedableRng};
 use std::sync::OnceLock;
 
 // Test constants
@@ -72,7 +72,7 @@ fn benchmark_batch_atomic_add() {
     let array = create_atomic_array(world, MEDIUM_ARRAY_SIZE);
     
     let mut rng: StdRng = SeedableRng::seed_from_u64(42);
-    let range = rand::distributions::Uniform::new(0, MEDIUM_ARRAY_SIZE);
+    let range = rand::distr::Uniform::new(0, MEDIUM_ARRAY_SIZE).expect("nonempty index range");
     let indices: Vec<usize> = range.sample_iter(&mut rng).take(NUM_UPDATES).collect();
     
     let _result = black_box(array.batch_add(&indices, 1).block());
@@ -115,7 +115,7 @@ fn benchmark_readonly_array_access() {
     let world = get_world();
     let array = create_read_only_array(world, SMALL_ARRAY_SIZE);
     
-    let _result = black_box(array.at(0));
+    let _result = black_box(array.load(0).block());
 }
 
 // Benchmark: World barrier synchronization

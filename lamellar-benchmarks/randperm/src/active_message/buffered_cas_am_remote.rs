@@ -25,13 +25,13 @@ struct BufferedCasDartAm {
 #[lamellar::am]
 impl LamellarAM for BufferedCasDartAm {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         let mut failed_darts = vec![Vec::with_capacity(self.buffer_size); lamellar::num_pes];
         for val in &self.darts {
             let mut res: Result<usize, usize> = Err(0); // incase this pe is already full.
             while res.is_err() && self.target.1.load(Ordering::Relaxed) < self.target.0.len() {
-                let index = rng.gen_range(0, self.target.0.len());
+                let index = rng.random_range(0..self.target.0.len());
                 res = self.target.0[index].compare_exchange(
                     usize::MAX,
                     *val,
@@ -41,7 +41,7 @@ impl LamellarAM for BufferedCasDartAm {
             }
             if res.is_err() {
                 // if the slot is consumed, pick a new location to launch this dart!
-                let pe = rng.gen_range(0, lamellar::num_pes);
+                let pe = rng.random_range(0..lamellar::num_pes);
                 failed_darts[pe].push(*val);
                 if failed_darts[pe].len() >= self.buffer_size {
                     let mut darts = Vec::with_capacity(self.buffer_size);
@@ -89,11 +89,11 @@ struct LaunchAm {
 #[lamellar::local_am]
 impl LamellarAM for LaunchAm {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         let mut buffered_darts = vec![Vec::new(); lamellar::num_pes];
         for val in self.val_start..self.val_end {
-            let pe = rng.gen_range(0, lamellar::num_pes);
+            let pe = rng.random_range(0..lamellar::num_pes);
             buffered_darts[pe].push(val);
             if buffered_darts[pe].len() >= self.buffer_size {
                 let mut darts = Vec::with_capacity(self.buffer_size);

@@ -31,9 +31,9 @@ impl LamellarAM for CasDartU32Am {
         {
             // if the slot is consumed, pick a new location to launch this dart!
             let dart_index = {
-                let mut thread_rng = thread_rng();
-                let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
-                rng.gen_range(0, self.target.len() * lamellar::num_pes)
+                let mut thread_rng = rand::rng();
+                let mut rng = SmallRng::from_rng(&mut thread_rng);
+                rng.random_range(0..self.target.len() * lamellar::num_pes)
             }; // we scope this because thread_rng is not send, so we need to ensure it drops before the call to await below
 
             let pe_index = dart_index / lamellar::num_pes;
@@ -69,9 +69,9 @@ impl LamellarAM for CasDartUsizeAm {
         {
             // if the slot is consumed, pick a new location to launch this dart!
             let dart_index = {
-                let mut thread_rng = thread_rng();
-                let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
-                rng.gen_range(0, self.target.len() * lamellar::num_pes)
+                let mut thread_rng = rand::rng();
+                let mut rng = SmallRng::from_rng(&mut thread_rng);
+                rng.random_range(0..self.target.len() * lamellar::num_pes)
             }; // we scope this because thread_rng is not send, so we need to ensure it drops before the call to await below
 
             let pe_index = dart_index / lamellar::num_pes;
@@ -118,11 +118,11 @@ struct LaunchAm {
 #[lamellar::local_am]
 impl LamellarAM for LaunchAm {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         let target_len = self.target.len();
         for val in self.val_start..self.val_end {
-            let dart_index = rng.gen_range(0, target_len * lamellar::num_pes);
+            let dart_index = rng.random_range(0..target_len * lamellar::num_pes);
             let pe_index = dart_index / lamellar::num_pes;
             let pe = dart_index % lamellar::num_pes;
 

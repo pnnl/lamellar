@@ -18,6 +18,26 @@ Feb 2020: First alpha release
 BUILD REQUIREMENTS
 ------------------
 
+The benchmark workspace uses **Rust edition 2024** and requires **Rust 1.100 or
+newer**. This checkout pins Rust 1.100.0 in the repository-root
+`rust-toolchain.toml`.
+
+Random-input generation uses `rand` 0.9 throughout the workspace. Fixed seeds
+remain fixed, but RNG algorithms and range sampling may produce different input
+sequences than the old `rand` 0.6/0.8 builds; do not treat them as bitwise-identical
+benchmark datasets when comparing results across this upgrade. The `primitives`
+package now uses the same current runtime as the other benchmarks instead of its
+old Lamellar 0.7.1 dependency; its read-only access benches complete
+`load(0).block()` using the current API.
+
+Set `LAMELLAR_BATCH_OP_THREADS` in the job environment **before startup** to tune
+runtime batch-operation workers. `--launch-threads` controls benchmark task
+launching separately. The old per-variant environment writes occurred after the
+runtime had cached its configuration and did not change those runtime workers;
+they have been removed rather than made unsafe under edition 2024.
+Archived `src/deprecated/` implementations are not build targets and retain their
+old APIs; the migration covers the active benchmark implementations.
+
 These benchmarks requires the following dependencies:
 
 * [Lamellar](https://github.com/pnnl/lamellar-runtime) - now on [crates.io](https://crates.io/crates/lamellar)

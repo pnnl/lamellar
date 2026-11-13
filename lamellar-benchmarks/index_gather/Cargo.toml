@@ -2,7 +2,8 @@
 name = "index_gather"
 version = "0.4.1"
 authors = ["Ryan D. Friese"]
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 async-lock = "3.3.0"

@@ -92,7 +92,7 @@ fn main() {
             // create new random indicies for each iteration
             let rand_index = Arc::new(
                 (0..l_num_updates)
-                    .map(|_| rng.gen_range(0, global_count))
+                    .map(|_| rng.random_range(0..global_count))
                     .collect::<Vec<usize>>(),
             );
 

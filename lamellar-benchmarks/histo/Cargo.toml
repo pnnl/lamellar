@@ -2,7 +2,8 @@
 name = "histo"
 version = "0.4.1"
 authors = ["Ryan D. Friese"]
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 async-std = { workspace = true }

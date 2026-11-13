@@ -33,7 +33,7 @@ fn array_rand_perm<A: LamellarArray<usize> + CompareExchangeOps<usize>>(
 ) {
     // ====== perform the actual random permute========//
     let rand_index = (0..local_darts.len())
-        .map(|_| rng.gen_range(0, target_array.len()))
+        .map(|_| rng.random_range(0..target_array.len()))
         .collect::<Vec<usize>>();
 
     // launch initial set of darts, and collect any that didnt stick
@@ -52,7 +52,7 @@ fn array_rand_perm<A: LamellarArray<usize> + CompareExchangeOps<usize>>(
     // continue launching remaining darts until they all stick
     while !remaining_darts.is_empty() {
         let rand_index = (0..remaining_darts.len())
-            .map(|_| rng.gen_range(0, target_array.len()))
+            .map(|_| rng.random_range(0..target_array.len()))
             .collect::<Vec<usize>>();
         remaining_darts = target_array
             .batch_compare_exchange(&rand_index, usize::MAX, remaining_darts.clone())
@@ -79,7 +79,7 @@ fn unsafe_array_rand_perm<A: LamellarArray<usize> + UnsafeCompareExchangeOps<usi
 ) {
     // ====== perform the actual random permute========//
     let rand_index = (0..local_darts.len())
-        .map(|_| rng.gen_range(0, target_array.len()))
+        .map(|_| rng.random_range(0..target_array.len()))
         .collect::<Vec<usize>>();
 
     // launch initial set of darts, and collect any that didnt stick
@@ -99,7 +99,7 @@ fn unsafe_array_rand_perm<A: LamellarArray<usize> + UnsafeCompareExchangeOps<usi
     // continue launching remaining darts until they all stick
     while !remaining_darts.is_empty() {
         let rand_index = (0..remaining_darts.len())
-            .map(|_| rng.gen_range(0, target_array.len()))
+            .map(|_| rng.random_range(0..target_array.len()))
             .collect::<Vec<usize>>();
         remaining_darts = unsafe {
             target_array
@@ -127,14 +127,6 @@ pub fn rand_perm(
 ) -> (Duration, Duration, Duration, usize) {
     let num_pes = world.num_pes();
     let my_pe = world.my_pe();
-    std::env::set_var(
-        "LAMELLAR_BATCH_OP_THREADS",
-        format!("{}", rand_perm_config.launch_threads),
-    );
-    std::env::set_var(
-        "LAMELLAR_BATCH_OP_SIZE",
-        format!("{}", rand_perm_config.buffer_size),
-    );
     world.barrier();
     let timer; //= Instant::now();
 

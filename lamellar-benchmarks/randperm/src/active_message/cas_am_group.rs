@@ -32,9 +32,9 @@ impl LamellarAM for CasDartU32AmGroup {
         {
             // if the slot is consumed, pick a new location to launch this dart!
             let dart_index = {
-                let mut thread_rng = thread_rng();
-                let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
-                rng.gen_range(0, self.target.len() * lamellar::num_pes)
+                let mut thread_rng = rand::rng();
+                let mut rng = SmallRng::from_rng(&mut thread_rng);
+                rng.random_range(0..self.target.len() * lamellar::num_pes)
             }; // we scope this because thread_rng is not send, so we need to ensure it drops before the call to await below
 
             let pe_index = dart_index / lamellar::num_pes;
@@ -71,9 +71,9 @@ impl LamellarAM for CasDartUsizeAmGroup {
         {
             // if the slot is consumed, pick a new location to launch this dart!
             let dart_index = {
-                let mut thread_rng = thread_rng();
-                let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
-                rng.gen_range(0, self.target.len() * lamellar::num_pes)
+                let mut thread_rng = rand::rng();
+                let mut rng = SmallRng::from_rng(&mut thread_rng);
+                rng.random_range(0..self.target.len() * lamellar::num_pes)
             }; // we scope this because thread_rng is not send, so we need to ensure it drops before the call to await below
 
             let pe_index = dart_index / lamellar::num_pes;
@@ -117,12 +117,12 @@ impl LamellarAM for LaunchAmU32 {
         let mut am_group = typed_am_group!(CasDartU32AmGroup, self.target.team());
         {
             //need to scope so we drop rng
-            let mut thread_rng = thread_rng();
-            let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+            let mut thread_rng = rand::rng();
+            let mut rng = SmallRng::from_rng(&mut thread_rng);
             let target_len = self.target.len();
 
             for val in self.val_start..self.val_end {
-                let dart_index = rng.gen_range(0, target_len * lamellar::num_pes);
+                let dart_index = rng.random_range(0..target_len * lamellar::num_pes);
                 let pe_index = dart_index / lamellar::num_pes;
                 let pe = dart_index % lamellar::num_pes;
                 am_group.add_am_pe(
@@ -152,12 +152,12 @@ impl LamellarAM for LaunchAmUsize {
         let mut am_group = typed_am_group!(CasDartUsizeAmGroup, self.target.team());
         {
             //need to scope so we drop rng
-            let mut thread_rng = thread_rng();
-            let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+            let mut thread_rng = rand::rng();
+            let mut rng = SmallRng::from_rng(&mut thread_rng);
             let target_len = self.target.len();
 
             for val in self.val_start..self.val_end {
-                let dart_index = rng.gen_range(0, target_len * lamellar::num_pes);
+                let dart_index = rng.random_range(0..target_len * lamellar::num_pes);
                 let pe_index = dart_index / lamellar::num_pes;
                 let pe = dart_index % lamellar::num_pes;
                 am_group.add_am_pe(
@@ -221,10 +221,6 @@ pub fn rand_perm(
     let the_array = LocalRwDarc::new(world, vec![0; rand_perm_config.pe_table_size(num_pes)])
         .block()
         .unwrap();
-    std::env::set_var(
-        "LAMELLAR_BATCH_OP_SIZE",
-        format!("{}", rand_perm_config.buffer_size),
-    );
     world.barrier();
     let mut timer = Instant::now();
     // let (_init_time, launch_tasks) = if safe {

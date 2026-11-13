@@ -27,13 +27,13 @@ struct CasDartAm {
 #[lamellar::am]
 impl LamellarAM for CasDartAm {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         let local_len = self.target.0.len();
 
         let mut res: Result<usize, usize> = Err(0); // incase this pe is already full.
         while res.is_err() && self.target.1.load(Ordering::Relaxed) < local_len {
-            let index = rng.gen_range(0, local_len);
+            let index = rng.random_range(0..local_len);
             res = self.target.0[index].compare_exchange(
                 usize::MAX,
                 self.val,
@@ -43,7 +43,7 @@ impl LamellarAM for CasDartAm {
         }
         if res.is_err() {
             //this PE is full but we still have a dart
-            let pe = rng.gen_range(0, lamellar::num_pes);
+            let pe = rng.random_range(0..lamellar::num_pes);
             let _ = lamellar::world
                 .exec_am_pe(
                     pe,
@@ -74,10 +74,10 @@ struct LaunchAm {
 #[lamellar::local_am]
 impl LamellarAM for LaunchAm {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         for val in self.val_start..self.val_end {
-            let pe = rng.gen_range(0, lamellar::num_pes);
+            let pe = rng.random_range(0..lamellar::num_pes);
             let _ = lamellar::world
                 .exec_am_pe(
                     pe,

@@ -47,14 +47,14 @@ struct LaunchAm {
 #[lamellar::local_am]
 impl LamellarAM for LaunchAm {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         let mut buffered_darts = vec![Vec::with_capacity(self.buffer_size); lamellar::num_pes];
         for val in (self.val_start..self.val_end)
             .choose_multiple(&mut rng, self.val_end - self.val_start)
             .iter()
         {
-            let pe = rng.gen_range(0, lamellar::num_pes);
+            let pe = rng.random_range(0..lamellar::num_pes);
             buffered_darts[pe].push(*val);
             if buffered_darts[pe].len() >= self.buffer_size {
                 let mut darts = Vec::with_capacity(self.buffer_size);

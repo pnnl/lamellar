@@ -35,7 +35,7 @@ lamellar = { version = "…", features = ["enable-libfabric"] }
 
 | Requirement | Needed for | Notes |
 | --- | --- | --- |
-| Rust (`rustc`, Cargo) | Every build | Lamellar does not currently declare a minimum Rust version in its manifest. |
+| Rust (`rustc`, Cargo) | Every build | Rust 1.100 or newer; the checkout pins 1.100.0 in `rust-toolchain.toml`. Runtime, supporting crates, and benchmarks use edition 2024. Standalone tutorials are not yet migrated. |
 | C compiler and linker | Native bindings and all vendored libraries | A standard GCC or Clang toolchain is sufficient. |
 | GNU Make | Any vendored native library | Runs the generated Makefiles after configuration. |
 | CMake | Default vendored libevent build | The transitive `libevent-sys` bundled build uses CMake. |

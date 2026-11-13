@@ -33,14 +33,6 @@ pub fn index_gather(
     distribution: &ArrayDistribution,
 ) -> (Duration, Duration, Duration, Duration) {
     let num_pes = world.num_pes();
-    std::env::set_var(
-        "LAMELLAR_BATCH_OP_THREADS",
-        format!("{}", ig_config.launch_threads),
-    );
-    std::env::set_var(
-        "LAMELLAR_BATCH_OP_SIZE",
-        format!("{}", ig_config.buffer_size),
-    );
     world.barrier();
     let mut timer = Instant::now();
 

@@ -268,9 +268,14 @@ impl BenchmarkInformation {
 
     /// Collects all environment variables that start with the given prefix into a HashMap
     fn collect_env_vars(prefix: &str) -> HashMap<String, String> {
-        env::vars()
-            .filter(|(key, _)| key.starts_with(prefix))
-            .collect()
+        Self::filter_env_vars(env::vars(), prefix)
+    }
+
+    fn filter_env_vars(
+        vars: impl Iterator<Item = (String, String)>,
+        prefix: &str,
+    ) -> HashMap<String, String> {
+        vars.filter(|(key, _)| key.starts_with(prefix)).collect()
     }
 
     fn get_run_date() -> String {
@@ -408,12 +413,16 @@ mod tests {
     #[test]
     fn test_env_capture() {
         const PREFIX: &str = "BENCHMARK_RECORD_TEST_";
-        unsafe {
-            env::set_var("BENCHMARK_RECORD_TEST_A", "A");
-            env::set_var("BENCHMARK_RECORD_TEST_B", "B");
-        }
-
-        let captured = BenchmarkInformation::collect_env_vars(PREFIX);
+        let vars = [
+            ("BENCHMARK_RECORD_TEST_A", "A"),
+            ("BENCHMARK_RECORD_TEST_B", "B"),
+            ("OTHER_VARIABLE", "not captured"),
+        ];
+        let captured = BenchmarkInformation::filter_env_vars(
+            vars.into_iter().map(|(key, value)| (key.to_owned(), value.to_owned())),
+            PREFIX,
+        );
+        assert_eq!(captured.len(), 2);
         assert_eq!(
             captured.get("BENCHMARK_RECORD_TEST_A"),
             Some(&"A".to_string())
@@ -422,10 +431,5 @@ mod tests {
             captured.get("BENCHMARK_RECORD_TEST_B"),
             Some(&"B".to_string())
         );
-
-        unsafe {
-            env::remove_var("BENCHMARK_RECORD_TEST_A");
-            env::remove_var("BENCHMARK_RECORD_TEST_B");
-        }
     }
 }

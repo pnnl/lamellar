@@ -3,6 +3,10 @@ Lamellar - Rust HPC runtime
 
 Lamellar is an investigation of the applicability of the Rust systems programming language for HPC as an alternative to C and C++, with a focus on PGAS approaches.
 
+**Minimum supported Rust version: 1.100.** The runtime workspace uses edition
+2024. This checkout pins Rust 1.100.0 in the repository-root
+`rust-toolchain.toml`, which rustup selects automatically.
+
 # Some Nomenclature
 Through out this readme and API documentation (https://docs.rs/lamellar/latest/lamellar/) there are a few terms we end up reusing a lot, those terms and brief descriptions are provided below:
 - `PE` - a processing element, typically a multi threaded process, for those familiar with MPI, it corresponds to a Rank.

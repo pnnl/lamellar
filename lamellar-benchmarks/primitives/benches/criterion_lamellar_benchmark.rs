@@ -1,7 +1,7 @@
 use criterion::{criterion_group, criterion_main, Criterion, BenchmarkId};
 use lamellar::active_messaging::prelude::*;
 use lamellar::array::prelude::*;
-use rand::{distributions::Distribution, rngs::StdRng, SeedableRng};
+use rand::{distr::Distribution, rngs::StdRng, SeedableRng};
 use std::hint::black_box;
 use std::sync::OnceLock;
 
@@ -69,7 +69,7 @@ fn benchmark_atomic_operations(c: &mut Criterion) {
     group.bench_function("batch_add", |b| {
         let array = create_atomic_array(world, MEDIUM_ARRAY_SIZE);
         let mut rng: StdRng = SeedableRng::seed_from_u64(42);
-        let range = rand::distributions::Uniform::new(0, MEDIUM_ARRAY_SIZE);
+        let range = rand::distr::Uniform::new(0, MEDIUM_ARRAY_SIZE).expect("nonempty index range");
         let indices: Vec<usize> = range.sample_iter(&mut rng).take(NUM_UPDATES).collect();
         
         b.iter(|| {
@@ -161,7 +161,7 @@ fn benchmark_array_queries(c: &mut Criterion) {
     group.bench_function("readonly_access", |b| {
         let array = create_read_only_array(world, SMALL_ARRAY_SIZE);
         b.iter(|| {
-            let _result = black_box(array.at(0));
+            let _result = black_box(array.load(0).block());
         })
     });
     
@@ -249,7 +249,7 @@ fn benchmark_batch_operations(c: &mut Criterion) {
     for &batch_size in &[10, 100, 1000, 10000] {
         group.bench_with_input(BenchmarkId::new("batch_add", batch_size), &batch_size, |b, &batch_size| {
             let mut rng: StdRng = SeedableRng::seed_from_u64(42);
-            let range = rand::distributions::Uniform::new(0, MEDIUM_ARRAY_SIZE);
+            let range = rand::distr::Uniform::new(0, MEDIUM_ARRAY_SIZE).expect("nonempty index range");
             let indices: Vec<usize> = range.sample_iter(&mut rng).take(batch_size).collect();
             
             b.iter(|| {
@@ -280,7 +280,7 @@ fn benchmark_memory_patterns(c: &mut Criterion) {
     // Random access
     group.bench_function("random_access", |b| {
         let mut rng: StdRng = SeedableRng::seed_from_u64(42);
-        let range = rand::distributions::Uniform::new(0, MEDIUM_ARRAY_SIZE);
+        let range = rand::distr::Uniform::new(0, MEDIUM_ARRAY_SIZE).expect("nonempty index range");
         let indices: Vec<usize> = range.sample_iter(&mut rng).take(100).collect();
         
         b.iter(|| {

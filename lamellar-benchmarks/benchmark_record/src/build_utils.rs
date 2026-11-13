@@ -27,20 +27,8 @@ macro_rules! embed_build_time_info {
 /// Attempts to read the rust edition from Cargo.toml in the current directory or CARGO_MANIFEST_DIR
 /// Record the edition and specific package version information.
 fn record_manifest_info(manifest_path: String) {
-    let manifest_content = fs::read_to_string(manifest_path);
-    let mut the_edition = String::new();
-    match manifest_content {
-        Ok(contents) => {
-            for line in contents.lines() {
-                if line.trim_start().starts_with("edition = ")
-                    && let Some(edition) = line.split('=').nth(1)
-                {
-                    the_edition = edition.trim().trim_matches('"').to_string();
-                }
-            }
-        }
-        Err(_) => the_edition = "Unknown".to_string(),
-    }
+    let the_edition = manifest_edition(Path::new(&manifest_path))
+        .unwrap_or_else(|| "Unknown".to_string());
     println!("cargo:rustc-env=BUILD_RUST_EDITION={}", the_edition);
 
     let mut package_info = HashMap::new();
@@ -94,6 +82,44 @@ fn record_manifest_info(manifest_path: String) {
         println!("cargo:rustc-env={}={}", key, value);
         println!("cargo:warning={}={}", key, value);
     }
+}
+
+// Read only the relevant TOML section so a package's own workspace table does
+// not overwrite its edition. This supports this repository's explicit inheritance form.
+fn edition_setting(contents: &str, wanted_section: &str) -> Option<String> {
+    let mut section = "";
+    for line in contents.lines() {
+        let line = line.split('#').next()?.trim();
+        if line.starts_with('[') {
+            section = line;
+        } else if section == wanted_section {
+            let Some((key, value)) = line.split_once('=') else { continue };
+            if key.trim() == "edition" {
+                return Some(value.trim().trim_matches('"').to_owned());
+            }
+            if key.trim() == "edition.workspace" && value.trim() == "true" {
+                return Some("workspace".to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn manifest_edition(manifest: &Path) -> Option<String> {
+    let contents = fs::read_to_string(manifest).ok()?;
+    let edition = edition_setting(&contents, "[package]")?;
+    if edition != "workspace" {
+        return Some(edition);
+    }
+    for directory in manifest.parent()?.ancestors() {
+        let workspace = directory.join("Cargo.toml");
+        let Ok(contents) = fs::read_to_string(&workspace) else { continue };
+        if let Some(edition) = edition_setting(&contents, "[workspace.package]") {
+            println!("cargo:rerun-if-changed={}", workspace.display());
+            return Some(edition);
+        }
+    }
+    None
 }
 
 /// Finds the nearest workspace lockfile, which may be above an individual
@@ -292,6 +318,20 @@ pub fn record_git_info() -> HashMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edition_settings_respect_manifest_sections() {
+        let manifest = "[package]\nedition = \"2021\"\n[workspace.package]\nedition = \"2024\"\n";
+        assert_eq!(edition_setting(manifest, "[package]"), Some("2021".into()));
+        assert_eq!(edition_setting(manifest, "[workspace.package]"), Some("2024".into()));
+        assert_eq!(edition_setting("[package]\nedition.workspace = true\n", "[package]"), Some("workspace".into()));
+    }
+
+    #[test]
+    fn inherited_benchmark_edition_is_recorded() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../histo/Cargo.toml");
+        assert_eq!(manifest_edition(&manifest), Some("2024".into()));
+    }
 
     #[test]
     fn test_git_info() {

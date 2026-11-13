@@ -46,14 +46,14 @@ struct LaunchAm {
 #[lamellar::local_am]
 impl LamellarAM for LaunchAm {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
 
         for val in (self.val_start..self.val_end)
             .choose_multiple(&mut rng, self.val_end - self.val_start)
             .iter()
         {
-            let pe = rng.gen_range(0, lamellar::num_pes);
+            let pe = rng.random_range(0..lamellar::num_pes);
             let _ = lamellar::world
                 .exec_am_pe(
                     pe,

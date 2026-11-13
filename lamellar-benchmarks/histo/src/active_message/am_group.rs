@@ -252,10 +252,6 @@ pub fn histo(
     index_size: &IndexSize,
 ) -> (Duration, Duration, Duration, Duration) {
     let num_pes = world.num_pes();
-    std::env::set_var(
-        "LAMELLAR_BATCH_OP_SIZE",
-        format!("{}", histo_config.buffer_size),
-    );
     world.barrier();
     let mut timer = Instant::now();
     let (_init_time, launch_tasks) = if safe {

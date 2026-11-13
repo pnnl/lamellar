@@ -2,7 +2,8 @@
 name = "randperm"
 version = "0.1.0"
 authors = ["Ryan D. Friese"]
-edition = "2021"
+edition.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 benchmark_record = { path = "../benchmark_record" }

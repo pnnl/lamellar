@@ -28,13 +28,13 @@ struct CasDartAmGroup {
 #[lamellar::am(AmGroup)]
 impl LamellarAM for CasDartAmGroup {
     async fn exec(self) {
-        let mut thread_rng = thread_rng();
-        let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+        let mut thread_rng = rand::rng();
+        let mut rng = SmallRng::from_rng(&mut thread_rng);
         let local_len = self.target.0.len();
 
         let mut res: Result<usize, usize> = Err(0); // incase this pe is already full.
         while res.is_err() && self.target.1.load(Ordering::Relaxed) < local_len {
-            let index = rng.gen_range(0, local_len);
+            let index = rng.random_range(0..local_len);
             res = self.target.0[index].compare_exchange(
                 usize::MAX,
                 self.val,
@@ -44,7 +44,7 @@ impl LamellarAM for CasDartAmGroup {
         }
         if res.is_err() {
             //this PE is full but we still have a dart
-            let pe = rng.gen_range(0, lamellar::num_pes);
+            let pe = rng.random_range(0..lamellar::num_pes);
             let _ = lamellar::world
                 .exec_am_pe(
                     pe,
@@ -78,11 +78,11 @@ impl LamellarAM for LaunchAm {
         let mut am_group = typed_am_group! {CasDartAmGroup, self.target.team()};
         {
             //need to scope so we drop rng
-            let mut thread_rng = thread_rng();
-            let mut rng = SmallRng::from_rng(&mut thread_rng).unwrap();
+            let mut thread_rng = rand::rng();
+            let mut rng = SmallRng::from_rng(&mut thread_rng);
 
             for val in self.val_start..self.val_end {
-                let pe = rng.gen_range(0, lamellar::num_pes);
+                let pe = rng.random_range(0..lamellar::num_pes);
                 am_group.add_am_pe(
                     pe,
                     CasDartAmGroup {
@@ -135,10 +135,6 @@ pub fn rand_perm(
     let the_array = LocalRwDarc::new(world, vec![0; rand_perm_config.pe_table_size(num_pes)])
         .block()
         .unwrap();
-    std::env::set_var(
-        "LAMELLAR_BATCH_OP_SIZE",
-        format!("{}", rand_perm_config.buffer_size),
-    );
     world.barrier();
     let mut timer = Instant::now();
 

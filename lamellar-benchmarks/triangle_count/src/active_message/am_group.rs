@@ -102,7 +102,6 @@ pub(crate) fn triangle_count(
     let num_nodes = graph.num_nodes();
 
     let final_cnt = AtomicArray::new(world.team(), world.num_pes(), Distribution::Block).block();
-    std::env::set_var("LAMELLAR_BATCH_OP_SIZE", format!("{}", buf_size));
     println!(
         "PE {}: starting am group triangle count with {} nodes and buffer size {}",
         my_pe, num_nodes, buf_size

@@ -1,7 +1,8 @@
 [package]
 name = "benchmark_record"
 version = "0.1.0"
-edition = "2024"
+edition.workspace = true
+rust-version.workspace = true
 
 [features]
 # Enables benchmark result recording and BENCHMARK_RECORD_OUTPUT_DIR support.
