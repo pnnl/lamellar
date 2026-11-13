@@ -50,6 +50,14 @@ impl LamellaeInit for ShmemBuilder {
             scheduler.clone(),
         );
         let cq = shmem.cq();
+        if crate::env_var::config().executor == "single_thread" {
+            // collectives spin on the only thread of the PE: let them keep serving incoming messages (see collective.rs)
+            let sched = Arc::downgrade(&scheduler);
+            collective::set_spin_progress(Box::new(move || match sched.upgrade() {
+                Some(s) => s.exec_task(),
+                None => std::thread::yield_now(),
+            }));
+        }
         let shmem = Arc::new(Lamellae::Shmem(shmem));
         let shmem_clone = shmem.clone();
         let cq_clone = cq.clone();

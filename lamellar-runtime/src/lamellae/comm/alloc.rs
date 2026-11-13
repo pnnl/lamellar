@@ -531,6 +531,40 @@ impl CommAllocInner {
             }
         }
     }
+
+    /// Wait for this PE's outstanding one-sided operations on the allocation, without waiting for collectives.  On the UCX
+    /// backends this is the worker flush; on every other backend it is the same as [`CommAllocInner::wait`].
+    pub(crate) fn wait_rma(&self) {
+        match self {
+            #[cfg(feature = "enable-ucx")]
+            CommAllocInner::UcxAlloc(inner_alloc) => inner_alloc.wait_rma(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::UcxOptAlloc(inner_alloc) => inner_alloc.wait_rma(),
+            #[cfg(feature = "enable-ucx")]
+            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => inner_alloc.alloc.wait_rma(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::OneSidedUcxOptAlloc(inner_alloc) => inner_alloc.alloc.wait_rma(),
+            _ => self.wait(),
+        }
+    }
+
+    /// Wait for outstanding collectives that use the allocation.  Only the UCX backends track these separately (their
+    /// [`CommAllocInner::wait_rma`] leaves them out); on every other backend collectives are covered by `wait` and this is a
+    /// no-op.
+    #[allow(dead_code)]
+    pub(crate) fn wait_collectives(&self) {
+        match self {
+            #[cfg(feature = "enable-ucx")]
+            CommAllocInner::UcxAlloc(inner_alloc) => inner_alloc.wait_collectives(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::UcxOptAlloc(inner_alloc) => inner_alloc.wait_collectives(),
+            #[cfg(feature = "enable-ucx")]
+            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => inner_alloc.alloc.wait_collectives(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::OneSidedUcxOptAlloc(inner_alloc) => inner_alloc.alloc.wait_collectives(),
+            _ => {}
+        }
+    }
 }
 
 impl CommAllocRdma for CommAllocInner {

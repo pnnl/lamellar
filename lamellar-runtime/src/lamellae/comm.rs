@@ -207,6 +207,39 @@ pub(crate) fn background_progress_due() -> bool {
     true
 }
 
+/// Called once per iteration of every blocking wait for a collective (UCC requests, libfabric collective counters).  With the
+/// single-thread executor a PE has one thread, so a PE spinning in a collective would never run the task that serves incoming
+/// messages, and a PE that is still waiting for an answer from it would never arrive at the collective (a deadlock in any
+/// program that enters a collective while a peer still needs this PE to answer a message).  The callback runs one scheduler
+/// task per spin so that the PE keeps serving; it is installed by [`install_blocking_progress`] and is a no-op otherwise.
+///
+/// The task it runs is whatever the executor picks next, on top of the waiting collective.  The blocking waits that such a
+/// task can reach (a Darc drop's barrier, one-sided completions) therefore must not wait for collectives: they use
+/// `wait_rma`, not `wait`.
+static BLOCKING_PROGRESS: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Install the blocking-wait callback for the single-thread executor (the other executors have other threads that serve
+/// messages while one thread waits).
+#[allow(dead_code)]
+pub(crate) fn install_blocking_progress(scheduler: &std::sync::Arc<crate::scheduler::Scheduler>) {
+    if crate::env_var::config().executor == "single_thread" {
+        let sched = std::sync::Arc::downgrade(scheduler);
+        let _ = BLOCKING_PROGRESS.set(Box::new(move || {
+            if let Some(s) = sched.upgrade() {
+                s.exec_task();
+            }
+        }));
+    }
+}
+
+#[inline]
+#[allow(dead_code)]
+pub(crate) fn blocking_progress() {
+    if let Some(f) = BLOCKING_PROGRESS.get() {
+        f();
+    }
+}
+
 #[enum_dispatch]
 pub(crate) trait CommProgress {
     fn flush_all(&self);
@@ -218,8 +251,16 @@ pub(crate) trait CommProgress {
     fn background_flush(&self) {
         self.thread_flush();
     }
+    /// Wait for this PE's outstanding one-sided operations (puts, gets, atomics).  On UCX this has always excluded
+    /// collectives; on the libfabric backends it now does too (it used to also drain collectives), so it is safe to call from a
+    /// task that runs while a collective wait is being served.
     fn wait_all(&self);
     fn thread_wait(&self) {
+        self.wait_all();
+    }
+    /// Wait for everything outstanding: one-sided operations AND collectives.  For shutdown, dropping a team and anything that
+    /// frees memory a collective may still be using.  Not for code that can run inside a collective wait.
+    fn quiesce(&self) {
         self.wait_all();
     }
     fn barrier(&self);

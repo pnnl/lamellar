@@ -386,6 +386,15 @@ impl CommGroup {
     //     }
     // }
 
+    /// Only this PE's puts and gets (the tx and rx counters), not collectives.
+    pub(crate) fn wait_rma(&self) -> Result<(), libfabric::error::Error> {
+        self.wait_for_tx_cntr()?;
+        trace!("wait_rma put done");
+        self.wait_for_rx_cntr()?;
+        trace!("wait_rma get done");
+        Ok(())
+    }
+
     pub(crate) fn wait_all(&self) -> Result<(), libfabric::error::Error> {
         trace!("wait_all");
         self.wait_for_tx_cntr()?;
@@ -441,6 +450,7 @@ impl CommGroup {
                         _ => return Err(err),
                     }
                 }
+                crate::lamellae::comm::blocking_progress();
                 std::thread::yield_now();
             }
 
@@ -1809,7 +1819,13 @@ impl Ofi {
             .expect(&format!("Remote address not found for PE {}", pe))
     }
 
+    /// One-sided operations only (see [`CommGroup::wait_rma`]); does not wait for collectives.
     pub(crate) fn wait_all(&self) -> Result<(), libfabric::error::Error> {
+        self.comm_group.wait_rma()
+    }
+
+    /// Everything outstanding: one-sided operations and collectives.
+    pub(crate) fn quiesce(&self) -> Result<(), libfabric::error::Error> {
         self.comm_group.wait_all()
     }
 
@@ -1822,7 +1838,7 @@ impl Ofi {
     // }
 
     pub(crate) fn thread_wait(&self) -> Result<(), libfabric::error::Error> {
-        self.comm_group.wait_all()
+        self.comm_group.wait_rma()
     }
     pub(crate) fn try_wait(&self, my_cnt_val: &mut Option<usize>) {
         self.comm_group.try_wait(my_cnt_val)

@@ -111,7 +111,7 @@ impl<T: Remote> UcxPutFuture<T> {
         if let Some(request) = self.request.take() {
             request.wait().expect("ucx put failed");
         } else if !self.local_op {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         self.spawned = true;
     }
@@ -157,7 +157,7 @@ impl<T: Remote> Future for UcxPutFuture<T> {
                 Poll::Ready(Err(e)) => panic!("ucx put failed: {:?}", e),
             }
         } else if !*this.local_op {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -203,7 +203,7 @@ impl<T: Remote> UcxGetFuture<T> {
         if let Some(request) = self.request.take() {
             request.wait().expect("ucx get failed");
         } else if !self.local_op {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         *self.result
     }
@@ -248,7 +248,7 @@ impl<T: Remote> Future for UcxGetFuture<T> {
                 Poll::Ready(Err(e)) => panic!("ucx get failed: {:?}", e),
             }
         } else if !*this.local_op {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -309,7 +309,7 @@ impl<T: Remote> UcxGetBufferFuture<T> {
         if let Some(request) = self.request.take() {
             request.wait().expect("ucx get buffer failed");
         } else if !self.local_op {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         if let Some(staged) = self.staged.take() {
             staged.finish();
@@ -364,7 +364,7 @@ impl<T: Remote> Future for UcxGetBufferFuture<T> {
                 Poll::Ready(Err(e)) => panic!("ucx get buffer failed: {:?}", e),
             }
         } else if !*this.local_op {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -431,7 +431,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxGetIntoBufferFuture<T, B> {
         if let Some(request) = self.request.take() {
             request.wait().expect("ucx get into buffer failed");
         } else if !self.local_op {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         if let Some(staged) = self.staged.take() {
             staged.finish();
@@ -488,7 +488,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxGetIntoBufferFuture<T, B> 
                 Poll::Ready(Err(e)) => panic!("ucx get into buffer failed: {:?}", e),
             }
         } else if !*this.local_op {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;

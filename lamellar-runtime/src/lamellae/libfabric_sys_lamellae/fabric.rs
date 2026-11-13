@@ -217,6 +217,14 @@ impl CommGroup {
         )
     }
 
+    /// Only this PE's puts and gets (the tx and rx counters), not collectives.
+    pub(crate) fn wait_rma(&self) {
+        self.wait_for_tx_cntr();
+        trace!("wait_rma put done");
+        self.wait_for_rx_cntr();
+        trace!("wait_rma get done");
+    }
+
     pub(crate) fn wait_all(&self) {
         trace!("wait_all");
         self.wait_for_tx_cntr();
@@ -259,6 +267,7 @@ impl CommGroup {
                     let _lock = self.lock.lock();
                     self.progress();
                 }
+                crate::lamellae::comm::blocking_progress();
                 std::thread::yield_now();
             }
 
@@ -2094,11 +2103,17 @@ impl Ofi {
             .expect(&format!("Remote address not found for PE {}", pe))
     }
 
+    /// One-sided operations only (see [`CommGroup::wait_rma`]); does not wait for collectives.
     pub(crate) fn wait_all(&self) {
-        self.comm_group.wait_all()
+        self.comm_group.wait_rma()
     }
 
     pub(crate) fn thread_wait(&self) {
+        self.comm_group.wait_rma()
+    }
+
+    /// Everything outstanding: one-sided operations and collectives.
+    pub(crate) fn quiesce(&self) {
         self.comm_group.wait_all()
     }
 

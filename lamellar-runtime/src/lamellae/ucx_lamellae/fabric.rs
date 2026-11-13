@@ -132,7 +132,7 @@ impl UcxBarrier {
                 std::thread::yield_now();
             }
         }
-        barrier_alloc.wait_all();
+        barrier_alloc.wait_rma();
         trace!(target: "ucx", "PE {} exiting sub barrier id: {my_barrier}  with pes: {:?}", self.my_pe, pes);
     }
 
@@ -185,7 +185,7 @@ impl UcxBarrier {
 
             trace!(target: "ucx", "PE {} completed round {}/{} of barrier", self.my_pe, round, num_rounds);
         }
-        barrier_alloc.wait_all();
+        barrier_alloc.wait_rma();
         trace!(target: "ucx","PE {} exiting barrier", self.my_pe);
     }
 }
@@ -2099,6 +2099,7 @@ impl UcxAlloc {
                     return Err(err);
                 }
                 ucc_team.context.progress()?;
+                crate::lamellae::comm::blocking_progress();
             }
             Ok(())
         } else {
@@ -2144,6 +2145,7 @@ impl UcxAlloc {
                 if completed == pending {
                     break;
                 }
+                crate::lamellae::comm::blocking_progress();
                 std::thread::yield_now();
             }
         }
@@ -2163,7 +2165,8 @@ impl UcxAlloc {
     /// Non-blocking, single-shot-per-call version of `wait_all`. Caller owns
     /// `state` across polls and must keep polling (e.g. via a waker) until
     /// this returns `Poll::Ready`.
-    pub(crate) fn poll_wait_all(
+    /// `poll_wait_all` without the UCC tail: only this PE's one-sided operations (puts, gets, atomics).
+    pub(crate) fn poll_wait_rma(
         &self,
         state: &mut AllocFlushState,
     ) -> Poll<Result<(), error::Error>> {
@@ -2171,6 +2174,17 @@ impl UcxAlloc {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
             Poll::Ready(Ok(())) => {}
+        }
+        Poll::Ready(Ok(()))
+    }
+
+    pub(crate) fn poll_wait_all(
+        &self,
+        state: &mut AllocFlushState,
+    ) -> Poll<Result<(), error::Error>> {
+        match self.poll_wait_rma(state) {
+            Poll::Ready(Ok(())) => {}
+            other => return other,
         }
         if let Some(ucc_team) = &self.ucc_team {
             ucc_team.context.progress().unwrap();
@@ -2183,11 +2197,24 @@ impl UcxAlloc {
         Poll::Ready(Ok(()))
     }
 
-    pub(crate) fn wait(&self) {
+    /// Wait until this PE's outstanding one-sided operations (puts, gets, atomics) have completed.  This does NOT wait for
+    /// collectives: a UCX worker flush cannot tell puts from gets, so it covers both.
+    pub(crate) fn wait_rma(&self) {
         self.worker
             .wait_all()
-            .expect("UcxAlloc::wait failed waiting on UCX requests");
+            .expect("UcxAlloc::wait_rma failed waiting on UCX requests");
+    }
+
+    /// Wait until every UCC collective request issued so far has completed.  Note that this includes a collective the caller
+    /// may itself be waiting in, so it must not be called from a task that runs inside a collective wait.
+    pub(crate) fn wait_collectives(&self) {
         self.wait_ucc_all();
+    }
+
+    /// Everything outstanding: one-sided operations and collectives.
+    pub(crate) fn wait(&self) {
+        self.wait_rma();
+        self.wait_collectives();
     }
 }
 

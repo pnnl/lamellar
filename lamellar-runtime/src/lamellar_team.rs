@@ -1275,7 +1275,7 @@ impl LamellarTeamRT {
         }
         self.mem_regions.write().clear();
         self.sub_teams.write().clear(); // not sure this is necessary or should be allowed? sub teams delete themselves from this map when dropped...
-        self.lamellae.comm().wait_all(); // need to wait on operations from all threads
+        self.lamellae.comm().quiesce(); // need to wait on operations from all threads, and on any collective still using the memory
         self.lamellae.comm().barrier();
         if self.panic.load(Ordering::SeqCst) == 0 {
             // what does it mean if we drop a parent team while a sub_team is valid?

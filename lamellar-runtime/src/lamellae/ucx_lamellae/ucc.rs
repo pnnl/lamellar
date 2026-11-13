@@ -13,6 +13,9 @@ impl UccOobAlloc for UcxAlloc {
     unsafe fn flags_u8(&self) -> &mut [u8] {
         self.as_mut_slice::<u8>()
     }
+    fn wait_rma(&self) {
+        UcxAlloc::wait_rma(self)
+    }
     fn wait(&self) {
         UcxAlloc::wait(self)
     }

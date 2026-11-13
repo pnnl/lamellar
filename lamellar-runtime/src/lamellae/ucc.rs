@@ -14,6 +14,8 @@ pub(crate) trait UccOobAlloc {
     /// The allocation's local bytes, used as bootstrap flags and staging.
     unsafe fn flags_u8(&self) -> &mut [u8];
     fn wait(&self);
+    /// Only this PE's outstanding one-sided operations (the bootstrap flags are puts), not collectives.
+    fn wait_rma(&self);
     /// Put `src` to `pe` at byte `offset`.
     unsafe fn put_u8(&self, pe: usize, offset: usize, src: &[u8], blocking: bool, managed: bool);
     /// Get from `pe` at byte `offset` into `dst`.
@@ -801,7 +803,7 @@ unsafe extern "C" fn oob_collective(
         for i in 1..params.pes.len() {
             // println!("PE[{}]: Waiting for PE: {}", params.my_pe, i);
             while alloc.flags_u8()[i] == u8::MAX {
-                alloc.wait();
+                alloc.wait_rma();
                 std::thread::yield_now();
             }
             // println!("PE[{}]: Done Waiting for PE: {}", params.my_pe, i);
@@ -847,7 +849,7 @@ unsafe extern "C" fn oob_collective(
         // println!("PE[{}]: Done Putting data to Root", params.my_pe);
         // println!("PE[{}]: Waiting data from root", params.my_pe);
         while alloc.flags_u8()[0] == u8::MAX {
-            alloc.wait();
+            alloc.wait_rma();
             std::thread::yield_now();
         }
         // println!("PE[{}]: Done waiting data from root", params.my_pe);

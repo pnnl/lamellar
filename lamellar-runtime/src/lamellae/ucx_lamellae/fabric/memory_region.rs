@@ -301,7 +301,7 @@ impl MemoryHandleInner {
             };
         }
 
-        exchange_buffer.wait_all();
+        exchange_buffer.wait_rma();
         // println!("[exchange_key_alloc] ex_buff  {:?}", exchange_buffer.as_mut_slice::<u8>());
 
         barrier.sub_barrier(pes);
@@ -359,7 +359,7 @@ impl MemoryHandleInner {
             };
         }
 
-        exchange_buffer.wait_all();
+        exchange_buffer.wait_rma();
         barrier.barrier();
         let ex_buff_slice = unsafe { exchange_buffer.as_mut_slice::<u8>() };
         // trace!(target: "ucx", "[exchange_key_alloc] ex_buff size: {}", ex_buff_slice.len());
