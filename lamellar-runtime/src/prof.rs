@@ -263,6 +263,7 @@ impl MyTimer {
             || sym.ends_with("::timer_start")
             || sym.contains("::ProfFuture::")
             || sym.contains("{{closure}}")
+            || sym.contains("{closure#")
             || matches!(sym, "_start" | "__libc_start_main" | "main")
             || sym.starts_with("::")
     }
@@ -293,27 +294,33 @@ impl MyTimer {
                 clean.push(c);
             }
         }
-        if colon_run > 0 {
-            clean.push_str("::");
-        }
+        // A v0 turbofish (`worker::<T>`) leaves a trailing `::` after stripping.
         clean
-    }
-
-    fn strip_hash(sym: &str) -> &str {
-        if let Some(pos) = sym.rfind("::h") {
-            if sym[pos + 3..].chars().all(|c| c.is_ascii_hexdigit()) {
-                return &sym[..pos];
-            }
-        }
-        sym
     }
 
     fn strip_closure_suffix(sym: &str) -> &str {
         let mut s = sym;
-        while let Some(stripped) = s.strip_suffix("::{{closure}}") {
-            s = stripped;
+        loop {
+            if let Some(stripped) = s.strip_suffix("::{{closure}}") {
+                s = stripped;
+            } else if let Some((prefix, index)) = s.rsplit_once("::{closure#") {
+                match index.strip_suffix('}') {
+                    Some(index) if !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit()) => {
+                        s = prefix;
+                    }
+                    _ => break,
+                }
+            } else {
+                break;
+            }
         }
         s
+    }
+
+    fn clean_symbol(name: backtrace::SymbolName<'_>) -> String {
+        // Alternate demangling omits both legacy hashes and v0 crate disambiguators.
+        let sym = format!("{:#}", name);
+        Self::strip_generics(Self::strip_closure_suffix(&sym))
     }
 
     fn resolve_path(ips: &[usize], func_name: &str) -> Vec<String> {
@@ -328,14 +335,13 @@ impl MyTimer {
                     return;
                 }
                 if let Some(name) = sym.name() {
-                    sym_str = Some(format!("{}", name));
+                    sym_str = Some(Self::clean_symbol(name));
                 }
             });
-            let sym = match sym_str {
+            let clean = match sym_str {
                 Some(s) => s,
                 None => continue,
             };
-            let clean = Self::strip_generics(Self::strip_closure_suffix(Self::strip_hash(&sym)));
             if Self::is_noise(&clean) {
                 continue;
             }
@@ -545,5 +551,83 @@ impl<F: std::future::Future> Drop for ProfFuture<F> {
             self.await_time += suspend.elapsed().as_secs_f64();
         }
         self.flush_to_timer();
+    }
+}
+
+#[cfg(test)]
+mod symbol_tests {
+    use super::MyTimer;
+
+    #[test]
+    fn cleans_legacy_and_v0_symbols() {
+        for (raw, expected) in [
+            ("_ZN4demo6worker17h0123456789abcdefE", "demo::worker"),
+            ("_RNvCs6DXkGYLi8lr_2cc5spawn", "cc::spawn"),
+            ("_RNCNCNgCs6DXkGYLi8lr_2cc5spawn00B5_", "cc::spawn"),
+            ("_RINvC4demo6workerjE", "demo::worker"),
+        ] {
+            assert_eq!(
+                MyTimer::clean_symbol(backtrace::SymbolName::new(raw.as_bytes())),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn strips_nested_closures_and_turbofish() {
+        for suffix in ["::{{closure}}::{{closure}}", "::{closure#0}::{closure#12}"] {
+            let symbol = format!("demo::worker::<Vec<u8>>{suffix}");
+            assert_eq!(
+                MyTimer::strip_generics(MyTimer::strip_closure_suffix(&symbol)),
+                "demo::worker"
+            );
+        }
+        assert_eq!(
+            MyTimer::strip_generics("demo::Type<u8>::worker::<u16>"),
+            "demo::Type::worker"
+        );
+        assert_eq!(
+            MyTimer::strip_closure_suffix("demo::{closure#bad}"),
+            "demo::{closure#bad}"
+        );
+    }
+
+    #[inline(never)]
+    fn profiled_worker<T>() {
+        let _guard = super::timer_start("profiled_worker<T>");
+        std::hint::black_box(std::any::type_name::<T>());
+    }
+
+    #[test]
+    fn resolves_live_profiled_call() {
+        profiled_worker::<u64>();
+        let timer = super::_prof_timer();
+        let (ips, record) = timer
+            .calls
+            .iter()
+            .find(|(_, record)| record.func_name == "profiled_worker<T>")
+            .expect("profiled function should record a call");
+        let path = MyTimer::resolve_path(ips, &record.func_name);
+        assert!(
+            path.last().unwrap().ends_with("::profiled_worker"),
+            "{path:?}"
+        );
+        assert!(
+            path.iter().all(|name| !name.contains('[') && !name.ends_with("::")),
+            "{path:?}"
+        );
+    }
+
+    #[test]
+    fn recognizes_runtime_noise_after_demangling() {
+        for symbol in [
+            "std::thread::spawn",
+            "core::ops::function::FnOnce::call_once",
+            "demo::worker::{closure#0}",
+            "demo::worker::{{closure}}",
+        ] {
+            assert!(MyTimer::is_noise(symbol), "{symbol}");
+        }
+        assert!(!MyTimer::is_noise("demo::worker"));
     }
 }

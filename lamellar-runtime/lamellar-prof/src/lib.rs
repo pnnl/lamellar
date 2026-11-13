@@ -636,6 +636,7 @@ pub fn init_prof_bt(_item: TokenStream) -> TokenStream {
                         || sym.ends_with("::timer_start")
                         || sym.contains("::ProfFuture::")
                         || sym.contains("{{closure}}")
+                        || sym.contains("{closure#")
                         || matches!(sym, "_start" | "__libc_start_main" | "main")
                         || sym.starts_with("::")
                 }
@@ -660,25 +661,33 @@ pub fn init_prof_bt(_item: TokenStream) -> TokenStream {
                             clean.push(c);
                         }
                     }
-                    if colon_run > 0 { clean.push_str("::"); }
+                    // A v0 turbofish (`worker::<T>`) leaves a trailing `::` after stripping.
                     clean
-                }
-
-                fn strip_hash(sym: &str) -> &str {
-                    if let Some(pos) = sym.rfind("::h") {
-                        if sym[pos + 3..].chars().all(|c| c.is_ascii_hexdigit()) {
-                            return &sym[..pos];
-                        }
-                    }
-                    sym
                 }
 
                 fn strip_closure_suffix(sym: &str) -> &str {
                     let mut s = sym;
-                    while let Some(stripped) = s.strip_suffix("::{{closure}}") {
-                        s = stripped;
+                    loop {
+                        if let Some(stripped) = s.strip_suffix("::{{closure}}") {
+                            s = stripped;
+                        } else if let Some((prefix, index)) = s.rsplit_once("::{closure#") {
+                            match index.strip_suffix('}') {
+                                Some(index) if !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit()) => {
+                                    s = prefix;
+                                }
+                                _ => break,
+                            }
+                        } else {
+                            break;
+                        }
                     }
                     s
+                }
+
+                fn clean_symbol(name: backtrace::SymbolName<'_>) -> String {
+                    // Alternate demangling omits both legacy hashes and v0 crate disambiguators.
+                    let sym = format!("{:#}", name);
+                    Self::strip_generics(Self::strip_closure_suffix(&sym))
                 }
 
                 pub fn resolve_path(ips: &[usize], func_name: &str) -> Vec<String> {
@@ -691,13 +700,10 @@ pub fn init_prof_bt(_item: TokenStream) -> TokenStream {
                         backtrace::resolve(ip as *mut _, |sym| {
                             if sym_str.is_some() { return; }
                             if let Some(name) = sym.name() {
-                                sym_str = Some(format!("{}", name));
+                                sym_str = Some(Self::clean_symbol(name));
                             }
                         });
-                        let sym = match sym_str { Some(s) => s, None => continue };
-                        let clean = Self::strip_generics(
-                            Self::strip_closure_suffix(Self::strip_hash(&sym))
-                        );
+                        let clean = match sym_str { Some(s) => s, None => continue };
                         if Self::is_noise(&clean) { continue; }
                         if func_sym.is_none()
                             && (clean == current_base
