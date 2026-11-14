@@ -15,6 +15,19 @@ extern struct util_prov efa_util_prov;
 	EFA_INFO(subsys, fn ": %s(%d)\n", strerror(errno), errno)
 #define EFA_WARN_ERRNO(subsys, fn, errno) \
 	EFA_WARN(subsys, fn ": %s(%d)\n", strerror(errno), errno)
+/* Separate error log that recognizes libfabric errors */
+#define EFA_WARN_FI_ERRNO(subsys, fn, errno) \
+	EFA_WARN(subsys, fn ": %s(%d)\n", fi_strerror(errno), errno)
 #define EFA_DBG(subsys, ...) FI_DBG(&efa_prov, subsys, __VA_ARGS__)
+
+static inline
+int efa_prov_info_set_fabric_name(struct fi_info *prov_info, char *fabric_name)
+{
+	prov_info->fabric_attr->name = calloc(1, strlen(fabric_name) + 1);
+	if (!prov_info->fabric_attr->name)
+		return -FI_ENOMEM;
+	strcpy(prov_info->fabric_attr->name, fabric_name);
+	return FI_SUCCESS;
+}
 
 #endif

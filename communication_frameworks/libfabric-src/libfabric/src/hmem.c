@@ -100,7 +100,7 @@ static int ofi_hmem_no_dev_reg_copy_from_hmem(uint64_t handle, void *dest,
 static int ofi_hmem_system_dev_register(const void *addr, size_t size,
 					uint64_t *handle)
 {
-	*handle = (uint64_t) addr;
+	*handle = (uint64_t)(uintptr_t) addr;
 	return FI_SUCCESS;
 }
 
@@ -119,6 +119,7 @@ static int ofi_hmem_system_dev_reg_copy(uint64_t handle, void *dest,
 struct ofi_hmem_ops hmem_ops[] = {
 	[FI_HMEM_SYSTEM] = {
 		.initialized = true,
+		.async_copy_enabled = false,
 		.init = ofi_hmem_init_noop,
 		.cleanup = ofi_hmem_cleanup_noop,
 		.copy_to_hmem = ofi_memcpy,
@@ -141,18 +142,20 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_to_hmem = ofi_hmem_system_dev_reg_copy,
 		.dev_reg_copy_from_hmem = ofi_hmem_system_dev_reg_copy,
 		.get_dmabuf_fd = ofi_hmem_no_get_dmabuf_fd,
+		.put_dmabuf_fd = ofi_hmem_no_put_dmabuf_fd,
 	},
 	[FI_HMEM_CUDA] = {
 		.initialized = false,
+		.async_copy_enabled = false,
 		.init = cuda_hmem_init,
 		.cleanup = cuda_hmem_cleanup,
 		.copy_to_hmem = cuda_copy_to_dev,
 		.copy_from_hmem = cuda_copy_from_dev,
-		.create_async_copy_event = ofi_no_create_async_copy_event,
-		.free_async_copy_event = ofi_no_free_async_copy_event,
-		.async_copy_to_hmem = ofi_no_async_memcpy,
-		.async_copy_from_hmem = ofi_no_async_memcpy,
-		.async_copy_query = ofi_no_async_copy_query,
+		.create_async_copy_event = cuda_create_async_copy_event,
+		.free_async_copy_event = cuda_free_async_copy_event,
+		.async_copy_to_hmem = cuda_async_copy_to_dev,
+		.async_copy_from_hmem = cuda_async_copy_from_dev,
+		.async_copy_query = cuda_async_copy_query,
 		.is_addr_valid = cuda_is_addr_valid,
 		.get_handle = cuda_get_handle,
 		.open_handle = cuda_open_handle,
@@ -167,9 +170,11 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_to_hmem = cuda_dev_reg_copy_to_hmem,
 		.dev_reg_copy_from_hmem = cuda_dev_reg_copy_from_hmem,
 		.get_dmabuf_fd = cuda_get_dmabuf_fd,
+		.put_dmabuf_fd = cuda_put_dmabuf_fd,
 	},
 	[FI_HMEM_ROCR] = {
 		.initialized = false,
+		.async_copy_enabled = false,
 		.init = rocr_hmem_init,
 		.cleanup = rocr_hmem_cleanup,
 		.copy_to_hmem = rocr_copy_to_dev,
@@ -193,9 +198,11 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_to_hmem = rocr_dev_reg_copy_to_hmem,
 		.dev_reg_copy_from_hmem = rocr_dev_reg_copy_from_hmem,
 		.get_dmabuf_fd = rocr_hmem_get_dmabuf_fd,
+		.put_dmabuf_fd = rocr_hmem_put_dmabuf_fd,
 	},
 	[FI_HMEM_ZE] = {
 		.initialized = false,
+		.async_copy_enabled = false,
 		.init = ze_hmem_init,
 		.cleanup = ze_hmem_cleanup,
 		.copy_to_hmem = ze_hmem_copy,
@@ -219,9 +226,11 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_to_hmem = ze_dev_reg_copy_to_hmem,
 		.dev_reg_copy_from_hmem = ze_dev_reg_copy_from_hmem,
 		.get_dmabuf_fd = ze_hmem_get_dmabuf_fd,
+		.put_dmabuf_fd = ofi_hmem_no_put_dmabuf_fd,
 	},
 	[FI_HMEM_NEURON] = {
 		.initialized = false,
+		.async_copy_enabled = false,
 		.init = neuron_hmem_init,
 		.cleanup = neuron_hmem_cleanup,
 		.copy_to_hmem = neuron_copy_to_dev,
@@ -244,9 +253,11 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_to_hmem = ofi_hmem_no_dev_reg_copy_to_hmem,
 		.dev_reg_copy_from_hmem = ofi_hmem_no_dev_reg_copy_from_hmem,
 		.get_dmabuf_fd = neuron_get_dmabuf_fd,
+		.put_dmabuf_fd = neuron_put_dmabuf_fd,
 	},
 	[FI_HMEM_SYNAPSEAI] = {
 		.initialized = false,
+		.async_copy_enabled = false,
 		.init = synapseai_init,
 		.cleanup = synapseai_cleanup,
 		.copy_to_hmem = synapseai_copy_to_hmem,
@@ -269,6 +280,7 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_to_hmem = ofi_hmem_no_dev_reg_copy_to_hmem,
 		.dev_reg_copy_from_hmem = ofi_hmem_no_dev_reg_copy_from_hmem,
 		.get_dmabuf_fd = synapseai_get_dmabuf_fd,
+		.put_dmabuf_fd = ofi_hmem_no_put_dmabuf_fd,
 	},
 };
 
@@ -413,9 +425,9 @@ static ssize_t ofi_dev_reg_copy_hmem_iov_buf(enum fi_hmem_iface hmem_iface, uint
 	return done;
 }
 
-static ssize_t ofi_copy_mr_iov(struct ofi_mr **mr, const struct iovec *iov,
-		size_t iov_count, size_t offset, void *buf,
-		size_t size, int dir)
+ssize_t ofi_copy_mr_iov(struct ofi_mr **mr, const struct iovec *iov,
+			size_t iov_count, size_t offset, void *buf,
+			size_t size, int dir)
 {
 	uint64_t done = 0, len;
 	uint64_t hmem_iface, hmem_device, hmem_flags;
@@ -444,11 +456,11 @@ static ssize_t ofi_copy_mr_iov(struct ofi_mr **mr, const struct iovec *iov,
 		if (hmem_flags & OFI_HMEM_DATA_DEV_REG_HANDLE) {
 			if (dir == OFI_COPY_BUF_TO_IOV)
 				ofi_hmem_dev_reg_copy_to_hmem(
-					hmem_iface, (uint64_t) hmem_data,
+					hmem_iface, (uint64_t)(uintptr_t) hmem_data,
 					hmem_buf, (char *) buf + done, len);
 			else
 				ofi_hmem_dev_reg_copy_from_hmem(
-					hmem_iface, (uint64_t) hmem_data,
+					hmem_iface, (uint64_t)(uintptr_t) hmem_data,
 					(char *) buf + done, hmem_buf, len);
 			ret = FI_SUCCESS;
 		} else if (dir == OFI_COPY_BUF_TO_IOV)
@@ -568,9 +580,10 @@ int ofi_hmem_open_handle(enum fi_hmem_iface iface, void **handle,
 					   mapped_addr);
 }
 
-int ofi_hmem_close_handle(enum fi_hmem_iface iface, void *mapped_addr)
+int ofi_hmem_close_handle(enum fi_hmem_iface iface, void *mapped_addr,
+			  void **handle)
 {
-	return hmem_ops[iface].close_handle(mapped_addr);
+	return hmem_ops[iface].close_handle(mapped_addr, handle);
 }
 
 int ofi_hmem_get_base_addr(enum fi_hmem_iface iface, const void *addr,
@@ -676,6 +689,22 @@ void ofi_hmem_init(void)
 		if (disable_p2p == 1)
 			ofi_hmem_disable_p2p = true;
 	}
+
+	ofi_hmem_set_async_copy_enabled();
+}
+
+void ofi_hmem_set_async_copy_enabled(void)
+{
+	int enable = 1;
+
+	if (ofi_hmem_is_initialized(FI_HMEM_CUDA)) {
+		fi_param_get_bool(NULL, "hmem_cuda_enable_async_copy",
+				  &enable);
+		hmem_ops[FI_HMEM_CUDA].async_copy_enabled = enable;
+	}
+
+	if (ofi_hmem_is_initialized(FI_HMEM_ROCR))
+		hmem_ops[FI_HMEM_ROCR].async_copy_enabled = true;
 }
 
 void ofi_hmem_cleanup(void)
@@ -818,4 +847,38 @@ int ofi_hmem_get_dmabuf_fd(enum fi_hmem_iface iface, const void *addr,
 			   uint64_t size, int *fd, uint64_t *offset)
 {
 	return hmem_ops[iface].get_dmabuf_fd(addr, size, fd, offset);
+}
+
+int ofi_hmem_put_dmabuf_fd(enum fi_hmem_iface iface, int fd)
+{
+	return hmem_ops[iface].put_dmabuf_fd(fd);
+}
+
+/**
+ * @brief Check if DMABUF is enabled for a specific HMEM interface
+ *
+ * This function checks the environment variables to determine if DMABUF
+ * should be used for the specified HMEM interface.
+ *
+ * @param[in] iface The HMEM interface to check
+ * @return true if DMABUF is enabled for the interface, false otherwise
+ */
+bool ofi_hmem_is_dmabuf_env_var_enabled(enum fi_hmem_iface iface)
+{
+	switch (iface) {
+	case FI_HMEM_SYSTEM:
+		return false;
+	case FI_HMEM_CUDA:
+		return cuda_is_dmabuf_requested();
+	case FI_HMEM_NEURON:
+		return neuron_is_dmabuf_requested();
+	case FI_HMEM_SYNAPSEAI:
+		return synapseai_is_dmabuf_requested();
+	case FI_HMEM_ROCR:
+		return rocr_is_dmabuf_requested();
+	case FI_HMEM_ZE:
+		return ze_is_dmabuf_requested();
+	default:
+		return false;
+	}
 }

@@ -2,7 +2,7 @@
  * Copyright (c) 2015 Cray Inc. All rights reserved.
  * Copyright (c) 2018 Intel Corp, Inc.  All rights reserved.
  * Copyright (C) 2026 Cornelis Networks.
- *
+ * 
  * This software is available to you under a choice of one of two
  * licenses.  You may choose to be licensed under the terms of the GNU
  * General Public License (GPL) Version 2, available from the file
@@ -81,6 +81,10 @@ ofi_rbmap_create(int (*compare)(struct ofi_rbmap *map, void *key, void *data));
 void ofi_rbmap_destroy(struct ofi_rbmap *map);
 void ofi_rbmap_init(struct ofi_rbmap *map,
 		int (*compare)(struct ofi_rbmap *map, void *key, void *data));
+typedef int (*ofi_rbmap_node_func_t)(struct ofi_rbmap *map,
+				      struct ofi_rbnode *node, void *context);
+int ofi_rbmap_foreach(struct ofi_rbmap *map, struct ofi_rbnode *root,
+		      ofi_rbmap_node_func_t func, void *context);
 void ofi_rbmap_cleanup(struct ofi_rbmap *map);
 
 struct ofi_rbnode *ofi_rbmap_get_root(struct ofi_rbmap *map);

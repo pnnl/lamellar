@@ -12,28 +12,33 @@
 #include "efa_rdm_tracepoint.h"
 #include "efa_rdm_pke_req.h"
 #include "efa_rdm_pkt_type.h"
+#include "efa_rdm_mr.h"
+#include "efa_rdm_cq.h"
 
 void efa_rdm_txe_construct(struct efa_rdm_ope *txe,
 			   struct efa_rdm_ep *ep,
 			   struct efa_rdm_peer *peer,
 			   const struct fi_msg *msg,
-			   uint32_t op, uint64_t flags)
+			   uint32_t op, uint64_t fi_flags,
+			   uint32_t internal_flags)
 {
 	uint64_t tx_op_flags;
 
 	txe->ep = ep;
 	txe->type = EFA_RDM_TXE;
 	txe->op = op;
-	txe->tx_id = ofi_buf_index(txe);
+	txe->tx_id = efa_rdm_ope_get_ope_id(txe);
+	/* the receiver's id is only learned from its first CTS */
+	txe->rx_id = EFA_RDM_OPE_ID_INVALID;
 	txe->state = EFA_RDM_TXE_REQ;
-	txe->addr = msg->addr;
 	txe->peer = peer;
 	/* peer would be NULL for local read operation */
 	if (txe->peer) {
 		dlist_insert_tail(&txe->peer_entry, &txe->peer->txe_list);
 	}
 
-	txe->internal_flags = 0;
+	txe->internal_flags = internal_flags;
+	txe->protocol = 0;
 	txe->bytes_received = 0;
 	txe->bytes_copied = 0;
 	txe->bytes_acked = 0;
@@ -47,20 +52,19 @@ void efa_rdm_txe_construct(struct efa_rdm_ope *txe,
 
 	memcpy(txe->iov, msg->msg_iov, sizeof(struct iovec) * msg->iov_count);
 	memset(txe->mr, 0, sizeof(*txe->mr) * msg->iov_count);
-	if (msg->desc)
+	efa_rdm_mr_gen_init_ope_desc(txe);
+	if (msg->desc) {
 		memcpy(txe->desc, msg->desc, sizeof(*msg->desc) * msg->iov_count);
-	else
-		memset(txe->desc, 0, sizeof(txe->desc));
+		efa_rdm_mr_gen_capture_in_ope_desc(txe);
+	} else {
+		memset(txe->desc, 0, sizeof(*txe->desc) * msg->iov_count);
+	}
 
 	/* cq_entry on completion */
 	txe->cq_entry.op_context = msg->context;
 	txe->cq_entry.data = msg->data;
 	txe->cq_entry.len = ofi_total_iov_len(txe->iov, txe->iov_count);
 	txe->cq_entry.buf = OFI_LIKELY(txe->cq_entry.len > 0) ? txe->iov[0].iov_base : NULL;
-
-	if (ep->user_info->mode & FI_MSG_PREFIX) {
-		ofi_consume_iov_desc(txe->iov, txe->desc, &txe->iov_count, ep->msg_prefix_size);
-	}
 	txe->total_len = ofi_total_iov_len(txe->iov, txe->iov_count);
 
 	/* set flags */
@@ -69,8 +73,9 @@ void efa_rdm_txe_construct(struct efa_rdm_ope *txe,
 	tx_op_flags = ep->base_ep.util_ep.tx_op_flags;
 	if (ep->base_ep.util_ep.tx_msg_flags == 0)
 		tx_op_flags &= ~FI_COMPLETION;
-	txe->fi_flags = flags | tx_op_flags;
+	txe->fi_flags = fi_flags | tx_op_flags;
 	txe->bytes_runt = 0;
+	txe->local_read_pkt_entry = NULL;
 	dlist_init(&txe->entry);
 
 	switch (op) {
@@ -97,11 +102,16 @@ void efa_rdm_txe_construct(struct efa_rdm_ope *txe,
 		EFA_WARN(FI_LOG_CQ, "invalid operation type\n");
 		assert(0);
 	}
+
+	efa_rdm_domain_ope_list_lock(efa_rdm_ep_rdm_domain(ep));
+	dlist_insert_tail(&txe->ep_entry, &ep->base_ep.ope_list);
+	efa_rdm_domain_ope_list_unlock(efa_rdm_ep_rdm_domain(ep));
 }
 
 void efa_rdm_txe_release(struct efa_rdm_ope *txe)
 {
 	int i, err = 0;
+	uint8_t gen;
 	struct dlist_entry *tmp;
 	struct efa_rdm_pke *pkt_entry;
 
@@ -122,7 +132,20 @@ void efa_rdm_txe_release(struct efa_rdm_ope *txe)
 		}
 	}
 
+	efa_rdm_domain_ope_list_lock(efa_rdm_ep_rdm_domain(txe->ep));
 	dlist_remove(&txe->ep_entry);
+	efa_rdm_domain_ope_list_unlock(efa_rdm_ep_rdm_domain(txe->ep));
+
+	/**
+	 * Make sure the entry is removed
+	 * from ope_longcts_list when the ope
+	 * is released for whatever reasons.
+	 * Skip removal if receipt was already processed
+	 * (which would have already removed it from the list).
+	 */
+	if (txe->state == EFA_RDM_OPE_SEND &&
+	    !(txe->internal_flags & EFA_RDM_TXE_REMOTE_ACK_RECEIVED))
+		dlist_remove(&txe->entry);
 
 	dlist_foreach_container_safe(&txe->queued_pkts,
 				     struct efa_rdm_pke,
@@ -130,14 +153,20 @@ void efa_rdm_txe_release(struct efa_rdm_ope *txe)
 		efa_rdm_pke_release_tx(pkt_entry);
 	}
 
-	if (txe->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS)
+	if (txe->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS) {
 		dlist_remove(&txe->queued_entry);
+		txe->internal_flags &= ~EFA_RDM_OPE_QUEUED_FLAGS;
+	}
 
+	/* Bump the slot generation so any id this txe handed the peer stops
+	 * resolving, and carry it across the poisoning: it is the only thing
+	 * that tells such an id from one naming the slot's next occupant. */
+	gen = txe->gen + 1;
 #ifdef ENABLE_EFA_POISONING
 	efa_rdm_poison_mem_region(txe,
 			      sizeof(struct efa_rdm_ope));
 #endif
-	txe->state = EFA_RDM_OPE_FREE;
+	txe->gen = gen;
 	ofi_buf_free(txe);
 }
 
@@ -151,11 +180,33 @@ void efa_rdm_rxe_release_internal(struct efa_rdm_ope *rxe)
 	struct efa_rdm_pke *pkt_entry;
 	struct dlist_entry *tmp;
 	int i, err;
+	uint8_t gen;
 
 	if (rxe->peer)
 		dlist_remove(&rxe->peer_entry);
 
+	efa_rdm_domain_ope_list_lock(efa_rdm_ep_rdm_domain(rxe->ep));
 	dlist_remove(&rxe->ep_entry);
+	efa_rdm_domain_ope_list_unlock(efa_rdm_ep_rdm_domain(rxe->ep));
+
+	/**
+	 * Make sure the entry is removed
+	 * from ope_longcts_list when the ope
+	 * is released for whatever reasons.
+	 */
+	if (rxe->state == EFA_RDM_OPE_SEND)
+		dlist_remove(&rxe->entry);
+
+	if (rxe->rxe_map)
+		efa_rdm_rxe_map_remove(rxe->rxe_map, rxe->msg_id, rxe);
+
+	/*
+	 * Drop any deferred blocking copies that still reference this rxe. The
+	 * per-endpoint copy batch outlives a single transfer, so an rxe torn
+	 * down early (e.g. peer-aborted) can leave held packets pointing at it;
+	 * purging here keeps a later flush from touching the freed rxe.
+	 */
+	efa_rdm_ep_purge_queued_blocking_copy_for_rxe(rxe);
 
 	for (i = 0; i < rxe->iov_count; i++) {
 		if (rxe->mr[i]) {
@@ -174,14 +225,18 @@ void efa_rdm_rxe_release_internal(struct efa_rdm_ope *rxe)
 				     pkt_entry, entry, tmp)
 		efa_rdm_pke_release_tx(pkt_entry);
 
-	if (rxe->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS)
+	if (rxe->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS) {
 		dlist_remove(&rxe->queued_entry);
+		rxe->internal_flags &= ~EFA_RDM_OPE_QUEUED_FLAGS;
+	}
 
+	/* carried across the poisoning for the same reason as a txe's */
+	gen = rxe->gen + 1;
 #ifdef ENABLE_EFA_POISONING
 	efa_rdm_poison_mem_region(rxe,
 			      sizeof(struct efa_rdm_ope));
 #endif
-	rxe->state = EFA_RDM_OPE_FREE;
+	rxe->gen = gen;
 	ofi_buf_free(rxe);
 }
 
@@ -262,28 +317,37 @@ void efa_rdm_rxe_release(struct efa_rdm_ope *rxe)
  */
 void efa_rdm_ope_try_fill_desc(struct efa_rdm_ope *ope, int mr_iov_start, uint64_t access)
 {
+	struct efa_domain *domain;
 	int i, err;
 
 	for (i = mr_iov_start; i < ope->iov_count; ++i) {
 		if (ope->desc[i])
 			continue;
 
-		err = fi_mr_regv(
-			&efa_rdm_ep_domain(ope->ep)->util_domain.domain_fid,
-			ope->iov + i, 1, access, 0, 0, 0, &ope->mr[i],
-			NULL);
+		if (OFI_UNLIKELY(ope->ep->base_ep.domain->mr_local))
+			EFA_WARN(FI_LOG_EP_CTRL,
+				 "No valid desc is provided, not compliant with FI_MR_LOCAL. "
+				 "buf: %p len: %ld access: %#lx\n",
+				 ope->iov[i].iov_base, ope->iov[i].iov_len, access);
+
+		domain = efa_rdm_ep_domain(ope->ep);
+		err = efa_rdm_mr_cache_regv(
+			&domain->util_domain.domain_fid, ope->iov + i, 1,
+			access, 0, 0, 0, &ope->mr[i], NULL);
 
 		if (err) {
 			EFA_WARN(FI_LOG_EP_CTRL,
-				"fi_mr_reg failed! buf: %p len: %ld access: %lx\n",
-				ope->iov[i].iov_base, ope->iov[i].iov_len,
-				access);
+				 "Failed to register internal buffer! buf: %p "
+				 "len: %ld access: %#lx\n",
+				 ope->iov[i].iov_base, ope->iov[i].iov_len,
+				 access);
 
 			ope->mr[i] = NULL;
 		} else {
 			ope->desc[i] = fi_mr_desc(ope->mr[i]);
 		}
 	}
+	efa_rdm_mr_gen_capture_in_ope_desc(ope);
 }
 
 int efa_rdm_txe_prepare_to_be_read(struct efa_rdm_ope *txe, struct fi_rma_iov *read_iov)
@@ -318,17 +382,13 @@ int efa_rdm_txe_prepare_to_be_read(struct efa_rdm_ope *txe, struct fi_rma_iov *r
 static inline
 void efa_rdm_txe_set_runt_size(struct efa_rdm_ep *ep, struct efa_rdm_ope *txe)
 {
-	struct efa_rdm_peer *peer;
-
 	assert(txe->type == EFA_RDM_TXE);
 
 	if (txe->bytes_runt > 0)
 		return;
 
-	peer = efa_rdm_ep_get_peer(ep, txe->addr);
-
-	assert(peer);
-	txe->bytes_runt = efa_rdm_peer_get_runt_size(peer, ep, txe);
+	assert(txe->peer);
+	txe->bytes_runt = efa_rdm_peer_get_runt_size(txe->peer, ep, txe);
 
 	assert(txe->bytes_runt);
 }
@@ -411,7 +471,7 @@ size_t efa_rdm_txe_max_req_data_capacity(struct efa_rdm_ep *ep, struct efa_rdm_o
 /**
  * @brief prepare ope to send the give pkt type
  *
- * For given packet type, calcuate how many packets are going to be
+ * For given packet type, calculate how many packets are going to be
  * sent. If there are more than 1 packet, calculate how many data
  * each packet will carry.
  *
@@ -429,25 +489,22 @@ size_t efa_rdm_txe_max_req_data_capacity(struct efa_rdm_ep *ep, struct efa_rdm_o
  * On success, return 0
  * If there is not enough available packet entry in TX packet pool, return -FI_EAGAIN
  */
-ssize_t efa_rdm_ope_prepare_to_post_send(struct efa_rdm_ope *ope,
-					 int pkt_type,
-					 int *pkt_entry_cnt,
-					 int *pkt_entry_data_size_vec)
+ssize_t efa_rdm_ope_prepare_to_post_send(struct efa_rdm_ope *ope, int pkt_type,
+					 size_t *pkt_entry_cnt,
+					 size_t *pkt_entry_data_size_vec)
 {
 	struct efa_rdm_ep *ep;
 	size_t total_pkt_entry_data_size; /* total number of bytes send via packet entry's payload */
 	size_t single_pkt_entry_data_size;
 	size_t single_pkt_entry_max_data_size;
 	int i, memory_alignment, remainder, iface;
-	int available_tx_pkts;
+	size_t available_tx_pkts;
 
 	ep = ope->ep;
 	assert(ep->efa_max_outstanding_tx_ops >=
 	       ep->efa_outstanding_tx_ops + ep->efa_rnr_queued_pkt_cnt);
 
-	available_tx_pkts = ep->efa_max_outstanding_tx_ops
-		- ep->efa_outstanding_tx_ops
-		- ep->efa_rnr_queued_pkt_cnt;
+	available_tx_pkts = efa_rdm_ep_get_available_tx_pkts(ep);
 
 	if (available_tx_pkts == 0)
 		return -FI_EAGAIN;
@@ -457,7 +514,7 @@ ssize_t efa_rdm_ope_prepare_to_post_send(struct efa_rdm_ope *ope,
 		*pkt_entry_cnt = (ope->window - 1) / ope->ep->max_data_payload_size + 1;
 		if (*pkt_entry_cnt > available_tx_pkts)
 			*pkt_entry_cnt = available_tx_pkts;
-		assert(*pkt_entry_cnt > 0 && *pkt_entry_cnt <= EFA_RDM_EP_MAX_WR_PER_IBV_POST_SEND);
+		assert(*pkt_entry_cnt > 0 && *pkt_entry_cnt <= efa_base_ep_get_tx_pool_size(&ope->ep->base_ep));
 		for (i = 0; i < *pkt_entry_cnt - 1; ++i)
 			pkt_entry_data_size_vec[i] = ope->ep->max_data_payload_size;
 
@@ -477,7 +534,7 @@ ssize_t efa_rdm_ope_prepare_to_post_send(struct efa_rdm_ope *ope,
 		single_pkt_entry_max_data_size = efa_rdm_txe_max_req_data_capacity(ep, ope, pkt_type);
 		assert(single_pkt_entry_max_data_size);
 
-		iface = ope->desc[0] ? ((struct efa_mr*) ope->desc[0])->peer.iface : FI_HMEM_SYSTEM;
+		iface = ope->desc[0] ? ((struct efa_mr*) ope->desc[0])->iface : FI_HMEM_SYSTEM;
 		memory_alignment = efa_rdm_ep_get_memory_alignment(ep, iface);
 
 		*pkt_entry_cnt = (total_pkt_entry_data_size - 1) / single_pkt_entry_max_data_size + 1;
@@ -549,7 +606,8 @@ void efa_rdm_rxe_handle_error(struct efa_rdm_ope *rxe, int err, int prov_errno)
 	struct util_cq *util_cq;
 	struct dlist_entry *tmp;
 	struct efa_rdm_pke *pkt_entry;
-	int write_cq_err;
+	enum efa_rdm_ope_state prev_state;
+	char err_msg[EFA_ERROR_MSG_BUFFER_LENGTH] = {0};
 
 	assert(rxe->type == EFA_RDM_RXE);
 
@@ -566,48 +624,62 @@ void efa_rdm_rxe_handle_error(struct efa_rdm_ope *rxe, int err, int prov_errno)
 	case EFA_RDM_RXE_UNEXP:
 	case EFA_RDM_RXE_MATCHED:
 		break;
+	case EFA_RDM_OPE_SEND:
+		dlist_remove(&rxe->entry);
+		break;
 	case EFA_RDM_RXE_RECV:
 #if ENABLE_DEBUG
 		dlist_remove(&rxe->pending_recv_entry);
 #endif
 		break;
+	case EFA_RDM_OPE_ERR:
+		/* Already progressed, no-op */
+		return;
 	default:
 		EFA_WARN(FI_LOG_CQ, "rxe unknown state %d\n",
 			rxe->state);
 		assert(0 && "rxe unknown state");
 	}
 
+	prev_state = rxe->state;
+	rxe->state = EFA_RDM_OPE_ERR;
+
 	dlist_foreach_container_safe(&rxe->queued_pkts,
 				     struct efa_rdm_pke,
 				     pkt_entry, entry, tmp)
 		efa_rdm_pke_release_tx(pkt_entry);
 
-	if (rxe->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS)
+	if (rxe->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS) {
 		dlist_remove(&rxe->queued_entry);
+		rxe->internal_flags &= ~EFA_RDM_OPE_QUEUED_FLAGS;
+	}
 
 	if (rxe->unexp_pkt) {
-		efa_rdm_pke_release_rx(rxe->unexp_pkt);
+		efa_rdm_pke_release_rx_list(rxe->unexp_pkt);
 		rxe->unexp_pkt = NULL;
 	}
 
 	err_entry.flags = rxe->cq_entry.flags;
-	if (rxe->state != EFA_RDM_RXE_UNEXP)
+	if (prev_state != EFA_RDM_RXE_UNEXP)
 		err_entry.op_context = rxe->cq_entry.op_context;
 	err_entry.buf = rxe->cq_entry.buf;
 	err_entry.data = rxe->cq_entry.data;
 	err_entry.tag = rxe->cq_entry.tag;
-	if (OFI_UNLIKELY(efa_rdm_write_error_msg(ep, rxe->addr, err, prov_errno,
-	                                         &err_entry.err_data, &err_entry.err_data_size))) {
+	if (OFI_UNLIKELY(efa_rdm_write_error_msg(ep, rxe->peer, prov_errno,
+	                                         err_msg, &err_entry.err_data_size))) {
 		err_entry.err_data_size = 0;
+	} else {
+		err_entry.err_data = err_msg;
 	}
 
-	EFA_WARN(FI_LOG_CQ, "err: %d, message: %s (%d)\n",
+	EFA_INFO(FI_LOG_CQ, "err: %d, message: %s (%d)\n",
 		err_entry.err,
 		err_entry.err_data
 			? (const char *) err_entry.err_data
 			: efa_strerror(err_entry.prov_errno),
 		 err_entry.prov_errno);
 	efa_show_help(err_entry.prov_errno);
+
 	/*
 	 * TODO: We can't free the rxe as we may receive additional
 	 * packets for this entry. Add ref counting so the rxe can safely
@@ -615,13 +687,385 @@ void efa_rdm_rxe_handle_error(struct efa_rdm_ope *rxe, int err, int prov_errno)
 	 */
 	//efa_rdm_rxe_release(rxe);
 
-	efa_cntr_report_error(&ep->base_ep.util_ep, err_entry.flags);
-	write_cq_err = ofi_cq_write_error(util_cq, &err_entry);
-	if (write_cq_err) {
+	if (rxe->internal_flags & EFA_RDM_OPE_INTERNAL) {
+		EFA_WARN(FI_LOG_CQ, "EFA provider internal rxe failure err: %d, message: %s (%d)\n",
+			err_entry.err,
+			err_entry.err_data
+				? (const char *) err_entry.err_data
+				: efa_strerror(err_entry.prov_errno),
+		 	err_entry.prov_errno);
+
 		EFA_WARN(FI_LOG_CQ,
-			"Error writing error cq entry when handling RX error\n");
+			"Writing eq error for rxe from internal operations\n");
 		efa_base_ep_write_eq_error(&ep->base_ep, err, prov_errno);
+		return;
 	}
+
+	efa_cntr_report_error(&ep->base_ep.util_ep, err_entry.flags);
+	efa_rdm_cq_write_error(&ep->base_ep, util_cq, &err_entry, "RXE");
+}
+
+/**
+ * @brief Mark a receiver-side rxe as peer-aborted
+ *
+ * The rxe's in-protocol device op failed because the peer withdrew
+ * (sender MR closed / EP gone), detected locally (failed RDMA READ) or
+ * via an inbound PEER_ERROR_PKT. Does NO user-visible work: sibling WRs
+ * may still be DMAing into the recv buffer or referencing the rxe, so
+ * the completion and release are deferred to
+ * efa_rdm_rxe_release_peer_abort_if_drained() at WR drain.
+ *
+ * This is the receiver's single decision point for entering the abort path,
+ * the mirror of efa_rdm_txe_mark_peer_abort_if_needed(). Callers must honor
+ * the return value: emit and drain both require the mark.
+ *
+ * @param[in,out] rxe        failing user-posted recv rxe
+ * @param[in]     prov_errno underlying device prov_errno (for logging)
+ * @return true if the rxe is peer-aborting (marked here or already marked);
+ *         false if it is out of scope, in which case nothing was modified
+ */
+bool efa_rdm_rxe_mark_peer_aborted_if_needed(struct efa_rdm_ope *rxe, int prov_errno)
+{
+	assert(rxe);
+	assert(rxe->type == EFA_RDM_RXE);
+
+	/* Emulated RMA/atomic ops are not supported on the PEER_ERROR path */
+	if (!efa_rdm_ope_is_peer_abort_capable(rxe)) {
+		EFA_INFO(FI_LOG_CQ,
+			 "Peer abort of rxe %p declined: op=%u is not a "
+			 "two-sided recv; using the ordinary error path.\n",
+			 rxe, rxe->op);
+		return false;
+	}
+
+	if (rxe->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING)
+		return true;
+
+	EFA_INFO(FI_LOG_CQ,
+		 "Peer-abort marked on rxe %p (op=%u, device prov_errno=%d %s); "
+		 "deferring user error completion to WR drain\n",
+		 rxe, rxe->op, prov_errno, efa_strerror(prov_errno));
+
+	/* The drain helper owns this rxe's completion + release once every
+	 * WR using it as wr_id has drained. */
+	rxe->internal_flags |= EFA_RDM_OPE_PEER_ABORT_PENDING;
+
+	return true;
+}
+
+/**
+ * @brief Write the deferred RX error completion and reap
+ *        a peer-aborted rxe.
+ *
+ * Deferred to here because the rxe is the wr_id for every READ/control
+ * WR a long-read or LONGCTS recv posts, and those READ WRs may still be
+ * DMAing into the recv buffer, and the RX completion is what authorizes
+ * the app to reuse it, and freeing the rxe with a WR outstanding is a
+ * use-after-free. It then writes the clean FI_ECANCELED /
+ * FI_EFA_ERR_PEER_ABORTED completion, returns peer_rxe to the SRX (firing
+ * the FI_MULTI_RECV release entry for a multi-recv child), and frees the rxe.
+ *
+ * Idempotent; called from every site that can retire the RXE's last WR.
+ */
+void efa_rdm_rxe_release_peer_abort_if_drained(struct efa_rdm_ope *rxe)
+{
+	/*
+	 * Precondition: callers only invoke this on an rxe already marked
+	 * peer-aborting -- either behind an explicit PENDING gate or right
+	 * after efa_rdm_rxe_mark_peer_aborted_if_needed(). The idempotent "no-op until
+	 * the WRs drain" behavior is provided by the checks below.
+	 */
+	assert(rxe->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING);
+	/* Do not send PEER_ERROR or write completion if there are outstanding packets */
+	if (rxe->efa_outstanding_tx_ops != 0)
+		return;
+	/* Do not send PEER_ERROR or write completion if there are queue'd packets */
+	if (rxe->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS)
+		return;
+
+	efa_rdm_rxe_handle_error(rxe, FI_ECANCELED, FI_EFA_ERR_PEER_ABORTED);
+	efa_rdm_rxe_release(rxe);
+}
+
+/**
+ * @brief Notify the sender of a peer abort by posting a PEER_ERROR_PKT.
+ *
+ * Emit only for REMOTE_ERROR_BAD_ADDRESS (sender MR canceled, peer EP
+ * still alive) and when the peer supports the feature (standard gate:
+ * ep->homogeneous_peers || peer->is_self ||
+ * efa_rdm_peer_support_peer_error(peer)). For REMOTE_ERROR_ABORT the
+ * peer is gone, so emission is skipped (the sender's txe then leaks).
+ *
+ * Called once per rxe: the caller asserts PEER_ABORT_PENDING is unset
+ * before mark+emit and routes later sibling failures to the drain-only
+ * path, so this never posts a duplicate.
+ *
+ * @param[in,out] rxe        the marked rxe
+ * @param[in]     prov_errno underlying prov_errno
+ */
+void efa_rdm_rxe_emit_peer_error(struct efa_rdm_ope *rxe, int prov_errno)
+{
+	struct efa_rdm_ep *ep = rxe->ep;
+	bool errno_valid, peer_supports_err_pkt, should_emit;
+	ssize_t err;
+
+	assert(rxe->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING);
+
+	errno_valid = prov_errno == EFA_IO_COMP_STATUS_REMOTE_ERROR_BAD_ADDRESS;
+	peer_supports_err_pkt = (ep->homogeneous_peers ||
+			rxe->peer->is_self ||
+			efa_rdm_peer_support_peer_error(rxe->peer));
+	should_emit = errno_valid && peer_supports_err_pkt;
+
+	if (!should_emit) {
+		if (prov_errno != EFA_IO_COMP_STATUS_REMOTE_ERROR_BAD_ADDRESS) {
+			EFA_INFO(FI_LOG_CQ,
+				 "Peer-abort prov_errno=%d (%s) is not the "
+				 "MR-cancel case; skipping PEER_ERROR_PKT emission.\n",
+				 prov_errno, efa_strerror(prov_errno));
+		} else {
+			EFA_INFO(FI_LOG_CQ,
+				 "Peer does not advertise EFA_RDM_EXTRA_FEATURE_PEER_ERROR "
+				 "(or its handshake has not arrived yet, and "
+				 "FI_OPT_EFA_HOMOGENEOUS_PEERS is not set); "
+				 "skipping PEER_ERROR_PKT emission. Sender's txe "
+				 "will leak.\n");
+		}
+		return;
+	}
+
+	rxe->peer_error_prov_errno = prov_errno;
+	err = efa_rdm_ope_post_send_or_queue(rxe, EFA_RDM_PEER_ERROR_PKT);
+	if (OFI_UNLIKELY(err)) {
+		EFA_WARN(FI_LOG_CQ,
+			 "Failed to post PEER_ERROR_PKT err=%zd; falling back "
+			 "to local cleanup. Sender's txe will leak.\n", err);
+		/* EFA_RDM_OPE_PEER_ABORT_PENDING stays set so the drain helper
+		 * still releases the rxe once sibling READ WRs drain. */
+	}
+}
+
+/**
+ * @brief Write the single withheld TX completion for a peer-aborted txe.
+ *
+ * Surfaced as the dedicated FI_ECANCELED / FI_EFA_ERR_PEER_ABORTED pair (same
+ * as the RX side), not the raw device errno -- that raw errno only rides the
+ * wire to the peer in the PEER_ERROR_PKT. All cq_entry fields are stable across
+ * the abort window, so nothing needs snapshotting.
+ */
+static void efa_rdm_txe_write_deferred_peer_abort_completion(struct efa_rdm_ope *txe)
+{
+	struct efa_rdm_ep *ep = txe->ep;
+	struct fi_cq_err_entry err_entry;
+	char err_msg[EFA_ERROR_MSG_BUFFER_LENGTH] = {0};
+
+	memset(&err_entry, 0, sizeof(err_entry));
+	err_entry.err = FI_ECANCELED;
+	err_entry.prov_errno = FI_EFA_ERR_PEER_ABORTED;
+	err_entry.flags = txe->cq_entry.flags;
+	err_entry.op_context = txe->cq_entry.op_context;
+	err_entry.buf = txe->cq_entry.buf;
+	err_entry.data = txe->cq_entry.data;
+	err_entry.tag = txe->cq_entry.tag;
+
+	/* A peer-aborted txe is always a two-sided send (never an emulated RMA
+	 * op), which required a valid peer; a NULL-peer local read never enters
+	 * the abort path. (Two-sided here: EAGER/MEDIUM/RUNTREAD/LONGCTS/
+	 * LONGREAD RTMs.) */
+	assert(txe->op == ofi_op_msg || txe->op == ofi_op_tagged);
+	assert(txe->peer);
+	if (OFI_UNLIKELY(efa_rdm_write_error_msg(ep, txe->peer, err_entry.prov_errno,
+						 err_msg, &err_entry.err_data_size)))
+		err_entry.err_data_size = 0;
+	else
+		err_entry.err_data = err_msg;
+
+	efa_cntr_report_error(&ep->base_ep.util_ep, txe->cq_entry.flags);
+	efa_rdm_cq_write_error(&ep->base_ep, ep->base_ep.util_ep.tx_cq,
+			       &err_entry, "TXE");
+}
+
+/**
+ * @brief Release a sender-side errored txe once its PEER_ERROR_PKT
+ *        cleanup has drained.
+ *
+ * No-op until the txe is marked EFA_RDM_OPE_PEER_ABORT_PENDING and every
+ * WR using it as wr_id has drained (efa_outstanding_tx_ops == 0, nothing
+ * queued). Called from every send-completion / tx-error site that can
+ * retire the last such WR. The two phases key on EFA_RDM_PEER_ERROR_EMITTED_OR_SKIPPED:
+ * already emitted means the PEER_ERROR_PKT has drained, so write the withheld
+ * completion and free the txe; not yet emitted means emit the PEER_ERROR_PKT
+ * (only safe now that no data WR can race it) and keep the txe alive until
+ * that packet's own completion frees it.
+ *
+ * If the peer's handshake has not arrived yet, PEER_ERROR support is
+ * unknown and the emit decision is DEFERRED: the txe parks (alive on
+ * peer->txe_list, EMITTED unset) and efa_rdm_pke_handle_handshake_recv()
+ * re-drives this helper when the handshake lands.
+ */
+void efa_rdm_txe_progress_peer_abort_if_drained(struct efa_rdm_ope *txe)
+{
+	ssize_t err;
+	bool peer_support_err_pkt;
+
+	/*
+	 * Precondition: callers only invoke this on a txe already marked
+	 * peer-aborting -- either behind an explicit PENDING gate or right
+	 * after the txe was marked. The idempotent "no-op until the WRs
+	 * drain" behavior is provided by the checks below.
+	 */
+	assert(txe->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING);
+	/* Do not send PEER_ERROR or write completion if there are outstanding packets */
+	if (txe->efa_outstanding_tx_ops != 0)
+		return;
+	/* Do not send PEER_ERROR or write completion if there are queue'd packets */
+	if (txe->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS)
+		return;
+
+	if (txe->internal_flags & EFA_RDM_PEER_ERROR_EMITTED_OR_SKIPPED) {
+		/* The PEER_ERROR_PKT (if sent) has completed, write completion and free txe. */
+		efa_rdm_txe_write_deferred_peer_abort_completion(txe);
+		efa_rdm_txe_release(txe);
+		return;
+	}
+
+	/*
+	 * Stage-2 emit decision (every data WR has drained). Notify the peer
+	 * only if it can parse a PEER_ERROR_PKT (feature negotiated, self, or
+	 * homogeneous_peers); otherwise there is no one to tell, so surface the
+	 * completion and free now. When we emit, keep the txe alive -- the
+	 * packet's own completion re-runs this helper (EMITTED branch) to free
+	 * it. The wire identifiers (msg_id, and an optional op_id hint) are
+	 * derived from the txe in efa_rdm_pke_init_peer_error_for_ope().
+	 */
+	peer_support_err_pkt = txe->peer &&
+	    (txe->ep->homogeneous_peers || txe->peer->is_self ||
+	     efa_rdm_peer_support_peer_error(txe->peer));
+	if (peer_support_err_pkt) {
+		txe->internal_flags |= EFA_RDM_PEER_ERROR_EMITTED_OR_SKIPPED;
+		/* The PEER_ERROR_PKT carries no user payload, and from here on
+		 * this txe only ever (re)posts that packet. Drop its source-MR
+		 * association so the requeue-path MR gen check cannot cancel the
+		 * very notification that tells the peer to recover. */
+		txe->iov_count = 0;
+		err = efa_rdm_ope_post_send_or_queue(txe, EFA_RDM_PEER_ERROR_PKT);
+		if (OFI_UNLIKELY(err)) {
+			EFA_WARN(FI_LOG_CQ,
+				 "Sender-side abort: failed to post PEER_ERROR_PKT "
+				 "err=%zd. Receiver's rxe/reorder window may stall.\n",
+				 err);
+			/* No PEER_ERROR_PKT completion will arrive to run the
+			 * EMITTED branch, so surface the completion and free now. */
+			efa_rdm_txe_write_deferred_peer_abort_completion(txe);
+			efa_rdm_txe_release(txe);
+		}
+		return;
+	}
+
+	/*
+	 * Before the peer's HANDSHAKE arrives, support is UNKNOWN, not
+	 * absent: resolving it pessimistically would discard the one
+	 * notification that keeps the receiver's reorder window from parking
+	 * forever on this msg_id. Park the txe (alive on peer->txe_list,
+	 * EMITTED unset); the handshake handler re-drives this helper once
+	 * the peer's feature flags are known, and peer teardown reclaims the
+	 * txe if the handshake never arrives.
+	 */
+	if (txe->peer &&
+	    !(txe->peer->flags & EFA_RDM_PEER_HANDSHAKE_RECEIVED)) {
+		EFA_WARN(FI_LOG_CQ,
+			 "Sender-side abort of msg_id %u decided before the "
+			 "peer's handshake; deferring PEER_ERROR emit until "
+			 "the handshake arrives.\n", txe->msg_id);
+		return;
+	}
+
+	/* Handshake received and the peer does not advertise PEER_ERROR
+	 * support: there is genuinely no one to tell. Surface the single
+	 * completion now and free the txe. */
+	EFA_WARN(FI_LOG_CQ,
+		 "Peer does not support PEER_ERROR_PKT; dropping the abort "
+		 "notification for msg_id %u.\n", txe->msg_id);
+	efa_rdm_txe_write_deferred_peer_abort_completion(txe);
+	efa_rdm_txe_release(txe);
+}
+
+/* Release this txe's num_read_msg_in_flight slot, if it holds one; see
+ * the declaration in efa_rdm_ope.h for the exactly-once semantics. */
+void efa_rdm_txe_release_read_msg_slot(struct efa_rdm_ope *txe)
+{
+	struct efa_rdm_domain *domain;
+	int64_t num_read_msg_in_flight;
+
+	if (!(txe->internal_flags & EFA_RDM_TXE_READ_MSG_COUNTED))
+		return;
+	txe->internal_flags &= ~EFA_RDM_TXE_READ_MSG_COUNTED;
+
+	domain = efa_rdm_ep_rdm_domain(txe->ep);
+	num_read_msg_in_flight = ofi_atomic_dec64(&domain->num_read_msg_in_flight);
+	assert(num_read_msg_in_flight >= 0);
+	(void) num_read_msg_in_flight;
+}
+
+/**
+ * @brief Mark a txe as peer-aborting if its TX error is a source-MR-cancel
+ *        peer abort: a TX error on a two-sided (send/tagged) RTM whose
+ *        source MR the application closed, detected by the MR generation
+ *        check. Marking stashes prov_errno, sets
+ *        EFA_RDM_OPE_PEER_ABORT_PENDING so the drain helper will notify
+ *        the peer, and, when applicable, releases the txe's
+ *        num_read_msg_in_flight slot, which the receiver's terminal
+ *        packet would otherwise have released.
+ *
+ * @param[in]	txe		txe that encountered the error
+ * @param[in]	prov_errno	positive EFA provider error code
+ * @return	true if this is a peer abort whose normal error CQ is withheld
+ *		(the drain delivers FI_ECANCELED / FI_EFA_ERR_PEER_ABORTED);
+ *		false for an ordinary error the caller should report.
+ */
+static bool efa_rdm_txe_mark_peer_abort_if_needed(struct efa_rdm_ope *txe,
+						  int prov_errno)
+{
+	/*
+	 * This check must come first in order to properly handle txe errors
+	 * on READ based protocols.
+	 */
+	if (OFI_UNLIKELY(txe->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING))
+		return true;
+
+	/* Definitive MR-cancel signal: if the source MR's gen still matches what
+	 * was captured at dispatch, the MR is intact and this is an ordinary
+	 * error the caller should report -- not a peer abort. */
+	if (OFI_LIKELY(efa_rdm_mr_gen_check_ope(txe)))
+		return false;
+
+	/* Emulated 1-sided operations are not supported by MR Abort */
+	if (!efa_rdm_ope_is_peer_abort_capable(txe))
+		return false;
+
+	/*
+	 * Any two-sided RTM: its msg_id was consumed at init, so the
+	 * receiver's reorder window is (or will be) waiting on it. That
+	 * includes a LONGREAD RTM, which carries no MR-backed payload of
+	 * its own; abandoning a canceled one without notifying the peer
+	 * parks the peer's reorder window on that msg_id forever.
+	 */
+	if (!efa_rdm_pkt_type_is_rtm(txe->protocol))
+		return false;
+
+	txe->peer_error_prov_errno = prov_errno;
+	txe->internal_flags |= EFA_RDM_OPE_PEER_ABORT_PENDING;
+
+	/*
+	 * A posted LONGREAD RTM or tail-read RUNTREAD first segment bumped
+	 * num_read_msg_in_flight; the EOR / READ_NACK / PEER_ERROR that
+	 * would normally release the slot never arrives for a self-aborted
+	 * send the receiver never saw, so release it here. The helper is a
+	 * no-op if a racing receiver notification already consumed it.
+	 */
+	efa_rdm_txe_release_read_msg_slot(txe);
+
+	return true;
 }
 
 /**
@@ -653,7 +1097,7 @@ void efa_rdm_txe_handle_error(struct efa_rdm_ope *txe, int err, int prov_errno)
 	struct util_cq *util_cq;
 	struct dlist_entry *tmp;
 	struct efa_rdm_pke *pkt_entry;
-	int write_cq_err;
+	char err_msg[EFA_ERROR_MSG_BUFFER_LENGTH] = {0};
 
 	ep = txe->ep;
 	memset(&err_entry, 0, sizeof(err_entry));
@@ -666,17 +1110,30 @@ void efa_rdm_txe_handle_error(struct efa_rdm_ope *txe, int err, int prov_errno)
 	switch (txe->state) {
 	case EFA_RDM_TXE_REQ:
 		break;
-	case EFA_RDM_TXE_SEND:
-		dlist_remove(&txe->entry);
+	case EFA_RDM_OPE_SEND:
+		if (!(txe->internal_flags & EFA_RDM_TXE_REMOTE_ACK_RECEIVED))
+			dlist_remove(&txe->entry);
 		break;
+	case EFA_RDM_OPE_ERR:
+		/* Already errored. Drive the drain only for a peer abort, so its
+		 * withheld completion + release happen once the WRs drain; an
+		 * ordinary errored txe needs nothing here. Nothing touches txe
+		 * after this. */
+		if (txe->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING)
+			efa_rdm_txe_progress_peer_abort_if_drained(txe);
+		return;
 	default:
 		EFA_WARN(FI_LOG_CQ, "txe unknown state %d\n",
 			txe->state);
 		assert(0 && "txe unknown state");
 	}
 
-	if (txe->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS)
+	txe->state = EFA_RDM_OPE_ERR;
+
+	if (txe->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS) {
 		dlist_remove(&txe->queued_entry);
+		txe->internal_flags &= ~EFA_RDM_OPE_QUEUED_FLAGS;
+	}
 
 	dlist_foreach_container_safe(&txe->queued_pkts,
 				     struct efa_rdm_pke,
@@ -688,18 +1145,19 @@ void efa_rdm_txe_handle_error(struct efa_rdm_ope *txe, int err, int prov_errno)
 	err_entry.buf = txe->cq_entry.buf;
 	err_entry.data = txe->cq_entry.data;
 	err_entry.tag = txe->cq_entry.tag;
-	if (OFI_UNLIKELY(efa_rdm_write_error_msg(ep, txe->addr, err, prov_errno,
-	                                         &err_entry.err_data, &err_entry.err_data_size))) {
+	if (OFI_UNLIKELY(efa_rdm_write_error_msg(ep, txe->peer, prov_errno,
+	                                         err_msg, &err_entry.err_data_size))) {
 		err_entry.err_data_size = 0;
+	} else {
+		err_entry.err_data = err_msg;
 	}
 
-	EFA_WARN(FI_LOG_CQ, "err: %d, message: %s (%d)\n",
+	EFA_INFO(FI_LOG_CQ, "err: %d, message: %s (%d)\n",
 		err_entry.err,
 		err_entry.err_data
 			? (const char *) err_entry.err_data
 			: efa_strerror(err_entry.prov_errno),
 		err_entry.prov_errno);
-
 	efa_show_help(err_entry.prov_errno);
 
 	/*
@@ -709,13 +1167,52 @@ void efa_rdm_txe_handle_error(struct efa_rdm_ope *txe, int err, int prov_errno)
 	 */
 	//efa_rdm_txe_release(txe);
 
-	efa_cntr_report_error(&ep->base_ep.util_ep, txe->cq_entry.flags);
-	write_cq_err = ofi_cq_write_error(util_cq, &err_entry);
-	if (write_cq_err) {
+	if (txe->internal_flags & EFA_RDM_OPE_INTERNAL) {
+		EFA_WARN(FI_LOG_CQ, "EFA provider internal txe failure err: %d, message: %s (%d)\n",
+			err_entry.err,
+			err_entry.err_data
+				? (const char *) err_entry.err_data
+				: efa_strerror(err_entry.prov_errno),
+			err_entry.prov_errno);
+
 		EFA_WARN(FI_LOG_CQ,
-			"Error writing error cq entry when handling TX error\n");
+			"Writing eq error for txe from internal operations\n");
 		efa_base_ep_write_eq_error(&ep->base_ep, err, prov_errno);
+		return;
 	}
+
+	/*
+	 * EFA_RDM_TXE_NO_COMPLETION and EFA_RDM_TXE_NO_COUNTER are both set
+	 * when either:
+	 *  - the op was reported as failed to the caller synchronously
+	 * (via the return value of fi_write/fi_read after a partial
+	 * multi-segment post failure)
+	 *  - the op has already reported outcome appropriately, and future
+	 * attempts should be suppressed
+	 *
+	 * inject ops (fi_inject/fi_tinject/fi_inject_write/fi_inject_writedata/
+	 * fi_inject_atomic) set only EFA_RDM_TXE_NO_COMPLETION (success
+	 * CQ is suppressed per inject semantics, but the op still counts),
+	 * so an inject op that fails asynchronously still writes the error
+	 * CQ entry required by the fi_msg(3)/fi_rma(3) man pages.
+	 *
+	 * The only other txe that carries both flags is the handshake
+	 * trigger txe, which is EFA_RDM_OPE_INTERNAL and was already
+	 * handled by the internal-op early return above. Any new op that
+	 * sets both flags has already reported outcome, or must be an op whose
+	 * error is reported to the app synchronously.
+	 */
+	if ((txe->internal_flags & EFA_RDM_TXE_NO_COMPLETION) &&
+	    (txe->internal_flags & EFA_RDM_TXE_NO_COUNTER))
+		return;
+
+	if (efa_rdm_txe_mark_peer_abort_if_needed(txe, prov_errno)) {
+		efa_rdm_txe_progress_peer_abort_if_drained(txe);
+		return;
+	}
+
+	efa_cntr_report_error(&ep->base_ep.util_ep, txe->cq_entry.flags);
+	efa_rdm_cq_write_error(&ep->base_ep, util_cq, &err_entry, "TXE");
 }
 
 /**
@@ -746,9 +1243,12 @@ void efa_rdm_rxe_report_completion(struct efa_rdm_ope *rxe)
 	cq_flags = (ep->base_ep.util_ep.rx_msg_flags == FI_COMPLETION) ? 0 : FI_SELECTIVE_COMPLETION;
 	if (OFI_UNLIKELY(rxe->cq_entry.len < rxe->total_len)) {
 		EFA_WARN(FI_LOG_CQ,
-			"Message truncated! tag: %"PRIu64" incoming message size: %"PRIu64" receiving buffer size: %zu\n",
-			rxe->cq_entry.tag,	rxe->total_len,
-			rxe->cq_entry.len);
+			 "Message truncated! from peer %" PRIu64
+			 " implicit fi_addr: %" PRIu64 " rx_id: %" PRIu32 " msg_id: %" PRIu32 " tag: %" PRIu64
+			 " incoming message size: %" PRIu64
+			 " receiving buffer size: %zu\n",
+			 rxe->peer->conn->fi_addr, rxe->peer->conn->implicit_fi_addr, rxe->rx_id, rxe->msg_id, rxe->cq_entry.tag,
+			 rxe->total_len, rxe->cq_entry.len);
 
 		ret = ofi_cq_write_error_trunc(ep->base_ep.util_ep.rx_cq,
 					       rxe->cq_entry.op_context,
@@ -767,7 +1267,7 @@ void efa_rdm_rxe_report_completion(struct efa_rdm_ope *rxe)
 			return;
 		}
 
-		rxe->fi_flags |= EFA_RDM_TXE_NO_COMPLETION;
+		rxe->internal_flags |= EFA_RDM_TXE_NO_COMPLETION;
 		efa_cntr_report_error(&ep->base_ep.util_ep, rxe->cq_entry.flags);
 		return;
 	}
@@ -776,15 +1276,17 @@ void efa_rdm_rxe_report_completion(struct efa_rdm_ope *rxe)
 	    (ofi_need_completion(cq_flags, rxe->fi_flags) ||
 	     (rxe->cq_entry.flags & FI_MULTI_RECV))) {
 		EFA_DBG(FI_LOG_CQ,
-		       "Writing recv completion for rxe from peer: %"
-		       PRIu64 " rx_id: %" PRIu32 " msg_id: %" PRIu32
-		       " tag: %lx total_len: %" PRIu64 "\n",
-		       rxe->addr, rxe->rx_id, rxe->msg_id,
-		       rxe->cq_entry.tag, rxe->total_len);
+			"Writing recv completion for rxe from peer: %" PRIu64
+			" implicit fi_addr: %" PRIu64 " rx_id: %" PRIu32
+			" msg_id: %" PRIu32 " tag: %lx total_len: %" PRIu64
+			"\n",
+			rxe->peer->conn->fi_addr,
+			rxe->peer->conn->implicit_fi_addr, rxe->rx_id,
+			rxe->msg_id, rxe->cq_entry.tag, rxe->total_len);
 
 		efa_rdm_tracepoint(recv_end,
 			    rxe->msg_id, (size_t) rxe->cq_entry.op_context,
-			    rxe->total_len, rxe->cq_entry.tag, rxe->addr);
+			    rxe->total_len, rxe->cq_entry.tag, rxe->peer->conn->fi_addr);
 
 
 		if (ep->base_ep.util_ep.caps & FI_SOURCE)
@@ -795,7 +1297,7 @@ void efa_rdm_rxe_report_completion(struct efa_rdm_ope *rxe)
 					       rxe->cq_entry.buf,
 					       rxe->cq_entry.data,
 					       rxe->cq_entry.tag,
-					       rxe->addr);
+					       rxe->peer->conn->fi_addr);
 		else
 			ret = ofi_cq_write(rx_cq,
 					   rxe->cq_entry.op_context,
@@ -813,7 +1315,7 @@ void efa_rdm_rxe_report_completion(struct efa_rdm_ope *rxe)
 			return;
 		}
 
-		rxe->fi_flags |= EFA_RDM_TXE_NO_COMPLETION;
+		rxe->internal_flags |= EFA_RDM_TXE_NO_COMPLETION;
 	}
 
 	efa_cntr_report_rx_completion(&ep->base_ep.util_ep, rxe->cq_entry.flags);
@@ -839,7 +1341,7 @@ static inline
 bool efa_rdm_txe_should_update_cq(struct efa_rdm_ope *txe)
 
 {
-	if (txe->fi_flags & EFA_RDM_TXE_NO_COMPLETION)
+	if (txe->internal_flags & EFA_RDM_TXE_NO_COMPLETION)
 		return false;
 
 	/*
@@ -879,13 +1381,12 @@ void efa_rdm_txe_report_completion(struct efa_rdm_ope *txe)
 		       "Writing send completion for txe to peer: %" PRIu64
 		       " tx_id: %" PRIu32 " msg_id: %" PRIu32 " tag: %lx len: %"
 		       PRIu64 "\n",
-		       txe->addr, txe->tx_id, txe->msg_id,
+		       txe->peer->conn->fi_addr, txe->tx_id, txe->msg_id,
 		       txe->cq_entry.tag, txe->total_len);
-
 
 	efa_rdm_tracepoint(send_end,
 		    txe->msg_id, (size_t) txe->cq_entry.op_context,
-		    txe->total_len, txe->cq_entry.tag, txe->addr);
+		    txe->total_len, txe->cq_entry.tag, txe->peer->conn->fi_addr);
 
 		/* TX completions should not send peer address to util_cq */
 		if (txe->ep->base_ep.util_ep.caps & FI_SOURCE)
@@ -915,8 +1416,9 @@ void efa_rdm_txe_report_completion(struct efa_rdm_ope *txe)
 		}
 	}
 
-	efa_cntr_report_tx_completion(&txe->ep->base_ep.util_ep, txe->cq_entry.flags);
-	txe->fi_flags |= EFA_RDM_TXE_NO_COMPLETION;
+	if (!(txe->internal_flags & EFA_RDM_TXE_NO_COUNTER))
+		efa_cntr_report_tx_completion(&txe->ep->base_ep.util_ep, txe->cq_entry.flags);
+	txe->internal_flags |= EFA_RDM_TXE_NO_COMPLETION | EFA_RDM_TXE_NO_COUNTER;
 	return;
 }
 
@@ -931,7 +1433,7 @@ void efa_rdm_txe_report_completion(struct efa_rdm_ope *txe)
  * 	If the txe requested delivery complete, "all the data has been sent"
  *      happens when txe received a RECEIPT packet from receiver/write responder
  *
- * 	If the txe requested delivery complete, "all the data has been sent"
+ * 	If the txe requested transmit complete, "all the data has been sent"
  *      happens when the send completion of all packets that contains data has been
  *      received.
  *
@@ -950,10 +1452,11 @@ void efa_rdm_ope_handle_send_completed(struct efa_rdm_ope *ope)
 	struct efa_rdm_ep *ep;
 	struct efa_rdm_ope *rxe;
 
-	if (ope->state == EFA_RDM_TXE_SEND)
-		dlist_remove(&ope->entry);
-
 	ep = ope->ep;
+
+	/* Aborting opes are completed exactly once by the peer-abort drain
+	 * helper; callers must route them there, never into this success path. */
+	assert(!(ope->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING));
 
 	if (ope->cq_entry.flags & FI_READ) {
 		/*
@@ -970,7 +1473,7 @@ void efa_rdm_ope_handle_send_completed(struct efa_rdm_ope *ope)
 		if (ope->fi_flags & FI_COMPLETION) {
 			efa_rdm_txe_report_completion(ope);
 		} else {
-			if (!(ope->fi_flags & EFA_RDM_TXE_NO_COUNTER))
+			if (!(ope->internal_flags & EFA_RDM_TXE_NO_COUNTER))
 				efa_cntr_report_tx_completion(&ep->base_ep.util_ep, ope->cq_entry.flags);
 		}
 
@@ -1011,6 +1514,9 @@ void efa_rdm_ope_handle_recv_completed(struct efa_rdm_ope *ope)
 	struct efa_rdm_ope *txe = NULL;
 	struct efa_rdm_ope *rxe = NULL;
 	int err;
+
+	/* A completing recv is never peer-aborted: an abort leaves data undelivered. */
+	assert(!(ope->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING));
 
 	/* It is important to write completion before sending ctrl packet, because the
 	 * action of sending ctrl packet may cause the release of rxe (when inject
@@ -1060,6 +1566,15 @@ void efa_rdm_ope_handle_recv_completed(struct efa_rdm_ope *ope)
 		efa_rdm_rxe_report_completion(rxe);
 	}
 
+	/*
+	 * Mark recv completed before any release attempts below.
+	 * This flag is checked by send completion handlers
+	 * (efa_rdm_pke_handle_cts_send_completion for CTS,
+	 *  efa_rdm_pke_handle_send_completion for SHORT_RTR/LONGCTS_RTR)
+	 * to decide whether a deferred release should proceed.
+	 */
+	ope->internal_flags |= EFA_RDM_OPE_RECV_COMPLETED;
+
 	/* As can be seen, this function does not release rxe when
 	 * efa_rdm_ope_post_send_or_queue() was successful.
 	 *
@@ -1074,6 +1589,17 @@ void efa_rdm_ope_handle_recv_completed(struct efa_rdm_ope *ope)
 	if (ope->internal_flags & EFA_RDM_TXE_DELIVERY_COMPLETE_REQUESTED) {
 		assert(ope->type == EFA_RDM_RXE);
 		rxe = ope; /* Intentionally assigned for easier understanding */
+		/*
+		 * Set ACK_IN_FLIGHT before posting RECEIPT. This must
+		 * be done before efa_rdm_ope_post_send_or_queue() because
+		 * the RECEIPT may be queued (not immediately posted), in
+		 * which case efa_outstanding_tx_ops is NOT incremented
+		 * yet. Without this flag, a pending CTS send completion
+		 * could see ops == 0 and release the rxe while the
+		 * RECEIPT is still queued, causing a hang.
+		 * Cleared in efa_rdm_pke_handle_receipt_send_completion.
+		 */
+		rxe->internal_flags |=  EFA_RDM_RXE_ACK_IN_FLIGHT;
 		err = efa_rdm_ope_post_send_or_queue(rxe, EFA_RDM_RECEIPT_PKT);
 		if (OFI_UNLIKELY(err)) {
 			EFA_WARN(FI_LOG_CQ,
@@ -1091,23 +1617,42 @@ void efa_rdm_ope_handle_recv_completed(struct efa_rdm_ope *ope)
 	 * it is possible that when this function is called, EOR is still inflight
 	 * (EOR has been sent, and the send completion has NOT been received).
 	 *
-	 * If EOR is inflight, the rxe cannot be released because the rxe
-	 * is needed to handle the send completion of the EOR.
+	 * Similarly, a RECEIPT packet may have been posted or queued above
+	 * for DC protocols, setting RXE_ACK_IN_FLIGHT.
 	 *
-	 * see #efa_rdm_pke_handle_eor_send_completion
+	 * In either case, the rxe cannot be released here because it is
+	 * needed to handle the send completion of the EOR or RECEIPT.
 	 */
-	if (ope->internal_flags & EFA_RDM_RXE_EOR_IN_FLIGHT) {
+	if (ope->internal_flags & EFA_RDM_RXE_ACK_IN_FLIGHT) {
+		/*
+		 * An EOR or RECEIPT is in flight / queued. The rxe
+		 * cannot be released until its send completion arrives.
+		 * The send completion handler will release the rxe.
+		 *
+		 * see #efa_rdm_pke_handle_eor_send_completion
+		 * see #efa_rdm_pke_handle_receipt_send_completion
+		 */
 		return;
 	}
 
-	if (ope->internal_flags & EFA_RDM_OPE_READ_NACK)
-		efa_rdm_rxe_map_remove(&ope->ep->rxe_map, ope->msg_id, ope->peer->efa_fiaddr, ope);
-
-	if (ope->type == EFA_RDM_TXE) {
-		efa_rdm_txe_release(ope);
-	} else {
-		assert(ope->type == EFA_RDM_RXE);
-		efa_rdm_rxe_release(ope);
+	/*
+	 * Release the ope only if all outstanding TX ops (e.g. CTS,
+	 * RTR send completions) have arrived. If not, the release is
+	 * deferred to the corresponding send completion handler:
+	 *
+	 * - txe (emulated read): RTR or CTS send completion handler
+	 *   see #efa_rdm_pke_handle_cts_send_completion
+	 *
+	 * - rxe (longcts msg/write): CTS send completion handler
+	 *   see #efa_rdm_pke_handle_cts_send_completion
+	 */
+	if (ope->efa_outstanding_tx_ops == 0) {
+		if (ope->type == EFA_RDM_TXE) {
+			efa_rdm_txe_release(ope);
+		} else {
+			assert(ope->type == EFA_RDM_RXE);
+			efa_rdm_rxe_release(ope);
+		}
 	}
 }
 
@@ -1185,7 +1730,6 @@ int efa_rdm_ope_prepare_to_post_read(struct efa_rdm_ope *ope)
  *     On success, return 0
  *     On pack entry allocation failure, return -FI_EAGAIN
  */
-static
 ssize_t efa_rdm_txe_prepare_local_read_pkt_entry(struct efa_rdm_ope *txe)
 {
 	struct efa_rdm_pke *pkt_entry;
@@ -1207,16 +1751,21 @@ ssize_t efa_rdm_txe_prepare_local_read_pkt_entry(struct efa_rdm_ope *txe)
 					   EFA_RDM_PKE_FROM_READ_COPY_POOL);
 	if (!pkt_entry_copy) {
 		EFA_WARN(FI_LOG_CQ,
-			"readcopy pkt pool exhausted! Set FI_EFA_READCOPY_POOL_SIZE to a higher value!");
+			"readcopy pkt pool exhausted! Set FI_EFA_READCOPY_POOL_SIZE to a higher value!\n");
 		return -FI_EAGAIN;
 	}
+
+#if ENABLE_DEBUG
+	/* readcopy pkt is also rx pkt, insert it to rx pkt list so we can track it and clean up during ep close */
+	dlist_insert_tail(&pkt_entry_copy->dbg_entry, &pkt_entry_copy->ep->rx_pkt_list);
+#endif
 
 	efa_rdm_pke_release_rx(pkt_entry);
 
 	assert(pkt_entry_copy->mr);
 	txe->local_read_pkt_entry = pkt_entry_copy;
 	/* pkt from read-copy pool only stores actual application data in wiredata */
-	assert(ofi_is_addr_aligned((void *)pkt_entry_copy->wiredata, EFA_RDM_IN_ORDER_ALIGNMENT));
+	assert(ofi_is_addr_aligned((void *)pkt_entry_copy->wiredata, EFA_RDM_EP_IN_ORDER_ALIGNMENT));
 	txe->rma_iov[0].addr = (uint64_t)pkt_entry_copy->wiredata;
 	txe->rma_iov[0].key = fi_mr_key(pkt_entry_copy->mr);
 	return 0;
@@ -1243,7 +1792,7 @@ void efa_rdm_ope_prepare_to_post_write(struct efa_rdm_ope *ope)
 	{
 		size_t remote_iov_len;
 		remote_iov_len = ofi_total_rma_iov_len(ope->rma_iov, ope->rma_iov_count);
-		assert( local_iov_len == remote_iov_len );
+		assert(local_iov_len == 0 || local_iov_len == remote_iov_len);
 	}
 #endif
 
@@ -1276,7 +1825,11 @@ int efa_rdm_ope_post_read(struct efa_rdm_ope *ope)
 
 	ep = ope->ep;
 
-	assert(ope->iov_count > 0 && ope->iov_count <= efa_rdm_ep_domain(ep)->info->tx_attr->iov_limit);
+	/*
+	 * Allow local iov count to be equal to 0 b/c bounce buffer's pre-registered buff/desc
+	 * will be passed to rdma-core
+	 */
+	assert((ope->iov_count == 0 && ope->bytes_read_total_len == 0) || ope->iov_count <= efa_rdm_ep_domain(ep)->info->tx_attr->iov_limit);
 	assert(ope->rma_iov_count > 0 && ope->rma_iov_count <= efa_rdm_ep_domain(ep)->info->tx_attr->rma_iov_limit);
 
 	if (ope->bytes_read_total_len == 0) {
@@ -1293,11 +1846,11 @@ int efa_rdm_ope_post_read(struct efa_rdm_ope *ope)
 		if (OFI_UNLIKELY(!pkt_entry))
 			return -FI_EAGAIN;
 
-		efa_rdm_pke_init_read_context(pkt_entry, ope, ope->addr, ofi_buf_index(ope), 0);
+		efa_rdm_pke_init_read_context(pkt_entry, ope, ofi_buf_index(ope), 0);
 		err = efa_rdm_pke_read(pkt_entry,
-					 ope->iov[0].iov_base,
+					 pkt_entry->wiredata,
 					 0,
-					 ope->desc[0],
+					 fi_mr_desc(pkt_entry->mr),
 					 ope->rma_iov[0].addr,
 					 ope->rma_iov[0].key);
 		if (err)
@@ -1309,7 +1862,7 @@ int efa_rdm_ope_post_read(struct efa_rdm_ope *ope)
 
 	if (ope->type == EFA_RDM_TXE &&
 	    ope->op == ofi_op_read_req &&
-	    ope->addr == FI_ADDR_NOTAVAIL) {
+	    ope->peer == NULL) {
 		err = efa_rdm_txe_prepare_local_read_pkt_entry(ope);
 		if (err)
 			return err;
@@ -1363,7 +1916,7 @@ int efa_rdm_ope_post_read(struct efa_rdm_ope *ope)
 				    ope->rma_iov[rma_iov_idx].len - rma_iov_offset);
 		read_once_len = MIN(read_once_len, max_read_once_len);
 
-		efa_rdm_pke_init_read_context(pkt_entry, ope, ope->addr, ofi_buf_index(ope), read_once_len);
+		efa_rdm_pke_init_read_context(pkt_entry, ope, ofi_buf_index(ope), read_once_len);
 		err = efa_rdm_pke_read(pkt_entry,
 					 (char *)ope->iov[iov_idx].iov_base + iov_offset,
 					 read_once_len,
@@ -1421,7 +1974,11 @@ int efa_rdm_ope_post_remote_write(struct efa_rdm_ope *ope)
 
 	ep = ope->ep;
 
-	assert(ope->iov_count > 0 && ope->iov_count <= efa_rdm_ep_domain(ep)->info->tx_attr->iov_limit);
+	/*
+	 * Allow local iov count to be equal to 0 b/c bounce buffer's pre-registered buff/desc
+	 * will be passed to rdma-core
+	 */
+	assert((ope->iov_count == 0 && ope->bytes_write_total_len == 0) || ope->iov_count <= efa_rdm_ep_domain(ep)->info->tx_attr->iov_limit);
 	assert(ope->rma_iov_count > 0 && ope->rma_iov_count <= efa_rdm_ep_domain(ep)->info->tx_attr->rma_iov_limit);
 
 	if (ope->bytes_write_total_len == 0) {
@@ -1500,12 +2057,15 @@ int efa_rdm_ope_post_remote_write(struct efa_rdm_ope *ope)
 
 		if (ope->fi_flags & FI_INJECT) {
 			assert(ope->iov_count == 1);
-			assert(ope->total_len <= ep->inject_size);
-			copied = ofi_copy_from_hmem_iov(pkt_entry->wiredata + sizeof(struct efa_rdm_rma_context_pkt),
-				ope->total_len, FI_HMEM_SYSTEM, 0, ope->iov, ope->iov_count, 0);
+			assert(ope->total_len <= ep->base_ep.inject_rma_size);
+			copied = efa_rdm_pke_copy_from_hmem_iov(
+				ope->desc[iov_idx], pkt_entry, ope,
+				sizeof(struct efa_rdm_rma_context_pkt), 0,
+				ope->total_len);
 			assert(copied == ope->total_len);
 			(void) copied; /* suppress compiler warning for non-debug build */
 			ope->desc[0] = fi_mr_desc(pkt_entry->mr);
+			efa_rdm_mr_gen_capture_in_ope_desc(ope);
 			ope->iov[0].iov_base = pkt_entry->wiredata + sizeof(struct efa_rdm_rma_context_pkt);
 		}
 
@@ -1560,7 +2120,8 @@ int efa_rdm_ope_post_remote_read_or_queue(struct efa_rdm_ope *ope)
 	switch (err) {
 	case -FI_EAGAIN:
 		dlist_insert_tail(&ope->queued_entry,
-				  &efa_rdm_ep_domain(ope->ep)->ope_queued_list);
+				  &ope->ep->ope_queued_list);
+		efa_rdm_ep_enqueue_progress_list(ope->ep);
 		ope->internal_flags |= EFA_RDM_OPE_QUEUED_READ;
 		err = 0;
 		break;
@@ -1616,7 +2177,7 @@ int efa_rdm_rxe_post_local_read_or_queue(struct efa_rdm_ope *rxe,
 
 	/* setup iov */
 	assert(pkt_entry->ope == rxe);
-	assert(rxe->desc && efa_mr_is_hmem(rxe->desc[0]));
+	assert(efa_mr_is_hmem(rxe->desc[0]));
 	iov_count = rxe->iov_count;
 	memcpy(iov, rxe->iov, rxe->iov_count * sizeof(struct iovec));
 	memcpy(desc, rxe->desc, rxe->iov_count * sizeof(void *));
@@ -1625,6 +2186,7 @@ int efa_rdm_rxe_post_local_read_or_queue(struct efa_rdm_ope *rxe,
 		EFA_WARN(FI_LOG_CQ,
 			"data_offset %ld out of range\n",
 			rx_data_offset);
+		efa_rdm_pke_release_rx(pkt_entry);
 		return -FI_ETRUNC;
 	}
 
@@ -1634,6 +2196,7 @@ int efa_rdm_rxe_post_local_read_or_queue(struct efa_rdm_ope *rxe,
 		EFA_WARN(FI_LOG_CQ,
 			"data_offset %ld data_size %ld out of range\n",
 			rx_data_offset, data_size);
+		efa_rdm_pke_release_rx(pkt_entry);
 		return -FI_ETRUNC;
 	}
 
@@ -1644,21 +2207,32 @@ int efa_rdm_rxe_post_local_read_or_queue(struct efa_rdm_ope *rxe,
 	msg_rma.rma_iov = &rma_iov;
 	msg_rma.rma_iov_count = 1;
 
-	txe = efa_rdm_rma_alloc_txe(rxe->ep,
-				    efa_rdm_ep_get_peer(rxe->ep, msg_rma.addr),
-				    &msg_rma,
-				    ofi_op_read_req,
-				    0 /* flags*/);
+	txe = efa_rdm_rma_alloc_txe(rxe->ep, NULL, &msg_rma, ofi_op_read_req,
+				    0 /* flags */, 0 /* internal_flags */);
 	if (!txe) {
+		efa_rdm_pke_release_rx(pkt_entry);
 		return -FI_ENOBUFS;
 	}
 
 	txe->local_read_pkt_entry = pkt_entry;
+	txe->internal_flags |= EFA_RDM_OPE_INTERNAL;
 	err = efa_rdm_ope_post_remote_read_or_queue(txe);
 	/* The rx pkts are held until the local read completes */
-	if (txe->local_read_pkt_entry->alloc_type == EFA_RDM_PKE_FROM_EFA_RX_POOL && !err)
-		txe->ep->efa_rx_pkts_held++;
-
+	if (err) {
+		efa_rdm_pke_release_rx(txe->local_read_pkt_entry);
+		txe->local_read_pkt_entry = NULL;
+		efa_rdm_txe_release(txe);
+	} else {
+		/*Local RDMA read posted*/
+		efa_rdm_pke_mark_held(txe->local_read_pkt_entry);
+		/*
+		 * TODO: post the copy read on the rxe instead of an internal
+		 * txe, so the rxe's own WR accounting covers it and this
+		 * explicit reference is unnecessary.
+		 */
+		/* Keep the rxe alive until this copy lands in its buffer. */
+		rxe->efa_outstanding_tx_ops++;
+	}
 	return err;
 }
 
@@ -1675,46 +2249,49 @@ int efa_rdm_rxe_post_local_read_or_queue(struct efa_rdm_ope *rxe,
 ssize_t efa_rdm_ope_post_send(struct efa_rdm_ope *ope, int pkt_type)
 {
 	struct efa_rdm_ep *ep;
-	struct efa_rdm_pke *pkt_entry_vec[EFA_RDM_EP_MAX_WR_PER_IBV_POST_SEND];
 	ssize_t err;
-	size_t segment_offset;
-	int pkt_entry_cnt, pkt_entry_cnt_allocated = 0, pkt_entry_data_size_vec[EFA_RDM_EP_MAX_WR_PER_IBV_POST_SEND];
+	int64_t segment_offset;
+	int pkt_entry_cnt_allocated = 0;
 	int i;
 	uint64_t flags = 0;
 
-	err = efa_rdm_ope_prepare_to_post_send(ope, pkt_type, &pkt_entry_cnt, pkt_entry_data_size_vec);
-	if (err)
-		return err;
-	assert(pkt_entry_cnt <= EFA_RDM_EP_MAX_WR_PER_IBV_POST_SEND);
-
 	ep = ope->ep;
 	assert(ep);
-	segment_offset = efa_rdm_pkt_type_contains_data(pkt_type) ? ope->bytes_sent : -1;
-	for (i = 0; i < pkt_entry_cnt; ++i) {
-		pkt_entry_vec[i] = efa_rdm_pke_alloc(ep, ep->efa_tx_pkt_pool, EFA_RDM_PKE_FROM_EFA_TX_POOL);
 
-		if (OFI_UNLIKELY(!pkt_entry_vec[i])) {
+	err = efa_rdm_ope_prepare_to_post_send(ope, pkt_type,
+					       &ep->send_pkt_entry_vec_size,
+					       ep->send_pkt_entry_vec_data_sizes);
+	if (err)
+		return err;
+
+	assert(ep->send_pkt_entry_vec_size <=
+	       efa_base_ep_get_tx_pool_size(&ep->base_ep));
+
+	segment_offset = efa_rdm_pkt_type_contains_data(pkt_type) ? (int64_t) ope->bytes_sent : -1;
+	for (i = 0; i < ep->send_pkt_entry_vec_size; ++i) {
+		ep->send_pkt_entry_vec[i] = efa_rdm_pke_alloc(ep, ep->efa_tx_pkt_pool, EFA_RDM_PKE_FROM_EFA_TX_POOL);
+
+		if (OFI_UNLIKELY(!ep->send_pkt_entry_vec[i])) {
 			err = -FI_EAGAIN;
 			goto handle_err;
 		}
 
 		pkt_entry_cnt_allocated++;
 
-		err = efa_rdm_pke_fill_data(pkt_entry_vec[i],
-					    pkt_type,
-					    ope,
-					    segment_offset,
-					    pkt_entry_data_size_vec[i]);
+		/* coverity[negative_returns : FALSE] - data_offset is signed; -1 is a valid documented sentinel */
+		err = efa_rdm_pke_fill_data(ep->send_pkt_entry_vec[i], pkt_type,
+					    ope, segment_offset,
+					    ep->send_pkt_entry_vec_data_sizes[i]);
 		if (err)
 			goto handle_err;
 
-		if (segment_offset != -1 && pkt_entry_cnt > 1) {
-			assert(pkt_entry_data_size_vec[i] > 0);
-			segment_offset += pkt_entry_data_size_vec[i];
+		if (segment_offset != -1 && ep->send_pkt_entry_vec_size > 1) {
+			assert(ep->send_pkt_entry_vec_data_sizes[i] > 0);
+			segment_offset += ep->send_pkt_entry_vec_data_sizes[i];
 		}
 	}
 
-	assert(pkt_entry_cnt == pkt_entry_cnt_allocated);
+	assert(ep->send_pkt_entry_vec_size == pkt_entry_cnt_allocated);
 
 	/**
 	 * We currently respect FI_MORE only for eager pkt type because
@@ -1730,19 +2307,20 @@ ssize_t efa_rdm_ope_post_send(struct efa_rdm_ope *ope, int pkt_type)
 	if (ope->fi_flags & FI_MORE && efa_rdm_pkt_type_is_eager(pkt_type))
 		flags |= FI_MORE;
 
-	err = efa_rdm_pke_sendv(pkt_entry_vec, pkt_entry_cnt, flags);
+	err = efa_rdm_pke_sendv(ep->send_pkt_entry_vec,
+				ep->send_pkt_entry_vec_size, flags);
 	if (err)
 		goto handle_err;
 
 	ope->peer->flags |= EFA_RDM_PEER_REQ_SENT;
-	for (i = 0; i < pkt_entry_cnt; ++i)
-		efa_rdm_pke_handle_sent(pkt_entry_vec[i], pkt_type);
+	for (i = 0; i < ep->send_pkt_entry_vec_size; ++i)
+		efa_rdm_pke_handle_sent(ep->send_pkt_entry_vec[i], pkt_type, ope->peer);
 
 	return FI_SUCCESS;
 
 handle_err:
 	for (i = 0; i < pkt_entry_cnt_allocated; ++i)
-		efa_rdm_pke_release_tx(pkt_entry_vec[i]);
+		efa_rdm_pke_release_tx(ep->send_pkt_entry_vec[i]);
 
 	return efa_rdm_ope_post_send_fallback(ope, pkt_type, err);
 }
@@ -1763,6 +2341,8 @@ handle_err:
 ssize_t efa_rdm_ope_post_send_fallback(struct efa_rdm_ope *ope,
 					   int pkt_type, ssize_t err)
 {
+	bool delivery_complete_requested = ope->fi_flags & FI_DELIVERY_COMPLETE;
+
 	if (err == -FI_ENOMR) {
 		/* Long read and runting read protocols could fail because of a
 		 * lack of memory registrations. In that case, we retry with
@@ -1771,20 +2351,20 @@ ssize_t efa_rdm_ope_post_send_fallback(struct efa_rdm_ope *ope,
 		switch (pkt_type) {
 		case EFA_RDM_LONGREAD_MSGRTM_PKT:
 		case EFA_RDM_RUNTREAD_MSGRTM_PKT:
-			EFA_WARN(FI_LOG_EP_CTRL,
+			EFA_INFO(FI_LOG_EP_CTRL,
 				 "Sender fallback to long CTS untagged "
 				 "protocol because memory registration limit "
 				 "was reached on the sender\n");
 			return efa_rdm_ope_post_send_or_queue(
-				ope, EFA_RDM_LONGCTS_MSGRTM_PKT);
+				ope, delivery_complete_requested ?  EFA_RDM_DC_LONGCTS_MSGRTM_PKT : EFA_RDM_LONGCTS_MSGRTM_PKT);
 		case EFA_RDM_LONGREAD_TAGRTM_PKT:
 		case EFA_RDM_RUNTREAD_TAGRTM_PKT:
-			EFA_WARN(FI_LOG_EP_CTRL,
+			EFA_INFO(FI_LOG_EP_CTRL,
 				 "Sender fallback to long CTS tagged protocol "
 				 "because memory registration limit was "
 				 "reached on the sender\n");
 			return efa_rdm_ope_post_send_or_queue(
-				ope, EFA_RDM_LONGCTS_TAGRTM_PKT);
+				ope, delivery_complete_requested ?  EFA_RDM_DC_LONGCTS_TAGRTM_PKT : EFA_RDM_LONGCTS_TAGRTM_PKT);
 		default:
 			return err;
 		}
@@ -1815,7 +2395,8 @@ ssize_t efa_rdm_ope_post_send_or_queue(struct efa_rdm_ope *ope, int pkt_type)
 		ope->internal_flags |= EFA_RDM_OPE_QUEUED_CTRL;
 		ope->queued_ctrl_type = pkt_type;
 		dlist_insert_tail(&ope->queued_entry,
-				  &efa_rdm_ep_domain(ope->ep)->ope_queued_list);
+				  &ope->ep->ope_queued_list);
+		efa_rdm_ep_enqueue_progress_list(ope->ep);
 		err = 0;
 	}
 
@@ -1851,4 +2432,81 @@ ssize_t efa_rdm_ope_repost_ope_queued_before_handshake(struct efa_rdm_ope *ope)
 		EFA_WARN(FI_LOG_EP_DATA, "Unknown operation type: %d\n", ope->op);
 		return -FI_EINVAL;
 	}
+}
+
+int efa_rdm_ope_process_queued_ope(struct efa_rdm_ope *ope)
+{
+	int ret = 0;
+	/*
+	 * Default reason for the error path: a packet-post failure. Overridden
+	 * to FI_EFA_ERR_PEER_ABORTED below only when the MR gen check fails.
+	 */
+	int prov_errno = FI_EFA_ERR_PKT_POST;
+	uint32_t flag = ope->internal_flags & EFA_RDM_OPE_QUEUED_FLAGS;
+
+	if (!flag)
+		return 0;
+
+	/*
+	 * The queued flags are mutually exclusive: an ope is linked onto
+	 * ope_queued_list through a single queued_entry node, so at most one
+	 * EFA_RDM_OPE_QUEUED_* bit can be set at a time.
+	 */
+	assert((flag & (flag - 1)) == 0);
+
+	/*
+	 * Strip stale FI_MORE: the flushing (non-FI_MORE) operation that followed
+	 * this ope may have already been posted while it sat in the queue. Replaying
+	 * FI_MORE now could leave WQEs staged with no later post to ring the doorbell.
+	 */
+	ope->fi_flags &= ~FI_MORE;
+
+	if (efa_rdm_mr_gen_check_ope(ope)) {
+		switch (flag) {
+		case EFA_RDM_OPE_QUEUED_BEFORE_HANDSHAKE:
+			ret = efa_rdm_ope_repost_ope_queued_before_handshake(ope);
+			break;
+		case EFA_RDM_OPE_QUEUED_RNR:
+			assert(!dlist_empty(&ope->queued_pkts));
+			ret = efa_rdm_ep_post_queued_pkts(ope->ep, &ope->queued_pkts);
+			break;
+		case EFA_RDM_OPE_QUEUED_CTRL:
+			ret = efa_rdm_ope_post_send(ope, ope->queued_ctrl_type);
+			break;
+		case EFA_RDM_OPE_QUEUED_READ:
+			ret = efa_rdm_ope_post_read(ope);
+			break;
+		default:
+			break;
+		}
+	} else {
+		/*
+		 * The source MR was closed since dispatch (gen check failed).
+		 * This is a peer/MR abort, not a packet-post failure, so report
+		 * the dedicated peer-abort reason code -- matching
+		 * efa_rdm_ep_progress_peers_and_queues().
+		 */
+		ret = -FI_ECANCELED;
+		prov_errno = FI_EFA_ERR_PEER_ABORTED;
+	}
+
+	if (OFI_UNLIKELY(ret)) {
+		if (ret == -FI_EAGAIN)
+			return ret;
+
+		assert(ope->type == EFA_RDM_TXE || ope->type == EFA_RDM_RXE);
+		if (ope->type == EFA_RDM_TXE)
+			efa_rdm_txe_handle_error(ope, -ret, prov_errno);
+		else
+			efa_rdm_rxe_handle_error(ope, -ret, prov_errno);
+
+	} else {
+		ope->internal_flags &= ~flag;
+		dlist_remove(&ope->queued_entry);
+	}
+
+	if (flag == EFA_RDM_OPE_QUEUED_BEFORE_HANDSHAKE)
+		--ope->ep->ope_queued_before_handshake_cnt;
+
+	return ret;
 }

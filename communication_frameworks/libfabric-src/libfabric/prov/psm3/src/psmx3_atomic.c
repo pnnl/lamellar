@@ -182,7 +182,7 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 #define PSMX3_BXOR(dst,src)	(dst) ^= (src)
 #define PSMX3_COPY(dst,src)	(dst) = (src)
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 /* res is always CPU address, dst could be GPU address */
 #define PSMX3_ATOMIC_READ(dst,res,cnt,TYPE) \
 		do { \
@@ -195,7 +195,7 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 			psm3_memcpy(r, d, sizeof(TYPE)*cnt); \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#else /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#else /* PSM_HAVE_GPU */
 #define PSMX3_ATOMIC_READ(dst,res,cnt,TYPE) \
 		do { \
 			int i; \
@@ -206,9 +206,9 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 				r[i] = d[i]; \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#endif /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#endif /* PSM_HAVE_GPU */
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 /* src is always CPU address, dst could be GPU address */
 #define PSMX3_ATOMIC_WRITE(dst,src,cnt,OP,TYPE) \
 		do { \
@@ -228,7 +228,7 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 			} \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#else /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#else /* PSM_HAVE_GPU */
 #define PSMX3_ATOMIC_WRITE(dst,src,cnt,OP,TYPE) \
 		do { \
 			int i; \
@@ -239,9 +239,9 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 				OP(d[i],s[i]); \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#endif /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#endif /* PSM_HAVE_GPU */
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 /* src is always CPU address, dst could be GPU address */
 // optimized to avoid unnecessary read and compare, OP==PSMX3_COPY and not used
 #define PSMX3_ATOMIC_WRITE_COPY(dst,src,cnt,OP,TYPE) \
@@ -255,12 +255,12 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 			psm3_memcpy(d, s, sizeof(TYPE)*cnt); \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#else /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#else /* PSM_HAVE_GPU */
 #define PSMX3_ATOMIC_WRITE_COPY(dst,src,cnt,OP,TYPE) \
 	PSMX3_ATOMIC_WRITE(dst,src,cnt,OP,TYPE)
-#endif /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#endif /* PSM_HAVE_GPU */
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 /* src, res are always CPU address, dst could be GPU address */
 #define PSMX3_ATOMIC_READWRITE(dst,src,res,cnt,OP,TYPE) \
 		do { \
@@ -281,7 +281,7 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 			} \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#else /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#else /* PSM_HAVE_GPU */
 #define PSMX3_ATOMIC_READWRITE(dst,src,res,cnt,OP,TYPE) \
 		do { \
 			int i; \
@@ -295,9 +295,9 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 			} \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#endif /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#endif /* PSM_HAVE_GPU */
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 /* src, cmp, res are always CPU address, dst could be GPU address */
 #define PSMX3_ATOMIC_CSWAP(dst,src,cmp,res,cnt,CMP_OP,TYPE) \
 		do { \
@@ -320,7 +320,7 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 			} \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#else /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#else /* PSM_HAVE_GPU */
 #define PSMX3_ATOMIC_CSWAP(dst,src,cmp,res,cnt,CMP_OP,TYPE) \
 		do { \
 			int i; \
@@ -336,9 +336,9 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 			} \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#endif /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#endif /* PSM_HAVE_GPU */
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 /* src, cmp, res are always CPU address, dst could be GPU address */
 #define PSMX3_ATOMIC_MSWAP(dst,src,cmp,res,cnt,TYPE) \
 		do { \
@@ -359,7 +359,7 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 			} \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#else /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#else /* PSM_HAVE_GPU */
 #define PSMX3_ATOMIC_MSWAP(dst,src,cmp,res,cnt,TYPE) \
 		do { \
 			int i; \
@@ -374,7 +374,7 @@ static inline size_t psmx3_ioc_size(const struct fi_ioc *ioc, size_t count,
 			} \
 			psmx3_unlock(&psmx3_atomic_lock, 1); \
 		} while (0)
-#endif /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#endif /* PSM_HAVE_GPU */
 
 static int psmx3_atomic_do_write(void *dest, void *src,
 				 int datatype, int op, int count)
@@ -401,12 +401,12 @@ static int psmx3_atomic_do_write(void *dest, void *src,
 		break;
 
 	case FI_LOR:
-		SWITCH_INT_TYPE(datatype,PSMX3_ATOMIC_WRITE,
+		SWITCH_ALL_TYPE(datatype,PSMX3_ATOMIC_WRITE,
 				dest,src,count,PSMX3_LOR);
 		break;
 
 	case FI_LAND:
-		SWITCH_INT_TYPE(datatype,PSMX3_ATOMIC_WRITE,
+		SWITCH_ALL_TYPE(datatype,PSMX3_ATOMIC_WRITE,
 				dest,src,count,PSMX3_LAND);
 		break;
 
@@ -421,7 +421,7 @@ static int psmx3_atomic_do_write(void *dest, void *src,
 		break;
 
 	case FI_LXOR:
-		SWITCH_INT_TYPE(datatype,PSMX3_ATOMIC_WRITE,
+		SWITCH_ALL_TYPE(datatype,PSMX3_ATOMIC_WRITE,
 				dest,src,count,PSMX3_LXOR);
 		break;
 
@@ -601,7 +601,8 @@ int psmx3_am_atomic_handler(psm2_am_token_t token,
 
 		if (!op_error) {
 			addr += mr->offset;
-			psmx3_atomic_do_write(addr, src, datatype, op, count);
+			op_error = psmx3_atomic_do_write(addr, src, datatype,
+							 op, count);
 
 			if (rx->ep->caps & FI_RMA_EVENT) {
 				cntr = rx->ep->remote_write_cntr;
@@ -646,8 +647,8 @@ int psmx3_am_atomic_handler(psm2_am_token_t token,
 			addr += mr->offset;
 			tmp_buf = malloc(len);
 			if (tmp_buf)
-				psmx3_atomic_do_readwrite(addr, src, tmp_buf,
-							  datatype, op, count);
+				op_error = psmx3_atomic_do_readwrite(addr, src,
+						tmp_buf, datatype, op, count);
 			else
 				op_error = -FI_ENOMEM;
 
@@ -698,9 +699,10 @@ int psmx3_am_atomic_handler(psm2_am_token_t token,
 			addr += mr->offset;
 			tmp_buf = malloc(len);
 			if (tmp_buf)
-				psmx3_atomic_do_compwrite(addr, src, (uint8_t *)src + len,
-							  tmp_buf, datatype,
-							  op, count);
+				op_error = psmx3_atomic_do_compwrite(addr, src,
+							(uint8_t *)src + len,
+							tmp_buf, datatype,
+							op, count);
 			else
 				op_error = -FI_ENOMEM;
 
@@ -969,8 +971,8 @@ ssize_t psmx3_atomic_write_generic(struct fid_ep *ep,
 							flags);
 
 	assert(buf);
-	assert((int)datatype >= 0 && (int)datatype < FI_DATATYPE_LAST);
-	assert((int)op >= 0 && (int)op < FI_ATOMIC_OP_LAST);
+	assert((int)datatype >= 0 && (int)datatype < OFI_DATATYPE_LAST);
+	assert((int)op >= 0 && (int)op < OFI_ATOMIC_OP_LAST);
 
 	av = ep_priv->av;
 	assert(av);
@@ -1069,8 +1071,8 @@ ssize_t psmx3_atomic_writev_generic(struct fid_ep *ep,
 
 	assert(iov);
 	assert(count);
-	assert((int)datatype >= 0 && (int)datatype < FI_DATATYPE_LAST);
-	assert((int)op >= 0 && (int)op < FI_ATOMIC_OP_LAST);
+	assert((int)datatype >= 0 && (int)datatype < OFI_DATATYPE_LAST);
+	assert((int)op >= 0 && (int)op < OFI_ATOMIC_OP_LAST);
 
 	while (count && !iov[count-1].count)
 		count--;
@@ -1275,8 +1277,8 @@ ssize_t psmx3_atomic_readwrite_generic(struct fid_ep *ep,
 							    context, flags);
 
 	assert(buf || op == FI_ATOMIC_READ);
-	assert((int)datatype >= 0 && (int)datatype < FI_DATATYPE_LAST);
-	assert((int)op >= 0 && (int)op < FI_ATOMIC_OP_LAST);
+	assert((int)datatype >= 0 && (int)datatype < OFI_DATATYPE_LAST);
+	assert((int)op >= 0 && (int)op < OFI_ATOMIC_OP_LAST);
 
 	av = ep_priv->av;
 	assert(av);
@@ -1388,8 +1390,8 @@ ssize_t psmx3_atomic_readwritev_generic(struct fid_ep *ep,
 	assert((iov && count) || op == FI_ATOMIC_READ);
 	assert(resultv);
 	assert(result_count);
-	assert((int)datatype >= 0 && (int)datatype < FI_DATATYPE_LAST);
-	assert((int)op >= 0 && (int)op < FI_ATOMIC_OP_LAST);
+	assert((int)datatype >= 0 && (int)datatype < OFI_DATATYPE_LAST);
+	assert((int)op >= 0 && (int)op < OFI_ATOMIC_OP_LAST);
 
 	dt_size = ofi_datatype_size(datatype);
 
@@ -1673,8 +1675,8 @@ ssize_t psmx3_atomic_compwrite_generic(struct fid_ep *ep,
 							    context, flags);
 
 	assert(buf);
-	assert((int)datatype >= 0 && (int)datatype < FI_DATATYPE_LAST);
-	assert((int)op >= 0 && (int)op < FI_ATOMIC_OP_LAST);
+	assert((int)datatype >= 0 && (int)datatype < OFI_DATATYPE_LAST);
+	assert((int)op >= 0 && (int)op < OFI_ATOMIC_OP_LAST);
 
 	av = ep_priv->av;
 	assert(av);
@@ -1794,8 +1796,8 @@ ssize_t psmx3_atomic_compwritev_generic(struct fid_ep *ep,
 	assert(compare_count);
 	assert(resultv);
 	assert(result_count);
-	assert((int)datatype >= 0 && (int)datatype < FI_DATATYPE_LAST);
-	assert((int)op >= 0 && (int)op < FI_ATOMIC_OP_LAST);
+	assert((int)datatype >= 0 && (int)datatype < OFI_DATATYPE_LAST);
+	assert((int)op >= 0 && (int)op < OFI_ATOMIC_OP_LAST);
 
 	while (count && !iov[count-1].count)
 		count--;
@@ -2061,12 +2063,17 @@ static int psmx3_atomic_writevalid_internal(size_t chunk_size,
 					    enum fi_datatype datatype,
 					    enum fi_op op, size_t *count)
 {
-	if (datatype >= FI_DATATYPE_LAST)
+	if (datatype >= OFI_DATATYPE_LAST)
 		return -FI_EOPNOTSUPP;
 
 	switch (op) {
 	case FI_MIN:
 	case FI_MAX:
+		if (datatype == FI_FLOAT_COMPLEX ||
+		    datatype == FI_DOUBLE_COMPLEX ||
+		    datatype == FI_LONG_DOUBLE_COMPLEX)
+			return -FI_EOPNOTSUPP;
+	/* fall through */
 	case FI_SUM:
 	case FI_PROD:
 	case FI_LOR:
@@ -2092,12 +2099,17 @@ static int psmx3_atomic_readwritevalid_internal(size_t chunk_size,
 						enum fi_datatype datatype,
 						enum fi_op op, size_t *count)
 {
-	if (datatype >= FI_DATATYPE_LAST)
+	if (datatype >= OFI_DATATYPE_LAST)
 		return -FI_EOPNOTSUPP;
 
 	switch (op) {
 	case FI_MIN:
 	case FI_MAX:
+		if (datatype == FI_FLOAT_COMPLEX ||
+		    datatype == FI_DOUBLE_COMPLEX ||
+		    datatype == FI_LONG_DOUBLE_COMPLEX)
+			return -FI_EOPNOTSUPP;
+	/* fall through */
 	case FI_SUM:
 	case FI_PROD:
 	case FI_LOR:
@@ -2125,7 +2137,7 @@ static int psmx3_atomic_compwritevalid_internal(size_t chunk_size,
 						enum fi_op op, size_t *count)
 {
 
-	if (datatype >= FI_DATATYPE_LAST)
+	if (datatype >= OFI_DATATYPE_LAST)
 		return -FI_EOPNOTSUPP;
 
 	switch (op) {

@@ -16,19 +16,6 @@
 
 #define EFA_RDM_PROTOCOL_VERSION	(4)
 
-/* raw address format. (section 1.4) */
-#define EFA_GID_LEN	16
-
-struct efa_ep_addr {
-	uint8_t			raw[EFA_GID_LEN];
-	uint16_t		qpn;
-	uint16_t		pad;
-	uint32_t		qkey;
-	struct efa_ep_addr	*next;
-};
-
-#define EFA_EP_ADDR_LEN sizeof(struct efa_ep_addr)
-
 /*
  * Extra Feature/Request Flags (section 2.1)
  */
@@ -40,8 +27,17 @@ struct efa_ep_addr {
 #define EFA_RDM_EXTRA_FEATURE_RDMA_WRITE		BIT_ULL(5)
 #define EFA_RDM_EXTRA_FEATURE_READ_NACK		BIT_ULL(6)
 #define EFA_RDM_EXTRA_FEATURE_REQUEST_USER_RECV_QP	BIT_ULL(7)
-#define EFA_RDM_NUM_EXTRA_FEATURE_OR_REQUEST		8
-#define EFA_RDM_MAX_NUM_EXINFO				(256)
+#define EFA_RDM_EXTRA_FEATURE_UNSOLICITED_WRITE_RECV	BIT_ULL(8)
+#define EFA_RDM_EXTRA_FEATURE_PEER_ERROR		BIT_ULL(9)
+#define EFA_RDM_NUM_EXTRA_FEATURE_OR_REQUEST		10
+/*
+ * The length of 64-bit extra_info array used in efa_rdm_ep
+ * and efa_rdm_peer
+ * 4 means 64*4=256 bits of extra features or requests
+ */
+#define EFA_RDM_MAX_NUM_EXINFO				(4)
+
+#define EFA_RDM_HEADERLESS_PKT 0 /**< Sentinel value for headerless packets */
 
 /*
  * Packet type ID of each packet type (section 1.3)
@@ -63,6 +59,7 @@ struct efa_ep_addr {
 #define EFA_RDM_HANDSHAKE_PKT		9
 #define EFA_RDM_RECEIPT_PKT 		10
 #define EFA_RDM_READ_NACK_PKT		11
+#define EFA_RDM_PEER_ERROR_PKT		12
 
 #define EFA_RDM_REQ_PKT_BEGIN		64
 #define EFA_RDM_BASELINE_REQ_PKT_BEGIN	64
@@ -109,7 +106,7 @@ struct efa_ep_addr {
 #define EFA_RDM_RUNT_PKT_END		148
 #define EFA_RDM_EXTRA_REQ_PKT_END   	148
 
-#if defined(static_assert) && defined(__x86_64__)
+#if defined(static_assert)
 #define EFA_RDM_ENSURE_HEADER_SIZE(hdr, size)	\
 	static_assert(sizeof (struct hdr) == (size), #hdr " size check")
 #else
@@ -291,10 +288,37 @@ struct efa_rdm_read_nack_hdr {
 
 EFA_RDM_ENSURE_HEADER_SIZE(efa_rdm_read_nack_hdr, 16);
 
+/*
+ * @brief format of the peer error packet. (Packet Type ID 12)
+ *
+ * PEER_ERROR is a bidirectional control packet telling the remote peer this
+ * side is abandoning an in-flight two-sided protocol step. It carries only
+ * identifiers, never a verdict about what the remote must do: a device TX
+ * error can fire while the data still arrives at the peer, so only the
+ * receiving side's local state can decide the outcome. msg_id (with the
+ * packet's source peer) always uniquely names the transfer. op_id is an
+ * optional ope id owned by the packet's receiver that avoids a linear msg_id
+ * search. It holds EFA_RDM_OPE_ID_INVALID when the emitter knows no id, and
+ * is usable only when it still resolves to the ope that created it.
+ */
+struct efa_rdm_peer_error_hdr {
+	EFA_RDM_BASE_HEADER();
+	uint32_t msg_id;      /* per-peer msg_id of the aborted transfer (always valid) */
+	uint32_t op_id;       /* peer-owned ope id, or EFA_RDM_OPE_ID_INVALID */
+	uint32_t emitter_ope_type; /* enum efa_rdm_ope_type of the emitting side: EFA_RDM_TXE (1) or EFA_RDM_RXE (2) */
+	uint32_t prov_errno;  /* the prov_errno that triggered the abort, for logging */
+	union {
+		uint32_t connid;  /* set when EFA_RDM_PKT_CONNID_HDR is on */
+		uint32_t padding;
+	};
+};
+
+EFA_RDM_ENSURE_HEADER_SIZE(efa_rdm_peer_error_hdr, 24);
+
 /**
  * @brief header format of ATOMRSP packet. (Packet Type ID 8)
  * ATOMRSP packet is used in emulated fetch/compare atomic sub-protocol.
- * 
+ *
  * It is sent from responder to requester, which contains the response
  * to a fetch/compare atomic request
  */
@@ -338,6 +362,7 @@ struct efa_rdm_handshake_hdr {
 #define EFA_RDM_HANDSHAKE_HOST_ID_HDR		BIT_ULL(0)
 #define EFA_RDM_HANDSHAKE_DEVICE_VERSION_HDR	BIT_ULL(1)
 #define EFA_RDM_HANDSHAKE_USER_RECV_QP_HDR	BIT_ULL(2)
+#define EFA_RDM_HANDSHAKE_HMEM_P2P_HDR		BIT_ULL(3)
 
 EFA_RDM_ENSURE_HEADER_SIZE(efa_rdm_handshake_hdr, 8);
 
@@ -364,10 +389,30 @@ struct efa_rdm_handshake_opt_user_recv_qp_hdr {
 	uint32_t qkey;
 };
 
+/**
+ * @brief Optional handshake header advertising HMEM p2p capability.
+ *
+ * p2p_supported = 1 means the peer's buffers can be accessed by the NIC
+ * directly. This covers all operations posted to the NIC, including RDMA
+ * read/write sources and targets.
+ * p2p_supported = 0 means the peer has accelerator memory (FI_HMEM) without p2p
+ * support, so operations posted directly to the NIC involving that peer's
+ * buffers may fail.
+ */
+struct efa_rdm_handshake_opt_hmem_cap_hdr {
+	union {
+		struct {
+			uint8_t p2p_supported;
+		};
+		uint64_t reserved;
+	};
+};
+
 EFA_RDM_ENSURE_HEADER_SIZE(efa_rdm_handshake_opt_connid_hdr, 8);
 EFA_RDM_ENSURE_HEADER_SIZE(efa_rdm_handshake_opt_host_id_hdr, 8);
 EFA_RDM_ENSURE_HEADER_SIZE(efa_rdm_handshake_opt_device_version_hdr, 8);
 EFA_RDM_ENSURE_HEADER_SIZE(efa_rdm_handshake_opt_user_recv_qp_hdr, 8);
+EFA_RDM_ENSURE_HEADER_SIZE(efa_rdm_handshake_opt_hmem_cap_hdr, 8);
 
 /* @brief header format of RECEIPT packet */
 struct efa_rdm_receipt_hdr {

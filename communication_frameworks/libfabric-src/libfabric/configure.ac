@@ -2,25 +2,22 @@ dnl
 dnl Copyright (c) 2016 Cisco Systems, Inc.  All rights reserved.
 dnl Copyright (c) 2019-2021 Intel, Inc.  All rights reserved.
 dnl Copyright (c) 2019-2020 Amazon.com, Inc. or its affiliates. All rights reserved.
-dnl (C) Copyright 2020 Hewlett Packard Enterprise Development LP
+dnl (C) Copyright 2020,2024 Hewlett Packard Enterprise Development LP
 dnl Copyright (c) 2022 DataDirect Networks, Inc. All rights reserved.
 dnl Copyright (c) 2023 Tactical Computing Labs, LLC. All rights reserved.
+dnl Copyright (c) 2025 VDURA, Inc. All rights reserved.
 dnl
 dnl Process this file with autoconf to produce a configure script.
 
 AC_PREREQ([2.60])
-AC_INIT([libfabric], [1.22.0], [ofiwg@lists.openfabrics.org])
+AC_INIT([libfabric], [2.7.0], [ofiwg@lists.openfabrics.org])
 AC_CONFIG_SRCDIR([src/fabric.c])
 AC_CONFIG_AUX_DIR(config)
 AC_CONFIG_MACRO_DIR(config)
 AC_CONFIG_HEADERS(config.h)
 AM_INIT_AUTOMAKE([1.11 dist-bzip2 foreign -Wall -Werror subdir-objects parallel-tests tar-pax])
-dnl Lamellar addition (not upstream): guard Automake's timestamp-triggered
-dnl aclocal.m4/configure/Makefile.in regen rules behind --enable-maintainer-mode
-dnl (disabled by default). Without this, vendoring the tarball into git loses
-dnl the original dist mtimes on every checkout, and the generated Makefile
-dnl tries to regenerate those files with the exact aclocal/automake version
-dnl the release was built with, which isn't installed here.
+dnl Lamellar addition (not upstream): preserve the release-tarball build path
+dnl after git checkout/copy has lost the original relative file timestamps.
 AM_MAINTAINER_MODE
 m4_ifdef([AM_SILENT_RULES], [AM_SILENT_RULES([yes])])
 m4_include(config/fi_check_package.m4)
@@ -129,6 +126,7 @@ m4_version_prereq([2.70],
              AC_MSG_ERROR([Cannot continue])])
      ])
 AM_PROG_CC_C_O
+AC_PROG_CXX
 AC_PROG_CPP
 
 AC_ARG_ENABLE([debug],
@@ -162,6 +160,27 @@ AS_IF([test x"$enable_debug" != x"no"],
 AC_DEFINE_UNQUOTED([ENABLE_DEBUG],[$dbg],
                    [defined to 1 if libfabric was configured with --enable-debug, 0 otherwise])
 
+# Clang Thread Safety Analysis. Off by default; enable with
+# --enable-thread-safety-analysis. Only then, and only if the compiler
+# supports it, add -Wthread-safety and define OFI_THREAD_SAFETY_ANALYSIS.
+AC_ARG_ENABLE([thread_safety_analysis],
+	[AS_HELP_STRING([--enable-thread-safety-analysis],
+		[Enable Clang thread safety analysis @<:@default=no@:>@])],
+	[],
+	[enable_thread_safety_analysis=no])
+
+AS_IF([test x"$enable_thread_safety_analysis" != x"no"], [
+	AC_MSG_CHECKING([whether $CC supports -Wthread-safety])
+	CFLAGS_save="$CFLAGS"
+	CFLAGS="-Werror -Wthread-safety $CFLAGS_save"
+	AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[]], [[]])],
+			  [AC_MSG_RESULT([yes])
+			   CFLAGS="-Wthread-safety -DOFI_THREAD_SAFETY_ANALYSIS $CFLAGS_save"],
+			  [AC_MSG_RESULT([no])
+			   CFLAGS="$CFLAGS_save"])
+	unset CFLAGS_save
+])
+
 AC_ARG_ENABLE([profile],
               [AS_HELP_STRING([--enable-profile],
                               [Enable profiling @<:@default=no@:>@])],
@@ -181,7 +200,20 @@ AC_DEFUN([FI_ARG_ENABLE_SANITIZER],[
                       [],
                       [enable_$1=no])
         AS_IF([test x"$enable_$1" != x"no"],
-              [CFLAGS="-fsanitize=$2 $CFLAGS"])
+              [save_CFLAGS="$CFLAGS"
+               save_LDFLAGS="$LDFLAGS"
+               CFLAGS="-fsanitize=$2 $CFLAGS"
+               LDFLAGS="-fsanitize=$2 $LDFLAGS"
+               AC_MSG_CHECKING([for $3Sanitizer support])
+               AC_LINK_IFELSE([AC_LANG_PROGRAM([[]], [[return 0;]])],
+                              [AC_MSG_RESULT([yes])
+                               AC_DEFINE([ENABLE_]m4_toupper([$1]), [1],
+                                         [defined to 1 if $3Sanitizer is enabled])],
+                              [AC_MSG_RESULT([no])
+                               CFLAGS="$save_CFLAGS"
+                               LDFLAGS="$save_LDFLAGS"
+                               AC_MSG_ERROR([$3Sanitizer requested but compiler/linker support not found.])])
+              ])
 ])
 
 m4_map([FI_ARG_ENABLE_SANITIZER],[
@@ -190,6 +222,25 @@ m4_map([FI_ARG_ENABLE_SANITIZER],[
        [tsan, thread, Thread],
        [ubsan, undefined, UndefinedBehavior]
 ])
+
+AC_ARG_ENABLE([coverage],
+              [AS_HELP_STRING([--enable-coverage],
+                              [Enable code coverage instrumentation via gcov @<:@default=no@:>@])],
+              [],
+              [enable_coverage=no])
+
+AS_IF([test x"$enable_coverage" != x"no"],
+      [save_CFLAGS="$CFLAGS"
+       save_LDFLAGS="$LDFLAGS"
+       CFLAGS="-O0 -g --coverage $CFLAGS"
+       LDFLAGS="--coverage $LDFLAGS"
+       AC_MSG_CHECKING([for --coverage support])
+       AC_LINK_IFELSE([AC_LANG_PROGRAM([[]], [[return 0;]])],
+                      [AC_MSG_RESULT([yes])],
+                      [AC_MSG_RESULT([no])
+                       CFLAGS="$save_CFLAGS"
+                       LDFLAGS="$save_LDFLAGS"
+                       AC_MSG_ERROR([--coverage requested but compiler/linker support not found.])])])
 
 dnl Checks for header files.
 dnl This is only necessary for Autoconf <v2.70.
@@ -245,6 +296,20 @@ fi
 
 AC_DEFINE_UNQUOTED([PT_LOCK_SPIN], [$have_spinlock],
 	[Define to 1 if pthread_spin_init is available.])
+
+AC_ARG_ENABLE([kqueue],
+    [AS_HELP_STRING([--disable-kqueue],
+        [Disable kqueue if available@<:@default=no@:>@])],
+    [],
+    [enable_kqueue=auto]
+)
+
+AS_IF([test x"$enable_kqueue" != x"no"],
+    [AC_CHECK_FUNCS([kqueue])
+     if test "$ac_cv_func_e" = yes; then
+        AC_DEFINE([HAVE_KQUEUE], [1], [Define if you have kqueue support.])
+     fi]
+)
 
 AC_ARG_ENABLE([epoll],
     [AS_HELP_STRING([--disable-epoll],
@@ -450,9 +515,11 @@ AS_IF([test x"$enable_xpmem" != x"no" && test -n "$enable_xpmem" && test "$xpmem
 AC_DEFINE_UNQUOTED([HAVE_XPMEM], [$xpmem_happy],
 	  	   [XPMEM support availability])
 
+
+AS_IF([test x"$enable_xpmem" != x"yes" && test x"$enable_xpmem" != x"no"],
+	[CPPFLAGS="$CPPFLAGS $xpmem_CPPFLAGS"
+	 LDFLAGS="$LDFLAGS $xpmem_LDFLAGS"])
 LIBS="$LIBS $xpmem_LIBS"
-CPPFLAGS="$CPPFLAGS $xpmem_CPPFLAGS"
-LDFLAGS="$LDFLAGS $xpmem_LDFLAGS"
 
 dnl Disable symbol versioning when -ipo is in CFLAGS or ipo is disabled by icc.
 dnl The gcc equivalent ipo (-fwhole-program) seems to work fine.
@@ -564,15 +631,93 @@ AS_IF([test $have_uffd -eq 1],
 AC_DEFINE_UNQUOTED([HAVE_UFFD_UNMAP], [$have_uffd],
 	[Define to 1 if platform supports userfault fd unmap])
 
+dnl Check uffd thread id support
+have_uffd_thread_id=0
+AS_IF([test $have_uffd -eq 1],
+	[AC_MSG_CHECKING([for userfaultfd thread id support])
+	AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+			#include <sys/types.h>
+			#include <linux/userfaultfd.h>
+			#include <unistd.h>
+			#include <sys/syscall.h>
+			#include <fcntl.h>
+			#include <sys/ioctl.h>
+		]],
+		[[
+			int fd;
+			struct uffdio_api api_obj;
+			api_obj.api = UFFD_API;
+			api_obj.features = UFFD_FEATURE_THREAD_ID |
+					UFFD_FEATURE_EVENT_UNMAP |
+					UFFD_FEATURE_EVENT_REMOVE |
+					UFFD_FEATURE_EVENT_REMAP;
+			fd = syscall(__NR_userfaultfd, O_CLOEXEC | O_NONBLOCK);
+			return ioctl(fd, UFFDIO_API, &api_obj);
+		]])
+	],
+	[AC_MSG_RESULT([yes])
+		have_uffd_thread_id=1],
+	[AC_MSG_RESULT([no])])])
+
+AC_DEFINE_UNQUOTED([HAVE_UFFD_THREAD_ID], [$have_uffd_thread_id],
+	[Define to 1 if platform supports userfault fd thread id])
+
 dnl restricted DL open
 restricted_dl=0
 AC_ARG_ENABLE([restricted_dl],
               [AC_HELP_STRING([--enable-restricted-dl],
-                              [only look for dl providers under default location if FI_PROVIDER_PATH is not set])],
+                              [only look for dl providers under default location if FI_PROVIDER_PATH is not set.  Enable this for large systems to reduce dlopen() traffic during job startup.])],
               [restricted_dl=1],
               [])
 AC_DEFINE_UNQUOTED([HAVE_RESTRICTED_DL], [$restricted_dl],
   [Define to 1 to only look for dl providers under default location if FI_PROVIDER_PATH is not set])
+
+dnl Check kdreg2 support
+kdreg2_enabled=1
+have_kdreg2=0
+have_kdreg2_include_path=0
+
+AC_ARG_ENABLE([kdreg2],
+              [AC_HELP_STRING([--disable-kdreg2],
+                              [Determine whether kdreg2 memory monitor is disabled.])],
+              [AS_IF([test "$enable_kdreg2" = "no"], [kdreg2_enabled=0])],
+              [])
+
+AS_IF([test $kdreg2_enabled -ne 0 ],
+      [AC_CHECK_HEADER([linux/kdreg2.h], [have_kdreg2=1], [], [])
+
+       AC_ARG_WITH([kdreg2],
+		   [AS_HELP_STRING([--with-kdreg2=DIR],
+				   [Enable KDREG2 memory monitor.
+				    Optional=<Path to kdreg2.h header file>.])],
+		   [AS_CASE(["$with_kdreg2"],
+			    ["no"], [kdreg2_enabled=0],
+			    ["yes"], [],
+			    [""], [],
+			    [CPPFLAGS="$CPPFLAGS -I$with_kdreg2"
+			     AC_CHECK_HEADER([kdreg2.h],
+					     [have_kdreg2=1
+					      have_kdreg2_include_path=1],
+					     [have_kdreg2=0],
+					     [])])
+		    	     AS_IF([test $have_kdreg2 -eq 0 ],
+			           [AC_MSG_ERROR([KDREG2 header not found in $with_kdreg2.  Cannot enable KDREG2 memory monitor.])])
+		   ])
+       ])
+
+AS_IF([test $kdreg2_enabled -eq 0],
+      [AC_MSG_NOTICE([kdreg2 monitor disabled])],
+      [AS_IF([test $have_kdreg2 -ne 0],
+             [AC_MSG_NOTICE([kdreg2 present and enabled])])])
+
+AC_DEFINE_UNQUOTED(HAVE_KDREG2, [$have_kdreg2],
+	[Define to 1 if kdreg2.h is available.])
+
+AC_DEFINE_UNQUOTED(HAVE_KDREG2_INCLUDE_PATH, [$have_kdreg2_include_path],
+	[Define to 1 if kdreg2.h path is not <linux/kdreg2.h>.])
+
+AC_DEFINE_UNQUOTED(HAVE_KDREG2_MONITOR, [$have_kdreg2],
+	[Define to 1 to enable kdreg2 memory monitor])
 
 dnl Check support to intercept syscalls
 AC_CHECK_HEADERS_ONCE(elf.h sys/auxv.h)
@@ -637,6 +782,7 @@ AC_ARG_WITH([cuda],
 have_cuda=0
 cuda_dlopen=0
 have_cuda_dmabuf=0
+have_cuda_dmabuf_mapping_type_pcie=0
 AC_ARG_ENABLE([cuda-dlopen],
     [AS_HELP_STRING([--enable-cuda-dlopen],
         [Enable dlopen of CUDA libraries @<:@default=no@:>@])
@@ -668,6 +814,9 @@ AS_IF([test x"$with_cuda" != x"no"],
 				 [have_cuda=1])
 	      ])
 
+	AS_IF([test "$have_cuda" = "1" && test x"$with_cuda" != x"yes"],
+	      [CPPFLAGS="$CPPFLAGS $cuda_CPPFLAGS"
+	       LDFLAGS="$LDFLAGS $cuda_LDFLAGS"])
 	have_cuda_dmabuf=1
 	AC_CHECK_DECL([cuMemGetHandleForAddressRange],
 			[],
@@ -683,6 +832,12 @@ AS_IF([test x"$with_cuda" != x"no"],
 			[],
 			[have_cuda_dmabuf=0],
 			[[#include <cuda.h>]])
+
+	have_cuda_dmabuf_mapping_type_pcie=1
+	AC_CHECK_DECL([CU_MEM_RANGE_FLAG_DMA_BUF_MAPPING_TYPE_PCIE],
+			[],
+			[have_cuda_dmabuf_mapping_type_pcie=0],
+			[[#include <cuda.h>]])
       ])
 
 AC_DEFINE_UNQUOTED([ENABLE_CUDA_DLOPEN], [$cuda_dlopen], [dlopen CUDA libraries])
@@ -694,10 +849,9 @@ AC_DEFINE_UNQUOTED([HAVE_CUDA], [$have_cuda], [CUDA support])
 
 AC_DEFINE_UNQUOTED([HAVE_CUDA_DMABUF], [$have_cuda_dmabuf], [CUDA dmabuf support])
 
+AC_DEFINE_UNQUOTED([HAVE_CUDA_DMABUF_MAPPING_TYPE_PCIE], [$have_cuda_dmabuf_mapping_type_pcie], [CUDA dmabuf PCIe BAR1 support])
+
 AS_IF([test "$cuda_dlopen" != "1"], [LIBS="$LIBS $cuda_LIBS"])
-AS_IF([test "$have_cuda" = "1" && test x"$with_cuda" != x"yes"],
-      [CPPFLAGS="$CPPFLAGS $cuda_CPPFLAGS"
-       LDFLAGS="$LDFLAGS $cuda_LDFLAGS"])
 
 AC_ARG_WITH([ze],
 	[AS_HELP_STRING([--with-ze=DIR], [Enable ZE build and fail if not found.
@@ -861,9 +1015,30 @@ AC_ARG_ENABLE([uffd-monitor],
 AC_DEFINE_UNQUOTED(ENABLE_UFFD_MONITOR, [$enable_uffd],
 	[Define to 1 to enable uffd memory monitor])
 
+default_monitor=""
+bad_default="0"
+AC_ARG_WITH([default-monitor],
+	[AS_HELP_STRING([--with-default-monitor=<memhooks|uffd|kdreg2|disabled>],
+			[Select the default memory monitor.])],
+	[AS_CASE([$with_default_monitor],
+		[memhooks],[default_monitor=memhooks],
+		[uffd],[default_monitor=uffd],
+		[kdreg2],[default_monitor=kdreg2]
+		[disabled], [default_monitor=disabled],
+		[AC_MSG_ERROR([Unknown monitor specified: $with_default_monitor.  Choices are memhooks, uffd, or disabled.])])
+	 AS_CASE([$default_monitor],
+		[memhooks], [AS_IF([test "$enable_memhooks" != "1"], [bad_default=1])],
+		[uffd], [AS_IF([test "$enable_uffd" != "1"], [bad_default=1])],
+		[kdreg2], [AS_IF([test "$kdreg2_enabled" != "1"], [bad_default=1])],
+		[])
+	 AS_IF([test "$bad_default" != "0"],
+		[AC_MSG_ERROR(["Default memory monitor is not available: $default_monitor."])])
+	 AC_DEFINE_UNQUOTED([HAVE_MR_CACHE_MONITOR_DEFAULT], ["$default_monitor"], [Default memory monitor])
+	],
+	[])
 
 AH_BOTTOM([
-#if defined(__linux__) && (defined(__x86_64__) || defined(__amd64__) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)) && ENABLE_MEMHOOKS_MONITOR
+#if defined(__linux__) && (defined(__x86_64__) || defined(__amd64__) || defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)) && ENABLE_MEMHOOKS_MONITOR && !defined(ENABLE_ASAN)
 #define HAVE_MEMHOOKS_MONITOR 1
 #else
 #define HAVE_MEMHOOKS_MONITOR 0
@@ -1001,7 +1176,7 @@ dnl patching ${archive_cmds} to affect generation of file "libtool" to fix linki
 dnl allows for building with clang lto and fast linking with non gnu ld
 dnl --> checking if the linker (clang) is GNU ld... no
 AS_CASE(["$LD"],
-    [*clang*],
+    [*clang[^/]*],
         [AS_CASE(["${host_os}"],
             [*linux*],
             [archive_cmds='$CC -shared $pic_flag $libobjs $deplibs $compiler_flags $wl-soname $wl$soname $wl-version-script $wl$libname.map -o $lib'])])
@@ -1025,13 +1200,16 @@ FI_PROVIDER_SETUP([rxd])
 FI_PROVIDER_SETUP([shm])
 FI_PROVIDER_SETUP([sm2])
 FI_PROVIDER_SETUP([ucx])
+FI_PROVIDER_SETUP([lpp])
 FI_PROVIDER_SETUP([perf])
 FI_PROVIDER_SETUP([trace])
 FI_PROVIDER_SETUP([profile])
+FI_PROVIDER_SETUP([monitor])
 FI_PROVIDER_SETUP([hook_debug])
 FI_PROVIDER_SETUP([hook_hmem])
 FI_PROVIDER_SETUP([dmabuf_peer_mem])
 FI_PROVIDER_SETUP([opx])
+FI_PROVIDER_SETUP([lnx])
 FI_PROVIDER_FINI
 dnl Configure the .pc file
 FI_PROVIDER_SETUP_PC

@@ -32,6 +32,7 @@
  */
 
 #include <ofi_util.h>
+#include <ofi_str.h>
 
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -41,6 +42,9 @@
 #include "verbs_ofi.h"
 #include "verbs_osd.h"
 
+#ifdef HAVE_HWLOC
+#include <hwloc.h>
+#endif
 
 #define VERBS_IB_PREFIX "IB-0x"
 #define VERBS_IWARP_FABRIC "Ethernet-iWARP"
@@ -72,6 +76,20 @@
 		   be64toh((ib_ud_addr)->gid.global.subnet_prefix),			\
 		   (ib_ud_addr)->lid, (ib_ud_addr)->service)
 
+/* PCIe proximity levels for NIC-GPU affinity */
+enum vrb_pcie_proximity {
+	VRB_PROXIMITY_BRIDGE = 0,	/* Same PCIe switch/bridge (best) */
+	VRB_PROXIMITY_PACKAGE = 1,	/* Same CPU socket (good) */
+	VRB_PROXIMITY_MACHINE = 2,	/* Different sockets (worst) */
+	VRB_PROXIMITY_UNKNOWN = 3	/* Cannot determine */
+};
+
+/* Per-NIC info with proximity data for auto policy */
+struct vrb_nic_proximity_cache {
+	struct fi_info *info;
+	enum vrb_pcie_proximity proximity;
+};
+
 const struct fi_fabric_attr verbs_fabric_attr = {
 	.prov_version		= OFI_VERSION_DEF_PROV,
 };
@@ -82,7 +100,7 @@ const struct fi_domain_attr verbs_domain_attr = {
 	.control_progress	= FI_PROGRESS_AUTO,
 	.data_progress		= FI_PROGRESS_AUTO,
 	.resource_mgmt		= FI_RM_ENABLED,
-	.mr_mode		= OFI_MR_BASIC_MAP | FI_MR_LOCAL | FI_MR_BASIC,
+	.mr_mode		= OFI_MR_BASIC_MAP | FI_MR_LOCAL | OFI_MR_BASIC,
 	.mr_key_size		= sizeof_field(struct ibv_sge, lkey),
 	.cq_data_size		= sizeof_field(struct ibv_send_wr, imm_data),
 	.tx_ctx_cnt		= 1024,
@@ -109,8 +127,6 @@ const struct fi_rx_attr verbs_rx_attr = {
 	.mode			= VERBS_RX_MODE,
 	.op_flags		= FI_COMPLETION,
 	.msg_order		= VERBS_MSG_ORDER,
-	.comp_order		= FI_ORDER_STRICT | FI_ORDER_DATA,
-	.total_buffered_recv	= 0,
 };
 
 const struct fi_rx_attr verbs_dgram_rx_attr = {
@@ -118,8 +134,6 @@ const struct fi_rx_attr verbs_dgram_rx_attr = {
 	.mode			= VERBS_DGRAM_RX_MODE | VERBS_RX_MODE,
 	.op_flags		= FI_COMPLETION,
 	.msg_order		= VERBS_MSG_ORDER,
-	.comp_order		= FI_ORDER_STRICT | FI_ORDER_DATA,
-	.total_buffered_recv	= 0,
 };
 
 const struct fi_tx_attr verbs_tx_attr = {
@@ -127,7 +141,6 @@ const struct fi_tx_attr verbs_tx_attr = {
 	.mode			= 0,
 	.op_flags		= VERBS_TX_OP_FLAGS,
 	.msg_order		= VERBS_MSG_ORDER,
-	.comp_order		= FI_ORDER_STRICT,
 	.inject_size		= 0,
 	.rma_iov_limit		= 1,
 };
@@ -137,7 +150,6 @@ const struct fi_tx_attr verbs_dgram_tx_attr = {
 	.mode			= 0,
 	.op_flags		= VERBS_TX_OP_FLAGS,
 	.msg_order		= VERBS_MSG_ORDER,
-	.comp_order		= FI_ORDER_STRICT,
 	.inject_size		= 0,
 	.rma_iov_limit		= 1,
 };
@@ -159,9 +171,6 @@ const struct verbs_ep_domain verbs_dgram_domain = {
 	.type			= FI_EP_DGRAM,
 	.protocol		= FI_PROTO_UNSPEC,
 };
-
-/* The list (not thread safe) is populated once when the provider is initialized */
-DEFINE_LIST(verbs_devs);
 
 int vrb_check_ep_attr(const struct fi_info *hints,
 			 const struct fi_info *info)
@@ -328,6 +337,7 @@ int vrb_set_rai(uint32_t addr_format, void *src_addr, size_t src_addrlen,
 		rai->ai_flags |= RAI_FAMILY;
 		break;
 	case FI_SOCKADDR:
+	case FI_SOCKADDR_IP:
 		rai->ai_port_space = RDMA_PS_TCP;
 		if (src_addr && src_addrlen) {
 			rai->ai_family = ((struct sockaddr *)src_addr)->sa_family;
@@ -541,6 +551,56 @@ static const char *vrb_link_layer_str(uint8_t link_layer)
 	}
 }
 
+static void vrb_get_device_bus_attr(const char *dev_name, struct fi_bus_attr *bus_attr)
+{
+	char *path = NULL;
+	char *real_path;
+	char *pci;
+	int n;
+	uint32_t a = 0, b = 0, c = 0, d = 0;
+
+	if (asprintf(&path, "/sys/class/infiniband/%s/device", dev_name) < 0 ||
+	    !path) {
+		VRB_WARN(FI_LOG_FABRIC,
+			 "Unable to allocate memory for PCI device path\n");
+		return;
+	}
+
+	real_path = realpath(path, NULL);
+	if (!real_path) {
+		VRB_WARN_ERRNO(FI_LOG_FABRIC, "realpath");
+		goto free_path;
+	}
+
+	pci = strrchr(real_path, '/');
+	if (!pci) {
+		VRB_WARN(FI_LOG_FABRIC,
+			 "Unable to find PCI device for %s\n", dev_name);
+		goto free_real_path;
+	}
+
+	pci++; /* skip '/' */
+
+	n = sscanf(pci, "%x:%x:%x.%x", &a, &b, &c, &d);
+	if (n != 4) {
+		VRB_WARN(FI_LOG_FABRIC,
+			 "Failed to parse pci bus address: %s\n", pci);
+		goto free_real_path;
+	}
+
+	bus_attr->attr.pci.domain_id = a;
+	bus_attr->attr.pci.bus_id = b;
+	bus_attr->attr.pci.device_id = c;
+	bus_attr->attr.pci.function_id = d;
+	bus_attr->bus_type = FI_BUS_PCI;
+
+free_real_path:
+	free(real_path);
+
+free_path:
+	free(path);
+}
+
 static int vrb_get_device_attrs(struct ibv_context *ctx,
 				   struct fi_info *info, uint32_t protocol)
 {
@@ -685,6 +745,8 @@ static int vrb_get_device_attrs(struct ibv_context *ctx,
 		return -FI_ENOMEM;
 	}
 
+	vrb_get_device_bus_attr(dev_name, info->nic->bus_attr);
+
 	return 0;
 }
 
@@ -731,16 +793,30 @@ static int vrb_have_device(void)
 	return ret;
 }
 
-static bool vrb_hmem_supported(const char *dev_name)
+static bool vrb_hmem_supported(struct ibv_context *ctx)
 {
+	const char *dev_name = ibv_get_device_name(ctx->device);
+
 	if (ofi_hmem_p2p_disabled())
 		return false;
 
-	if (vrb_gl_data.peer_mem_support && strstr(dev_name, "mlx"))
+	if (vrb_gl_data.peer_mem_support && (strstr(dev_name, "mlx") ||
+					     strstr(dev_name, "bnxt_re") ||
+					     strstr(dev_name, "roce")))
 		return true;
 
-	if (vrb_gl_data.dmabuf_support && strstr(dev_name, "mlx5"))
-		return true;
+#if VERBS_HAVE_DMABUF_MR
+	if (vrb_gl_data.dmabuf_support) {
+		struct ibv_pd *pd = ibv_alloc_pd(ctx);
+		if (pd) {
+			struct ibv_mr *mr = ibv_reg_dmabuf_mr(pd, 0, 0, 0, -1, 0);
+			bool supported = (!mr && errno != EOPNOTSUPP);
+			ibv_dealloc_pd(pd);
+			if (supported)
+				return true;
+		}
+	}
+#endif
 
 	return false;
 }
@@ -774,7 +850,7 @@ static int vrb_alloc_info(struct ibv_context *ctx, struct fi_info **info,
 		fi->caps = VERBS_MSG_CAPS;
 		*(fi->tx_attr) = verbs_tx_attr;
 		*(fi->rx_attr) = verbs_rx_attr;
-		fi->addr_format = FI_SOCKADDR_IB;
+		fi->addr_format = FI_SOCKADDR;
 		break;
 	case FI_EP_DGRAM:
 		fi->caps = VERBS_DGRAM_CAPS;
@@ -786,7 +862,8 @@ static int vrb_alloc_info(struct ibv_context *ctx, struct fi_info **info,
 		break;
 	default:
 		assert(0);
-		return -FI_EINVAL;
+		ret = -FI_EINVAL;
+		goto err;
 	}
 
 
@@ -882,7 +959,7 @@ err:
 	return ret;
 }
 
-static void verbs_devs_print(void)
+static void verbs_devs_print(struct dlist_entry *verbs_devs)
 {
 	struct verbs_dev_info *dev;
 	struct verbs_addr *addr;
@@ -891,7 +968,7 @@ static void verbs_devs_print(void)
 
 	FI_INFO(&vrb_prov, FI_LOG_FABRIC,
 		"list of verbs devices found for FI_EP_MSG:\n");
-	dlist_foreach_container(&verbs_devs, struct verbs_dev_info,
+	dlist_foreach_container(verbs_devs, struct verbs_dev_info,
 				dev, entry) {
 		FI_INFO(&vrb_prov, FI_LOG_FABRIC,
 			"#%d %s - IPoIB addresses:\n", ++i, dev->name);
@@ -1123,56 +1200,46 @@ close_device:
 	return num_verbs_ifs ? 0 : -FI_ENODATA;
 }
 
-/* Builds a list of interfaces that correspond to active verbs devices */
-static int vrb_getifaddrs(struct dlist_entry *verbs_devs)
-{
-	struct ifaddrs *ifaddr, *ifa;
+static int vrb_filter_ifaddrs(struct dlist_entry *verbs_devs,
+			      struct ifaddrs *ifaddrs, const char* iface_name) {
+	struct ifaddrs *ifa;
 	struct rdma_addrinfo *rai = NULL;
 	char *dev_name = NULL;
-	char *iface = vrb_gl_data.iface;
 	int ret, num_verbs_ifs = 0;
 	size_t iface_len = 0;
 	int exact_match = 0;
 
-	ret = ofi_getifaddrs(&ifaddr);
-	if (ret) {
-		VRB_WARN(FI_LOG_FABRIC,
-			   "unable to get interface addresses\n");
-		return ret;
-	}
-
-	/* select best iface name based on user's input */
-	if (iface) {
-		iface_len = strlen(iface);
+	if (iface_name) {
+		iface_len = strlen(iface_name);
 		if (iface_len > IFNAMSIZ) {
 			VRB_INFO(FI_LOG_FABRIC, "iface name: %s, too long "
-				   "max: %d\n", iface, IFNAMSIZ);
+				   "max: %d\n", iface_name, IFNAMSIZ);
 
 		}
-		for (ifa = ifaddr; ifa && !exact_match; ifa = ifa->ifa_next)
-			exact_match = !strcmp(ifa->ifa_name, iface);
+		for (ifa = ifaddrs; ifa && !exact_match; ifa = ifa->ifa_next)
+			exact_match = !strcmp(ifa->ifa_name, iface_name);
 	}
 
-	for (ifa = ifaddr; ifa; ifa = ifa->ifa_next) {
+	for (ifa = ifaddrs; ifa; ifa = ifa->ifa_next) {
 		if (!ifa->ifa_addr || !(ifa->ifa_flags & IFF_UP) ||
 				(ifa->ifa_flags & IFF_LOOPBACK))
 			continue;
 
-		if (iface) {
+		if (iface_name) {
 			if (exact_match) {
-				if (strcmp(ifa->ifa_name, iface)) {
+				if (strcmp(ifa->ifa_name, iface_name)) {
 					FI_INFO(&vrb_prov, FI_LOG_FABRIC,
 						"skipping interface: %s for FI_EP_MSG"
 						" as it doesn't match filter: %s\n",
-						ifa->ifa_name, iface);
+						ifa->ifa_name, iface_name);
 					continue;
 				}
 			} else {
-				if (strncmp(ifa->ifa_name, iface, iface_len)) {
+				if (strncmp(ifa->ifa_name, iface_name, iface_len)) {
 					FI_INFO(&vrb_prov, FI_LOG_FABRIC,
 						"skipping interface: %s for FI_EP_MSG"
 						" as it doesn't match filter: %s\n",
-						ifa->ifa_name, iface);
+						ifa->ifa_name, iface_name);
 					continue;
 				}
 			}
@@ -1191,9 +1258,37 @@ static int vrb_getifaddrs(struct dlist_entry *verbs_devs)
 		num_verbs_ifs++;
 	}
 
-	verbs_devs_print();
+	return num_verbs_ifs;
+}
 
-	freeifaddrs(ifaddr);
+/* Builds a list of interfaces that correspond to active verbs devices */
+static int vrb_getifaddrs(struct dlist_entry *verbs_devs)
+{
+	int ret, num_verbs_ifs = 0, i;
+	char **iface_list = NULL;
+	struct ifaddrs *ifaddrs = NULL;
+
+	ret = ofi_getifaddrs(&ifaddrs);
+	if (ret) {
+		VRB_WARN(FI_LOG_FABRIC,
+			   "unable to get interface addresses\n");
+		return ret;
+	}
+
+	/* select best iface name based on user's input */
+	if (vrb_gl_data.iface) {
+		iface_list = ofi_split_and_alloc(vrb_gl_data.iface, ",", NULL);
+		for (i = 0; iface_list && iface_list[i]; i++)
+			num_verbs_ifs += vrb_filter_ifaddrs(verbs_devs, ifaddrs,
+							    iface_list[i]);
+		ofi_free_string_array(iface_list);
+	} else {
+		num_verbs_ifs = vrb_filter_ifaddrs(verbs_devs, ifaddrs, NULL);
+	}
+
+	verbs_devs_print(verbs_devs);
+
+	freeifaddrs(ifaddrs);
 	return num_verbs_ifs ? 0 : -FI_ENODATA;
 }
 
@@ -1242,7 +1337,8 @@ static inline int vrb_cmp_domain_and_dev_name(const char *domain_name,
 	return strncmp(domain_name, dev_name, cmp_len);
 }
 
-static int vrb_get_srcaddr_devs(struct fi_info **info)
+static int vrb_get_srcaddr_devs(struct dlist_entry *verbs_devs,
+				struct fi_info **info)
 {
 	struct verbs_dev_info *dev;
 	struct fi_info *fi;
@@ -1251,7 +1347,7 @@ static int vrb_get_srcaddr_devs(struct fi_info **info)
 	for (fi = *info; fi; fi = fi->next) {
 		if (fi->ep_attr->type == FI_EP_DGRAM)
 			continue;
-		dlist_foreach_container(&verbs_devs, struct verbs_dev_info,
+		dlist_foreach_container(verbs_devs, struct verbs_dev_info,
 					dev, entry) {
 			if (!vrb_cmp_domain_and_dev_name(fi->domain_attr->name,
 						         dev->name)) {
@@ -1304,7 +1400,8 @@ static int vrb_set_info_addrs(struct fi_info *info,
 	return FI_SUCCESS;
 }
 
-static int vrb_fill_addr(struct rdma_addrinfo *rai, struct fi_info **info,
+static int vrb_fill_addr(struct dlist_entry *verbs_devs,
+			    struct rdma_addrinfo *rai, struct fi_info **info,
 			    struct rdma_cm_id *id)
 {
 	struct sockaddr *local_addr;
@@ -1318,7 +1415,7 @@ static int vrb_fill_addr(struct rdma_addrinfo *rai, struct fi_info **info,
 		goto rai_to_fi;
 
 	if (!id->verbs)
-		return vrb_get_srcaddr_devs(info);
+		return vrb_get_srcaddr_devs(verbs_devs, info);
 
 	/* Handle the case when rdma_cm doesn't fill src address even
 	 * though it fills the destination address (presence of id->verbs
@@ -1341,11 +1438,12 @@ rai_to_fi:
 				     NULL, NULL);
 }
 
-static int vrb_device_has_ipoib_addr(const char *dev_name)
+static int vrb_device_has_ipoib_addr(struct dlist_entry *verbs_devs,
+				     const char *dev_name)
 {
 	struct verbs_dev_info *dev;
 
-	dlist_foreach_container(&verbs_devs, struct verbs_dev_info, dev, entry) {
+	dlist_foreach_container(verbs_devs, struct verbs_dev_info, dev, entry) {
 		if (!strcmp(dev_name, dev->name))
 			return 1;
 	}
@@ -1354,33 +1452,21 @@ static int vrb_device_has_ipoib_addr(const char *dev_name)
 
 #define VERBS_NUM_DOMAIN_TYPES		3
 
-static int vrb_init_info(const struct fi_info **all_infos)
+static int vrb_init_info(struct dlist_entry *verbs_devs,
+			 struct fi_info **all_infos)
 {
 	struct ibv_context **ctx_list;
 	struct fi_info *fi = NULL, *tail = NULL;
 	const struct verbs_ep_domain *ep_type[VERBS_NUM_DOMAIN_TYPES];
 	int ret = 0, i, j, num_devices, dom_count = 0;
-	static bool initialized = false;
+	char **device_names;
+	int device_name_found;
 
 	vrb_prof_func_start(__func__);
-	ofi_mutex_lock(&vrb_init_mutex);
 
-	if (initialized)
-		goto done;
-
-	initialized = true;
+	vrb_devs_free(verbs_devs);
+	fi_freeinfo(*all_infos);
 	*all_infos = NULL;
-
-	vrb_prof_func_start("vrb_os_mem_support");
-	vrb_os_mem_support(&vrb_gl_data.peer_mem_support,
-			   &vrb_gl_data.dmabuf_support);
-	vrb_prof_func_end("vrb_os_mem_support");
-
-	if (vrb_read_params()) {
-		VRB_INFO(FI_LOG_FABRIC, "failed to read parameters\n");
-		ret = -FI_ENODATA;
-		goto done;
-	}
 
 	if (!vrb_have_device()) {
 		VRB_INFO(FI_LOG_FABRIC, "no RDMA devices found\n");
@@ -1397,13 +1483,14 @@ static int vrb_init_info(const struct fi_info **all_infos)
 				"XRC not built into provider, skip allocating "
 				"fi_info for XRC FI_EP_MSG endpoints\n");
 	}
+
 	vrb_prof_func_start("vrb_getifaddrs");
-	vrb_getifaddrs(&verbs_devs);
+	vrb_getifaddrs(verbs_devs);
 	vrb_prof_func_end("vrb_getifaddrs");
 	if (!vrb_gl_data.iface)
-		vrb_get_sib(&verbs_devs);
+		vrb_get_sib(verbs_devs);
 
-	if (dlist_empty(&verbs_devs))
+	if (dlist_empty(verbs_devs))
 		FI_WARN(&vrb_prov, FI_LOG_FABRIC,
 			"no valid IPoIB interfaces found, FI_EP_MSG endpoint "
 			"type would not be available\n");
@@ -1422,6 +1509,8 @@ static int vrb_init_info(const struct fi_info **all_infos)
 		goto done;
 	}
 
+	device_names = ofi_split_and_alloc(vrb_gl_data.device_name, ",", NULL);
+
 	vrb_prof_func_start("alloc_info_loop");
 	for (i = 0; i < num_devices; i++) {
 		if (!ctx_list[i]) {
@@ -1432,9 +1521,26 @@ static int vrb_init_info(const struct fi_info **all_infos)
 			continue;
 		}
 
+		device_name_found = 0;
+		for (j=0; device_names && device_names[j]; j++) {
+			if (!strncasecmp(ctx_list[i]->device->name,
+					 device_names[j],
+					 strlen(device_names[j]))) {
+				device_name_found = 1;
+				break;
+			}
+		}
+
+		if (vrb_gl_data.device_name && !device_name_found) {
+			FI_INFO(&vrb_prov, FI_LOG_FABRIC,
+				"skipping device: %s, not in the list of "
+				"requested devices\n", ctx_list[i]->device->name);
+			continue;
+		}
+
 		for (j = 0; j < dom_count; j++) {
 			if (ep_type[j]->type == FI_EP_MSG &&
-			    !vrb_device_has_ipoib_addr(ctx_list[i]->device->name)) {
+			    !vrb_device_has_ipoib_addr(verbs_devs, ctx_list[i]->device->name)) {
 				FI_INFO(&vrb_prov, FI_LOG_FABRIC,
 					"skipping device: %s for FI_EP_MSG, "
 					"it may have a filtered IPoIB interface"
@@ -1443,11 +1549,6 @@ static int vrb_init_info(const struct fi_info **all_infos)
 					ctx_list[i]->device->name);
 				continue;
 			}
-			if (vrb_gl_data.device_name &&
-			    strncasecmp(ctx_list[i]->device->name,
-					vrb_gl_data.device_name,
-					strlen(vrb_gl_data.device_name)))
-				continue;
 
 			ret = vrb_alloc_info(ctx_list[i], &fi, ep_type[j]);
 			if (ret)
@@ -1462,7 +1563,7 @@ static int vrb_init_info(const struct fi_info **all_infos)
 			/* If verbs HMEM is supported, duplicate previously
 			 * allocated fi_info and apply HMEM flags.
 			 */
-			if (vrb_hmem_supported(ctx_list[i]->device->name)) {
+			if (vrb_hmem_supported(ctx_list[i])) {
 				fi = fi_dupinfo(fi);
 				if (!fi)
 					continue;
@@ -1483,9 +1584,9 @@ static int vrb_init_info(const struct fi_info **all_infos)
 	ret = *all_infos ? 0 : ret;
 
 	rdma_free_devices(ctx_list);
+	ofi_free_string_array(device_names);
 done:
 	vrb_prof_func_end(__func__);
-	ofi_mutex_unlock(&vrb_init_mutex);
 	return ret;
 }
 
@@ -1725,18 +1826,21 @@ static int vrb_handle_ib_ud_addr(const char *node, const char *service,
 	uint32_t fmt = FI_FORMAT_UNSPEC;
 	int svc = VERBS_IB_UD_NS_ANY_SERVICE, ret = FI_SUCCESS;
 
-	if (node && !ofi_str_toaddr(node, &fmt, &addr, &len) &&
-	    fmt == FI_ADDR_IB_UD) {
-		if (flags & FI_SOURCE) {
-			src_addr = addr;
-			VERBS_INFO_NODE_2_UD_ADDR(FI_LOG_CORE, node,
-						  svc, src_addr);
+	if (node && !ofi_str_toaddr(node, &fmt, &addr, &len)) {
+		if (fmt == FI_ADDR_IB_UD) {
+			if (flags & FI_SOURCE) {
+				src_addr = addr;
+				VERBS_INFO_NODE_2_UD_ADDR(FI_LOG_CORE, node,
+							  svc, src_addr);
+			} else {
+				dest_addr = addr;
+				VERBS_INFO_NODE_2_UD_ADDR(FI_LOG_CORE, node,
+							  svc, dest_addr);
+			}
+			node = NULL;
 		} else {
-			dest_addr = addr;
-			VERBS_INFO_NODE_2_UD_ADDR(FI_LOG_CORE, node,
-						  svc, dest_addr);
+			free(addr);
 		}
-		node = NULL;
 	}
 
 	if (!src_addr) {
@@ -1785,7 +1889,8 @@ out:
 	return ret;
 }
 
-static int vrb_handle_sock_addr(const char *node, const char *service,
+static int vrb_handle_sock_addr(struct dlist_entry *verbs_devs,
+				   const char *node, const char *service,
 				   uint64_t flags, const struct fi_info *hints,
 				   struct fi_info **info)
 {
@@ -1804,7 +1909,7 @@ static int vrb_handle_sock_addr(const char *node, const char *service,
 			goto out;
 	}
 
-	ret = vrb_fill_addr(rai, info, id);
+	ret = vrb_fill_addr(verbs_devs, rai, info, id);
 out:
 	rdma_freeaddrinfo(rai);
 	if (rdma_destroy_id(id))
@@ -1812,16 +1917,17 @@ out:
 	return ret;
 }
 
-static int vrb_get_match_infos(uint32_t version, const char *node,
+static int vrb_get_match_infos(struct dlist_entry *verbs_devs,
+				  uint32_t version, const char *node,
 				  const char *service, uint64_t flags,
 				  const struct fi_info *hints,
-				  const struct fi_info **raw_info,
+				  const struct fi_info *raw_info,
 				  struct fi_info **info)
 {
 	int ret, ret_sock_addr = -FI_ENODATA, ret_ib_ud_addr = -FI_ENODATA;
 
 	// TODO check for AF_IB addr
-	ret = vrb_get_matching_info(version, hints, info, *raw_info,
+	ret = vrb_get_matching_info(version, hints, info, raw_info,
 				       ofi_is_wildcard_listen_addr(node, service,
 								   flags, hints));
 	if (ret)
@@ -1829,7 +1935,7 @@ static int vrb_get_match_infos(uint32_t version, const char *node,
 
 	if (!hints || !hints->ep_attr || hints->ep_attr->type == FI_EP_MSG ||
 	    hints->ep_attr->type == FI_EP_UNSPEC) {
-		ret_sock_addr = vrb_handle_sock_addr(node, service, flags, hints, info);
+		ret_sock_addr = vrb_handle_sock_addr(verbs_devs, node, service, flags, hints, info);
 		if (ret_sock_addr) {
 			VRB_INFO(FI_LOG_FABRIC,
 				   "handling of the socket address fails - %d\n",
@@ -1890,26 +1996,453 @@ void vrb_alter_info(const struct fi_info *hints, struct fi_info *info)
 	}
 }
 
+static void vrb_filter_info_by_addr_format(struct fi_info **info, int addr_format)
+{
+	struct fi_info *cur, *prev= NULL, *next = NULL;
+	for (cur = *info; cur; cur = next) {
+		next = cur->next;
+		if (!ofi_match_addr_format(cur->addr_format, addr_format)) {
+			if (prev)
+				prev->next = cur->next;
+			else
+				*info = cur->next;
+			cur->next = NULL;
+			fi_freeinfo(cur);
+		} else {
+			prev = cur;
+		}
+	}
+}
+
+void vrb_devs_free(struct dlist_entry *verbs_devs)
+{
+	struct verbs_dev_info *dev;
+	struct verbs_addr *addr;
+
+	while (!dlist_empty(verbs_devs)) {
+		dlist_pop_front(verbs_devs, struct verbs_dev_info, dev, entry);
+		while (!dlist_empty(&dev->addrs)) {
+			dlist_pop_front(&dev->addrs, struct verbs_addr, addr, entry);
+			rdma_freeaddrinfo(addr->rai);
+			free(addr);
+		}
+		free(dev->name);
+		free(dev);
+	}
+}
+
+#define VRB_PCI_ADDR_COMPONENTS 4
+#define VRB_PCI_DOMAIN_MAX 0xFFFF  /* 16 bits */
+#define VRB_PCI_BUS_MAX 0xFF       /* 8 bits */
+#define VRB_PCI_DEVICE_MAX 0x1F    /* 5 bits */
+#define VRB_PCI_FUNCTION_MAX 0x7   /* 3 bits */
+
+static int vrb_parse_pci_address(const char *pci_str, struct fi_pci_attr *pci_attr)
+{
+	unsigned int domain;
+	unsigned int bus;
+	unsigned int device;
+	unsigned int function;
+	int ret;
+
+	ret = sscanf(pci_str, "%x:%x:%x.%x", &domain, &bus, &device, &function);
+	if (ret != VRB_PCI_ADDR_COMPONENTS ||
+	    domain > VRB_PCI_DOMAIN_MAX || bus > VRB_PCI_BUS_MAX ||
+	    device > VRB_PCI_DEVICE_MAX || function > VRB_PCI_FUNCTION_MAX) {
+		VRB_WARN(FI_LOG_CORE,
+			 "Invalid PCI address format: '%s' "
+			 "(expected xxxx:xx:xx.x with valid ranges)\n",
+			 pci_str);
+		return -FI_EINVAL;
+	}
+
+	pci_attr->domain_id = (uint16_t)domain;
+	pci_attr->bus_id = (uint8_t)bus;
+	pci_attr->device_id = (uint8_t)device;
+	pci_attr->function_id = (uint8_t)function;
+
+	return FI_SUCCESS;
+}
+
+static bool vrb_pci_addr_equal(const struct fi_pci_attr *a, const struct fi_pci_attr *b)
+{
+	return a->domain_id == b->domain_id &&
+	       a->bus_id == b->bus_id &&
+	       a->device_id == b->device_id &&
+	       a->function_id == b->function_id;
+}
+
+#define VRB_MAX_CONFIG_LINE_LEN 256
+
+static int vrb_parse_manual_affinity_config(const struct fi_pci_attr *device_pci,
+					    char *nic_name, size_t nic_name_len)
+{
+	FILE *fp;
+	char line[VRB_MAX_CONFIG_LINE_LEN];
+	char pci_str[VRB_MAX_CONFIG_LINE_LEN];
+	char nic[VRB_MAX_CONFIG_LINE_LEN];
+	struct fi_pci_attr pci_attr;
+	int ret;
+
+	if (NULL == vrb_gl_data.nic_affinity_config) {
+		VRB_WARN(FI_LOG_CORE, "FI_VERBS_NIC_AFFINITY_CONFIG not set\n");
+		return -FI_ENODATA;
+	}
+
+	fp = fopen(vrb_gl_data.nic_affinity_config, "r");
+	if (!fp) {
+		VRB_WARN(FI_LOG_CORE, "Failed to open config file: %s\n",
+			 vrb_gl_data.nic_affinity_config);
+		return -FI_ENOENT;
+	}
+
+	while (fgets(line, sizeof(line), fp)) {
+		/* Skip comments and empty lines */
+		if (line[0] == '#' || line[0] == '\n') continue;
+
+		ret = sscanf(line, "%s %s", pci_str, nic);
+		if (ret != 2) {
+			VRB_WARN(FI_LOG_CORE, "Malformed config line (expected "
+				 "'<pci_address> <nic_name>'): %s", line);
+			continue;
+		}
+
+		ret = vrb_parse_pci_address(pci_str, &pci_attr);
+		if (ret) {
+			VRB_WARN(FI_LOG_CORE, "Invalid PCI address format '%s' "
+				 "(expected xxxx:xx:xx.x), skipping line: %s",
+				 pci_str, line);
+			continue;
+		}
+
+		if (vrb_pci_addr_equal(&pci_attr, device_pci)) {
+			fclose(fp);
+			snprintf(nic_name, nic_name_len, "%s", nic);
+			VRB_INFO(FI_LOG_CORE, "Found mapping: %04x:%02x:%02x.%x -> %s\n",
+				 device_pci->domain_id, device_pci->bus_id,
+				 device_pci->device_id, device_pci->function_id,
+				 nic_name);
+			return FI_SUCCESS;
+		}
+	}
+
+	fclose(fp);
+	VRB_WARN(FI_LOG_CORE, "No mapping found for device %04x:%02x:%02x.%x in config\n",
+		device_pci->domain_id, device_pci->bus_id,
+		device_pci->device_id, device_pci->function_id);
+	return -FI_ENODATA;
+}
+
+#ifdef HAVE_HWLOC
+static hwloc_obj_t vrb_find_pci_device(hwloc_topology_t topology,
+	const struct fi_pci_attr *pci)
+{
+	hwloc_obj_t obj = NULL;
+
+	obj = hwloc_get_next_obj_by_type(topology, HWLOC_OBJ_PCI_DEVICE, obj);
+	while (obj != NULL) {
+		if (obj->attr->pcidev.domain == pci->domain_id &&
+		    obj->attr->pcidev.bus == pci->bus_id &&
+		    obj->attr->pcidev.dev == pci->device_id &&
+		    obj->attr->pcidev.func == pci->function_id)
+			return obj;
+		obj = hwloc_get_next_obj_by_type(topology, HWLOC_OBJ_PCI_DEVICE, obj);
+	}
+
+	return NULL;
+}
+
+static enum vrb_pcie_proximity
+vrb_calc_pcie_proximity(hwloc_topology_t topology,
+	hwloc_obj_t dev1, hwloc_obj_t dev2)
+{
+	hwloc_obj_t a, b;
+
+        if (!dev1 || !dev2)
+                return VRB_PROXIMITY_UNKNOWN;
+
+        for (a = dev1->parent; a; a = a->parent) {
+                for (b = dev2->parent; b; b = b->parent) {
+                        if (a != b)
+                                continue;
+                        if (a->type == HWLOC_OBJ_BRIDGE)
+                                return VRB_PROXIMITY_BRIDGE;
+                        if (a->type == HWLOC_OBJ_PACKAGE)
+                                return VRB_PROXIMITY_PACKAGE;
+                        return VRB_PROXIMITY_MACHINE;
+                }
+        }
+        return VRB_PROXIMITY_UNKNOWN;
+}
+
+static int vrb_proximity_compare(const void *a, const void *b)
+{
+	const struct vrb_nic_proximity_cache *nic_a;
+	const struct vrb_nic_proximity_cache *nic_b;
+
+	nic_a = (const struct vrb_nic_proximity_cache *)a;
+	nic_b = (const struct vrb_nic_proximity_cache *)b;
+
+	if (nic_a->proximity < nic_b->proximity)
+		return -1;
+	if (nic_a->proximity > nic_b->proximity)
+		return 1;
+	return 0;
+}
+#endif /* HAVE_HWLOC */
+
+int vrb_nic_affinity_manual(struct fi_info **info, const struct fi_pci_attr *device_pci)
+{
+	char target_nic[VRB_MAX_CONFIG_LINE_LEN];
+	struct fi_info *cur;
+	struct fi_info *prev;
+	struct fi_info *next;
+	struct fi_info *target_head;
+	struct fi_info *target_tail;
+	int ret;
+
+	target_head = NULL;
+	target_tail = NULL;
+
+	ret = vrb_parse_manual_affinity_config(device_pci, target_nic,
+		sizeof(target_nic));
+	if (ret)
+		return FI_SUCCESS;
+
+	VRB_DBG(FI_LOG_CORE, "Manual policy: device %04x:%02x:%02x.%x -> NIC %s\n",
+		device_pci->domain_id, device_pci->bus_id,
+		device_pci->device_id, device_pci->function_id, target_nic);
+
+	prev = NULL;
+	cur = *info;
+	while (cur) {
+		next = cur->next;
+		if (cur->nic && cur->nic->device_attr && cur->nic->device_attr->name &&
+		    !strncmp(cur->nic->device_attr->name, target_nic, VRB_MAX_CONFIG_LINE_LEN)) {
+			if (prev)
+				prev->next = next;
+			else
+				*info = next;
+
+			cur->next = NULL;
+			if (!target_head) {
+				target_head = cur;
+				target_tail = cur;
+			} else {
+				target_tail->next = cur;
+				target_tail = cur;
+			}
+
+			cur = next;
+		} else {
+			prev = cur;
+			cur = next;
+		}
+	}
+
+	if (target_head) {
+		target_tail->next = *info;
+		*info = target_head;
+		VRB_DBG(FI_LOG_CORE, "Moved fi_info entries for NIC %s to front of list\n", target_nic);
+	} else {
+		VRB_DBG(FI_LOG_CORE, "Target NIC %s not found in provider list, list unchanged\n", target_nic);
+	}
+
+	return FI_SUCCESS;
+}
+
+#ifdef HAVE_HWLOC
+int vrb_nic_affinity_auto(struct fi_info **info, const struct fi_pci_attr *device_pci)
+{
+	hwloc_topology_t topology;
+	hwloc_obj_t gpu_obj;
+	hwloc_obj_t nic_pci_obj;
+	struct fi_info *cur;
+	struct vrb_nic_proximity_cache *nic_array;
+	int entries_count;
+	int i;
+	int ret;
+
+	entries_count = 0;
+
+	topology = NULL;
+	gpu_obj = NULL;
+	nic_array = NULL;
+
+	for (cur = *info; cur; cur = cur->next)
+		entries_count++;
+	if (entries_count == 0)
+		return FI_SUCCESS;
+
+	ret = hwloc_topology_init(&topology);
+	if (ret) {
+		VRB_WARN(FI_LOG_CORE, "hwloc_topology_init failed, "
+			 "falling back to none policy\n");
+		return FI_SUCCESS;
+	}
+
+	ret = hwloc_topology_set_io_types_filter(topology, HWLOC_TYPE_FILTER_KEEP_ALL);
+	if (ret) {
+		VRB_WARN(FI_LOG_CORE, "hwloc_topology_set_io_types_filter failed, "
+			 "falling back to none policy\n");
+		hwloc_topology_destroy(topology);
+		return FI_SUCCESS;
+	}
+
+	ret = hwloc_topology_load(topology);
+	if (ret) {
+		VRB_WARN(FI_LOG_CORE, "hwloc_topology_load failed, "
+			 "falling back to none policy\n");
+		hwloc_topology_destroy(topology);
+		return FI_SUCCESS;
+	}
+
+	gpu_obj = vrb_find_pci_device(topology, device_pci);
+	if (!gpu_obj) {
+		VRB_DBG(FI_LOG_CORE, "Device %04x:%02x:%02x.%x not found in topology, "
+			"list unchanged\n", device_pci->domain_id, device_pci->bus_id,
+			device_pci->device_id, device_pci->function_id);
+		hwloc_topology_destroy(topology);
+		return FI_SUCCESS;
+	}
+
+	/* Allocate array for NIC info with proximity data */
+	nic_array = calloc(entries_count, sizeof(*nic_array));
+	if (!nic_array) {
+		VRB_WARN(FI_LOG_CORE, "Failed to allocate NIC array, "
+			 "list unchanged\n");
+		hwloc_topology_destroy(topology);
+		return FI_SUCCESS;
+	}
+
+	/* Calculate proximity for each NIC */
+	i = 0;
+	for (cur = *info; cur; cur = cur->next, i++) {
+		nic_array[i].info = cur;
+		nic_array[i].proximity = VRB_PROXIMITY_UNKNOWN;
+
+		if (!cur->nic || !cur->nic->bus_attr ||
+		    cur->nic->bus_attr->bus_type != FI_BUS_PCI)
+			continue;
+
+		nic_pci_obj = vrb_find_pci_device(topology, &cur->nic->bus_attr->attr.pci);
+		if (!nic_pci_obj)
+			continue;
+
+		nic_array[i].proximity = vrb_calc_pcie_proximity(topology, gpu_obj, nic_pci_obj);
+
+		VRB_DBG(FI_LOG_CORE, "NIC %s proximity to GPU: %s\n",
+			cur->nic->device_attr ? cur->nic->device_attr->name : "unknown",
+			nic_array[i].proximity == VRB_PROXIMITY_BRIDGE ? "bridge" :
+			nic_array[i].proximity == VRB_PROXIMITY_PACKAGE ? "package" :
+			nic_array[i].proximity == VRB_PROXIMITY_MACHINE ? "machine" : "unknown");
+	}
+
+	/* Sort NICs by proximity (best first) */
+	qsort(nic_array, entries_count, sizeof(*nic_array), vrb_proximity_compare);
+
+	/* Rebuild fi_info list in sorted order */
+	*info = NULL;
+	struct fi_info *tail = NULL;
+	for (i = 0; i < entries_count; i++) {
+		nic_array[i].info->next = NULL;
+		if (!*info) {
+			*info = nic_array[i].info;
+			tail = *info;
+		} else {
+			tail->next = nic_array[i].info;
+			tail = tail->next;
+		}
+	}
+
+	free(nic_array);
+	hwloc_topology_destroy(topology);
+
+	return FI_SUCCESS;
+}
+#endif /* HAVE_HWLOC */
+
 int vrb_getinfo(uint32_t version, const char *node, const char *service,
 		   uint64_t flags, const struct fi_info *hints,
 		   struct fi_info **info)
 {
+	static bool init_done = false;
+	struct dlist_entry tmp_devs;
+	struct fi_info *tmp_info = NULL;
+	struct fi_pci_attr device_pci;
 	int ret;
 
 	vrb_prof_func_start(__func__);
-	ret = vrb_init_info(&vrb_util_prov.info);
-	if (ret)
-		goto out;
+	ofi_mutex_lock(&vrb_init_mutex);
+	if (!init_done) {
+		ret = vrb_init();
+		if (ret) {
+			ofi_mutex_unlock(&vrb_init_mutex);
+			goto out;
+		}
+		init_done = true;
 
-	ret = vrb_get_match_infos(version, node, service,
+		ofi_mutex_lock(&vrb_info_mutex);
+		ret = vrb_init_info(&vrb_devs, &vrb_util_prov.info);
+		ofi_mutex_unlock(&vrb_info_mutex);
+		if (ret) {
+			ofi_mutex_unlock(&vrb_init_mutex);
+			goto out;
+		}
+		flags &= ~FI_RESCAN; /* No rescan needed */
+	}
+	ofi_mutex_unlock(&vrb_init_mutex);
+
+	if (flags & FI_RESCAN) {
+		dlist_init(&tmp_devs);
+		ret = vrb_init_info(&tmp_devs, &tmp_info);
+		if (ret) {
+			vrb_devs_free(&tmp_devs);
+			fi_freeinfo(tmp_info);
+			goto out;
+		}
+	}
+
+	ofi_mutex_lock(&vrb_info_mutex);
+	if (flags & FI_RESCAN) {
+		/* Swap the lists while holding the lock */
+		vrb_devs_free(&vrb_devs);
+		dlist_splice_tail(&vrb_devs, &tmp_devs);
+
+		fi_freeinfo(vrb_util_prov.info);
+		vrb_util_prov.info = tmp_info;
+	}
+	ret = vrb_get_match_infos(&vrb_devs, version, node, service,
 				     flags, hints,
-				     &vrb_util_prov.info, info);
+				     vrb_util_prov.info, info);
+	ofi_mutex_unlock(&vrb_info_mutex);
 	if (ret)
 		goto out;
 
 	ofi_alter_info(*info, hints, version);
 
 	vrb_alter_info(hints, *info);
+
+	if (hints)
+		vrb_filter_info_by_addr_format(info, hints->addr_format);
+
+	/* Apply NIC affinity reordering policy */
+	if (*info && vrb_gl_data.nic_affinity_handler && vrb_gl_data.affinity_device) {
+		ret = vrb_parse_pci_address(vrb_gl_data.affinity_device, &device_pci);
+		if (ret) {
+			VRB_WARN(FI_LOG_CORE,
+				 "Failed to parse FI_VERBS_AFFINITY_DEVICE, list unchanged\n");
+			ret = 0;
+		} else {
+			ret = vrb_gl_data.nic_affinity_handler(info, &device_pci);
+			if (ret) {
+				VRB_WARN(FI_LOG_CORE,
+					 "NIC affinity handler failed: %s (%d)\n",
+					 fi_strerror(-ret), ret);
+				ret = 0;
+			}
+		}
+	}
 out:
 	vrb_prof_func_end(__func__);
 	if (!ret || ret == -FI_ENOMEM || ret == -FI_ENODEV)

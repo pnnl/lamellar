@@ -39,9 +39,6 @@
 #include <ofi_util.h>
 #include "rxm.h"
 
-
-static void *rxm_cm_progress(void *arg);
-static void *rxm_cm_atomic_progress(void *arg);
 static void rxm_flush_msg_cq(struct rxm_ep *rxm_ep);
 
 
@@ -58,7 +55,8 @@ struct rxm_eq_cm_entry {
 static void rxm_close_conn(struct rxm_conn *conn)
 {
 	struct rxm_deferred_tx_entry *tx_entry;
-	struct rxm_recv_entry *rx_entry;
+	struct fi_peer_rx_entry *rx_entry;
+	struct rxm_proto_info *proto_info;
 	struct rxm_rx_buf *buf;
 
 	FI_DBG(&rxm_prov, FI_LOG_EP_CTRL, "closing conn %p\n", conn);
@@ -74,26 +72,48 @@ static void rxm_close_conn(struct rxm_conn *conn)
 
 	while (!dlist_empty(&conn->deferred_sar_segments)) {
 		buf = container_of(conn->deferred_sar_segments.next,
-				   struct rxm_rx_buf, unexp_msg.entry);
-		dlist_remove(&buf->unexp_msg.entry);
-		rxm_free_rx_buf(buf);
+				   struct rxm_rx_buf, unexp_entry);
+		dlist_remove(&buf->unexp_entry);
 	}
 
 	while (!dlist_empty(&conn->deferred_sar_msgs)) {
-		rx_entry = container_of(conn->deferred_sar_msgs.next,
-					struct rxm_recv_entry, sar.entry);
-		dlist_remove(&rx_entry->entry);
-		rxm_recv_entry_release(rx_entry);
-	}
-	fi_close(&conn->msg_ep->fid);
-	rxm_flush_msg_cq(conn->ep);
-	dlist_remove_init(&conn->loopback_entry);
-	conn->msg_ep = NULL;
+		proto_info = container_of(conn->deferred_sar_msgs.next,
+					  struct rxm_proto_info, sar.entry);
+		rx_entry = proto_info->sar.rx_entry;
 
-	if (conn->state == RXM_CM_CONNECTING || conn->state == RXM_CM_ACCEPTING)
-		conn->ep->connecting_cnt--;
+		while (!dlist_empty(&proto_info->sar.pkt_list)) {
+			buf = container_of(proto_info->sar.pkt_list.next,
+					   struct rxm_rx_buf, unexp_entry);
+			dlist_remove(&buf->unexp_entry);
+			rxm_free_rx_buf(buf);
+		}
+
+		dlist_remove(&proto_info->sar.entry);
+		ofi_buf_free(proto_info);
+
+		/* Once matched, the entry belongs to the owner. */
+		if (rx_entry && rx_entry->peer_context)
+			rx_entry->srx->owner_ops->free_entry(rx_entry);
+	}
+
+	rxm_flush_msg_cq(conn->ep);
+	if (conn->msg_eps) {
+		for (uint8_t i = 0; i < conn->num_msg_eps; i++) {
+			if (conn->msg_eps[i])
+				fi_close(&conn->msg_eps[i]->fid);
+		}
+	}
+	dlist_remove_init(&conn->loopback_entry);
+	free(conn->msg_eps);
+	conn->msg_eps = NULL;
+
+	for (uint8_t i = 0; i < conn->num_msg_eps; i++) {
+		if (conn->states[i] == RXM_CM_CONNECTING ||
+		    conn->states[i] == RXM_CM_ACCEPTING)
+			conn->ep->connecting_cnt--;
+		conn->states[i] = RXM_CM_IDLE;
+	}
 	assert(conn->ep->connecting_cnt >= 0);
-	conn->state = RXM_CM_IDLE;
 }
 
 static int rxm_bind_comp(struct rxm_ep *ep, struct fid_ep *msg_ep)
@@ -173,14 +193,13 @@ static int rxm_bind_comp(struct rxm_ep *ep, struct fid_ep *msg_ep)
 	return 0;
 }
 
-static int rxm_open_conn(struct rxm_conn *conn, struct fi_info *msg_info)
+static int rxm_open_msg_ep(struct rxm_conn *conn, uint8_t idx,
+			   struct fi_info *msg_info)
 {
 	struct rxm_domain *domain;
 	struct rxm_ep *ep;
 	struct fid_ep *msg_ep;
 	int ret;
-
-	FI_DBG(&rxm_prov, FI_LOG_EP_CTRL, "open msg ep %p\n", conn);
 
 	assert(ofi_genlock_held(&conn->ep->util_ep.lock));
 	ep = conn->ep;
@@ -191,6 +210,8 @@ static int rxm_open_conn(struct rxm_conn *conn, struct fi_info *msg_info)
 		RXM_WARN_ERR(FI_LOG_EP_CTRL, "fi_endpoint", ret);
 		return ret;
 	}
+
+	conn->msg_eps[idx] = msg_ep;
 
 	ret = fi_ep_bind(msg_ep, &ep->msg_eq->fid, 0);
 	if (ret) {
@@ -216,19 +237,45 @@ static int rxm_open_conn(struct rxm_conn *conn, struct fi_info *msg_info)
 		goto err;
 	}
 
-	conn->flow_ctrl = domain->flow_ctrl_ops->available(msg_ep);
-
 	if (!ep->msg_srx) {
 		ret = rxm_prepost_recv(ep, msg_ep);
 		if (ret)
 			goto err;
 	}
 
-	conn->msg_ep = msg_ep;
 	return 0;
 err:
 	fi_close(&msg_ep->fid);
+	conn->msg_eps[idx] = NULL;
 	return ret;
+}
+
+static int rxm_open_conn(struct rxm_conn *conn, struct fi_info *msg_info)
+{
+	struct rxm_domain *domain;
+	int ret;
+
+	FI_DBG(&rxm_prov, FI_LOG_EP_CTRL, "open msg ep %p\n", conn);
+	assert(ofi_genlock_held(&conn->ep->util_ep.lock));
+
+	conn->msg_eps = calloc(conn->num_msg_eps, sizeof(*conn->msg_eps));
+	if (!conn->msg_eps) {
+		RXM_WARN_ERR(FI_LOG_EP_CTRL, "calloc msg_eps", -FI_ENOMEM);
+		return -FI_ENOMEM;
+	}
+
+	ret = rxm_open_msg_ep(conn, 0, msg_info);
+	if (ret) {
+		free(conn->msg_eps);
+		conn->msg_eps = NULL;
+		return ret;
+	}
+
+	domain = container_of(conn->ep->util_ep.domain, struct rxm_domain,
+			      util_domain);
+	conn->flow_ctrl = domain->flow_ctrl_ops->available(conn->msg_eps[0]);
+
+	return 0;
 }
 
 /* We send passive endpoint's port to the server as connection request
@@ -269,44 +316,62 @@ static int rxm_init_connect_data(struct rxm_conn *conn,
 	return 0;
 }
 
-static int rxm_send_connect(struct rxm_conn *conn)
+int rxm_send_connect(struct rxm_conn *conn, uint8_t idx)
 {
 	union rxm_cm_data cm_data;
 	struct fi_info *info;
 	int ret;
 
-	FI_DBG(&rxm_prov, FI_LOG_EP_CTRL, "connecting %p\n", conn);
+	assert(idx < conn->num_msg_eps);
 	assert(ofi_genlock_held(&conn->ep->util_ep.lock));
+	FI_DBG(&rxm_prov, FI_LOG_EP_CTRL, "connecting %p ep %u\n", conn, idx);
 
 	info = conn->ep->msg_info;
-	info->dest_addrlen = conn->ep->msg_info->src_addrlen;
-
+	info->dest_addrlen = info->src_addrlen;
 	free(info->dest_addr);
 	info->dest_addr = mem_dup(&conn->peer->addr, info->dest_addrlen);
-	if (!info->dest_addr)
-		return -FI_ENOMEM;
+	if (!info->dest_addr) {
+		ret = -FI_ENOMEM;
+		goto err;
+	}
 
-	ret = rxm_open_conn(conn, info);
+	if (idx == 0)
+		ret = rxm_open_conn(conn, info);
+	else
+		ret = rxm_open_msg_ep(conn, idx, info);
 	if (ret)
-		return ret;
+		goto err;
 
 	ret = rxm_init_connect_data(conn, &cm_data);
 	if (ret)
-		goto err;
+		goto close_ep;
+	cm_data.connect.ep_idx = idx;
 
-	ret = fi_connect(conn->msg_ep, info->dest_addr, &cm_data,
+	ret = fi_connect(conn->msg_eps[idx], info->dest_addr, &cm_data,
 			 sizeof(cm_data));
 	if (ret) {
 		RXM_WARN_ERR(FI_LOG_EP_CTRL, "fi_connect", ret);
-		goto err;
+		goto close_ep;
 	}
-	conn->state = RXM_CM_CONNECTING;
+	conn->states[idx] = RXM_CM_CONNECTING;
 	conn->ep->connecting_cnt++;
 	return 0;
 
+close_ep:
+	if (idx == 0) {
+		fi_close(&conn->msg_eps[0]->fid);
+		free(conn->msg_eps);
+		conn->msg_eps = NULL;
+	} else {
+		fi_close(&conn->msg_eps[idx]->fid);
+		conn->msg_eps[idx] = NULL;
+	}
 err:
-	fi_close(&conn->msg_ep->fid);
-	conn->msg_ep = NULL;
+	if (idx > 0) {
+		FI_WARN(&rxm_prov, FI_LOG_EP_CTRL,
+			"lazy connect of ep %u failed (%s); truncating conn %p to %u eps\n",
+			idx, fi_strerror(-ret), conn, idx);
+	}
 	return ret;
 }
 
@@ -316,9 +381,9 @@ static int rxm_connect(struct rxm_conn *conn)
 
 	assert(ofi_genlock_held(&conn->ep->util_ep.lock));
 
-	switch (conn->state) {
+	switch (conn->states[0]) {
 	case RXM_CM_IDLE:
-		ret = rxm_send_connect(conn);
+		ret = rxm_send_connect(conn, 0);
 		if (ret)
 			return ret;
 		break;
@@ -329,7 +394,7 @@ static int rxm_connect(struct rxm_conn *conn)
 		return 0;
 	default:
 		assert(0);
-		conn->state = RXM_CM_IDLE;
+		conn->states[0] = RXM_CM_IDLE;
 		break;
 	}
 
@@ -345,6 +410,13 @@ static void rxm_free_conn(struct rxm_conn *conn)
 
 	if (conn->flags & RXM_CONN_INDEXED)
 		ofi_idm_clear(&conn->ep->conn_idx_map, conn->peer->index);
+
+	if (conn->selector && conn->selector->destroy)
+		conn->selector->destroy(conn->selector);
+	conn->selector = NULL;
+
+	free(conn->states);
+	conn->states = NULL;
 
 	util_put_peer(conn->peer);
 	av = container_of(conn->ep->util_ep.av, struct rxm_av, util_av);
@@ -373,7 +445,7 @@ void rxm_freeall_conns(struct rxm_ep *ep)
 		if (!conn)
 			continue;
 
-		if (conn->state != RXM_CM_IDLE)
+		if (conn->states[0] != RXM_CM_IDLE)
 			rxm_close_conn(conn);
 		rxm_free_conn(conn);
 	}
@@ -402,9 +474,10 @@ rxm_alloc_conn(struct rxm_ep *ep, struct util_peer_addr *peer)
 	}
 
 	conn->ep = ep;
-	conn->state = RXM_CM_IDLE;
 	conn->remote_index = -1;
 	conn->flags = 0;
+	conn->flow_ctrl = false;
+	conn->peer_flow_ctrl = false;
 	dlist_init(&conn->deferred_entry);
 	dlist_init(&conn->deferred_tx_queue);
 	dlist_init(&conn->deferred_sar_msgs);
@@ -413,6 +486,32 @@ rxm_alloc_conn(struct rxm_ep *ep, struct util_peer_addr *peer)
 
 	conn->peer = peer;
 	rxm_ref_peer(peer);
+
+	conn->num_msg_eps = (uint8_t) rxm_num_msg_eps;
+	conn->msg_eps = NULL;
+
+	conn->states = calloc(conn->num_msg_eps, sizeof(*conn->states));
+	if (!conn->states) {
+		RXM_WARN_ERR(FI_LOG_EP_CTRL, "calloc states", -FI_ENOMEM);
+		util_put_peer(peer);
+		rxm_av_free_conn(av, conn);
+		return NULL;
+	}
+
+	if (conn->num_msg_eps > 1) {
+		conn->selector = rxm_rr_selector_alloc();
+		if (!conn->selector) {
+			RXM_WARN_ERR(FI_LOG_EP_CTRL, "rxm_rr_selector_alloc",
+				     -FI_ENOMEM);
+			free(conn->states);
+			util_put_peer(peer);
+			rxm_av_free_conn(av, conn);
+			return NULL;
+		}
+	} else {
+		conn->selector =
+			(struct rxm_ep_selector *) &rxm_selector_single_ep;
+	}
 
 	FI_DBG(&rxm_prov, FI_LOG_EP_CTRL, "allocated conn %p\n", conn);
 	return conn;
@@ -454,7 +553,7 @@ ssize_t rxm_get_conn(struct rxm_ep *ep, fi_addr_t addr, struct rxm_conn **conn)
 	if (!*conn)
 		return -FI_ENOMEM;
 
-	if ((*conn)->state == RXM_CM_CONNECTED) {
+	if ((*conn)->states[0] == RXM_CM_CONNECTED) {
 		if (!dlist_empty(&(*conn)->deferred_tx_queue)) {
 			rxm_ep_do_progress(&ep->util_ep);
 			if (!dlist_empty(&(*conn)->deferred_tx_queue))
@@ -462,6 +561,9 @@ ssize_t rxm_get_conn(struct rxm_ep *ep, fi_addr_t addr, struct rxm_conn **conn)
 		}
 		return 0;
 	}
+
+	if ((*peer)->firewall_addr)
+		return -FI_EFIREWALLADDR;
 
 	ret = rxm_connect(*conn);
 
@@ -487,11 +589,11 @@ static void rxm_set_peer_flow_ctrl(struct rxm_conn *conn, int cm_flow_ctrl_flag)
 		break;
 
 	case RXM_CM_FLOW_CTRL_PEER_ON:
-		conn->peer_flow_ctrl = 1;
+		conn->peer_flow_ctrl = true;
 		break;
 
 	case RXM_CM_FLOW_CTRL_PEER_OFF:
-		conn->peer_flow_ctrl = 0;
+		conn->peer_flow_ctrl = false;
 		break;
 	}
 }
@@ -500,13 +602,22 @@ void rxm_process_connect(struct rxm_eq_cm_entry *cm_entry)
 {
 	struct rxm_conn *conn;
 	struct rxm_domain *domain;
+	int idx;
 
 	conn = cm_entry->fid->context;
+	idx = rxm_get_ep_idx(conn, cm_entry->fid);
 	FI_DBG(&rxm_prov, FI_LOG_EP_CTRL,
-	       "processing connected for handle: %p\n", conn);
+	       "processing connected for handle: %p ep %d\n", conn, idx);
 
 	assert(ofi_genlock_held(&conn->ep->util_ep.lock));
-	if (conn->state == RXM_CM_CONNECTING) {
+
+	/* The msg ep may have been dropped after this event was queued;
+	 * without this we index msg_eps[-1] and write states[-1].
+	 */
+	if (idx < 0)
+		return;
+
+	if (idx == 0 && conn->states[0] == RXM_CM_CONNECTING) {
 		conn->remote_index = rxm_peer_index(cm_entry->data.accept.
 						    server_conn_id);
 		conn->remote_pid = rxm_peer_pid(cm_entry->data.accept.
@@ -514,29 +625,46 @@ void rxm_process_connect(struct rxm_eq_cm_entry *cm_entry)
 		rxm_set_peer_flow_ctrl(conn, cm_entry->data.accept.flow_ctrl);
 	}
 
-	if (conn->flow_ctrl & conn->peer_flow_ctrl) {
+	if (conn->flow_ctrl && conn->peer_flow_ctrl) {
 		domain = container_of(conn->ep->util_ep.domain,
 				      struct rxm_domain, util_domain);
-		domain->flow_ctrl_ops->enable(conn->msg_ep,
+		domain->flow_ctrl_ops->enable(conn->msg_eps[idx],
 					      conn->ep->msg_info->rx_attr->size / 2);
 	}
 
 	conn->ep->connecting_cnt--;
 	assert(conn->ep->connecting_cnt >= 0);
-	conn->state = RXM_CM_CONNECTED;
+	conn->states[idx] = RXM_CM_CONNECTED;
+}
+
+static void
+rxm_drop_secondary_ep(struct rxm_conn *conn, uint8_t idx)
+{
+	assert(idx > 0 && idx < conn->num_msg_eps);
+	assert(conn->states[idx] != RXM_CM_CONNECTED);
+
+	if (conn->msg_eps[idx]) {
+		fi_close(&conn->msg_eps[idx]->fid);
+		conn->msg_eps[idx] = NULL;
+	}
+	if (conn->states[idx] == RXM_CM_CONNECTING ||
+	    conn->states[idx] == RXM_CM_ACCEPTING)
+		conn->ep->connecting_cnt--;
+	conn->states[idx] = RXM_CM_IDLE;
 }
 
 /* For simultaneous connection requests, if the peer won the coin
  * flip (reject EALREADY), our connection request is discarded.
  */
 static void
-rxm_process_reject(struct rxm_conn *conn, struct fi_eq_err_entry *entry)
+rxm_process_reject(struct rxm_conn *conn, uint8_t idx,
+		   struct fi_eq_err_entry *entry)
 {
 	union rxm_cm_data *cm_data;
 	uint8_t reason;
 
 	FI_INFO(&rxm_prov, FI_LOG_EP_CTRL,
-	       "Processing reject for handle: %p\n", conn);
+	       "Processing reject for handle: %p ep %u\n", conn, idx);
 	assert(ofi_genlock_held(&conn->ep->util_ep.lock));
 
 	if (entry->err_data_size >= sizeof(cm_data->reject)) {
@@ -551,7 +679,12 @@ rxm_process_reject(struct rxm_conn *conn, struct fi_eq_err_entry *entry)
 		reason = RXM_REJECT_ECONNREFUSED;
 	}
 
-	switch (conn->state) {
+	if (idx > 0) {
+		rxm_drop_secondary_ep(conn, idx);
+		return;
+	}
+
+	switch (conn->states[0]) {
 	case RXM_CM_IDLE:
 		/* Unlikely, but can occur if our request was rejected, and
 		 * there was a failure trying to accept the peer's.
@@ -622,7 +755,8 @@ rxm_reject_connreq(struct rxm_ep *ep, struct rxm_eq_cm_entry *cm_entry,
 }
 
 static int
-rxm_accept_connreq(struct rxm_conn *conn, struct rxm_eq_cm_entry *cm_entry)
+rxm_accept_connreq(struct rxm_conn *conn, uint8_t idx,
+		   struct rxm_eq_cm_entry *cm_entry)
 {
 	union rxm_cm_data cm_data;
 	int ret;
@@ -635,7 +769,8 @@ rxm_accept_connreq(struct rxm_conn *conn, struct rxm_eq_cm_entry *cm_entry)
 	cm_data.accept.align_pad[1] = 0;
 	cm_data.accept.align_pad[2] = 0;
 
-	ret = fi_accept(conn->msg_ep, &cm_data.accept, sizeof(cm_data.accept));
+	ret = fi_accept(conn->msg_eps[idx], &cm_data.accept,
+			sizeof(cm_data.accept));
 	if (ret)
 		RXM_WARN_ERR(FI_LOG_EP_CTRL, "fi_accept", ret);
 	return ret;
@@ -648,6 +783,7 @@ rxm_process_connreq(struct rxm_ep *ep, struct rxm_eq_cm_entry *cm_entry)
 	struct util_peer_addr *peer;
 	struct rxm_conn *conn;
 	struct rxm_av *av;
+	uint8_t idx;
 	ssize_t ret;
 	int cmp;
 
@@ -655,23 +791,37 @@ rxm_process_connreq(struct rxm_ep *ep, struct rxm_eq_cm_entry *cm_entry)
 	if (rxm_verify_connreq(ep, &cm_entry->data))
 		goto reject;
 
+	idx = cm_entry->data.connect.ep_idx;
+
 	memcpy(&peer_addr, cm_entry->info->dest_addr,
 	       cm_entry->info->dest_addrlen);
 	ofi_addr_set_port(&peer_addr.sa, cm_entry->data.connect.port);
 
 	av = container_of(ep->util_ep.av, struct rxm_av, util_av);
-	peer = util_get_peer(av, &peer_addr);
+	peer = util_get_peer(av, &peer_addr, 0);
 	if (!peer) {
 		RXM_WARN_ERR(FI_LOG_EP_CTRL, "util_get_peer", -FI_ENOMEM);
 		goto reject;
 	}
 
-	conn = rxm_add_conn(ep, peer);
-	if (!conn)
-		goto remove;
+	if (idx == 0) {
+		conn = rxm_add_conn(ep, peer);
+		if (!conn)
+			goto remove;
+	} else {
+		conn = ofi_idm_lookup(&ep->conn_idx_map, peer->index);
+		if (!conn || conn->states[0] != RXM_CM_CONNECTED ||
+		    idx >= conn->num_msg_eps) {
+			FI_WARN(&rxm_prov, FI_LOG_EP_CTRL,
+				"secondary connreq idx=%u rejected: conn=%p states[0]=%d num_eps=%u\n",
+				idx, conn, conn ? conn->states[0] : -1,
+				conn ? conn->num_msg_eps : 0);
+			goto remove;
+		}
+	}
 
 	FI_INFO(&rxm_prov, FI_LOG_EP_CTRL, "connreq for %p\n", conn);
-	switch (conn->state) {
+	switch (conn->states[idx]) {
 	case RXM_CM_IDLE:
 		break;
 	case RXM_CM_CONNECTING:
@@ -680,36 +830,46 @@ rxm_process_connreq(struct rxm_ep *ep, struct rxm_eq_cm_entry *cm_entry)
 		if (cmp < 0) {
 			/* let our request finish */
 			FI_INFO(&rxm_prov, FI_LOG_EP_CTRL,
-				"simultaneous, reject peer %p\n", conn);
-			rxm_reject_connreq(ep, cm_entry,
-					   RXM_REJECT_EALREADY);
+				"simultaneous, reject peer %p ep %u\n", conn, idx);
+			rxm_reject_connreq(ep, cm_entry, RXM_REJECT_EALREADY);
 			goto put;
 		} else if (cmp > 0) {
 			/* accept peer's request */
 			FI_INFO(&rxm_prov, FI_LOG_EP_CTRL,
-				"simultaneous, accept peer %p\n", conn);
-			rxm_close_conn(conn);
-		} else {
+				"simultaneous, accept peer %p ep %u\n", conn, idx);
+			if (idx == 0)
+				rxm_close_conn(conn);
+			else
+				rxm_drop_secondary_ep(conn, idx);
+		} else if (idx == 0) {
 			/* connecting to ourself, create loopback conn */
-			FI_INFO(&rxm_prov, FI_LOG_EP_CTRL,
-				"loopback conn %p\n", conn);
+			FI_INFO(&rxm_prov, FI_LOG_EP_CTRL, "loopback conn %p\n", conn);
 			conn = rxm_alloc_conn(ep, peer);
 			if (!conn)
 				goto remove;
-
 			dlist_insert_tail(&conn->loopback_entry, &ep->loopback_list);
-			break;
+		} else {
+			/* loopback is meaningless for a secondary slot. */
+			FI_WARN(&rxm_prov, FI_LOG_EP_CTRL,
+				"loopback secondary connreq idx=%u rejected: conn=%p\n",
+				idx, conn);
+			goto remove;
 		}
 		break;
 	case RXM_CM_ACCEPTING:
 	case RXM_CM_CONNECTED:
+		if (idx > 0) {
+			FI_WARN(&rxm_prov, FI_LOG_EP_CTRL,
+				"secondary connreq idx=%u rejected: conn=%p states[idx]=%d\n",
+				idx, conn, conn->states[idx]);
+			goto remove;
+		}
 		if (conn->remote_pid &&
 		    (conn->remote_pid == rxm_peer_pid(cm_entry->data.connect.
-		    				      client_conn_id))) {
+						      client_conn_id))) {
 			FI_INFO(&rxm_prov, FI_LOG_EP_CTRL,
 				"simultaneous, reject peer\n");
-			rxm_reject_connreq(ep, cm_entry,
-					   RXM_REJECT_EALREADY);
+			rxm_reject_connreq(ep, cm_entry, RXM_REJECT_EALREADY);
 			goto put;
 		} else {
 			FI_INFO(&rxm_prov, FI_LOG_EP_CTRL,
@@ -722,19 +882,26 @@ rxm_process_connreq(struct rxm_ep *ep, struct rxm_eq_cm_entry *cm_entry)
 		break;
 	}
 
-	conn->remote_pid = rxm_peer_pid(cm_entry->data.connect.client_conn_id);
-	conn->remote_index = rxm_peer_index(cm_entry->data.connect.client_conn_id);
-	ret = rxm_open_conn(conn, cm_entry->info);
+	if (idx == 0) {
+		conn->remote_pid =
+			rxm_peer_pid(cm_entry->data.connect.client_conn_id);
+		conn->remote_index =
+			rxm_peer_index(cm_entry->data.connect.client_conn_id);
+		ret = rxm_open_conn(conn, cm_entry->info);
+	} else {
+		ret = rxm_open_msg_ep(conn, idx, cm_entry->info);
+	}
 	if (ret)
 		goto free;
 
-	rxm_set_peer_flow_ctrl(conn, cm_entry->data.connect.flow_ctrl);
+	if (idx == 0)
+		rxm_set_peer_flow_ctrl(conn, cm_entry->data.connect.flow_ctrl);
 
-	ret = rxm_accept_connreq(conn, cm_entry);
+	ret = rxm_accept_connreq(conn, idx, cm_entry);
 	if (ret)
 		goto close;
 
-	conn->state = RXM_CM_ACCEPTING;
+	conn->states[idx] = RXM_CM_ACCEPTING;
 	conn->ep->connecting_cnt++;
 put:
 	util_put_peer(peer);
@@ -742,9 +909,15 @@ put:
 	return;
 
 close:
-	rxm_close_conn(conn);
+	if (idx == 0) {
+		rxm_close_conn(conn);
+	} else {
+		fi_close(&conn->msg_eps[idx]->fid);
+		conn->msg_eps[idx] = NULL;
+	}
 free:
-	rxm_free_conn(conn);
+	if (idx == 0)
+		rxm_free_conn(conn);
 remove:
 	util_put_peer(peer);
 reject:
@@ -752,14 +925,22 @@ reject:
 	fi_freeinfo(cm_entry->info);
 }
 
-void rxm_process_shutdown(struct rxm_conn *conn)
+void rxm_process_shutdown(struct rxm_conn *conn, uint8_t idx)
 {
 	assert(ofi_genlock_held(&conn->ep->util_ep.lock));
 
-	FI_INFO(&rxm_prov, FI_LOG_EP_CTRL, "shutdown conn %p (state %d)\n",
-		conn, conn->state);
+	FI_INFO(&rxm_prov, FI_LOG_EP_CTRL, "shutdown conn %p ep %u (state %d)\n",
+		conn, idx, conn->states[idx]);
 
-	switch (conn->state) {
+	/* A secondary ep that's still mid-handshake never carried traffic,
+	 * so we can drop it and keep the conn alive. A CONNECTED secondary
+	 * dying is unrecoverable so tear down the conn. */
+	if (idx > 0 && conn->states[idx] != RXM_CM_CONNECTED) {
+		rxm_drop_secondary_ep(conn, idx);
+		return;
+	}
+
+	switch (conn->states[0]) {
 	case RXM_CM_IDLE:
 		break;
 	case RXM_CM_CONNECTING:
@@ -776,7 +957,9 @@ void rxm_process_shutdown(struct rxm_conn *conn)
 static void rxm_handle_error(struct rxm_ep *ep)
 {
 	struct fi_eq_err_entry entry = {0};
+	struct rxm_conn *conn;
 	ssize_t ret;
+	int idx;
 
 	assert(ofi_genlock_held(&ep->util_ep.lock));
 	ret = fi_eq_readerr(ep->msg_eq, &entry, 0);
@@ -805,17 +988,24 @@ static void rxm_handle_error(struct rxm_ep *ep)
 	if (!entry.fid || entry.fid->fclass != FI_CLASS_EP)
 		return;
 
-	if (entry.err == ECONNREFUSED) {
-		rxm_process_reject(entry.fid->context, &entry);
-	} else {
-		rxm_process_shutdown(entry.fid->context);
-	}
+	conn = entry.fid->context;
+	idx = rxm_get_ep_idx(conn, entry.fid);
+	if (idx < 0)
+		return;
+
+	if (entry.err == ECONNREFUSED)
+		rxm_process_reject(conn, (uint8_t) idx, &entry);
+	else
+		rxm_process_shutdown(conn, (uint8_t) idx);
 }
 
 static void
 rxm_handle_event(struct rxm_ep *ep, uint32_t event,
 		 struct rxm_eq_cm_entry *cm_entry, size_t len)
 {
+	struct rxm_conn *conn;
+	int idx;
+
 	assert(ofi_genlock_held(&ep->util_ep.lock));
 	switch (event) {
 	case FI_NOTIFY:
@@ -827,7 +1017,10 @@ rxm_handle_event(struct rxm_ep *ep, uint32_t event,
 		rxm_process_connect(cm_entry);
 		break;
 	case FI_SHUTDOWN:
-		rxm_process_shutdown(cm_entry->fid->context);
+		conn = cm_entry->fid->context;
+		idx = rxm_get_ep_idx(conn, cm_entry->fid);
+		if (idx >= 0)
+			rxm_process_shutdown(conn, (uint8_t) idx);
 		break;
 	default:
 		FI_WARN(&rxm_prov, FI_LOG_EP_CTRL,
@@ -905,53 +1098,7 @@ static void rxm_flush_msg_cq(struct rxm_ep *ep)
 	} while (ret > 0);
 }
 
-static void *rxm_cm_progress(void *arg)
-{
-	struct rxm_ep *ep = container_of(arg, struct rxm_ep, util_ep);
-	struct rxm_eq_cm_entry cm_entry;
-	uint32_t event;
-	ssize_t ret;
-
-	FI_INFO(&rxm_prov, FI_LOG_EP_CTRL, "Starting auto-progress thread\n");
-
-	ofi_genlock_lock(&ep->util_ep.lock);
-	while (ep->do_progress) {
-		ofi_genlock_unlock(&ep->util_ep.lock);
-
-		/* We must retrieve any event after we acquire the ep lock.
-		 * Otherwise, we could obtain an event for a msg ep that
-		 * another thread could be closing.  If we try to process that
-		 * event, we can access freed memory.  So, we use FI_PEEK here
-		 * to wait until an event is ready, then read any event after
-		 * we hold the ep lock.  Because closing an ep will free any
-		 * events queued on the eq, the event we find here may be gone
-		 * by the time we call read below.  This is what we want as it
-		 * avoids processing the stale event.
-		 */
-		ret = fi_eq_sread(ep->msg_eq, &event, &cm_entry,
-				  sizeof(cm_entry), -1, FI_PEEK);
-
-		ofi_genlock_lock(&ep->util_ep.lock);
-		if (ret > 0) {
-			ret = fi_eq_read(ep->msg_eq, &event, &cm_entry,
-					 sizeof(cm_entry), 0);
-		}
-		if (ret > 0) {
-			rxm_handle_event(ep, event, &cm_entry, ret);
-		} else if (ret == -FI_EAVAIL) {
-			rxm_handle_error(ep);
-		} else if (ret && ret != -FI_EAGAIN) {
-			RXM_WARN_ERR(FI_LOG_EP_CTRL, "fi_eq_read", ret);
-			break;
-		}
-	}
-	ofi_genlock_unlock(&ep->util_ep.lock);
-
-	FI_INFO(&rxm_prov, FI_LOG_EP_CTRL, "Stopping auto-progress thread\n");
-	return NULL;
-}
-
-static void *rxm_cm_atomic_progress(void *arg)
+static void *rxm_cm_data_progress(void *arg)
 {
 	struct rxm_ep *ep = container_of(arg, struct rxm_ep, util_ep);
 	struct rxm_fabric *fabric;
@@ -1038,12 +1185,10 @@ int rxm_start_listen(struct rxm_ep *ep)
 
 	if (ep->util_ep.domain->data_progress == FI_PROGRESS_AUTO ||
 	    force_auto_progress) {
-
 		assert(ep->util_ep.domain->threading == FI_THREAD_SAFE);
 		ep->do_progress = true;
-		ret = pthread_create(&ep->cm_thread, 0,
-				     ep->rxm_info->caps & FI_ATOMIC ?
-				     rxm_cm_atomic_progress : rxm_cm_progress, ep);
+		ret = pthread_create(&ep->cm_thread, 0, rxm_cm_data_progress,
+				     ep);
 		if (ret) {
 			RXM_WARN_ERR(FI_LOG_EP_CTRL, "pthread_create", -ret);
 			return -ret;

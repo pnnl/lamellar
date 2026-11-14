@@ -39,7 +39,6 @@
 
 #include "config.h"
 
-#include <asm/types.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <arpa/inet.h>
@@ -79,6 +78,22 @@
 
 #include "ofi_verbs_compat.h"
 
+/* define LONG_WIDTH used by atomics */
+#include <limits.h>
+#ifndef LONG_WIDTH
+#ifdef LONG_BIT
+#define LONG_WIDTH LONG_BIT
+#elif defined(HAVE_ASM_TYPES_H)
+#include <asm/types.h>
+#define LONG_WIDTH __BITS_PER_LONG
+#elif defined(__x86_64__) || defined(__aarch64__)
+#ifndef __ILP32__
+#define LONG_WIDTH 64
+#else
+#define LONG_WIDTH 32
+#endif
+#endif
+#endif
 
 #ifndef AF_IB
 #define AF_IB 27
@@ -157,8 +172,12 @@ typedef void  vrb_profile_t;
 
 extern struct fi_provider vrb_prov;
 extern struct util_prov vrb_util_prov;
+extern ofi_mutex_t vrb_info_mutex;
 extern ofi_mutex_t vrb_init_mutex;
-extern struct dlist_entry verbs_devs;
+extern struct dlist_entry vrb_devs;
+
+typedef int (*vrb_nic_affinity_handler_t)(struct fi_info **info,
+	const struct fi_pci_attr *device_pci);
 
 extern struct vrb_gl_data {
 	int	def_tx_size;
@@ -192,8 +211,15 @@ extern struct vrb_gl_data {
 		char	*xrcd_filename;
 	} msg;
 
-	bool	peer_mem_support;
-	bool	dmabuf_support;
+	int	peer_mem_support;
+	int	dmabuf_support;
+
+	vrb_nic_affinity_handler_t	nic_affinity_handler;
+	char	*nic_affinity_policy;
+	char	*affinity_device;
+	char	*nic_affinity_config;
+
+	int	use_flow_ctrl;
 } vrb_gl_data;
 
 struct verbs_addr {
@@ -255,10 +281,9 @@ struct verbs_dev_info {
 	struct dlist_entry addrs;
 };
 
-
 struct vrb_fabric {
 	struct util_fabric	util_fabric;
-	const struct fi_info	*info;
+	struct fi_info		*info;
 	struct util_ns		name_server;
 };
 
@@ -844,12 +869,11 @@ int vrb_ep_destroy_xrc_qp(struct vrb_xrc_ep *ep);
 
 int vrb_xrc_close_srq(struct vrb_srx *srx);
 
-int vrb_read_params(void);
+int vrb_init(void);
+void vrb_devs_free(struct dlist_entry *verbs_devs);
 int vrb_getinfo(uint32_t version, const char *node, const char *service,
 		   uint64_t flags, const struct fi_info *hints,
 		   struct fi_info **info);
-const struct fi_info *vrb_get_verbs_info(const struct fi_info *ilist,
-					    const char *domain_name);
 int vrb_set_rai(uint32_t addr_format, void *src_addr, size_t src_addrlen,
 		void *dest_addr, size_t dest_addrlen, uint64_t flags,
 		struct rdma_addrinfo *rai);
@@ -1115,5 +1139,10 @@ void vrb_prof_init();
 
 int vrb_prof_create(vrb_profile_t **prof);
 
+/* NIC affinity policy handlers */
+int vrb_nic_affinity_manual(struct fi_info **info, const struct fi_pci_attr *device_pci);
+#ifdef HAVE_HWLOC
+int vrb_nic_affinity_auto(struct fi_info **info, const struct fi_pci_attr *device_pci);
+#endif
 
 #endif /* VERBS_OFI_H */

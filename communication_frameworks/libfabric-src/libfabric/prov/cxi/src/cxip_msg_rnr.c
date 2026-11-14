@@ -23,7 +23,7 @@
 #define CXIP_DBG(...) _CXIP_DBG(FI_LOG_EP_CTRL, __VA_ARGS__)
 #define CXIP_INFO(...) _CXIP_INFO(FI_LOG_EP_CTRL, __VA_ARGS__)
 
-#define APPEND_LE_FATAL "Recieve LE resources exhuasted. Requires use " \
+#define APPEND_LE_FATAL "Receive LE resources exhausted. Requires use " \
 	" of FI_PROTO_CXI endpoint protocol\n"
 
 static int cxip_rnr_send_cb(struct cxip_req *req, const union c_event *event);
@@ -192,18 +192,38 @@ static ssize_t cxip_rnr_recv_req(struct cxip_req *req, struct cxip_cntr *cntr,
  */
 static int cxip_rnr_recv_cb(struct cxip_req *req, const union c_event *event)
 {
+	int event_rc = cxi_tgt_event_rc(event), ret;
 	struct cxip_rxc_rnr *rxc = req->recv.rxc_rnr;
-
+	uint64_t ts_delta_us;
 	switch (event->hdr.event_type) {
 	case C_EVENT_LINK:
 		/* Success events are disabled */
-		assert(cxi_tgt_event_rc(event) != C_RC_OK);
+		ts_delta_us = (ofi_gettime_us() - req->recv.rnr_append_retry_ts_us);
+		if (ts_delta_us < req->recv.rnr_append_retry_timeout_us) {
+			ret = cxip_rnr_recv_req(req, req->recv.cntr, true);
+			if(ret) {
+				RXC_WARN(rxc, "Failed to post append command: %d req_id:%d\n",
+				ret, req->req_id);
+			}
+			/* per request count */
+			req->recv.rnr_append_retry_attempts++;
+			/* track aggregate so application can access via fi_getopt
+			 * application can monitor this value to see if they are constantly hitting the
+			 * LE resource limit and adjust their receive posting strategy accordingly.
+			 */
+			ofi_atomic_inc64(&rxc->total_append_retries);
+		} else {
+			RXC_WARN(rxc, "cxip_rnr_recv_cb fatal error append retries %ld etype %d erc %d\n",
+				req->recv.rnr_append_retry_attempts, event->hdr.event_type, event_rc);
+			RXC_WARN(rxc, "ts_delta_us:%ld \n", ts_delta_us);
+			assert(cxi_tgt_event_rc(event) != C_RC_OK);
+			/* Failure to link a receive buffer is a fatal operation and
+			* indicates that FI_PROTO_CXI and portals flow-control is
+			* required.
+			*/
+			RXC_FATAL(rxc, APPEND_LE_FATAL);
+		}
 
-		/* Failure to link a receive buffer is a fatal operation and
-		 * indicates that FI_PROTO_CXI and portals flow-control is
-		 * required.
-		 */
-		RXC_FATAL(rxc, APPEND_LE_FATAL);
 		break;
 
 	case C_EVENT_UNLINK:
@@ -227,11 +247,13 @@ static int cxip_rnr_recv_cb(struct cxip_req *req, const union c_event *event)
 			  cxi_event_to_str(event),
 			  cxi_rc_to_str(cxi_event_rc(event)));
 	}
+
+	return FI_SUCCESS;
 }
 
-static void cxip_rxc_rnr_progress(struct cxip_rxc *rxc)
+static void cxip_rxc_rnr_progress(struct cxip_rxc *rxc, bool internal)
 {
-	cxip_evtq_progress(&rxc->rx_evtq);
+	cxip_evtq_progress(&rxc->rx_evtq, internal);
 }
 
 static void cxip_rxc_rnr_recv_req_tgt_event(struct cxip_req *req,
@@ -301,6 +323,8 @@ static void cxip_rxc_rnr_init_struct(struct cxip_rxc *rxc_base,
 
 	/* Overrides */
 	rxc->base.recv_ptl_idx = CXIP_PTL_IDX_RNR_RXQ;
+
+	ofi_atomic_initialize64(&rxc->total_append_retries, 0);
 }
 
 static void cxip_rxc_rnr_fini_struct(struct cxip_rxc *rxc)
@@ -339,7 +363,7 @@ static int cxip_rxc_rnr_msg_init(struct cxip_rxc *rxc_base)
 		dlist_init(&req->recv.rxc_entry);
 
 		/* Selective does not count toward outstanding RX operations */
-		ofi_atomic_dec32(&rxc->base.orx_reqs);
+		cxip_rxc_orx_reqs_dec(&rxc->base);
 
 		ret = cxip_recv_req_alloc(&rxc->base, NULL, 0, NULL, &req,
 					  cxip_rnr_recv_selective_comp_cb);
@@ -359,7 +383,7 @@ static int cxip_rxc_rnr_msg_init(struct cxip_rxc *rxc_base)
 		dlist_init(&req->recv.rxc_entry);
 
 		/* Selective does not count toward outstanding RX operations */
-		ofi_atomic_dec32(&rxc->base.orx_reqs);
+		cxip_rxc_orx_reqs_dec(&rxc->base);
 		rxc->hybrid_mr_desc = true;
 	}
 
@@ -382,7 +406,7 @@ static int cxip_rxc_rnr_msg_init(struct cxip_rxc *rxc_base)
 
 	/* Start accepting Puts. */
 	ret = cxip_pte_set_state(rxc->base.rx_pte, rxc->base.rx_cmdq,
-				 C_PTLTE_ENABLED, 0);
+				 C_PTLTE_ENABLED, CXIP_PTE_IGNORE_DROPS);
 	if (ret != FI_SUCCESS) {
 		CXIP_WARN("cxip_pte_set_state returned: %d\n", ret);
 		goto free_pte;
@@ -391,7 +415,7 @@ static int cxip_rxc_rnr_msg_init(struct cxip_rxc *rxc_base)
 	/* Wait for PTE state change */
 	do {
 		sched_yield();
-		cxip_evtq_progress(&rxc->base.rx_evtq);
+		cxip_evtq_progress(&rxc->base.rx_evtq, true);
 	} while (rxc->base.rx_pte->state != C_PTLTE_ENABLED);
 
 	return FI_SUCCESS;
@@ -400,12 +424,12 @@ free_pte:
 	cxip_pte_free(rxc->base.rx_pte);
 free_req_tag:
 	if (rxc->req_selective_comp_tag) {
-		ofi_atomic_inc32(&rxc->base.orx_reqs);
+		cxip_rxc_orx_reqs_inc(&rxc->base);
 		cxip_recv_req_free(rxc->req_selective_comp_tag);
 	}
 free_req_msg:
 	if (rxc->req_selective_comp_msg) {
-		ofi_atomic_inc32(&rxc->base.orx_reqs);
+		cxip_rxc_orx_reqs_inc(&rxc->base);
 		cxip_recv_req_free(rxc->req_selective_comp_msg);
 	}
 
@@ -423,11 +447,11 @@ static int cxip_rxc_rnr_msg_fini(struct cxip_rxc *rxc_base)
 	 * back before freeing.
 	 */
 	if (rxc->req_selective_comp_msg) {
-		ofi_atomic_inc32(&rxc->base.orx_reqs);
+		cxip_rxc_orx_reqs_inc(&rxc->base);
 		cxip_recv_req_free(rxc->req_selective_comp_msg);
 	}
 	if (rxc->req_selective_comp_tag) {
-		ofi_atomic_inc32(&rxc->base.orx_reqs);
+		cxip_rxc_orx_reqs_inc(&rxc->base);
 		cxip_recv_req_free(rxc->req_selective_comp_tag);
 	}
 
@@ -491,6 +515,8 @@ cxip_recv_common(struct cxip_rxc *rxc, void *buf, size_t len, void *desc,
 		return ret;
 	}
 
+	cntr = comp_cntr ? comp_cntr : rxc->recv_cntr;
+
 	ofi_genlock_lock(&rxc->ep_obj->lock);
 
 	if (mr && !(flags & (FI_COMPLETION | FI_MULTI_RECV |
@@ -517,17 +543,22 @@ cxip_recv_common(struct cxip_rxc *rxc, void *buf, size_t len, void *desc,
 
 		/* Can still disable success events if multi-recv and
 		 * completions are not requested since final mandatory unlink
-		 * will cleanup resources. However, if buffer will be auto-
-		 * unlinked take internal completions to handle the
-		 * accounting to ensure all data has landed.
+		 * will cleanup resources. If the buffer is mutli-recv auto
+		 * unlink or completion events are requested we will still
+		 * generate success events.
 		 */
 		if (flags & FI_MULTI_RECV && !(flags & FI_COMPLETION) &&
-		    !rxc->min_multi_recv)
+		    !rxc->min_multi_recv) {
 			recv_req->recv.success_disable = true;
-		else
+		} else {
 			recv_req->recv.success_disable = false;
+			if (cntr) {
+				req->recv.cntr = cntr;
+				cxip_cntr_progress_inc(req->recv.cntr);
+			}
+		}
 	}
-	cntr = comp_cntr ? comp_cntr : rxc->recv_cntr;
+
 	recv_req->recv.match_id = match_id;
 	recv_req->recv.vni = vni;
 	recv_req->recv.tag = tag;
@@ -536,6 +567,18 @@ cxip_recv_common(struct cxip_rxc *rxc, void *buf, size_t len, void *desc,
 	recv_req->recv.multi_recv = (flags & FI_MULTI_RECV ? true : false);
 
 	if (!(recv_req->recv.flags & (FI_PEEK | FI_CLAIM))) {
+		/* When an append failure occurs, the per-list append-disabled
+		 * flag is set. This prevents subsequent appends to that list
+		 * from being accepted until RESTART_SEQ is used in the append
+		 * command. A successful append clears the append-disabled flag.
+		 * Failure to link a receive buffer is a fatal operation see
+		 * cxip_rnr_recv_cb() so we retry to prevent this fatal
+		 * error in the callback, it is time bound and will ultimately 
+		 * fatally fail once it hits the timeout.
+		 */
+		recv_req->recv.rnr_append_retry_attempts = 0;
+		recv_req->recv.rnr_append_retry_timeout_us = cxip_env.rnr_append_retry_timeout_us;
+		recv_req->recv.rnr_append_retry_ts_us = ofi_gettime_us();
 		ret = cxip_rnr_recv_req(recv_req, cntr, false);
 		if (ret) {
 			RXC_WARN(rxc, "Receive append failed: %d %s\n",
@@ -652,7 +695,7 @@ static inline ssize_t cxip_rnr_send_dma(struct cxip_req *req,
 		cmd.request_len = req->send.len;
 	}
 
-	if (req->send.cntr) {
+	if (req->send.cntr && req->send.success_disable) {
 		if (req->send.cntr->attr.events == FI_CXI_CNTR_EVENTS_BYTES)
 			cmd.event_ct_bytes = 1;
 
@@ -684,7 +727,7 @@ static inline ssize_t cxip_rnr_send_idc(struct cxip_req *req,
 	cstate_cmd.initiator = cxip_msg_match_id(txc);
 	cstate_cmd.event_success_disable = req->send.success_disable;
 
-	if (req->send.cntr) {
+	if (req->send.cntr && req->send.success_disable) {
 		if (req->send.cntr->attr.events == FI_CXI_CNTR_EVENTS_BYTES)
 			cstate_cmd.event_ct_bytes = 1;
 
@@ -827,21 +870,14 @@ static int cxip_process_rnr_time_wait(struct cxip_txc_rnr *txc)
 					ofi_atomic_dec32(&txc->time_wait_reqs);
 					cxip_send_buf_fini(req);
 					cxip_report_send_completion(req, true);
-					ofi_atomic_dec32(&txc->base.otx_reqs);
 					cxip_evtq_req_free(req);
 
 					continue;
 				}
 
-				/* Must TX return credit, will take it back if
-				 * we could not send.
-				 */
-				ofi_atomic_dec32(&txc->base.otx_reqs);
 				ret = cxip_rnr_msg_send(req);
-				if (ret != FI_SUCCESS) {
-					ofi_atomic_inc32(&txc->base.otx_reqs);
+				if (ret != FI_SUCCESS)
 					goto reset_min_time_wait;
-				}
 
 				txc->total_retries++;
 				dlist_remove_init(&req->send.rnr_entry);
@@ -870,14 +906,14 @@ reset_min_time_wait:
 	return ret;
 }
 
-static void cxip_txc_rnr_progress(struct cxip_txc *txc_base)
+static void cxip_txc_rnr_progress(struct cxip_txc *txc_base, bool internal)
 {
 	struct cxip_txc_rnr *txc = container_of(txc_base, struct cxip_txc_rnr,
 						base);
 
 	assert(txc->base.protocol == FI_PROTO_CXI_RNR);
 
-	cxip_evtq_progress(&txc->base.tx_evtq);
+	cxip_evtq_progress(&txc->base.tx_evtq, internal);
 	cxip_process_rnr_time_wait(txc);
 }
 
@@ -1021,8 +1057,11 @@ static int cxip_rnr_send_cb(struct cxip_req *req, const union c_event *event)
 		txc->total_rnr_nacks++;
 		ret  = cxip_rnr_queue_retry(txc, req);
 
-		if (ret == FI_SUCCESS)
+		if (ret == FI_SUCCESS) {
+			/* Release TX credit while pending retry */
+			cxip_txc_otx_reqs_dec(&txc->base);
 			return ret;
+		}
 
 		TXC_WARN(&txc->base, "req %p RNR max timeout buf: %p len: %lu, "
 			 "dest_addr: 0x%lX nic: %#x pid: %d tag(%c) 0x%lx "
@@ -1031,15 +1070,16 @@ static int cxip_rnr_send_cb(struct cxip_req *req, const union c_event *event)
 			 req->send.caddr.nic, req->send.caddr.pid,
 			 req->send.tagged ? '*' : '-',
 			 req->send.tag, req->send.retries,
-			 ofi_atomic_get32(&txc->base.otx_reqs));
+			 cxip_txc_otx_reqs_get(&txc->base));
 	}
 
 	cxip_rnr_send_req_dequeue(req);
 	cxip_send_buf_fini(req);
 
 	/* If status is good, then the request completed before it could
-	 * be canceled. If canceled, indicate software update of the
-	 * error count is required.
+	 * be canceled. Reflect data length actually sent (for byte counting)
+	 * and include a truncation indicator if requested. If canceled, the
+	 * error count will be incremented.
 	 */
 	if (rc == C_RC_OK) {
 		req->send.canceled = false;
@@ -1047,14 +1087,15 @@ static int cxip_rnr_send_cb(struct cxip_req *req, const union c_event *event)
 		/* Report truncation if requested */
 		if (txc->base.trunc_ok) {
 			req->data_len = event->init_short.mlength;
+
 			if (req->send.len > req->data_len)
 				req->flags |= FI_CXI_TRUNC;
 		}
 	}
 
-	cxip_report_send_completion(req, req->send.canceled);
+	cxip_report_send_completion(req, !req->send.success_disable);
 
-	ofi_atomic_dec32(&txc->base.otx_reqs);
+	cxip_txc_otx_reqs_dec(&txc->base);
 	cxip_evtq_req_free(req);
 
 	return FI_SUCCESS;
@@ -1109,12 +1150,12 @@ cxip_send_common(struct cxip_txc *txc, uint32_t tclass, const void *buf,
 	ofi_genlock_lock(&txc->ep_obj->lock);
 	/* If RNR list is not empty, check if the first retry entry time
 	 * wait has expired, and if so force progress to initiate any
-	 * read retry/retries.
+	 * read retry/retries but do not disable interrupts.
 	 */
 	if (txc_rnr->next_retry_wait_us != UINT64_MAX &&
 	    ofi_atomic_get32(&txc_rnr->time_wait_reqs)) {
 		if (ofi_gettime_us() >= txc_rnr->next_retry_wait_us)
-			cxip_txc_rnr_progress(txc);
+			cxip_txc_rnr_progress(txc, true);
 	}
 
 	idc = cxip_rnr_req_uses_idc(txc_rnr, len, triggered);
@@ -1128,6 +1169,7 @@ cxip_send_common(struct cxip_txc *txc, uint32_t tclass, const void *buf,
 				    txc_rnr->req_selective_comp_msg;
 		send_req->send.send_md = NULL;
 		send_req->send.hybrid_md = false;
+		send_req->send.cntr = triggered ? comp_cntr : txc->send_cntr;
 	} else {
 		req = cxip_evtq_req_alloc(&txc->tx_evtq, false, txc);
 		if (!req) {
@@ -1144,10 +1186,14 @@ cxip_send_common(struct cxip_txc *txc, uint32_t tclass, const void *buf,
 		send_req->flags = FI_SEND |
 				  (flags & (FI_COMPLETION | FI_MATCH_COMPLETE));
 		send_req->send.success_disable = false;
+
+		send_req->send.cntr = triggered ? comp_cntr : txc->send_cntr;
+		if (send_req->send.cntr)
+			cxip_cntr_progress_inc(send_req->send.cntr);
 	}
 
 	/* Restrict outstanding success event requests to queue size */
-	if (ofi_atomic_get32(&txc->otx_reqs) > txc->attr.size) {
+	if (cxip_txc_otx_reqs_get(txc) >= txc->attr.size) {
 		ret = -FI_EAGAIN;
 		goto free_req;
 	}
@@ -1158,7 +1204,6 @@ cxip_send_common(struct cxip_txc *txc, uint32_t tclass, const void *buf,
 
 	/* Save Send parameters to replay */
 	send_req->send.tclass = tclass;
-	send_req->send.cntr = triggered ? comp_cntr : txc->send_cntr;
 	send_req->send.buf = buf;
 	send_req->send.len = len;
 	send_req->send.data = data;
@@ -1174,9 +1219,10 @@ cxip_send_common(struct cxip_txc *txc, uint32_t tclass, const void *buf,
 
 	if (send_req->send.len && !idc) {
 		if (!mr) {
-			ret = cxip_map(txc->domain, send_req->send.buf,
-				       send_req->send.len, 0,
-				       &send_req->send.send_md);
+			ret = cxip_ep_obj_map(txc->ep_obj, send_req->send.buf,
+					      send_req->send.len, 0,
+					      CXI_MAP_READ,
+					      &send_req->send.send_md);
 			if (ret) {
 				TXC_WARN(txc,
 					 "Local buffer map failed: %d %s\n",
@@ -1233,8 +1279,12 @@ free_map:
 	if (send_req->send.send_md && !send_req->send.hybrid_md)
 		cxip_unmap(send_req->send.send_md);
 free_req:
-	if (req)
+	if (req) {
+		if (req->send.cntr)
+			cxip_cntr_progress_dec(req->send.cntr);
+
 		cxip_evtq_req_free(req);
+	}
 unlock:
 	ofi_genlock_unlock(&txc->ep_obj->lock);
 

@@ -60,6 +60,8 @@
 #ifndef _RXM_H_
 #define _RXM_H_
 
+#include "rxm_ep_selector.h"
+
 
 #define RXM_CM_DATA_VERSION	1
 #define RXM_OP_VERSION		3
@@ -85,7 +87,7 @@ union rxm_cm_data {
 		uint8_t op_version;
 		uint16_t port;
 		uint8_t flow_ctrl;
-		uint8_t padding;
+		uint8_t ep_idx;
 		uint32_t eager_limit;
 		uint32_t rx_size; /* used? */
 		uint64_t client_conn_id;
@@ -139,10 +141,10 @@ extern size_t rxm_packet_size;
 			 FI_DELIVERY_COMPLETE | FI_COMPLETION)
 #define RXM_RX_OP_FLAGS (FI_MULTI_RECV | FI_COMPLETION)
 
-#define RXM_MR_VIRT_ADDR(info) ((info->domain_attr->mr_mode == FI_MR_BASIC) ||\
+#define RXM_MR_VIRT_ADDR(info) ((info->domain_attr->mr_mode == OFI_MR_BASIC) ||\
 				info->domain_attr->mr_mode & FI_MR_VIRT_ADDR)
 
-#define RXM_MR_PROV_KEY(info) ((info->domain_attr->mr_mode == FI_MR_BASIC) ||\
+#define RXM_MR_PROV_KEY(info) ((info->domain_attr->mr_mode == OFI_MR_BASIC) ||\
 			       info->domain_attr->mr_mode & FI_MR_PROV_KEY)
 
 #define RXM_UPDATE_STATE(subsystem, buf, new_state)			\
@@ -180,12 +182,20 @@ do {									\
 	((void *) rxm_buf_get_by_index(&(rxm_ep)->buf_pools[pool_type],		\
 				       (uint64_t) msg_id))
 
+/* A SAR msg_id carries a per-endpoint generation in its high 32 bits and the
+ * FIRST tx_buf index in the low ones, so a recycled index cannot alias a
+ * reassembly still in progress at the receiver.
+ */
+#define RXM_SAR_MSG_ID(gen, index)						\
+	((((uint64_t) (uint32_t) (gen)) << 32) | (uint32_t) (index))
+#define RXM_SAR_TX_INDEX(msg_id)	((size_t) ((msg_id) & 0xffffffffULL))
+
 extern struct fi_provider rxm_prov;
 extern struct util_prov rxm_util_prov;
 
-extern struct fi_ops_msg rxm_msg_ops;
+extern struct fi_ops_msg rxm_msg_ops, rxm_no_recv_msg_ops;
 extern struct fi_ops_msg rxm_msg_thru_ops;
-extern struct fi_ops_tagged rxm_tagged_ops;
+extern struct fi_ops_tagged rxm_tagged_ops, rxm_no_recv_tagged_ops;
 extern struct fi_ops_tagged rxm_tagged_thru_ops;
 extern struct fi_ops_rma rxm_rma_ops;
 extern struct fi_ops_rma rxm_rma_thru_ops;
@@ -206,6 +216,7 @@ extern int rxm_passthru;
 extern int force_auto_progress;
 extern int rxm_use_write_rndv;
 extern int rxm_detect_hmem_iface;
+extern size_t rxm_num_msg_eps;
 extern enum fi_wait_obj def_wait_obj, def_tcp_wait_obj;
 
 struct rxm_ep;
@@ -228,9 +239,11 @@ enum {
  * remote rxm ep's.
  */
 struct rxm_conn {
-	enum rxm_cm_state state;
 	struct util_peer_addr *peer;
-	struct fid_ep *msg_ep;
+	struct fid_ep **msg_eps;
+	enum rxm_cm_state *states;
+	uint8_t num_msg_eps;
+	struct rxm_ep_selector *selector;
 	struct rxm_ep *ep;
 
 	/* Prior versions of libfabric did not guarantee that all connections
@@ -241,8 +254,8 @@ struct rxm_conn {
 	int remote_index;
 	uint32_t remote_pid;
 	uint8_t flags;
-	uint8_t flow_ctrl;
-	uint8_t peer_flow_ctrl;
+	bool flow_ctrl;
+	bool peer_flow_ctrl;
 
 	struct dlist_entry deferred_entry;
 	struct dlist_entry deferred_tx_queue;
@@ -252,6 +265,21 @@ struct rxm_conn {
 };
 
 void rxm_freeall_conns(struct rxm_ep *ep);
+
+static inline int rxm_get_ep_idx(struct rxm_conn *conn, struct fid *fid)
+{
+	uint8_t i;
+
+	if (!conn->msg_eps)
+		return -1;
+
+	for (i = 0; i < conn->num_msg_eps; i++)
+		if (conn->msg_eps[i] && &conn->msg_eps[i]->fid == fid)
+			return i;
+	return -1;
+}
+
+int rxm_send_connect(struct rxm_conn *conn, uint8_t idx);
 
 struct rxm_fabric {
 	struct util_fabric util_fabric;
@@ -265,6 +293,8 @@ struct rxm_fabric {
 struct rxm_domain {
 	struct util_domain util_domain;
 	struct fid_domain *msg_domain;
+	struct fid_ep rx_ep;
+	struct fid_peer_srx *srx;
 	size_t max_atomic_size;
 	size_t rx_post_size;
 	uint64_t mr_key;
@@ -391,7 +421,8 @@ struct rxm_atomic_resp_hdr {
 	FUNC(RXM_RNDV_WRITE_DONE_RECVD),\
 	FUNC(RXM_RNDV_FINISH), /* not needed */	\
 	FUNC(RXM_ATOMIC_RESP_WAIT),	\
-	FUNC(RXM_ATOMIC_RESP_SENT)
+	FUNC(RXM_ATOMIC_RESP_SENT),	\
+	FUNC(RXM_RNDV_WRITE_TX_WAIT)
 
 enum rxm_proto_state {
 	RXM_PROTO_STATES(OFI_ENUM_VAL)
@@ -417,13 +448,15 @@ struct rxm_pkt {
 	char data[];
 };
 
+enum rxm_sar_seg_type {
+	RXM_SAR_SEG_FIRST	= 1,
+	RXM_SAR_SEG_MIDDLE	= 2,
+	RXM_SAR_SEG_LAST	= 3,
+};
+
 union rxm_sar_ctrl_data {
 	struct {
-		enum rxm_sar_seg_type {
-			RXM_SAR_SEG_FIRST	= 1,
-			RXM_SAR_SEG_MIDDLE	= 2,
-			RXM_SAR_SEG_LAST	= 3,
-		} seg_type : 2;
+		enum rxm_sar_seg_type seg_type : 2;
 		uint32_t offset;
 	};
 	uint64_t align;
@@ -441,22 +474,27 @@ rxm_sar_set_seg_type(struct ofi_ctrl_hdr *ctrl_hdr, enum rxm_sar_seg_type seg_ty
 	((union rxm_sar_ctrl_data *)&(ctrl_hdr->ctrl_data))->seg_type = seg_type;
 }
 
-struct rxm_recv_match_attr {
-	fi_addr_t addr;
-	uint64_t tag;
-	uint64_t ignore;
-};
-
-struct rxm_unexp_msg {
-	struct dlist_entry entry;
-	fi_addr_t addr;
-	uint64_t tag;
-};
-
 struct rxm_iov {
 	struct iovec iov[RXM_IOV_LIMIT];
 	void *desc[RXM_IOV_LIMIT];
 	uint8_t count;
+};
+
+struct rxm_proto_info {
+        /* Used for SAR protocol */
+        struct {
+                struct dlist_entry entry;
+                struct dlist_entry pkt_list;
+                struct fi_peer_rx_entry *rx_entry;
+                size_t total_recv_len;
+                struct rxm_conn *conn;
+                uint64_t msg_id;
+        } sar;
+        /* Used for Rendezvous protocol */
+        struct {
+                /* This is used to send RNDV ACK */
+                struct rxm_tx_buf *tx_buf;
+        } rndv;
 };
 
 struct rxm_buf {
@@ -476,9 +514,14 @@ struct rxm_rx_buf {
 	/* MSG EP / shared context to which bufs would be posted to */
 	struct fid_ep *rx_ep;
 	struct dlist_entry repost_entry;
+	struct dlist_entry unexp_entry;
 	struct rxm_conn *conn;		/* msg ep data was received on */
-	struct rxm_recv_entry *recv_entry;
-	struct rxm_unexp_msg unexp_msg;
+	/* Conn owning rx_ep's msg_eps[] slot.  Unlike conn, the data path
+	 * never re-points it.  Unused on the msg_srx path, where rx_ep is
+	 * the shared context and has no owning conn. */
+	struct rxm_conn *rx_ep_conn;
+	struct fi_peer_rx_entry *peer_entry;
+	struct rxm_proto_info *proto_info;
 	uint64_t comp_flags;
 	struct fi_recv_context recv_context;
 	bool repost;
@@ -502,6 +545,13 @@ struct rxm_tx_buf {
 	OFI_DBG_VAR(bool, user_tx)
 	void *app_context;
 	uint64_t flags;
+
+	/* FIRST tx_buf only: FIRST and LAST may complete on different msg
+	 * endpoints, so the buffer is freed by whoever observes both. */
+	struct {
+		bool first_seg_done;
+		bool last_seg_done;
+	} sar;
 
 	union {
 		struct {
@@ -537,6 +587,18 @@ struct rxm_coll_buf {
 /* Used for application transmits, provides credit check */
 struct rxm_tx_buf *rxm_get_tx_buf(struct rxm_ep *ep);
 void rxm_free_tx_buf(struct rxm_ep *ep, struct rxm_tx_buf *buf);
+
+/* Called once the message is resolved, either because LAST completed or
+ * because the transfer was aborted. FIRST's own completion sets the other
+ * flag in rxm_complete_sar().
+ */
+static inline void
+rxm_release_sar_first_tx_buf(struct rxm_ep *ep, struct rxm_tx_buf *first_tx_buf)
+{
+	first_tx_buf->sar.last_seg_done = true;
+	if (first_tx_buf->sar.first_seg_done)
+		rxm_free_tx_buf(ep, first_tx_buf);
+}
 
 /* Context for collective operations */
 struct rxm_coll_buf *rxm_get_coll_buf(struct rxm_ep *ep);
@@ -606,49 +668,6 @@ struct rxm_deferred_tx_entry {
 	};
 };
 
-struct rxm_recv_entry {
-	struct dlist_entry entry;
-	struct rxm_iov rxm_iov;
-	fi_addr_t addr;
-	void *context;
-	uint64_t flags;
-	uint64_t tag;
-	uint64_t ignore;
-	uint64_t comp_flags;
-	size_t total_len;
-	struct rxm_recv_queue *recv_queue;
-
-	/* Used for SAR protocol */
-	struct {
-		struct dlist_entry entry;
-		size_t total_recv_len;
-		struct rxm_conn *conn;
-		uint64_t msg_id;
-	} sar;
-	/* Used for Rendezvous protocol */
-	struct {
-		/* This is used to send RNDV ACK */
-		struct rxm_tx_buf *tx_buf;
-	} rndv;
-};
-OFI_DECLARE_FREESTACK(struct rxm_recv_entry, rxm_recv_fs);
-
-enum rxm_recv_queue_type {
-	RXM_RECV_QUEUE_UNSPEC,
-	RXM_RECV_QUEUE_MSG,
-	RXM_RECV_QUEUE_TAGGED,
-};
-
-struct rxm_recv_queue {
-	struct rxm_ep		*rxm_ep;
-	enum rxm_recv_queue_type type;
-	struct rxm_recv_fs	*fs;
-	struct dlist_entry	recv_list;
-	struct dlist_entry	unexp_msg_list;
-	dlist_func_t		*match_recv;
-	dlist_func_t		*match_unexp;
-};
-
 struct rxm_eager_ops {
 	void (*comp_tx)(struct rxm_ep *rxm_ep,
 			struct rxm_tx_buf *tx_eager_buf);
@@ -688,6 +707,8 @@ struct rxm_ep {
 	struct fi_ops_transfer_peer *offload_coll_peer_xfer_ops;
 	uint64_t		offload_coll_mask;
 
+	struct fid_peer_srx	*srx;
+
 	struct fid_cq 		*msg_cq;
 	uint64_t		msg_cq_last_poll;
 	size_t 			comp_per_progress;
@@ -701,7 +722,6 @@ struct rxm_ep {
 	bool			do_progress;
 	bool			enable_direct_send;
 
-	size_t			min_multi_recv_size;
 	size_t			buffered_min;
 	size_t			buffered_limit;
 	size_t			inject_limit;
@@ -709,18 +729,18 @@ struct rxm_ep {
 	size_t			eager_limit;
 	size_t			sar_limit;
 	size_t			tx_credit;
+	size_t			min_multi_recv_size;
+	uint32_t		sar_msg_gen;
 
 	struct ofi_bufpool	*rx_pool;
 	struct ofi_bufpool	*tx_pool;
 	struct ofi_bufpool	*coll_pool;
+	struct ofi_bufpool	*proto_info_pool;
+
 	struct rxm_pkt		*inject_pkt;
 
 	struct dlist_entry	deferred_queue;
 	struct dlist_entry	rndv_wait_list;
-
-	struct rxm_recv_queue	recv_queue;
-	struct rxm_recv_queue	trecv_queue;
-	struct ofi_bufpool	*multi_recv_pool;
 
 	struct rxm_eager_ops	*eager_ops;
 	struct rxm_rndv_ops	*rndv_ops;
@@ -755,11 +775,15 @@ int rxm_cq_open(struct fid_domain *domain, struct fi_cq_attr *attr,
 			 struct fid_cq **cq_fid, void *context);
 ssize_t rxm_handle_rx_buf(struct rxm_rx_buf *rx_buf);
 
+int rxm_srx_context(struct fid_domain *domain, struct fi_rx_attr *attr,
+		    struct fid_ep **rx_ep, void *context);
+
 int rxm_endpoint(struct fid_domain *domain, struct fi_info *info,
 			  struct fid_ep **ep, void *context);
-
-void rxm_cq_write_error(struct util_cq *cq, struct util_cntr *cntr,
-			void *op_context, int err);
+void rxm_cq_write_tx_error(struct rxm_ep *rxm_ep, uint8_t op, void *op_context,
+			   int err);
+void rxm_cq_write_rx_error(struct rxm_ep *rxm_ep, uint8_t op, void *op_context,
+			   int err);
 void rxm_cq_write_error_all(struct rxm_ep *rxm_ep, int err);
 void rxm_handle_comp_error(struct rxm_ep *rxm_ep);
 ssize_t rxm_handle_comp(struct rxm_ep *rxm_ep, struct fi_cq_data_entry *comp);
@@ -814,6 +838,19 @@ static inline size_t rxm_ep_max_atomic_size(struct fi_info *info)
 	return rxm_buffer_size - sizeof(struct rxm_atomic_hdr);
 }
 
+static inline struct fid_ep *
+rxm_conn_msg_ep(struct rxm_conn *conn, const struct rxm_pkt *pkt)
+{
+	uint8_t idx = conn->selector->select(conn, pkt);
+
+	assert(idx < conn->num_msg_eps);
+	FI_DBG(&rxm_prov, FI_LOG_EP_DATA,
+	       "ep_sel: conn=%p ctrl=%u msg_id=0x%" PRIx64 " -> ep=%u of %u\n",
+	       conn, pkt ? pkt->ctrl_hdr.type : 0xff,
+	       pkt ? pkt->ctrl_hdr.msg_id : 0, idx, conn->num_msg_eps);
+	return conn->msg_eps[idx];
+}
+
 static inline ssize_t
 rxm_atomic_send_respmsg(struct rxm_ep *rxm_ep, struct rxm_conn *conn,
 			struct rxm_tx_buf *resp_buf, ssize_t len)
@@ -829,7 +866,8 @@ rxm_atomic_send_respmsg(struct rxm_ep *rxm_ep, struct rxm_conn *conn,
 		.context = resp_buf,
 		.data = 0,
 	};
-	return fi_sendmsg(conn->msg_ep, &msg, FI_COMPLETION);
+	return fi_sendmsg(rxm_conn_msg_ep(conn, &resp_buf->pkt),
+			  &msg, FI_COMPLETION);
 }
 
 void rxm_ep_progress_deferred_queue(struct rxm_ep *rxm_ep,
@@ -878,50 +916,6 @@ int rxm_msg_mr_reg_internal(struct rxm_domain *rxm_domain, const void *buf,
 			    size_t len, uint64_t acs, uint64_t flags,
 			    struct fid_mr **mr);
 
-static inline void rxm_cntr_incerr(struct util_cntr *cntr)
-{
-	if (cntr)
-		cntr->cntr_fid.ops->adderr(&cntr->cntr_fid, 1);
-}
-
-static inline void
-rxm_cq_write(struct util_cq *cq, void *context, uint64_t flags, size_t len,
-	     void *buf, uint64_t data, uint64_t tag)
-{
-	int ret;
-
-	FI_DBG(&rxm_prov, FI_LOG_CQ, "Reporting %s completion\n",
-	       fi_tostr((void *) &flags, FI_TYPE_CQ_EVENT_FLAGS));
-
-	ret = ofi_cq_write(cq, context, flags, len, buf, data, tag);
-	if (ret) {
-		FI_WARN(&rxm_prov, FI_LOG_CQ,
-			"Unable to report completion\n");
-		assert(0);
-	}
-	if (cq->wait)
-		cq->wait->signal(cq->wait);
-}
-
-static inline void
-rxm_cq_write_src(struct util_cq *cq, void *context, uint64_t flags, size_t len,
-		 void *buf, uint64_t data, uint64_t tag, fi_addr_t addr)
-{
-	int ret;
-
-	FI_DBG(&rxm_prov, FI_LOG_CQ, "Reporting %s completion\n",
-	       fi_tostr((void *) &flags, FI_TYPE_CQ_EVENT_FLAGS));
-
-	ret = ofi_cq_write_src(cq, context, flags, len, buf, data, tag, addr);
-	if (ret) {
-		FI_WARN(&rxm_prov, FI_LOG_CQ,
-			"Unable to report completion\n");
-		assert(0);
-	}
-	if (cq->wait)
-		cq->wait->signal(cq->wait);
-}
-
 ssize_t rxm_get_conn(struct rxm_ep *rxm_ep, fi_addr_t addr,
 		     struct rxm_conn **rxm_conn);
 
@@ -956,17 +950,10 @@ ssize_t
 rxm_inject_send(struct rxm_ep *rxm_ep, struct rxm_conn *rxm_conn,
 		const void *buf, size_t len);
 
-struct rxm_recv_entry *
-rxm_recv_entry_get(struct rxm_ep *rxm_ep, const struct iovec *iov,
-		   void **desc, size_t count, fi_addr_t src_addr,
-		   uint64_t tag, uint64_t ignore, void *context,
-		   uint64_t flags, struct rxm_recv_queue *recv_queue);
-struct rxm_rx_buf *
-rxm_get_unexp_msg(struct rxm_recv_queue *recv_queue, fi_addr_t addr,
-		  uint64_t tag, uint64_t ignore);
-ssize_t rxm_handle_unexp_sar(struct rxm_recv_queue *recv_queue,
-			     struct rxm_recv_entry *recv_entry,
-			     struct rxm_rx_buf *rx_buf);
+ssize_t rxm_handle_unexp_sar(struct fi_peer_rx_entry *peer_entry);
+int rxm_srx_context(struct fid_domain *domain, struct fi_rx_attr *attr,
+		    struct fid_ep **rx_ep, void *context);
+
 int rxm_post_recv(struct rxm_rx_buf *rx_buf);
 void rxm_av_remove_handler(struct util_ep *util_ep,
 			   struct util_peer_addr *peer);
@@ -979,47 +966,15 @@ rxm_free_rx_buf(struct rxm_rx_buf *rx_buf)
 		rx_buf->data = &rx_buf->pkt.data;
 	}
 
-	/* Discard rx buffer if its msg_ep was closed */
-	if (rx_buf->repost && (rx_buf->ep->msg_srx || rx_buf->conn->msg_ep)) {
+	/* Discard rx buffer if the msg ep it was posted to was closed.  Ask
+	 * the owning conn: the SAR path re-points rx_buf->conn at the wire
+	 * header's conn, so it would miss a perfectly open ep. */
+	if (rx_buf->repost && (rx_buf->ep->msg_srx ||
+	     rxm_get_ep_idx(rx_buf->rx_ep_conn, &rx_buf->rx_ep->fid) >= 0)) {
 		rxm_post_recv(rx_buf);
 	} else {
 		ofi_buf_free(rx_buf);
 	}
-}
-
-static inline void
-rxm_recv_entry_release(struct rxm_recv_entry *entry)
-{
-	if (entry->recv_queue)
-		ofi_freestack_push(entry->recv_queue->fs, entry);
-	else
-		ofi_buf_free(entry);
-}
-
-static inline void
-rxm_cq_write_recv_comp(struct rxm_rx_buf *rx_buf, void *context, uint64_t flags,
-		       size_t len, char *buf)
-{
-	if (rx_buf->ep->util_coll_peer_xfer_ops &&
-	    rx_buf->pkt.hdr.tag & RXM_PEER_XFER_TAG_FLAG) {
-		struct fi_cq_tagged_entry cqe = {
-			.tag = rx_buf->pkt.hdr.tag,
-			.op_context = rx_buf->recv_entry->context,
-		};
-		rx_buf->ep->util_coll_peer_xfer_ops->
-			complete(rx_buf->ep->util_coll_ep, &cqe, 0);
-		return;
-	}
-
-	if (rx_buf->ep->rxm_info->caps & FI_SOURCE)
-		rxm_cq_write_src(rx_buf->ep->util_ep.rx_cq, context,
-				 flags, len, buf, rx_buf->pkt.hdr.data,
-				 rx_buf->pkt.hdr.tag,
-				 rx_buf->conn->peer->fi_addr);
-	else
-		rxm_cq_write(rx_buf->ep->util_ep.rx_cq, context,
-			     flags, len, buf, rx_buf->pkt.hdr.data,
-			     rx_buf->pkt.hdr.tag);
 }
 
 struct rxm_mr *rxm_mr_get_map_entry(struct rxm_domain *domain, uint64_t key);

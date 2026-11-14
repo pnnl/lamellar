@@ -17,7 +17,9 @@
 #include <errno.h>
 
 #include <rdma/fi_errno.h>
+#include <infiniband/verbs.h>
 
+#include "ofi_util.h"
 #include "efa.h"
 #include "efa_device.h"
 #include "efa_prov_info.h"
@@ -26,23 +28,79 @@
 #include "efawin.h"
 #endif
 
+#ifndef _WIN32
+static int read_sysfs_value(char *path)
+{
+	char buf[16] = {0};
+	int fd;
+	ssize_t n;
+
+	fd = open(path, O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
+		return 0;
+	}
+
+	n = read(fd, buf, sizeof(buf) - 1);
+	close(fd);
+	if (n <= 0) {
+		return 0;
+	}
+	return strtoul(buf, NULL, 16);
+}
+
 /**
- * @brief initialize data members of a struct of efa_device
+ * @brief return whether the passed ibv_device appears to be an EFA device
+ *
+ * @param ibv_device[in] pointer to the ibv_device
+ *
+ * This is implemented without needing permissions on the device itself; only
+ * need permissions on the sysfs metadata files. EFA-ness is determined by
+ * vendor and device ID.
+ *
+ * @return true if device vendor ID matches Amazon's, and part ID matches 0xefa*
+ */
+static bool efa_device_is_efa(struct ibv_device *ibv_device)
+{
+	char *path = NULL;
+
+	if (asprintf(&path, "%s/device/vendor", ibv_device->ibdev_path) < 0) {
+		return false;
+	}
+
+	int vendor_id = read_sysfs_value(path);
+	free(path);
+	if (vendor_id != 0x1d0f) {
+		return false;
+	}
+
+	if (asprintf(&path, "%s/device/device", ibv_device->ibdev_path) < 0) {
+		return false;
+	}
+	int device_id = read_sysfs_value(path);
+	free(path);
+
+	return device_id >= 0xefa0 && device_id <= 0xefaf;
+}
+#else
+static bool efa_device_is_efa(struct ibv_device *ibv_device)
+{
+	return true;
+}
+#endif
+
+/**
+ * @brief initialize data members of a struct of efa_device until the gid
  *
  * @param	efa_device[in,out]	pointer to a struct efa_device
- * @param	device_idx[in]		device index
- * @param	ibv_device[in]		pointer to a struct ibv_device, which is used
- * 					to query attributes of the EFA device
+ * @param	ibv_device[in]		pointer to a struct ibv_device, which is
+ * used to query attributes of the EFA device
  * @return	0 on success
  * 		a negative libfabric error code on failure.
  */
-int efa_device_construct(struct efa_device *efa_device,
-			 int device_idx,
+int efa_device_construct_gid(struct efa_device *efa_device,
 			 struct ibv_device *ibv_device)
 {
 	int err;
-
-	efa_device->device_idx = device_idx;
 
 	efa_device->ibv_ctx = ibv_open_device(ibv_device);
 	if (!efa_device->ibv_ctx) {
@@ -50,6 +108,7 @@ int efa_device_construct(struct efa_device *efa_device,
 			 errno);
 		return -errno;
 	}
+	EFA_INFO(FI_LOG_CORE, "Opened ibv device with ibv_ctx %p\n", efa_device->ibv_ctx);
 
 	memset(&efa_device->ibv_attr, 0, sizeof(efa_device->ibv_attr));
 	err = ibv_query_device(efa_device->ibv_ctx, &efa_device->ibv_attr);
@@ -64,7 +123,11 @@ int efa_device_construct(struct efa_device *efa_device,
 				 sizeof(efa_device->efa_attr));
 	if (err) {
 		err = -err;
-		EFA_INFO_ERRNO(FI_LOG_FABRIC, "efadv_query_device", err);
+		if (err == -EOPNOTSUPP) {
+			EFA_INFO(FI_LOG_FABRIC, "Not an EFA device. Will not initialize.\n");
+		} else {
+			EFA_INFO_ERRNO(FI_LOG_FABRIC, "efadv_query_device", err);
+		}
 		goto err_close;
 	}
 
@@ -84,11 +147,76 @@ int efa_device_construct(struct efa_device *efa_device,
 		goto err_close;
 	}
 
-	efa_device->ibv_pd = ibv_alloc_pd(efa_device->ibv_ctx);
-	if (!efa_device->ibv_pd) {
-		EFA_INFO_ERRNO(FI_LOG_DOMAIN, "ibv_alloc_pd",
-		               errno);
-		err = -errno;
+	return 0;
+
+err_close:
+	EFA_INFO(FI_LOG_CORE, "Close ibv device for ibv_ctx %p\n", efa_device->ibv_ctx);
+	ibv_close_device(efa_device->ibv_ctx);
+	efa_device->ibv_ctx = NULL;
+
+	return err;
+}
+
+/**
+ * @brief set the max comp/err count values from the device
+ *
+ * @param	efa_device[in,out]	pointer to a struct efa_device
+ */
+static void efa_device_set_cntr_max_values(struct efa_device *efa_device)
+{
+	efa_device->max_comp_cntr = 0;
+	efa_device->comp_count_max_value = 0;
+	efa_device->err_count_max_value = 0;
+#if HAVE_IBV_QUERY_COMP_CNTR_CAPS
+	{
+		struct ibv_comp_cntr_caps caps = {0};
+		int err;
+
+		err = ibv_query_comp_cntr_caps(efa_device->ibv_ctx, &caps);
+		if (err) {
+			EFA_INFO_ERRNO(FI_LOG_CNTR, "ibv_query_comp_cntr_caps failed", err);
+		} else {
+			efa_device->max_comp_cntr = caps.max_counters;
+			efa_device->comp_count_max_value = caps.max_value;
+			efa_device->err_count_max_value = caps.max_value;
+		}
+	}
+#endif
+}
+
+/**
+ * @brief initialize data members of a struct of efa_device after the gid
+ * including the prov info
+ *
+ * @param	efa_device[in,out]	pointer to a struct efa_device
+ * @param	ibv_device[in]		pointer to a struct ibv_device, which is
+ * used to query attributes of the EFA device
+ * @return	0 on success
+ * 		a negative libfabric error code on failure.
+ */
+int efa_device_construct_data(struct efa_device *efa_device,
+			 struct ibv_device *ibv_device)
+	OFI_TSA_NO_ANALYSIS
+{
+	int err;
+	size_t qp_table_size;
+
+	assert(efa_device->ibv_ctx);
+
+	ofi_atomic_initialize32(&efa_device->ref_cnt, 0);
+
+	/* Initialize QP table */
+	efa_device->qp_table = NULL;
+	qp_table_size = roundup_power_of_two(efa_device->ibv_attr.max_qp);
+	efa_device->qp_table_sz_m1 = qp_table_size - 1;
+	efa_device->qp_table = calloc(qp_table_size, sizeof(*efa_device->qp_table));
+	if (!efa_device->qp_table) {
+		err = -FI_ENOMEM;
+		goto err_close;
+	}
+	efa_device->qp_gen_table = calloc(qp_table_size, sizeof(*efa_device->qp_gen_table));
+	if (!efa_device->qp_gen_table) {
+		err = -FI_ENOMEM;
 		goto err_close;
 	}
 
@@ -99,6 +227,7 @@ int efa_device_construct(struct efa_device *efa_device,
 	efa_device->max_rdma_size = 0;
 	efa_device->device_caps = 0;
 #endif
+	efa_device_set_cntr_max_values(efa_device);
 	efa_device->rdm_info = NULL;
 	err = efa_prov_info_alloc(&efa_device->rdm_info, efa_device, FI_EP_RDM);
 	if (err) {
@@ -115,9 +244,24 @@ int efa_device_construct(struct efa_device *efa_device,
 		goto err_close;
 	}
 
+	/* Initialize QP table lock */
+	err = ofi_genlock_init(&efa_device->qp_table_lock, OFI_LOCK_MUTEX);
+	if (err)
+		goto err_close;
+
 	return 0;
 
 err_close:
+	if (efa_device->qp_table) {
+		free(efa_device->qp_table);
+		efa_device->qp_table = NULL;
+	}
+	if (efa_device->qp_gen_table) {
+		free(efa_device->qp_gen_table);
+		efa_device->qp_gen_table = NULL;
+	}
+
+	EFA_INFO(FI_LOG_CORE, "Close ibv device for ibv_ctx %p\n", efa_device->ibv_ctx);
 	ibv_close_device(efa_device->ibv_ctx);
 	efa_device->ibv_ctx = NULL;
 
@@ -139,41 +283,69 @@ err_close:
  *
  * @param	device[in,out]		pointer to an efa_device struct
  */
-static void efa_device_destruct(struct efa_device *device)
+void efa_device_destruct(struct efa_device *device)
+	/* No lock analysis: teardown is guarded by device->ref_cnt. */
+	OFI_TSA_NO_ANALYSIS
 {
 	int err;
 
-	if (device->ibv_pd) {
-		err = ibv_dealloc_pd(device->ibv_pd);
-		if (err)
-			EFA_INFO_ERRNO(FI_LOG_DOMAIN, "ibv_dealloc_pd",
-			               err);
+	if (device->qp_table) {
+		free(device->qp_table);
+		device->qp_table = NULL;
+	}
+	if (device->qp_gen_table) {
+		free(device->qp_gen_table);
+		device->qp_gen_table = NULL;
 	}
 
-	device->ibv_pd = NULL;
-
 	if (device->ibv_ctx) {
+		EFA_INFO(FI_LOG_CORE, "Close ibv device for ibv_ctx %p\n", device->ibv_ctx);
 		err = ibv_close_device(device->ibv_ctx);
 		if (err)
-			EFA_INFO_ERRNO(FI_LOG_DOMAIN, "ibv_dealloc_pd",
+			EFA_INFO_ERRNO(FI_LOG_DOMAIN, "ibv_close_device",
 			               err);
 	}
 
 	device->ibv_ctx = NULL;
+
+	if (device->rdm_info) {
+		fi_freeinfo(device->rdm_info);
+		device->rdm_info = NULL;
+	}
+
+	if (device->dgram_info) {
+		fi_freeinfo(device->dgram_info);
+		device->dgram_info = NULL;
+	}
 }
 
-struct efa_device *g_device_list;
-int g_device_cnt;
+/*
+ * g_efa_selected_device_list stores the initialized efa devices
+ * that match the filter in FI_EFA_IFACE
+ */
+struct efa_device *g_efa_selected_device_list = NULL;
+int g_efa_selected_device_cnt = 0;
+
+/*
+ * Store GIDs of all EFA devices in g_efa_ibv_gid_list including the ones that
+ * don't match FI_EFA_IFACE g_efa_ibv_gid_list is used in the AV insertion path
+ * to check if a peer is local. Local peers are allocated SHM provider resources
+ */
+union ibv_gid *g_efa_ibv_gid_list = NULL;
+int g_efa_ibv_gid_cnt = 0;
+
 
 /**
- * @brief initialize the global variables g_device_list and g_device_cnt
+ * @brief initialize the global variables g_efa_selected_device_list,
+ * g_efa_selected_device_cnt, g_efa_ibv_gid_list and g_efa_ibv_gid_cnt
  * @return	0 on success.
  * 		negative libfabric error code on failure.
  */
 int efa_device_list_initialize(void)
 {
+	struct efa_device cur_device = {0};
 	struct ibv_device **ibv_device_list;
-	int device_idx;
+	int device_idx, total_device_cnt;
 	int ret, err;
 	static bool initialized = false;
 
@@ -182,34 +354,109 @@ int efa_device_list_initialize(void)
 
 	initialized = true;
 
-	ibv_device_list = ibv_get_device_list(&g_device_cnt);
+	ibv_device_list = ibv_get_device_list(&total_device_cnt);
 	if (ibv_device_list == NULL)
 		return -FI_ENOMEM;
 
-	if (g_device_cnt <= 0) {
+	if (total_device_cnt <= 0) {
 		ibv_free_device_list(ibv_device_list);
 		return -FI_ENODEV;
 	}
 
-	g_device_list = calloc(g_device_cnt, sizeof(struct efa_device));
-	if (!g_device_list) {
+	EFA_INFO(FI_LOG_FABRIC, "ibv_get_device_list returns total_device_cnt=%d\n",
+                 total_device_cnt);
+
+	g_efa_selected_device_list = calloc(total_device_cnt, sizeof(struct efa_device));
+	if (!g_efa_selected_device_list) {
 		ret = -FI_ENOMEM;
 		goto err_free;
 	}
 
-	for (device_idx = 0; device_idx < g_device_cnt; device_idx++) {
-		err = efa_device_construct(&g_device_list[device_idx], device_idx, ibv_device_list[device_idx]);
+	g_efa_ibv_gid_list = calloc(total_device_cnt, sizeof(union ibv_gid));
+	if (!g_efa_ibv_gid_list) {
+		ret = -FI_ENOMEM;
+		goto err_free;
+	}
+
+	for (device_idx = 0; device_idx < total_device_cnt; device_idx++) {
+		memset(&cur_device, 0, sizeof(struct efa_device));
+
+		err = efa_device_construct_gid(&cur_device,
+					   ibv_device_list[device_idx]);
+
 		if (err) {
+			/* efa_device_construct returns -EOPNOTSUPP for non-EFA
+			 * devices */
+			if (err == -EOPNOTSUPP) {
+				EFA_DBG(FI_LOG_FABRIC,
+					"Ignoring non-EFA device (device_idx: "
+					"%d, err: %d)\n",
+					device_idx, err);
+				continue;
+			}
+
+			if (efa_device_is_efa(ibv_device_list[device_idx])) {
+				EFA_WARN(FI_LOG_FABRIC,
+					 "efa_device_construct_gid failed for "
+					 "EFA device %s device_idx %d: %s "
+					 "(%d)\n",
+					 ibv_device_list[device_idx]->name,
+					 device_idx, strerror(-err), err);
+			} else {
+				EFA_DBG(FI_LOG_FABRIC,
+					"Skipping unopenable non-EFA device "
+					"%s, err=%d\n",
+					ibv_device_list[device_idx]->name, err);
+			}
+
+			continue;
+		}
+
+		memcpy(&g_efa_ibv_gid_list[g_efa_ibv_gid_cnt], cur_device.ibv_gid.raw, sizeof(union ibv_gid));
+		g_efa_ibv_gid_cnt++;
+
+		/*
+		 * Read the environment variable FI_EFA_IFACE and only proceed
+		 * with the rest of the initialization for device names that
+		 * match the FI_EFA_IFACE filter
+		 */
+		if (!efa_env_allows_nic(ibv_device_list[device_idx]->name)) {
+			EFA_INFO(FI_LOG_FABRIC,
+				 "Device %s filtered out by FI_EFA_IFACE\n",
+				 ibv_device_list[device_idx]->name);
+			efa_device_destruct(&cur_device);
+			continue;
+
+		}
+
+		err = efa_device_construct_data(&cur_device, ibv_device_list[device_idx]);
+		if (err) {
+			EFA_WARN(FI_LOG_FABRIC,
+				 "efa_device_construct_data failed for device %s, err=%d\n",
+				 ibv_device_list[device_idx]->name, err);
 			ret = err;
 			goto err_free;
 		}
+
+		memcpy(&g_efa_selected_device_list[g_efa_selected_device_cnt], &cur_device, sizeof(struct efa_device));
+#ifndef _WIN32
+		g_efa_selected_device_list[g_efa_selected_device_cnt].urandom_fd = open("/dev/urandom", O_RDONLY);
+#endif
+		g_efa_selected_device_cnt++;
+	}
+
+	EFA_INFO(FI_LOG_FABRIC, "g_efa_selected_device_cnt=%d, g_efa_ibv_gid_cnt=%d\n",
+		 g_efa_selected_device_cnt, g_efa_ibv_gid_cnt);
+
+	if (g_efa_selected_device_cnt == 0) {
+		ret = -FI_ENODEV;
+		goto err_free;
 	}
 
 	ibv_free_device_list(ibv_device_list);
 	return 0;
 
 err_free:
-
 	efa_device_list_finalize();
 
 	assert(ibv_device_list);
@@ -219,20 +466,48 @@ err_free:
 }
 
 /**
- * @brief release the resources in g_device_list, and set g_device_cnt to 0
+ * @brief release global resources that store EFA device and GID information
  */
 void efa_device_list_finalize(void)
 {
 	int i;
+	bool any_active = false;
 
-	if (g_device_list) {
-		for (i = 0; i < g_device_cnt; i++)
-			efa_device_destruct(&g_device_list[i]);
+	if (g_efa_selected_device_list) {
+		for (i = 0; i < g_efa_selected_device_cnt; i++) {
+			if (ofi_atomic_get32(&g_efa_selected_device_list[i].ref_cnt) > 0) {
+				EFA_WARN(FI_LOG_DOMAIN,
+					 "Device %d still has active references (ref_cnt=%d), "
+					 "skipping teardown for this device.\n",
+					 i, ofi_atomic_get32(&g_efa_selected_device_list[i].ref_cnt));
+				any_active = true;
+				continue;
+			}
 
-		free(g_device_list);
+			ofi_genlock_destroy(&g_efa_selected_device_list[i].qp_table_lock);
+
+#ifndef _WIN32
+			if (g_efa_selected_device_list[i].urandom_fd >= 0)
+				close(g_efa_selected_device_list[i].urandom_fd);
+#endif
+
+			efa_device_destruct(&g_efa_selected_device_list[i]);
+		}
+
+		if (!any_active) {
+			free(g_efa_selected_device_list);
+			g_efa_selected_device_list = NULL;
+			g_efa_selected_device_cnt = 0;
+		}
 	}
 
-	g_device_cnt = 0;
+	if (!any_active) {
+		if (g_efa_ibv_gid_list) {
+			free(g_efa_ibv_gid_list);
+			g_efa_ibv_gid_list = NULL;
+		}
+		g_efa_ibv_gid_cnt = 0;
+	}
 }
 
 /**
@@ -242,9 +517,9 @@ void efa_device_list_finalize(void)
  */
 bool efa_device_support_rdma_read(void)
 {
-	assert(g_device_cnt > 0);
+	assert(g_efa_selected_device_cnt > 0);
 
-	return g_device_list[0].device_caps & EFADV_DEVICE_ATTR_CAPS_RDMA_READ;
+	return g_efa_selected_device_list[0].device_caps & EFADV_DEVICE_ATTR_CAPS_RDMA_READ;
 }
 
 /**
@@ -255,12 +530,32 @@ bool efa_device_support_rdma_read(void)
 #if HAVE_CAPS_RDMA_WRITE
 bool efa_device_support_rdma_write(void)
 {
-	assert(g_device_cnt > 0);
+	assert(g_efa_selected_device_cnt > 0);
 
-	return g_device_list[0].device_caps & EFADV_DEVICE_ATTR_CAPS_RDMA_WRITE;
+	return g_efa_selected_device_list[0].device_caps & EFADV_DEVICE_ATTR_CAPS_RDMA_WRITE;
 }
 #else
 bool efa_device_support_rdma_write(void)
+{
+	return false;
+}
+#endif
+
+/**
+ * @brief check whether efa device supports wide WQE (128-byte)
+ *
+ * @return a boolean indicating wide WQE support
+ */
+#if HAVE_INLINE_BUF_SIZE_EX
+bool efa_device_support_wide_wqe(void)
+{
+	assert(g_efa_selected_device_cnt > 0);
+
+	return g_efa_selected_device_list[0].efa_attr.inline_buf_size_ex >
+	       g_efa_selected_device_list[0].efa_attr.inline_buf_size;
+}
+#else
+bool efa_device_support_wide_wqe(void)
 {
 	return false;
 }
@@ -274,9 +569,9 @@ bool efa_device_support_rdma_write(void)
 #if HAVE_CAPS_UNSOLICITED_WRITE_RECV
 bool efa_device_support_unsolicited_write_recv(void)
 {
-	assert(g_device_cnt > 0);
+	assert(g_efa_selected_device_cnt > 0);
 
-	return g_device_list[0].device_caps & EFADV_DEVICE_ATTR_CAPS_UNSOLICITED_WRITE_RECV;
+	return g_efa_selected_device_list[0].device_caps & EFADV_DEVICE_ATTR_CAPS_UNSOLICITED_WRITE_RECV;
 }
 #else
 bool efa_device_support_unsolicited_write_recv(void)
@@ -284,6 +579,35 @@ bool efa_device_support_unsolicited_write_recv(void)
 	return false;
 }
 #endif
+
+/**
+ * @brief check whether efa device has support for creating CQ with external memory
+ *
+ * @return a boolean indicating that creating CQs with external memory buffers
+ * by passing dmabuf is supported.
+ */
+#if HAVE_CAPS_CQ_WITH_EXT_MEM_DMABUF
+bool efa_device_support_cq_with_ext_mem_dmabuf(void)
+{
+	assert(g_efa_selected_device_cnt > 0);
+
+	return !!(g_efa_selected_device_list[0].device_caps &
+		  EFADV_DEVICE_ATTR_CAPS_CQ_WITH_EXT_MEM_DMABUF);
+}
+#else
+bool efa_device_support_cq_with_ext_mem_dmabuf(void)
+{
+	return false;
+}
+#endif
+
+/* Check whether the efa device uses a sub cq implementation */
+bool efa_device_use_sub_cq(void)
+{
+	uint32_t vendor_part_id;
+	vendor_part_id = g_efa_selected_device_list[0].ibv_attr.vendor_part_id;
+	return vendor_part_id == 0xefa0;
+}
 
 #ifndef _WIN32
 
@@ -302,6 +626,8 @@ static char *get_sysfs_path(void)
 
 	if (env) {
 		sysfs_path = strndup(env, IBV_SYSFS_PATH_MAX);
+		if (!sysfs_path)
+			return NULL;
 		len = strlen(sysfs_path);
 		while (len > 0 && sysfs_path[len - 1] == '/') {
 			--len;

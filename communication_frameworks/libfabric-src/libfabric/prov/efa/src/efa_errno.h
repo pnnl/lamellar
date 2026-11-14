@@ -21,7 +21,7 @@
 
 
 /** @defgroup EfaErrnoXMacros EFA error-handling X macros
- * 
+ *
  * The macros described here are [X
  * macros](https://en.wikipedia.org/wiki/X_macro) or "higher-order" macros,
  * which are designed to take a function-like macro as the sole argument to
@@ -61,16 +61,18 @@
 	_(2,	LOCAL_ERROR_QP_INTERNAL_ERROR,	Internal queue pair error (local))						\
 	_(3,	LOCAL_ERROR_UNSUPPORTED_OP,	Unsupported operation type)							\
 	_(4,	LOCAL_ERROR_INVALID_AH,		Invalid address handle (local))							\
-	_(5,	LOCAL_ERROR_INVALID_LKEY,	Local key (LKEY) invalid or does not match IOVA)				\
+	_(5,	LOCAL_ERROR_INVALID_LKEY,	Local memory registration is invalid, has insufficient access flags or does not match IOVA)				\
 	_(6,	LOCAL_ERROR_BAD_LENGTH,		Message too long)								\
-	_(7,	REMOTE_ERROR_BAD_ADDRESS,	Remote key (RKEY) not registered or does not match remote IOVA)			\
+	_(7,	REMOTE_ERROR_BAD_ADDRESS,	Remote memory registration is invalid, has insufficient access flags or does not match IOVA)				\
 	_(8,	REMOTE_ERROR_ABORT,		Connection was reset by remote peer)						\
 	_(9,	REMOTE_ERROR_BAD_DEST_QPN,	Bad queue pair (QP) number (QP does not exist or is in error state))		\
 	_(10,	REMOTE_ERROR_RNR,		Destination resource not ready (no work queue entries posted on receive queue))	\
 	_(11,	REMOTE_ERROR_BAD_LENGTH,	Remote scatter-gather list too short)						\
 	_(12,	REMOTE_ERROR_BAD_STATUS,	Unexpected status returned by responder)					\
-	_(13,	LOCAL_ERROR_UNRESP_REMOTE,	Unresponsive remote (detected locally))						\
-	_(14,	REMOTE_ERROR_UNKNOWN_PEER,	No valid address handle at remote side (required for RDMA operations))
+	_(13,	LOCAL_ERROR_UNRESP_REMOTE,	Unresponsive remote (was previously responsive))						\
+	_(14,	REMOTE_ERROR_UNKNOWN_PEER,	No valid address handle at remote side (required for RDMA operations))	\
+	_(15,	LOCAL_ERROR_UNREACH_REMOTE,	Unreachable remote - never received a response)					\
+	_(18,	REMOTE_ERROR_FEATURE_MISMATCH,	Remote feature mismatch)							\
 
 /**
  * @brief EFA provider proprietary error codes
@@ -104,7 +106,10 @@
 	_(4121,	DGRAM_CQ_READ,			Error reading from DGRAM CQ)			\
 	_(4122,	SHM_INTERNAL_ERROR,		SHM internal error)				\
 	_(4123,	WRITE_SHM_CQ_ENTRY,		Failure to write CQ entry for SHM operation)	\
-	_(4124, ESTABLISHED_RECV_UNRESP,	Unresponsive receiver (connection previously established))
+	_(4124, ESTABLISHED_RECV_UNRESP,	Unresponsive receiver (connection previously established))	\
+	_(4125,	INVALID_PKT_TYPE_ZCPY_RX,	Invalid packet type received when zero copy recv mode is ON)	\
+	_(4126, UNESTABLISHED_RECV_UNRESP,	Unresponsive receiver (reachable by EFA device but handshake failed))	\
+	_(4127, PEER_ABORTED,			Operation aborted because the peer closed its memory registration or endpoint mid-transfer)
 
 /** @} */
 
@@ -148,20 +153,23 @@ static inline int to_fi_errno(enum efa_errno err) {
 	case EFA_IO_COMP_STATUS_OK:
 		return FI_SUCCESS;
 	case EFA_IO_COMP_STATUS_FLUSHED:
-		return FI_EHOSTDOWN;
+		return FI_ECANCELED;
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_QP_INTERNAL_ERROR:
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_INVALID_AH:
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_INVALID_LKEY:
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_UNSUPPORTED_OP:
 	case EFA_IO_COMP_STATUS_REMOTE_ERROR_BAD_ADDRESS:
+	case EFA_IO_COMP_STATUS_REMOTE_ERROR_FEATURE_MISMATCH:
 		return FI_EINVAL;
-	case EFA_IO_COMP_STATUS_LOCAL_ERROR_UNRESP_REMOTE:
+	case EFA_IO_COMP_STATUS_LOCAL_ERROR_UNREACH_REMOTE:
 		return FI_EHOSTUNREACH;
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_BAD_LENGTH:
 	case EFA_IO_COMP_STATUS_REMOTE_ERROR_BAD_LENGTH:
 		return FI_EMSGSIZE;
 	case EFA_IO_COMP_STATUS_REMOTE_ERROR_ABORT:
+	case EFA_IO_COMP_STATUS_LOCAL_ERROR_UNRESP_REMOTE:
 	case FI_EFA_ERR_ESTABLISHED_RECV_UNRESP:
+	case FI_EFA_ERR_UNESTABLISHED_RECV_UNRESP:
 		return FI_ECONNABORTED;
 	case EFA_IO_COMP_STATUS_REMOTE_ERROR_BAD_DEST_QPN:
 	case EFA_IO_COMP_STATUS_REMOTE_ERROR_UNKNOWN_PEER:

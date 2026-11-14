@@ -7,6 +7,7 @@
 #include "efa_rdm_ope.h"
 #include "efa_rdm_protocol.h"
 #include "efa_rdm_pke_utils.h"
+#include "efa_errno.h"
 
 struct efa_rdm_ep;
 struct efa_rdm_peer;
@@ -114,9 +115,39 @@ struct efa_rdm_handshake_opt_user_recv_qp_hdr *efa_rdm_pke_get_handshake_opt_use
 	return (struct efa_rdm_handshake_opt_user_recv_qp_hdr *) (pke->wiredata + offset);
 }
 
+/**
+ * @brief Return a pointer to the optional HMEM capability header in a handshake packet
+ *
+ * @param[in]	pke	A packet entry containing a handshake packet
+ * @return	Pointer to the hmem_cap_hdr within the packet wiredata
+ */
+static inline
+struct efa_rdm_handshake_opt_hmem_cap_hdr *efa_rdm_pke_get_handshake_opt_hmem_cap_ptr(struct efa_rdm_pke *pke)
+{
+	struct efa_rdm_handshake_hdr *handshake_hdr;
+	size_t offset;
+
+	handshake_hdr = efa_rdm_pke_get_handshake_hdr(pke);
+	assert(handshake_hdr->type == EFA_RDM_HANDSHAKE_PKT);
+	assert(handshake_hdr->flags & EFA_RDM_HANDSHAKE_HMEM_P2P_HDR);
+
+	offset = sizeof(struct efa_rdm_handshake_hdr)
+		+ ((handshake_hdr->nextra_p3 - 3) * sizeof(handshake_hdr->extra_info[0]));
+
+	if (handshake_hdr->flags & EFA_RDM_PKT_CONNID_HDR)
+		offset += sizeof(struct efa_rdm_handshake_opt_connid_hdr);
+	if (handshake_hdr->flags & EFA_RDM_HANDSHAKE_HOST_ID_HDR)
+		offset += sizeof(struct efa_rdm_handshake_opt_host_id_hdr);
+	if (handshake_hdr->flags & EFA_RDM_HANDSHAKE_DEVICE_VERSION_HDR)
+		offset += sizeof(struct efa_rdm_handshake_opt_device_version_hdr);
+	if (handshake_hdr->flags & EFA_RDM_HANDSHAKE_USER_RECV_QP_HDR)
+		offset += sizeof(struct efa_rdm_handshake_opt_user_recv_qp_hdr);
+
+	return (struct efa_rdm_handshake_opt_hmem_cap_hdr *)(pke->wiredata + offset);
+}
 
 ssize_t efa_rdm_pke_init_handshake(struct efa_rdm_pke *pkt_entry,
-				   fi_addr_t addr);
+				   struct efa_rdm_peer *peer);
 
 void efa_rdm_pke_handle_handshake_recv(struct efa_rdm_pke *pkt_entry);
 
@@ -135,6 +166,8 @@ ssize_t efa_rdm_pke_init_cts(struct efa_rdm_pke *pkt_entry,
 			     struct efa_rdm_ope *ope);
 
 void efa_rdm_pke_handle_cts_sent(struct efa_rdm_pke *pkt_entry);
+
+void efa_rdm_pke_handle_cts_send_completion(struct efa_rdm_pke *pkt_entry);
 
 void efa_rdm_pke_handle_cts_recv(struct efa_rdm_pke *pkt_entry);
 
@@ -206,7 +239,6 @@ void efa_rdm_pke_init_write_context(struct efa_rdm_pke *pkt_entry,
 
 void efa_rdm_pke_init_read_context(struct efa_rdm_pke *pkt_entry,
 				   struct efa_rdm_ope *ope,
-				   fi_addr_t addr,
 				   int read_id,
 				   size_t seg_size);
 
@@ -238,6 +270,77 @@ int efa_rdm_pke_init_read_nack(struct efa_rdm_pke *pkt_entry, struct efa_rdm_ope
 
 void efa_rdm_pke_handle_read_nack_recv(struct efa_rdm_pke *pkt_entry);
 
+/* PEER ERROR packet functions */
+
+/**
+ * @brief Whether a provider errno means the peer cleanly aborted an
+ *        in-flight protocol step (e.g. closed an MR mid-protocol, tore
+ *        down its endpoint, or destroyed its QP), as opposed to a genuine
+ *        local/network fault the user must still see.
+ *
+ * Recognized statuses:
+ *  - REMOTE_ERROR_BAD_ADDRESS (7): sender's MR invalid/deregistered
+ *    under a receiver-initiated RDMA READ. The peer is still alive, so the
+ *    receiver notifies it with a PEER_ERROR_PKT.
+ *  - REMOTE_ERROR_ABORT (8): peer EP reset/torn down mid-protocol.
+ *  - REMOTE_ERROR_BAD_DEST_QPN (9): peer QP destroyed mid-protocol.
+ *
+ * For ABORT and BAD_DEST_QPN the peer is gone, so the receiver only marks
+ * its rxe peer-aborted locally (a clean FI_ECANCELED /
+ * FI_EFA_ERR_PEER_ABORTED); no PEER_ERROR_PKT is emitted back --
+ * efa_rdm_rxe_emit_peer_error() gates emission on BAD_ADDRESS.
+ */
+static inline bool efa_rdm_prov_errno_is_peer_abort(int prov_errno)
+{
+	return prov_errno == EFA_IO_COMP_STATUS_REMOTE_ERROR_BAD_ADDRESS ||
+	       prov_errno == EFA_IO_COMP_STATUS_REMOTE_ERROR_ABORT ||
+	       prov_errno == EFA_IO_COMP_STATUS_REMOTE_ERROR_BAD_DEST_QPN;
+}
+
+/**
+ * @brief Whether the failing packet is a receiver-initiated RDMA READ
+ *        context (an RDMA READ posted by an rxe for LONGREAD/RUNTREAD).
+ *
+ * Checks both rxe ownership and RDMA-READ context type; the ope->type
+ * check is required because a one-sided fi_read txe also posts an
+ * RDMA-READ context packet.
+ */
+static inline bool efa_rdm_pkt_is_rxe_remote_read(struct efa_rdm_pke *pkt_entry)
+{
+	struct efa_rdm_rma_context_pkt *ctx_pkt;
+
+	if (!pkt_entry->ope || pkt_entry->ope->type != EFA_RDM_RXE)
+		return false;
+
+	if (efa_rdm_pkt_type_of(pkt_entry) != EFA_RDM_RMA_CONTEXT_PKT)
+		return false;
+
+	ctx_pkt = (struct efa_rdm_rma_context_pkt *)pkt_entry->wiredata;
+	return ctx_pkt->context_type == EFA_RDM_RDMA_READ_CONTEXT;
+}
+
+/**
+ * @brief Get the PEER_ERROR header pointer of a packet entry's wiredata
+ *
+ * @param[in] pke	packet entry whose wiredata holds a PEER_ERROR packet
+ * @return		typed pointer into pke->wiredata
+ */
+static inline
+struct efa_rdm_peer_error_hdr *efa_rdm_pke_get_peer_error_hdr(struct efa_rdm_pke *pke)
+{
+	return (struct efa_rdm_peer_error_hdr *)pke->wiredata;
+}
+
+int efa_rdm_pke_init_peer_error(struct efa_rdm_pke *pkt_entry,
+				uint32_t msg_id, uint32_t op_id,
+				uint32_t emitter_ope_type, int prov_errno,
+				uint32_t connid);
+
+int efa_rdm_pke_init_peer_error_for_ope(struct efa_rdm_pke *pkt_entry,
+					struct efa_rdm_ope *ope);
+
+void efa_rdm_pke_handle_peer_error_recv(struct efa_rdm_pke *pkt_entry);
+
 /* ATOMRSP packet related functions */
 static inline struct efa_rdm_atomrsp_hdr *efa_rdm_pke_get_atomrsp_hdr(struct efa_rdm_pke *pke)
 {
@@ -245,8 +348,6 @@ static inline struct efa_rdm_atomrsp_hdr *efa_rdm_pke_get_atomrsp_hdr(struct efa
 }
 
 int efa_rdm_pke_init_atomrsp(struct efa_rdm_pke *pkt_entry, struct efa_rdm_ope *rxe);
-
-void efa_rdm_pke_handle_atomrsp_sent(struct efa_rdm_pke *pkt_entry);
 
 void efa_rdm_pke_handle_atomrsp_send_completion(struct efa_rdm_pke *pkt_entry);
 
@@ -260,8 +361,6 @@ struct efa_rdm_receipt_hdr *efa_rdm_pke_get_receipt_hdr(struct efa_rdm_pke *pke)
 }
 
 int efa_rdm_pke_init_receipt(struct efa_rdm_pke *pkt_entry, struct efa_rdm_ope *rxe);
-
-void efa_rdm_pke_handle_receipt_sent(struct efa_rdm_pke *pkt_entry);
 
 void efa_rdm_pke_handle_receipt_send_completion(struct efa_rdm_pke *pkt_entry);
 

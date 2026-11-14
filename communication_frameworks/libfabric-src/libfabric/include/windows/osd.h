@@ -27,9 +27,11 @@
 #include <io.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <malloc.h>
 #include <errno.h>
 #include <complex.h>
+#include <fcntl.h>
 #include "pthread.h"
 
 #include <sys/uio.h>
@@ -274,6 +276,7 @@ do						\
 #define __PRI64_PREFIX "ll"
 
 #define HOST_NAME_MAX 256
+#define PATH_MAX MAX_PATH
 
 #define MIN min
 #define MAX max
@@ -283,10 +286,12 @@ do						\
 #define ntohll _byteswap_uint64
 #define be64toh ntohll
 #define strncasecmp _strnicmp
+#define realpath(p,rp) _fullpath((rp),(p),_MAX_PATH)
 
 #define access(path, mode) _access(path, mode)
 #define F_OK 0
 
+typedef uint32_t mode_t;
 typedef int pid_t;
 #define getpid (int)GetCurrentProcessId
 
@@ -688,6 +693,34 @@ static inline char* strsep(char **stringp, const char *delim)
 	return ptr;
 }
 
+static inline int ofi_close(int fd)
+{
+	return _close(fd);
+}
+
+static inline int ofi_open(const char* path, int flags, ...)
+{
+	va_list arg;
+	int pmode = 0, fd;
+
+	// _open takes a variadic argument 'int pmode', but not a va_list
+	// extract pmode if required, as indicated by flag _O_CREAT
+	if ((flags & _O_CREAT) != 0) {
+		va_start(arg, flags);
+		pmode = va_arg(arg, int);
+		va_end(arg);
+	}
+	if (!_sopen_s(&fd, path, flags, _SH_DENYNO, pmode))
+		return fd;
+	else
+		return -1;
+}
+
+static inline FILE* ofi_fdopen(int fd, const char* mode)
+{
+	return _fdopen(fd, mode);
+}
+
 #define __attribute__(x)
 
 static inline int pthread_atfork(void (*prepare)(void), void (*parent)(void),
@@ -930,11 +963,6 @@ static inline char *strcasestr(const char *haystack, const char *needle)
 	return pos;
 }
 
-static inline char *strtok_r(char *str, const char *delimiters, char **saveptr)
-{
-	return strtok_s(str, delimiters, saveptr);
-}
-
 #ifndef _SC_PAGESIZE
 #define _SC_PAGESIZE	0
 #endif
@@ -1054,12 +1082,16 @@ static inline ofi_complex_## type ofi_complex_prod_## type	\
 	res.imag = a.real * b.imag + a.imag * b.real;		\
 	return res;						\
 }								\
+static bool ofi_complex_is_true_## type (ofi_complex_ ## type a)\
+{								\
+	return a.real != 0 || a.imag != 0;			\
+}								\
 static inline ofi_complex_## type ofi_complex_land_## type	\
 	(ofi_complex_## type a, ofi_complex_## type b)		\
 {								\
 	ofi_complex_## type res;				\
-	res.real = (type)(((a.real != 0) || (a.imag != 0)) &&	\
-		((b.real != 0) || (b.imag != 0)));		\
+	res.real = (type)(ofi_complex_is_true_## type (a) &&	\
+			  ofi_complex_is_true_## type (b));	\
 	res.imag = 0;						\
 	return res;						\
 }								\
@@ -1067,8 +1099,8 @@ static inline ofi_complex_## type ofi_complex_lor_## type	\
 	(ofi_complex_## type a, ofi_complex_## type b)		\
 {								\
 	ofi_complex_## type res;				\
-	res.real = (type)(((a.real != 0) || (a.imag != 0)) &&	\
-		((b.real != 0) || (b.imag != 0)));		\
+	res.real = (type)(ofi_complex_is_true_## type (a) ||	\
+			  ofi_complex_is_true_## type (b));	\
 	res.imag = 0;						\
 	return res;						\
 }								\
@@ -1076,10 +1108,10 @@ static inline ofi_complex_## type ofi_complex_lxor_## type	\
 	(ofi_complex_## type a, ofi_complex_## type b)		\
 {								\
 	ofi_complex_## type res;				\
-	res.real = (type)((((a.real != 0) || (a.imag != 0)) &&	\
-		    !((b.real != 0) || (b.imag != 0))) ||	\
-		   (!((a.real != 0) || (a.imag != 0)) &&	\
-		    ((b.real != 0) || (b.imag != 0))));		\
+	res.real = (type)((ofi_complex_is_true_## type (a) &&	\
+			   !ofi_complex_is_true_## type (b))) || \
+			  (!ofi_complex_is_true_## type (a) &&	\
+			   ofi_complex_is_true_## type (b));	\
 	res.imag = 0;						\
 	return res;						\
 }
@@ -1116,7 +1148,7 @@ static inline int ofi_set_thread_affinity(const char *s)
 	return -FI_ENOSYS;
 }
 
-
+#define OFI_KEEPALIVE	TCP_KEEPIDLE
 #if defined(_M_X64) || defined(_M_AMD64)
 
 #include <intrin.h>
@@ -1142,6 +1174,23 @@ ofi_cpuid(unsigned func, unsigned subfunc, unsigned cpuinfo[4])
 
 #endif /* defined(_M_X64) || defined(_M_AMD64) */
 
+#if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 202311L)
+    // C23 and above: use thread_local directly
+    #define OFI_THREAD_LOCAL thread_local
+#elif defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 201102L) && defined(_Thread_local)
+    // C11: use _Thread_local
+    #define OFI_THREAD_LOCAL _Thread_local
+#elif defined(__GNUC__) || defined(__INTEL_COMPILER) || defined(__SUNPRO_CC) || defined(__IBMCPP__) || defined(__clang__)
+    // GCC/Clang/Intel/SunPro/IBM compilers
+    #define OFI_THREAD_LOCAL __thread
+#elif defined(_MSC_VER)
+    // Microsoft Visual C++ compiler
+    #define OFI_THREAD_LOCAL __declspec(thread)
+#else
+    // Unsupported compiler
+    #warning "Thread-local storage is not supported on this platform"
+	#define OFI_THREAD_LOCAL
+#endif
 
 #ifdef __cplusplus
 }

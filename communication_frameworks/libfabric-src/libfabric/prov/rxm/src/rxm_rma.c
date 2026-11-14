@@ -39,14 +39,36 @@ rxm_ep_rma_reg_iov(struct rxm_ep *rxm_ep, const struct iovec *msg_iov,
 		   void **desc, void **desc_storage, size_t iov_count,
 		   uint64_t access, struct rxm_tx_buf *rma_buf)
 {
-	size_t i, ret;
+	size_t i, ret, page_size;
+	struct iovec reg_iov[RXM_IOV_LIMIT];
+
+	assert(iov_count <= RXM_IOV_LIMIT);
 
 	if (!rxm_ep->msg_mr_local)
 		return FI_SUCCESS;
 
 	if (!rxm_ep->rdm_mr_local) {
-		ret = rxm_msg_mr_regv(rxm_ep, msg_iov, iov_count, SIZE_MAX,
+		page_size = page_sizes[OFI_PAGE_SIZE];
+		for (i = 0; i < iov_count; i++) {
+			if (!msg_iov[i].iov_len) {
+				reg_iov[i] = msg_iov[i];
+				continue;
+			}
+			reg_iov[i].iov_base = ofi_get_page_start(
+						msg_iov[i].iov_base, page_size);
+			reg_iov[i].iov_len = ofi_get_page_bytes(
+						msg_iov[i].iov_base,
+						msg_iov[i].iov_len, page_size);
+		}
+
+		ret = rxm_msg_mr_regv(rxm_ep, reg_iov, iov_count, SIZE_MAX,
 				      access, rma_buf->rma.mr);
+
+		if (ret)
+			ret = rxm_msg_mr_regv(rxm_ep, msg_iov, iov_count,
+					      SIZE_MAX, access,
+					      rma_buf->rma.mr);
+
 		if (OFI_UNLIKELY(ret))
 			return ret;
 
@@ -101,7 +123,7 @@ rxm_ep_rma_common(struct rxm_ep *rxm_ep, const struct fi_msg_rma *msg,
 	msg_rma.desc = mr_desc;
 	msg_rma.context = rma_buf;
 
-	ret = rma_msg(rxm_conn->msg_ep, &msg_rma, flags);
+	ret = rma_msg(rxm_conn_msg_ep(rxm_conn, NULL), &msg_rma, flags);
 	if (!ret)
 		goto unlock;
 
@@ -231,7 +253,7 @@ rxm_ep_rma_emulate_inject_msg(struct rxm_ep *rxm_ep, struct rxm_conn *rxm_conn,
 
 	flags = (flags & ~FI_INJECT) | FI_COMPLETION;
 
-	ret = fi_writemsg(rxm_conn->msg_ep, &rxm_rma_msg, flags);
+	ret = fi_writemsg(rxm_conn_msg_ep(rxm_conn, NULL), &rxm_rma_msg, flags);
 	if (ret) {
 		if (ret == -FI_EAGAIN)
 			rxm_ep_do_progress(&rxm_ep->util_ep);
@@ -295,13 +317,13 @@ rxm_ep_rma_inject_common(struct rxm_ep *rxm_ep, const struct fi_msg_rma *msg,
 	}
 
 	if (flags & FI_REMOTE_CQ_DATA) {
-		ret = fi_inject_writedata(rxm_conn->msg_ep,
+		ret = fi_inject_writedata(rxm_conn_msg_ep(rxm_conn, NULL),
 					  msg->msg_iov->iov_base,
 					  msg->msg_iov->iov_len, msg->data,
 					  msg->addr, msg->rma_iov->addr,
 					  msg->rma_iov->key);
 	} else {
-		ret = fi_inject_write(rxm_conn->msg_ep,
+		ret = fi_inject_write(rxm_conn_msg_ep(rxm_conn, NULL),
 				      msg->msg_iov->iov_base,
 				      msg->msg_iov->iov_len, msg->addr,
 				      msg->rma_iov->addr,
@@ -450,7 +472,8 @@ static ssize_t rxm_ep_inject_write(struct fid_ep *ep_fid, const void *buf,
 		goto unlock;
 	}
 
-	ret = fi_inject_write(rxm_conn->msg_ep, buf, len, dest_addr, addr, key);
+	ret = fi_inject_write(rxm_conn_msg_ep(rxm_conn, NULL),
+			      buf, len, dest_addr, addr, key);
 	if (ret == -FI_EAGAIN)
 		rxm_ep_do_progress(&rxm_ep->util_ep);
 	else if (ret)
@@ -484,8 +507,8 @@ static ssize_t rxm_ep_inject_writedata(struct fid_ep *ep_fid, const void *buf,
 		goto unlock;
 	}
 
-	ret = fi_inject_writedata(rxm_conn->msg_ep, buf, len,
-				  data, dest_addr, addr, key);
+	ret = fi_inject_writedata(rxm_conn_msg_ep(rxm_conn, NULL),
+				  buf, len, data, dest_addr, addr, key);
 	if (ret == -FI_EAGAIN)
 		rxm_ep_do_progress(&rxm_ep->util_ep);
 	else if (ret)
@@ -526,7 +549,7 @@ rxm_read_thru(struct fid_ep *ep_fid, void *buf, size_t len,
 	if (ret)
 		goto unlock;
 
-	ret = fi_read(conn->msg_ep, buf, len, desc, src_addr, addr,
+	ret = fi_read(rxm_conn_msg_ep(conn, NULL), buf, len, desc, src_addr, addr,
 		      key, context);
 unlock:
 	ofi_genlock_unlock(&ep->util_ep.lock);
@@ -549,8 +572,8 @@ rxm_readv_thru(struct fid_ep *ep_fid, const struct iovec *iov,
 	if (ret)
 		goto unlock;
 
-	ret = fi_readv(conn->msg_ep, iov, desc, count, src_addr, addr,
-		       key, context);
+	ret = fi_readv(rxm_conn_msg_ep(conn, NULL),
+		       iov, desc, count, src_addr, addr, key, context);
 unlock:
 	ofi_genlock_unlock(&ep->util_ep.lock);
 	return ret;
@@ -571,7 +594,7 @@ rxm_readmsg_thru(struct fid_ep *ep_fid, const struct fi_msg_rma *msg,
 	if (ret)
 		goto unlock;
 
-	ret = fi_readmsg(conn->msg_ep, msg, flags);
+	ret = fi_readmsg(rxm_conn_msg_ep(conn, NULL), msg, flags);
 unlock:
 	ofi_genlock_unlock(&ep->util_ep.lock);
 	return ret;
@@ -593,8 +616,8 @@ rxm_write_thru(struct fid_ep *ep_fid, const void *buf,
 	if (ret)
 		goto unlock;
 
-	ret = fi_write(conn->msg_ep, buf, len, desc, dest_addr, addr,
-		       key, context);
+	ret = fi_write(rxm_conn_msg_ep(conn, NULL), buf, len, desc, dest_addr, 
+		       addr, key, context);
 unlock:
 	ofi_genlock_unlock(&ep->util_ep.lock);
 	return ret;
@@ -616,8 +639,8 @@ rxm_writev_thru(struct fid_ep *ep_fid, const struct iovec *iov,
 	if (ret)
 		goto unlock;
 
-	ret = fi_writev(conn->msg_ep, iov, desc, count, dest_addr, addr,
-			key, context);
+	ret = fi_writev(rxm_conn_msg_ep(conn, NULL),
+			iov, desc, count, dest_addr, addr, key, context);
 unlock:
 	ofi_genlock_unlock(&ep->util_ep.lock);
 	return ret;
@@ -638,7 +661,7 @@ rxm_writemsg_thru(struct fid_ep *ep_fid, const struct fi_msg_rma *msg,
 	if (ret)
 		goto unlock;
 
-	ret = fi_writemsg(conn->msg_ep, msg, flags);
+	ret = fi_writemsg(rxm_conn_msg_ep(conn, NULL), msg, flags);
 unlock:
 	ofi_genlock_unlock(&ep->util_ep.lock);
 	return ret;
@@ -660,7 +683,8 @@ rxm_inject_write_thru(struct fid_ep *ep_fid, const void *buf,
 	if (ret)
 		goto unlock;
 
-	ret = fi_inject_write(conn->msg_ep, buf, len, dest_addr, addr, key);
+	ret = fi_inject_write(rxm_conn_msg_ep(conn, NULL),
+			      buf, len, dest_addr, addr, key);
 unlock:
 	ofi_genlock_unlock(&ep->util_ep.lock);
 	return ret;
@@ -683,8 +707,8 @@ rxm_writedata_thru(struct fid_ep *ep_fid, const void *buf,
 	if (ret)
 		goto unlock;
 
-	ret = fi_writedata(conn->msg_ep, buf, len, desc, data, dest_addr,
-			   addr, key, context);
+	ret = fi_writedata(rxm_conn_msg_ep(conn, NULL),
+			   buf, len, desc, data, dest_addr, addr, key, context);
 unlock:
 	ofi_genlock_unlock(&ep->util_ep.lock);
 	return ret;
@@ -706,8 +730,8 @@ rxm_inject_writedata_thru(struct fid_ep *ep_fid, const void *buf,
 	if (ret)
 		goto unlock;
 
-	ret = fi_inject_writedata(conn->msg_ep, buf, len, data, dest_addr,
-				  addr, key);
+	ret = fi_inject_writedata(rxm_conn_msg_ep(conn, NULL),
+				  buf, len, data, dest_addr, addr, key);
 unlock:
 	ofi_genlock_unlock(&ep->util_ep.lock);
 	return ret;

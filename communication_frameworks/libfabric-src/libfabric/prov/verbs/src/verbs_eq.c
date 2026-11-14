@@ -2,6 +2,7 @@
  * Copyright (c) 2013-2015 Intel Corporation, Inc.  All rights reserved.
  * Copyright (c) 2018-2019 Cray Inc. All rights reserved.
  * Copyright (c) 2018-2019 System Fabric Works, Inc. All rights reserved.
+ * Copyright (c) 2025 VDURA, Inc. All rights reserved.
  *
  * This software is available to you under a choice of one of two
  * licenses.  You may choose to be licensed under the terms of the GNU
@@ -43,19 +44,6 @@ struct vrb_sidr_conn_key {
 	uint16_t		pep_port;
 	bool			recip;
 };
-
-const struct fi_info *
-vrb_get_verbs_info(const struct fi_info *ilist, const char *domain_name)
-{
-	const struct fi_info *fi;
-
-	for (fi = ilist; fi; fi = fi->next) {
-		if (!strcmp(fi->domain_attr->name, domain_name))
-			return fi;
-	}
-
-	return NULL;
-}
 
 static ssize_t
 vrb_eq_readerr(struct fid_eq *eq, struct fi_eq_err_entry *entry,
@@ -214,8 +202,10 @@ vrb_eq_cm_getinfo(struct rdma_cm_event *event, struct fi_info *pep_info,
 		hints->fabric_attr->name = NULL;
 	}
 
+	ofi_mutex_lock(&vrb_info_mutex);
 	ret = vrb_get_matching_info(hints->fabric_attr->api_version, hints,
 				    info, vrb_util_prov.info, 0);
+	ofi_mutex_unlock(&vrb_info_mutex);
 	if (ret)
 		goto err1;
 
@@ -620,7 +610,7 @@ err:
 	return -FI_EAGAIN;
 }
 
-static size_t
+static ssize_t
 vrb_eq_xrc_recip_conn_event(struct vrb_eq *eq,
 			       struct vrb_xrc_ep *ep,
 			       struct rdma_cm_event *cma_event,
@@ -787,7 +777,7 @@ vrb_eq_xrc_cm_err_event(struct vrb_eq *eq,
         return FI_SUCCESS;
 }
 
-static int
+static ssize_t
 vrb_eq_xrc_connected_event(struct vrb_eq *eq,
 			   struct rdma_cm_event *cma_event, int *acked,
 			   struct fi_eq_cm_entry *entry, size_t len,
@@ -795,7 +785,7 @@ vrb_eq_xrc_connected_event(struct vrb_eq *eq,
 {
 	struct vrb_xrc_ep *ep;
 	fid_t fid = cma_event->id->context;
-	int ret;
+	ssize_t ret;
 
 	ep = container_of(fid, struct vrb_xrc_ep, base_ep.util_ep.ep_fid);
 
@@ -1092,7 +1082,14 @@ vrb_eq_cm_process_event(struct vrb_eq *eq,
 	case RDMA_CM_EVENT_UNREACHABLE:
 		ep = container_of(fid, struct vrb_ep, util_ep.ep_fid);
 		ofi_genlock_lock(&vrb_ep2_progress(ep)->ep_lock);
-		assert(ep->state != VRB_DISCONNECTED);
+		if (ep->state == VRB_DISCONNECTED) {
+			/* If we saw a transfer error, we already generated
+			 * a shutdown event.
+			 */
+			ret = -FI_EAGAIN;
+			ofi_genlock_unlock(&vrb_ep2_progress(ep)->ep_lock);
+			goto ack;
+		}
 		ep->state = VRB_DISCONNECTED;
 		ofi_genlock_unlock(&vrb_ep2_progress(ep)->ep_lock);
 		if (vrb_is_xrc_ep(ep)) {
@@ -1122,7 +1119,14 @@ vrb_eq_cm_process_event(struct vrb_eq *eq,
 	case RDMA_CM_EVENT_REJECTED:
 		ep = container_of(fid, struct vrb_ep, util_ep.ep_fid);
 		ofi_genlock_lock(&vrb_ep2_progress(ep)->ep_lock);
-		assert(ep->state != VRB_DISCONNECTED);
+		if (ep->state == VRB_DISCONNECTED) {
+			/* If we saw a transfer error, we already generated
+			 * a shutdown event.
+			 */
+			ret = -FI_EAGAIN;
+			ofi_genlock_unlock(&vrb_ep2_progress(ep)->ep_lock);
+			goto ack;
+		}
 		ep->state = VRB_DISCONNECTED;
 		ofi_genlock_unlock(&vrb_ep2_progress(ep)->ep_lock);
 		if (vrb_is_xrc_ep(ep)) {
@@ -1398,10 +1402,7 @@ static int vrb_eq_control(fid_t fid, int command, void *arg)
 	eq = container_of(fid, struct vrb_eq, eq_fid.fid);
 	switch (command) {
 	case FI_GETWAIT:
-#ifndef HAVE_EPOLL
-		/* We expect verbs to only run on systems with epoll */
-		return -FI_ENOSYS;
-#else
+#if defined (HAVE_EPOLL) || defined(HAVE_KQUEUE)
 		if (eq->wait_obj == FI_WAIT_FD) {
 			*(int *) arg = eq->epollfd;
 			return 0;
@@ -1417,6 +1418,9 @@ static int vrb_eq_control(fid_t fid, int command, void *arg)
 		}
 		pollfd->change_index = 1;
 		pollfd->nfds = 1;
+#else
+		/* We expect verbs to only run on systems with epoll/kqueue */
+		return -FI_ENOSYS;
 #endif
 		break;
 	case FI_GETWAITOBJ:

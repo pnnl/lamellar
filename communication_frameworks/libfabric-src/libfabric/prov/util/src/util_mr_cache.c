@@ -4,6 +4,7 @@
  * Copyright (c) 2019 Amazon.com, Inc. or its affiliates. All rights reserved.
  * Copyright (c) 2020 Cisco Systems, Inc. All rights reserved.
  * (C) Copyright 2020 Hewlett Packard Enterprise Development LP
+ * Copyright (C) 2026 Cornelis Networks.
  *
  * This software is available to you under a choice of one of two
  * licenses.  You may choose to be licensed under the terms of the GNU
@@ -46,6 +47,7 @@
 
 struct ofi_mr_cache_params cache_params = {
 	.max_cnt = 1024,
+	.max_size = SIZE_MAX,
 	.cuda_monitor_enabled = true,
 	.rocr_monitor_enabled = true,
 	.ze_monitor_enabled = true,
@@ -125,14 +127,17 @@ static void util_mr_free_entry(struct ofi_mr_cache *cache,
 static void util_mr_uncache_entry_storage(struct ofi_mr_cache *cache,
 					  struct ofi_mr_entry *entry)
 {
-	/* Without subscription context, we might unsubscribe from
-	 * an address range in use by another region. As a result,
-	 * we remain subscribed. This may result in extra
-	 * notification events, but is harmless to correct operation.
-	 */
+	enum fi_hmem_iface iface = entry->info.iface;
+	struct ofi_mem_monitor *monitor = cache->monitors[iface];
 
 	ofi_rbmap_delete(&cache->tree, entry->node);
 	entry->node = NULL;
+
+	/* Some memory monitors have a subscription context per MR. These
+	 * memory monitors require ofi_monitor_unsubscribe() to be called.
+	 */
+	ofi_monitor_unsubscribe(monitor, entry->info.iov.iov_base,
+				entry->info.iov.iov_len, &entry->hmem_info);
 
 	cache->cached_cnt--;
 	cache->cached_size -= entry->info.iov.iov_len;
@@ -266,26 +271,17 @@ void ofi_mr_cache_delete(struct ofi_mr_cache *cache, struct ofi_mr_entry *entry)
  * hasn't occurred.  If a conflict occurred, we return -EAGAIN and
  * restart the entire operation.
  *
- * Lamellar backport (not in upstream 1.22.0): the rbnode for the tree
- * insertion is also pre-allocated outside the lock.  ofi_rbmap_insert()
- * may malloc() the node, and doing that under mm_lock deadlocks against a
- * concurrent free() that holds the glibc arena lock while trimming the heap
- * (madvise/brk intercept -> ofi_intercept_handler -> mm_lock).  Fixed
- * upstream in libfabric 2.6.0+ by ofiwg/libfabric commit d27cfffdced9
- * ("util: Drop mm lock before memory operations"); drop this backport when
- * the vendored libfabric is upgraded to >= 2.6.0.  Without the fix the
- * hang can also be avoided by disabling the MR cache
- * (FI_MR_CACHE_MAX_COUNT=0 or FI_MR_CACHE_MONITOR=disabled), at a
- * significant performance cost.  Unlike upstream, the
- * spare node is malloc()ed directly rather than via ofi_rbnode_alloc(),
- * since that pops the tree free list, which is only safe under mm_lock.
+ * The rbnode for the tree insertion is also pre-allocated outside the
+ * lock for the same reason: ofi_rbmap_insert() may call malloc() which
+ * can trigger madvise() via the allocator, and an intercepting memory
+ * monitor (e.g. OPAL) would call back into ofi_import_monitor_notify()
+ * which needs mm_lock -- deadlocking the thread.
  */
 static int
-util_mr_cache_create(struct ofi_mr_cache *cache, const struct ofi_mr_info *info,
+util_mr_cache_create(struct ofi_mr_cache *cache, struct ofi_mr_info *info,
 		     struct ofi_mr_entry **entry)
 {
 	struct ofi_mr_entry *cur;
-	struct ofi_rbnode *rbnode;
 	int ret;
 	struct ofi_mem_monitor *monitor = cache->monitors[info->iface];
 
@@ -306,7 +302,14 @@ util_mr_cache_create(struct ofi_mr_cache *cache, const struct ofi_mr_info *info,
 	if (ret)
 		goto free;
 
-	rbnode = malloc(sizeof(*rbnode));
+	/* Providers may have expanded the MR. Update MR info input
+	 * accordingly.
+	 */
+	assert(ofi_iov_within(&(*info).iov, &(*entry)->info.iov));
+	*info = (*entry)->info;
+
+	/* Lamellar: do not pop the tree free list without mm_lock. */
+	struct ofi_rbnode *rbnode = malloc(sizeof(*rbnode));
 	if (OFI_UNLIKELY(!rbnode)) {
 		ret = -FI_ENOMEM;
 		goto free;
@@ -360,7 +363,7 @@ free:
 	return ret;
 }
 
-int ofi_mr_cache_search(struct ofi_mr_cache *cache, const struct ofi_mr_info *info,
+int ofi_mr_cache_search(struct ofi_mr_cache *cache, struct ofi_mr_info *info,
 			struct ofi_mr_entry **entry)
 {
 	struct ofi_mem_monitor *monitor;

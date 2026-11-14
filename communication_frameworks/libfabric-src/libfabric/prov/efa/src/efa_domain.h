@@ -10,60 +10,48 @@
 #include "efa_env.h"
 #include "ofi_hmem.h"
 #include "ofi_util.h"
+#include "ofi_lock.h"
+#include "ofi_atom.h"
+
+enum efa_domain_info_type {
+	EFA_INFO_RDM,
+	EFA_INFO_DIRECT,
+	EFA_INFO_DGRAM,
+};
 
 struct efa_domain {
 	struct util_domain	util_domain;
-	struct fi_info		*shm_info;
-	struct fid_domain	*shm_domain;
 	struct efa_device	*device;
 	struct ibv_pd		*ibv_pd;
 	struct fi_info		*info;
 	struct efa_fabric	*fabric;
-	struct ofi_mr_cache	*cache;
-	struct efa_qp		**qp_table;
-	size_t			qp_table_sz_m1;
-	struct efa_hmem_info	hmem_info[OFI_HMEM_MAX];
-	size_t			mtu_size;
-	size_t			addrlen;
 	bool 			mr_local;
 	struct dlist_entry	list_entry; /* linked to g_efa_domain_list */
-	struct ofi_genlock	srx_lock; /* shared among peer providers */
+	struct efa_ah		*ah_map OFI_TSA_GUARDED_BY(efa_util_domain_lock_sym);
 	/* Total count of ibv memory registrations */
-	size_t ibv_mr_reg_ct;
+	ofi_atomic64_t ibv_mr_reg_ct;
 	/* Total size of memory registrations (in bytes) */
-	size_t ibv_mr_reg_sz;
-
-	/* Only valid for RDM EP type */
-	uint64_t		rdm_mode;
-	size_t			rdm_cq_size;
-	/* number of rdma-read messages in flight */
-	uint64_t		num_read_msg_in_flight;
-	/* queued op entries */
-	struct dlist_entry ope_queued_list;
-	/* tx/rx_entries used by long CTS msg/write/read protocol
-         * which have data to be sent */
-	struct dlist_entry ope_longcts_send_list;
-	/* list of #efa_rdm_peer that are in backoff due to RNR */
-	struct dlist_entry peer_backoff_list;
-	/* list of #efa_rdm_peer that will retry posting handshake pkt */
-	struct dlist_entry handshake_queued_peer_list;
-
+	ofi_atomic64_t ibv_mr_reg_sz;
+	/* info_type is used to distinguish between the rdm, dgram and
+	 * efa-direct paths */
+	enum efa_domain_info_type info_type;
+	/* list of enabled efa_base_ep in this domain */
+	struct dlist_entry base_ep_list;
+	/* Bounce buffer for 0-byte inject operations (efa-direct only) */
+	void *zero_byte_bounce_buf;
+	struct efa_mr *zero_byte_bounce_buf_mr;
+	/*
+	 * Pool backing MR structs. The pool entries (efa_mr/efa_rdm_mr) are
+	 * determined by info_type at creation time. Slots are recycled on MR
+	 * close and stale desc pointers from in-flight ops remain dereferenceable.
+	 * For efa_rdm the embedded gen counter detects slot reuse.
+	 */
+	struct ofi_bufpool *mr_pool;
 };
 
 extern struct dlist_entry g_efa_domain_list;
-
-/*
- * efa_is_cache_available() is a check to see whether a memory registration
- * cache is available to be used by this domain.
- *
- * Return value:
- *    return true if a memory registration cache exists in this domain.
- *    return false if a memory registration cache does not exist in this domain.
- */
-static inline bool efa_is_cache_available(struct efa_domain *efa_domain)
-{
-	return efa_domain->cache;
-}
+extern ofi_mutex_t g_efa_domain_list_lock;
+extern struct fi_efa_ops_domain efa_ops_domain;
 
 /**
  * @brief domain name suffix according to endpoint type
@@ -105,6 +93,8 @@ bool efa_domain_support_rnr_retry_modify(struct efa_domain *domain)
 int efa_domain_open(struct fid_fabric *fabric_fid, struct fi_info *info,
 		    struct fid_domain **domain_fid, void *context);
 
-void efa_domain_progress_rdm_peers_and_queues(struct efa_domain *domain);
+int efa_domain_init_device_and_pd(struct efa_domain *efa_domain,
+				  const char *domain_name,
+				  enum fi_ep_type ep_type);
 
 #endif

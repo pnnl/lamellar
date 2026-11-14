@@ -191,7 +191,7 @@ ssize_t vrb_post_send(struct vrb_ep *ep, struct ibv_send_wr *wr, uint64_t flags)
 	}
 
 	if (vrb_wr_consumes_recv(wr)) {
-		if  (!ep->peer_rq_credits || 
+		if  (!ep->peer_rq_credits ||
 		     (ep->peer_rq_credits == 1 && !(flags & OFI_PRIORITY)))
 		/* Last credit is reserved for credit update */
 			goto freectx;
@@ -1161,7 +1161,7 @@ static struct fi_ops vrb_ep_ops = {
 	.close = vrb_ep_close,
 	.bind = vrb_ep_bind,
 	.control = vrb_ep_control,
-	.ops_open = fi_no_ops_open,
+	.ops_open = vrb_ep_ops_open,
 };
 
 static struct fi_ops_cm vrb_dgram_cm_ops = {
@@ -1394,7 +1394,6 @@ int vrb_open_ep(struct fid_domain *domain, struct fi_info *info,
 	*ep_fid = &ep->util_ep.ep_fid;
 	ep->util_ep.ep_fid.fid.ops = &vrb_ep_ops;
 	ep->util_ep.ep_fid.ops = &vrb_ep_base_ops;
-	(*ep_fid)->fid.ops->ops_open = vrb_ep_ops_open;
 
 	vrb_prof_func_end("vrb_open_ep");
 
@@ -1999,13 +1998,13 @@ check_datatype:
 	switch (datatype) {
 	case FI_INT64:
 	case FI_UINT64:
-#if __BITS_PER_LONG == 64
+#if LONG_WIDTH == 64
 	case FI_DOUBLE:
 	case FI_FLOAT:
 #endif
 		break;
 	default:
-		return -FI_EINVAL;
+		return -FI_ENOSYS;
 	}
 
 	attr->size = ofi_datatype_size(datatype);
@@ -2137,7 +2136,7 @@ vrb_msg_ep_atomic_readwrite(struct fid_ep *ep_fid, const void *buf, size_t count
 	case FI_SUM:
 		wr.opcode = IBV_WR_ATOMIC_FETCH_AND_ADD;
 		wr.wr.atomic.remote_addr = addr;
-		wr.wr.atomic.compare_add = (uintptr_t)buf;
+		wr.wr.atomic.compare_add = *(uint64_t *)buf;
 		wr.wr.atomic.swap = 0;
 		wr.wr.atomic.rkey = (uint32_t)(uintptr_t)key;
 		break;
@@ -2198,7 +2197,7 @@ vrb_msg_ep_atomic_readwritemsg(struct fid_ep *ep_fid,
 	case FI_SUM:
 		wr.opcode = IBV_WR_ATOMIC_FETCH_AND_ADD;
 		wr.wr.atomic.remote_addr = msg->rma_iov->addr;
-		wr.wr.atomic.compare_add = (uintptr_t) msg->addr;
+		wr.wr.atomic.compare_add = *(uint64_t *)msg->msg_iov->addr;
 		wr.wr.atomic.swap = 0;
 		wr.wr.atomic.rkey = (uint32_t) (uintptr_t) msg->rma_iov->key;
 		break;
@@ -2228,8 +2227,8 @@ vrb_msg_ep_atomic_compwrite(struct fid_ep *ep_fid, const void *buf, size_t count
 		.wr_id = VERBS_COMP(ep, (uintptr_t)context),
 		.opcode = IBV_WR_ATOMIC_CMP_AND_SWP,
 		.wr.atomic.remote_addr = addr,
-		.wr.atomic.compare_add = (uintptr_t)compare,
-		.wr.atomic.swap = (uintptr_t)buf,
+		.wr.atomic.compare_add = *(uint64_t *)compare,
+		.wr.atomic.swap = *(uint64_t *)buf,
 		.wr.atomic.rkey = (uint32_t)(uintptr_t)key,
 		.send_flags = IBV_SEND_FENCE,
 	};
@@ -2283,8 +2282,8 @@ vrb_msg_ep_atomic_compwritemsg(struct fid_ep *ep_fid,
 		.wr_id = VERBS_COMP_FLAGS(ep, flags, (uintptr_t)msg->context),
 		.opcode = IBV_WR_ATOMIC_CMP_AND_SWP,
 		.wr.atomic.remote_addr = msg->rma_iov->addr,
-		.wr.atomic.compare_add = (uintptr_t)comparev->addr,
-		.wr.atomic.swap = (uintptr_t)msg->addr,
+		.wr.atomic.compare_add = *(uint64_t *)comparev->addr,
+		.wr.atomic.swap = *(uint64_t *)msg->msg_iov->addr,
 		.wr.atomic.rkey = (uint32_t)(uintptr_t)msg->rma_iov->key,
 		.send_flags = IBV_SEND_FENCE,
 	};
@@ -2438,7 +2437,7 @@ vrb_msg_xrc_ep_atomic_readwrite(struct fid_ep *ep_fid, const void *buf,
 	case FI_SUM:
 		wr.opcode = IBV_WR_ATOMIC_FETCH_AND_ADD;
 		wr.wr.atomic.remote_addr = addr;
-		wr.wr.atomic.compare_add = (uintptr_t)buf;
+		wr.wr.atomic.compare_add = *(uint64_t *)buf;
 		wr.wr.atomic.swap = 0;
 		wr.wr.atomic.rkey = (uint32_t)(uintptr_t)key;
 		break;
@@ -2486,7 +2485,7 @@ vrb_msg_xrc_ep_atomic_readwritemsg(struct fid_ep *ep_fid,
 	case FI_SUM:
 		wr.opcode = IBV_WR_ATOMIC_FETCH_AND_ADD;
 		wr.wr.atomic.remote_addr = msg->rma_iov->addr;
-		wr.wr.atomic.compare_add = (uintptr_t) msg->addr;
+		wr.wr.atomic.compare_add = *(uint64_t *)msg->msg_iov->addr;
 		wr.wr.atomic.swap = 0;
 		wr.wr.atomic.rkey = (uint32_t) (uintptr_t) msg->rma_iov->key;
 		break;
@@ -2516,8 +2515,8 @@ vrb_msg_xrc_ep_atomic_compwrite(struct fid_ep *ep_fid, const void *buf, size_t c
 		.wr_id = VERBS_COMP(&ep->base_ep, (uintptr_t)context),
 		.opcode = IBV_WR_ATOMIC_CMP_AND_SWP,
 		.wr.atomic.remote_addr = addr,
-		.wr.atomic.compare_add = (uintptr_t)compare,
-		.wr.atomic.swap = (uintptr_t)buf,
+		.wr.atomic.compare_add = *(uint64_t *)compare,
+		.wr.atomic.swap = *(uint64_t *)buf,
 		.wr.atomic.rkey = (uint32_t)(uintptr_t)key,
 		.send_flags = IBV_SEND_FENCE,
 	};
@@ -2554,8 +2553,8 @@ vrb_msg_xrc_ep_atomic_compwritemsg(struct fid_ep *ep_fid,
 					  (uintptr_t)msg->context),
 		.opcode = IBV_WR_ATOMIC_CMP_AND_SWP,
 		.wr.atomic.remote_addr = msg->rma_iov->addr,
-		.wr.atomic.compare_add = (uintptr_t)comparev->addr,
-		.wr.atomic.swap = (uintptr_t)msg->addr,
+		.wr.atomic.compare_add = *(uint64_t *)comparev->addr,
+		.wr.atomic.swap = *(uint64_t *)msg->msg_iov->addr,
 		.wr.atomic.rkey = (uint32_t)(uintptr_t)msg->rma_iov->key,
 		.send_flags = IBV_SEND_FENCE,
 	};

@@ -10,6 +10,7 @@
 
 #include "efa.h"
 #include "efa_av.h"
+#include "efa_data_path_ops.h"
 #include "efa_tp.h"
 
 #include "efa_rdm_msg.h"
@@ -20,6 +21,8 @@
 #include "efa_rdm_pke_nonreq.h"
 #include "efa_rdm_pke_req.h"
 #include "efa_rdm_tracepoint.h"
+#include "efa_rdm_pke_print.h"
+#include "efa_rdm_pke_utils.h"
 
 /**
  * @brief allocate a packet entry
@@ -44,15 +47,51 @@ struct efa_rdm_pke *efa_rdm_pke_alloc(struct efa_rdm_ep *ep,
 		return NULL;
 
 #ifdef ENABLE_EFA_POISONING
-	efa_rdm_poison_mem_region(pkt_entry, pkt_pool->attr.size);
+	/* Preserve gen across poisoning */
+	uint8_t gen = pkt_entry->gen;
+#if ENABLE_DEBUG
+	/* Preserve debug_info pointer across poisoning to maintain packet history.
+	 * On first allocation from a freshly poisoned region, this will be 0xdeadbeef.
+	 * On reuse, this preserves the existing buffer. */
+	struct efa_rdm_pke_debug_info_buffer *debug_info = pkt_entry->debug_info;
+	/* If debug_info contains poison pattern, treat as NULL (uninitialized).
+	 * This happens when packets are allocated from freshly poisoned bufpool regions. */
+	if (((uintptr_t)debug_info & 0xffffffffUL) == 0xdeadbeefUL) {
+		debug_info = NULL;
+	}
 #endif
+	efa_rdm_poison_mem_region(pkt_entry, pkt_pool->attr.size);
+	pkt_entry->gen = gen;
+#if ENABLE_DEBUG
+	pkt_entry->debug_info = debug_info;
+#endif
+#endif
+	/* Without poisoning, debug_info pointer is naturally preserved in memory. */
+
+	pkt_entry->gen &= EFA_RDM_GEN_MASK;
 	dlist_init(&pkt_entry->entry);
 
 #if ENABLE_DEBUG
 	dlist_init(&pkt_entry->dbg_entry);
+	/* Allocate debug info if not already allocated */
+	if (!pkt_entry->debug_info) {
+		pkt_entry->debug_info = ofi_buf_alloc(ep->pke_debug_info_pool);
+		if (!pkt_entry->debug_info) {
+			/* Debug info allocation failed from unlimited pool - indicates heap exhaustion.
+			 * Write EQ error since retrying won't help (debug_info is never released). */
+			EFA_WARN(FI_LOG_EP_CTRL,
+				"Failed to allocate debug_info buffer from unlimited pool - heap exhaustion likely\n");
+			efa_base_ep_write_eq_error(&ep->base_ep, FI_ENOMEM, FI_EFA_ERR_OOM);
+			efa_rdm_pke_release(pkt_entry);
+			return NULL;
+		}
+		pkt_entry->debug_info->counter = 0;
+		memset(pkt_entry->debug_info->entries, 0,
+		       sizeof(pkt_entry->debug_info->entries));
+	}
 #endif
 	/* Initialize necessary fields in pkt_entry.
-	 * The memory region allocated by ofi_buf_alloc_ex is not initalized.
+	 * The memory region allocated by ofi_buf_alloc_ex is not initialized.
 	 */
 	pkt_entry->ep = ep;
 	pkt_entry->mr = mr;
@@ -70,6 +109,15 @@ struct efa_rdm_pke *efa_rdm_pke_alloc(struct efa_rdm_ep *ep,
 	pkt_entry->payload = NULL;
 	pkt_entry->payload_size = 0;
 	pkt_entry->payload_mr = NULL;
+	pkt_entry->peer = NULL;
+
+	switch (alloc_type) {
+	case EFA_RDM_PKE_FROM_READ_COPY_POOL:
+		pkt_entry->flags |= EFA_RDM_PKE_HAS_NO_BASE_HDR;
+		break;
+	default:
+		break;
+	}
 	return pkt_entry;
 }
 
@@ -83,8 +131,18 @@ struct efa_rdm_pke *efa_rdm_pke_alloc(struct efa_rdm_ep *ep,
 void efa_rdm_pke_release(struct efa_rdm_pke *pkt_entry)
 {
 #ifdef ENABLE_EFA_POISONING
-	efa_rdm_poison_mem_region(pkt_entry, ofi_buf_pool(pkt_entry)->attr.size);
+	/* Preserve gen and debug_info pointer across poisoning to maintain packet history */
+	uint8_t gen = pkt_entry->gen;
+#if ENABLE_DEBUG
+	struct efa_rdm_pke_debug_info_buffer *debug_info = pkt_entry->debug_info;
 #endif
+	efa_rdm_poison_mem_region(pkt_entry, ofi_buf_pool(pkt_entry)->attr.size);
+	pkt_entry->gen = gen;
+#if ENABLE_DEBUG
+	pkt_entry->debug_info = debug_info;
+#endif
+#endif
+	/* Without poisoning, debug_info pointer is naturally preserved in memory. */
 	pkt_entry->flags = 0;
 	ofi_buf_free(pkt_entry);
 }
@@ -107,13 +165,21 @@ void efa_rdm_pke_release_tx(struct efa_rdm_pke *pkt_entry)
 	dlist_remove(&pkt_entry->dbg_entry);
 #endif
 	/*
+	 * Remove packet from double linked lists if it was inserted
+	 */
+	if (pkt_entry->flags & (EFA_RDM_PKE_IN_PEER_OUTSTANDING_TX_PKTS | EFA_RDM_PKE_IN_OPE_QUEUED_PKTS)) {
+		dlist_remove(&pkt_entry->entry);
+		pkt_entry->flags &= ~(EFA_RDM_PKE_IN_PEER_OUTSTANDING_TX_PKTS | EFA_RDM_PKE_IN_OPE_QUEUED_PKTS);
+	}
+
+	/*
 	 * Decrement rnr_queued_pkts counter and reset backoff for this peer if
 	 * we get a send completion for a retransmitted packet.
 	 */
 	if (OFI_UNLIKELY(pkt_entry->flags & EFA_RDM_PKE_RNR_RETRANSMIT)) {
 		assert(ep->efa_rnr_queued_pkt_cnt);
 		ep->efa_rnr_queued_pkt_cnt--;
-		peer = efa_rdm_ep_get_peer(ep, pkt_entry->addr);
+		peer = pkt_entry->peer;
 		assert(peer);
 		peer->rnr_queued_pkt_cnt--;
 		peer->rnr_backoff_wait_time = 0;
@@ -122,8 +188,10 @@ void efa_rdm_pke_release_tx(struct efa_rdm_pke *pkt_entry)
 			peer->flags &= ~EFA_RDM_PEER_IN_BACKOFF;
 		}
 		EFA_DBG(FI_LOG_EP_DATA,
-		       "reset backoff timer for peer: %" PRIu64 "\n",
-		       pkt_entry->addr);
+			"reset backoff timer for peer fi_addr: %" PRIu64
+			" implicit fi_addr: %" PRIu64 "\n",
+			pkt_entry->peer->conn->fi_addr,
+			pkt_entry->peer->conn->implicit_fi_addr);
 	}
 
 	efa_rdm_pke_release(pkt_entry);
@@ -152,6 +220,13 @@ void efa_rdm_pke_release_rx(struct efa_rdm_pke *pkt_entry)
 	ep = pkt_entry->ep;
 	assert(ep);
 
+	if (pkt_entry->flags & EFA_RDM_PKE_HELD_BY_PROGRESS) {
+		assert(pkt_entry->alloc_type == EFA_RDM_PKE_FROM_EFA_RX_POOL);
+		assert(ep->efa_rx_pkts_held > 0);
+		ep->efa_rx_pkts_held--;
+		pkt_entry->flags &= ~EFA_RDM_PKE_HELD_BY_PROGRESS;
+	}
+
 	if (pkt_entry->alloc_type == EFA_RDM_PKE_FROM_EFA_RX_POOL) {
 		ep->efa_rx_pkts_to_post++;
 	} else if (pkt_entry->alloc_type == EFA_RDM_PKE_FROM_READ_COPY_POOL) {
@@ -163,6 +238,41 @@ void efa_rdm_pke_release_rx(struct efa_rdm_pke *pkt_entry)
 	dlist_remove(&pkt_entry->dbg_entry);
 #endif
 	efa_rdm_pke_release(pkt_entry);
+}
+
+/**
+ * @brief Release all rx packet entries that are linked
+ * This can happen when medium / runting protocol is used.
+ * This function will unlink the pkt entries in the list before
+ * releasing each pkt entry as it is required by efa_rdm_pke_release_rx
+ * (see above).
+ * @param pkt_entry the head of the pkt entry linked list
+ */
+void efa_rdm_pke_release_rx_list(struct efa_rdm_pke *pkt_entry)
+{
+	struct efa_rdm_pke *curr, *next;
+
+	curr = pkt_entry;
+	while (curr) {
+		next = curr->next;
+		curr->next = NULL;
+		efa_rdm_pke_release_rx(curr);
+		curr = next;
+	}
+}
+
+/**
+ * @brief Mark an rx-pool pkt as held by progress; release_rx() will decrement.
+ * No-op for non-rx-pool pkts.
+ * @param[in,out] pkt_entry the packet entry being retained by progress
+ */
+
+void efa_rdm_pke_mark_held(struct efa_rdm_pke *pkt_entry){
+	if (pkt_entry->alloc_type == EFA_RDM_PKE_FROM_EFA_RX_POOL &&
+	    !(pkt_entry->flags & EFA_RDM_PKE_HELD_BY_PROGRESS)) {
+		pkt_entry->flags |= EFA_RDM_PKE_HELD_BY_PROGRESS;
+		pkt_entry->ep->efa_rx_pkts_held++;
+	}
 }
 
 void efa_rdm_pke_copy(struct efa_rdm_pke *dest,
@@ -181,7 +291,10 @@ void efa_rdm_pke_copy(struct efa_rdm_pke *dest,
 	 * is tied to the memory region, therefore should
 	 * not be changed.
 	 */
-	dest->ope = src->ope;
+	if (src->ope)
+		efa_rdm_pke_set_ope(dest, src->ope);
+	else
+		dest->ope = NULL;
 
 	/* Pkt from read-copy pkt pool is only used for staging data
 	 * that will be copied to application buffer via rdma-read,
@@ -207,7 +320,7 @@ void efa_rdm_pke_copy(struct efa_rdm_pke *dest,
 			dest->payload_mr = dest->mr;
 		}
 	}
-	dest->addr = src->addr;
+	dest->peer = src->peer;
 	dest->flags = EFA_RDM_PKE_IN_USE;
 	dest->next = NULL;
 	memcpy(dest->wiredata, src->wiredata + src_pkt_offset, dest->pkt_size);
@@ -247,10 +360,16 @@ struct efa_rdm_pke *efa_rdm_pke_get_unexp(struct efa_rdm_pke **pkt_entry_ptr)
 				"Unable to allocate rx_pkt_entry for unexp msg\n");
 			return NULL;
 		}
+#if ENABLE_DEBUG
+		/* unexp pkt is also rx pkt, insert it to rx pkt list so we can track it and clean up during ep close */
+		dlist_insert_tail(&unexp_pkt_entry->dbg_entry, &ep->rx_pkt_list);
+#endif
 		efa_rdm_pke_release_rx(*pkt_entry_ptr);
 		*pkt_entry_ptr = unexp_pkt_entry;
 	} else {
 		unexp_pkt_entry = *pkt_entry_ptr;
+		/* Retain rx-pool pkt as unexp; held flag tracks it until rxe matches. */
+		efa_rdm_pke_mark_held(unexp_pkt_entry);
 	}
 
 	return unexp_pkt_entry;
@@ -263,8 +382,8 @@ void efa_rdm_pke_release_cloned(struct efa_rdm_pke *pkt_entry)
 	while (pkt_entry) {
 		assert(pkt_entry->alloc_type == EFA_RDM_PKE_FROM_OOO_POOL ||
 		       pkt_entry->alloc_type == EFA_RDM_PKE_FROM_UNEXP_POOL);
-		efa_rdm_pke_release(pkt_entry);
 		next = pkt_entry->next;
+		efa_rdm_pke_release(pkt_entry);
 		pkt_entry = next;
 	}
 }
@@ -342,6 +461,13 @@ void efa_rdm_pke_append(struct efa_rdm_pke *dst,
 	dst->next = src;
 }
 
+static inline uint64_t efa_rdm_pke_get_wr_id(struct efa_rdm_pke *pkt_entry)
+{
+	assert((uint64_t)pkt_entry->gen == ((uint64_t)pkt_entry->gen & EFA_RDM_GEN_MASK));
+	assert((uint64_t)pkt_entry == ((uint64_t)pkt_entry & ~((uint64_t)EFA_RDM_GEN_MASK)));
+	return (uint64_t) pkt_entry | (uint64_t) pkt_entry->gen;
+}
+
 /**
  * @brief send data over wire using rdma-core API
  *
@@ -355,7 +481,6 @@ void efa_rdm_pke_append(struct efa_rdm_pke *dst,
 ssize_t efa_rdm_pke_sendv(struct efa_rdm_pke **pkt_entry_vec,
 			  int pkt_entry_cnt, uint64_t flags)
 {
-	struct efa_qp *qp;
 	struct efa_conn *conn;
 	struct efa_rdm_ep *ep;
 	struct efa_rdm_pke *pkt_entry;
@@ -363,6 +488,11 @@ ssize_t efa_rdm_pke_sendv(struct efa_rdm_pke **pkt_entry_vec,
 	struct ibv_sge sg_list[2];  /* efa device support up to 2 iov */
 	struct ibv_data_buf inline_data_list[2];
 	int ret = 0, pkt_idx, iov_cnt;
+	bool use_inline;
+	uint64_t flags_in_loop;
+	uint64_t cq_data = 0;
+	uint32_t qpn, qkey;
+	uint64_t wr_id;
 
 	assert(pkt_entry_cnt);
 	ep = pkt_entry_vec[0]->ep;
@@ -374,29 +504,17 @@ ssize_t efa_rdm_pke_sendv(struct efa_rdm_pke **pkt_entry_vec,
 	if (peer->flags & EFA_RDM_PEER_IN_BACKOFF)
 		return -FI_EAGAIN;
 
-	conn = efa_av_addr_to_conn(ep->base_ep.av, pkt_entry_vec[0]->addr);
+	conn = pkt_entry_vec[0]->peer->conn;
 	assert(conn && conn->ep_addr);
 
-	qp = ep->base_ep.qp;
-	if (!ep->base_ep.is_wr_started) {
-		ibv_wr_start(qp->ibv_qp_ex);
-		ep->base_ep.is_wr_started = true;
-	}
 	for (pkt_idx = 0; pkt_idx < pkt_entry_cnt; ++pkt_idx) {
 		pkt_entry = pkt_entry_vec[pkt_idx];
-		assert(efa_rdm_ep_get_peer(ep, pkt_entry->addr) == peer);
+		assert(pkt_entry->peer == peer);
 
-		qp->ibv_qp_ex->wr_id = (uintptr_t)pkt_entry;
-		if ((pkt_entry->ope->fi_flags & FI_REMOTE_CQ_DATA) &&
-		    (pkt_entry->flags & EFA_RDM_PKE_SEND_TO_USER_RECV_QP)) {
-			/* Currently this is only expected for eager pkts */
-			assert(pkt_entry_cnt == 1);
-			ibv_wr_send_imm(qp->ibv_qp_ex, pkt_entry->ope->cq_entry.data);
-		} else {
-			ibv_wr_send(qp->ibv_qp_ex);
-		}
-		if (pkt_entry->pkt_size <= efa_rdm_ep_domain(ep)->device->efa_attr.inline_buf_size &&
-	            !efa_mr_is_hmem((struct efa_mr *)pkt_entry->payload_mr)) {
+		use_inline = (pkt_entry->pkt_size <= efa_rdm_ep_domain(ep)->device->efa_attr.inline_buf_size &&
+	            !efa_mr_is_hmem((struct efa_mr *)pkt_entry->payload_mr));
+
+		if (use_inline) {
 			iov_cnt = 1;
 			inline_data_list[0].addr = pkt_entry->wiredata;
 			inline_data_list[0].length = pkt_entry->pkt_size - pkt_entry->payload_size;
@@ -405,51 +523,64 @@ ssize_t efa_rdm_pke_sendv(struct efa_rdm_pke **pkt_entry_vec,
 				inline_data_list[1].addr = pkt_entry->payload;
 				inline_data_list[1].length = pkt_entry->payload_size;
 			}
-
-			ibv_wr_set_inline_data_list(qp->ibv_qp_ex, iov_cnt, inline_data_list);
 		} else {
 			iov_cnt = 1;
 			sg_list[0].addr = (uintptr_t)pkt_entry->wiredata;
 			sg_list[0].length = pkt_entry->pkt_size - pkt_entry->payload_size;
-			sg_list[0].lkey = ((struct efa_mr *)pkt_entry->mr)->ibv_mr->lkey;
+			sg_list[0].lkey = ((struct efa_mr *)pkt_entry->mr)->lkey;
 			if (pkt_entry->payload) {
 				iov_cnt = 2;
 				sg_list[1].addr = (uintptr_t)pkt_entry->payload;
 				sg_list[1].length = pkt_entry->payload_size;
-				sg_list[1].lkey = ((struct efa_mr *)pkt_entry->payload_mr)->ibv_mr->lkey;
+				sg_list[1].lkey = ((struct efa_mr *)pkt_entry->payload_mr)->lkey;
 			}
-
-			ibv_wr_set_sge_list(ep->base_ep.qp->ibv_qp_ex, iov_cnt, sg_list);
 		}
 
+		flags_in_loop = flags;
 		if (pkt_entry->flags & EFA_RDM_PKE_SEND_TO_USER_RECV_QP) {
+			/* Currently this is only expected for eager pkts */
+			assert(pkt_entry_cnt == 1);
 			assert(peer->extra_info[0] & EFA_RDM_EXTRA_FEATURE_REQUEST_USER_RECV_QP);
-			ibv_wr_set_ud_addr(qp->ibv_qp_ex, conn->ah->ibv_ah,
-				   peer->user_recv_qp.qpn, peer->user_recv_qp.qkey);
+			efa_rdm_pke_assert_ope_valid(pkt_entry);
+			if (pkt_entry->ope->fi_flags & FI_REMOTE_CQ_DATA) {
+				flags_in_loop |= FI_REMOTE_CQ_DATA;
+				cq_data = pkt_entry->ope->cq_entry.data;
+			}
+			qpn = peer->user_recv_qp.qpn;
+			qkey = peer->user_recv_qp.qkey;
 		} else {
-			ibv_wr_set_ud_addr(qp->ibv_qp_ex, conn->ah->ibv_ah,
-				   conn->ep_addr->qpn, conn->ep_addr->qkey);
+			qpn = conn->ep_addr->qpn;
+			qkey = conn->ep_addr->qkey;
 		}
+
+		/* This will make efa_qp_post_send not ring the doorbell until the last itertion of the loop */
+		if (pkt_idx != pkt_entry_cnt - 1)
+			flags_in_loop |= FI_MORE;
+
+		wr_id = efa_rdm_pke_get_wr_id(pkt_entry);
+
+		ret = efa_qp_post_send(ep->base_ep.qp, sg_list,
+				       inline_data_list, iov_cnt, use_inline,
+				       wr_id, cq_data, flags_in_loop, conn->ah,
+				       qpn, qkey);
+
+		if (OFI_UNLIKELY(ret))
+			break;
 
 #if ENABLE_DEBUG
 		dlist_insert_tail(&pkt_entry->dbg_entry, &ep->tx_pkt_list);
-#ifdef ENABLE_EFA_RDM_PKT_DUMP
+#ifdef ENABLE_EFA_RDM_PKE_DUMP
 		efa_rdm_pke_print(pkt_entry, "Sent");
 #endif
 #endif
 
 #if HAVE_LTTNG
-		efa_tracepoint_wr_id_post_send((void *)pkt_entry);
+		efa_rdm_tracepoint_wr_id_post_send((void *)pkt_entry);
 #endif
 	}
 
-	if (!(flags & FI_MORE)) {
-		ret = ibv_wr_complete(qp->ibv_qp_ex);
-		ep->base_ep.is_wr_started = false;
-	}
-
 	if (OFI_UNLIKELY(ret)) {
-		return ret;
+		return (ret == ENOMEM) ? -FI_EAGAIN : -ret;
 	}
 
 	for (pkt_idx = 0; pkt_idx < pkt_entry_cnt; ++pkt_idx)
@@ -481,38 +612,54 @@ int efa_rdm_pke_read(struct efa_rdm_pke *pkt_entry,
 	struct ibv_sge sge;
 	struct efa_rdm_ope *txe;
 	int err = 0;
+	struct efa_ah *ah;
+	uint32_t qpn, qkey;
+	uint64_t wr_id;
 
 	ep = pkt_entry->ep;
 	assert(ep);
+	qp = ep->base_ep.qp;
 	txe = pkt_entry->ope;
 
-	if (txe->peer == NULL)
+	if (txe->peer == NULL) {
 		pkt_entry->flags |= EFA_RDM_PKE_LOCAL_READ;
-
-	qp = ep->base_ep.qp;
-	ibv_wr_start(qp->ibv_qp_ex);
-	qp->ibv_qp_ex->wr_id = (uintptr_t)pkt_entry;
-	ibv_wr_rdma_read(qp->ibv_qp_ex, remote_key, remote_buf);
+		ah = ep->self_ah;
+		qpn = qp->qp_num;
+		qkey = qp->qkey;
+	} else {
+		conn = pkt_entry->peer->conn;
+		assert(conn && conn->ep_addr);
+		ah = conn->ah;
+		qpn = conn->ep_addr->qpn;
+		qkey = conn->ep_addr->qkey;
+	}
 
 	sge.addr = (uint64_t)local_buf;
 	sge.length = len;
-	sge.lkey = ((struct efa_mr *)desc)->ibv_mr->lkey;
+	sge.lkey = ((struct efa_mr *)desc)->lkey;
 
-	ibv_wr_set_sge_list(qp->ibv_qp_ex, 1, &sge);
-	if (txe->peer == NULL) {
-		ibv_wr_set_ud_addr(qp->ibv_qp_ex, ep->base_ep.self_ah,
-				   qp->qp_num, qp->qkey);
-	} else {
-		conn = efa_av_addr_to_conn(ep->base_ep.av, pkt_entry->addr);
-		assert(conn && conn->ep_addr);
-		ibv_wr_set_ud_addr(qp->ibv_qp_ex, conn->ah->ibv_ah,
-				   conn->ep_addr->qpn, conn->ep_addr->qkey);
-	}
+	wr_id = efa_rdm_pke_get_wr_id(pkt_entry);
 
-	err = ibv_wr_complete(qp->ibv_qp_ex);
+	err = efa_qp_post_read(qp, &sge, 1, remote_key, remote_buf, wr_id, 0,
+			       ah, qpn, qkey);
+
+#if ENABLE_DEBUG
+	dlist_insert_tail(&pkt_entry->dbg_entry, &ep->tx_pkt_list);
+#ifdef ENABLE_EFA_RDM_PKE_DUMP
+	EFA_DBG(FI_LOG_EP_DATA,
+		"Posted RDMA read length: %ld local buf: %ld local key: %d "
+		"remote buf: %ld remote key: %ld\n",
+		len, (uint64_t) local_buf,
+		((struct efa_mr *) desc)->lkey, remote_buf, remote_key);
+#endif
+#endif
+
+#if HAVE_LTTNG
+	efa_rdm_tracepoint_wr_id_post_read((void *)pkt_entry);
+#endif
 
 	if (OFI_UNLIKELY(err))
-		return err;
+		return (err == ENOMEM) ? -FI_EAGAIN : -err;
 
 	efa_rdm_ep_record_tx_op_submitted(ep, pkt_entry);
 	return 0;
@@ -544,9 +691,14 @@ int efa_rdm_pke_write(struct efa_rdm_pke *pkt_entry)
 	uint64_t remote_buf;
 	size_t remote_key;
 	int err = 0;
+	struct efa_ah *ah;
+	uint32_t qpn, qkey;
+	uint64_t cq_data = 0;
+	uint64_t wr_id;
 
 	ep = pkt_entry->ep;
 	assert(ep);
+	qp = ep->base_ep.qp;
 	txe = pkt_entry->ope;
 
 	rma_context_pkt = (struct efa_rdm_rma_context_pkt *)pkt_entry->wiredata;
@@ -556,54 +708,46 @@ int efa_rdm_pke_write(struct efa_rdm_pke *pkt_entry)
 	remote_buf = rma_context_pkt->remote_buf;
 	remote_key = rma_context_pkt->remote_key;
 
-	assert(((struct efa_mr *)desc)->ibv_mr);
 
 	self_comm = (txe->peer == NULL);
-	if (self_comm)
+	if (self_comm) {
 		pkt_entry->flags |= EFA_RDM_PKE_LOCAL_WRITE;
-
-	qp = ep->base_ep.qp;
-	if (!ep->base_ep.is_wr_started) {
-		ibv_wr_start(qp->ibv_qp_ex);
-		ep->base_ep.is_wr_started = true;
+		ah = ep->self_ah;
+		qpn = qp->qp_num;
+		qkey = qp->qkey;
+	} else {
+		conn = pkt_entry->peer->conn;
+		assert(conn && conn->ep_addr);
+		ah = conn->ah;
+		qpn = conn->ep_addr->qpn;
+		qkey = conn->ep_addr->qkey;
 	}
-	qp->ibv_qp_ex->wr_id = (uintptr_t)pkt_entry;
+
+	wr_id = efa_rdm_pke_get_wr_id(pkt_entry);
 
 	if (txe->fi_flags & FI_REMOTE_CQ_DATA) {
 		/* assert that we are sending the entire buffer as a
 			   single IOV when immediate data is also included. */
 		assert(len == txe->bytes_write_total_len);
-		ibv_wr_rdma_write_imm(qp->ibv_qp_ex, remote_key, remote_buf,
-				      txe->cq_entry.data);
-	} else {
-		ibv_wr_rdma_write(qp->ibv_qp_ex, remote_key, remote_buf);
+		cq_data = txe->cq_entry.data;
 	}
 
 	sge.addr = (uint64_t)local_buf;
 	sge.length = len;
-	sge.lkey = ((struct efa_mr *)desc)->ibv_mr->lkey;
+	sge.lkey = ((struct efa_mr *)desc)->lkey;
 
-	/* As an optimization, we should consider implementing multiple-
-		   iov writes using an IBV wr with multiple sge entries.
-		   For now, each WR contains only one sge. */
-	ibv_wr_set_sge_list(qp->ibv_qp_ex, 1, &sge);
-	if (self_comm) {
-		ibv_wr_set_ud_addr(qp->ibv_qp_ex, ep->base_ep.self_ah,
-				   qp->qp_num, qp->qkey);
-	} else {
-		conn = efa_av_addr_to_conn(ep->base_ep.av, pkt_entry->addr);
-		assert(conn && conn->ep_addr);
-		ibv_wr_set_ud_addr(qp->ibv_qp_ex, conn->ah->ibv_ah,
-				   conn->ep_addr->qpn, conn->ep_addr->qkey);
-	}
+	err = efa_qp_post_write(qp, &sge, 1, NULL, false, remote_key, remote_buf, wr_id,
+				cq_data, txe->fi_flags, ah, qpn, qkey);
 
-	if (!(txe->fi_flags & FI_MORE)) {
-		err = ibv_wr_complete(qp->ibv_qp_ex);
-		ep->base_ep.is_wr_started = false;
-	}
+#if ENABLE_DEBUG
+	dlist_insert_tail(&pkt_entry->dbg_entry, &ep->tx_pkt_list);
+#endif
+#if HAVE_LTTNG
+	efa_rdm_tracepoint_wr_id_post_write((void *)pkt_entry);
+#endif
 
 	if (OFI_UNLIKELY(err))
-		return err;
+		return (err == ENOMEM) ? -FI_EAGAIN : -err;
 
 	efa_rdm_ep_record_tx_op_submitted(ep, pkt_entry);
 	return 0;
@@ -622,7 +766,7 @@ ssize_t efa_rdm_pke_recvv(struct efa_rdm_pke **pke_vec,
 {
 	struct efa_rdm_ep *ep;
 	struct ibv_recv_wr *bad_wr;
-	struct ibv_qp *qp;
+	struct efa_recv_wr *recv_wr;
 	int i, err;
 
 	assert(pke_cnt);
@@ -631,37 +775,80 @@ ssize_t efa_rdm_pke_recvv(struct efa_rdm_pke **pke_vec,
 	assert(ep);
 
 	for (i = 0; i < pke_cnt; ++i) {
-		ep->base_ep.efa_recv_wr_vec[i].wr.wr_id = (uintptr_t)pke_vec[i];
-		ep->base_ep.efa_recv_wr_vec[i].wr.num_sge = 1;
-		ep->base_ep.efa_recv_wr_vec[i].wr.sg_list = ep->base_ep.efa_recv_wr_vec[i].sge;
-		if (pke_vec[i]->alloc_type == EFA_RDM_PKE_FROM_USER_RX_POOL) {
-			ep->base_ep.efa_recv_wr_vec[i].wr.sg_list[0].addr = (uintptr_t) pke_vec[i]->payload;
-			ep->base_ep.efa_recv_wr_vec[i].wr.sg_list[0].length = pke_vec[i]->payload_size;
-			ep->base_ep.efa_recv_wr_vec[i].wr.sg_list[0].lkey = ((struct efa_mr *) pke_vec[i]->payload_mr)->ibv_mr->lkey;
-		} else {
-			ep->base_ep.efa_recv_wr_vec[i].wr.sg_list[0].length = pke_vec[i]->pkt_size;
-			ep->base_ep.efa_recv_wr_vec[i].wr.sg_list[0].lkey = ((struct efa_mr *) pke_vec[i]->mr)->ibv_mr->lkey;
-			ep->base_ep.efa_recv_wr_vec[i].wr.sg_list[0].addr = (uintptr_t)pke_vec[i]->wiredata;
-		}
-		ep->base_ep.efa_recv_wr_vec[i].wr.next = NULL;
+		recv_wr = &ep->base_ep.efa_recv_wr_vec[i];
+		recv_wr->wr.wr_id = efa_rdm_pke_get_wr_id(pke_vec[i]);
+
+#if ENABLE_DEBUG
+		/* Record RECV_POST event */
+		efa_rdm_pke_record_debug_info(pke_vec[i],
+		                               ep->base_ep.qp->qp_num,
+		                               ep->base_ep.qp->qkey,
+		                               pke_vec[i]->gen,
+		                               EFA_RDM_PKE_DEBUG_EVENT_RECV_POST);
+#endif
+
+		recv_wr->wr.num_sge = 1;
+		recv_wr->wr.sg_list = recv_wr->sge;
+		recv_wr->wr.sg_list[0].length = pke_vec[i]->pkt_size;
+		recv_wr->wr.sg_list[0].lkey = ((struct efa_mr *) pke_vec[i]->mr)->lkey;
+		recv_wr->wr.sg_list[0].addr = (uintptr_t)pke_vec[i]->wiredata;
+		recv_wr->wr.next = NULL;
 		if (i > 0)
-			ep->base_ep.efa_recv_wr_vec[i-1].wr.next = &ep->base_ep.efa_recv_wr_vec[i].wr;
+			ep->base_ep.efa_recv_wr_vec[i-1].wr.next = &recv_wr->wr;
 #if HAVE_LTTNG
-		efa_tracepoint_wr_id_post_recv(pke_vec[i]);
+		efa_rdm_tracepoint_wr_id_post_recv(pke_vec[i]);
 #endif
 	}
 
-	if (pke_vec[0]->alloc_type == EFA_RDM_PKE_FROM_USER_RX_POOL) {
-		assert(ep->base_ep.user_recv_qp);
-		qp = ep->base_ep.user_recv_qp->ibv_qp;
-	} else {
-		qp = ep->base_ep.qp->ibv_qp;
-	}
-
-	err = ibv_post_recv(qp, &ep->base_ep.efa_recv_wr_vec[0].wr, &bad_wr);
-	if (OFI_UNLIKELY(err)) {
+	err = efa_qp_post_recv(ep->base_ep.qp, &ep->base_ep.efa_recv_wr_vec[0].wr, &bad_wr);
+	if (OFI_UNLIKELY(err))
 		err = (err == ENOMEM) ? -FI_EAGAIN : -err;
-	}
 
 	return err;
 }
+
+#if ENABLE_DEBUG
+/* Compile-time assertion that debug_info gen field can hold all possible gen values */
+_Static_assert(EFA_RDM_PKE_DEBUG_GEN_MASK >= EFA_RDM_GEN_MASK, 
+               "DEBUG_GEN_BITS insufficient to hold EFA_RDM_GEN_MASK");
+
+/**
+ * @brief Print debug info history for packet entry
+ *
+ * @param pkt_entry Packet entry
+ */
+void efa_rdm_pke_print_debug_info(struct efa_rdm_pke *pkt_entry)
+{
+	static const char *event_str[] = {
+		"SEND_POST",
+		"SEND_COMPLETION",
+		"RECV_POST",
+		"RECV_COMPLETION",
+		"READ_POST",
+		"READ_COMPLETION",
+		"WRITE_POST",
+		"WRITE_COMPLETION",
+		"RECV_RDMA_WITH_IMM"
+	};
+	int i, count;
+	int start_idx;
+
+	if (!pkt_entry->debug_info)
+		return;
+
+	count = MIN(EFA_RDM_PKE_DEBUG_INFO_SIZE, pkt_entry->debug_info->counter);
+	start_idx = (pkt_entry->debug_info->counter >= EFA_RDM_PKE_DEBUG_INFO_SIZE) ?
+	                (pkt_entry->debug_info->counter % EFA_RDM_PKE_DEBUG_INFO_SIZE) : 0;
+
+	for (i = 0; i < count; i++) {
+		int idx = (start_idx + i) % EFA_RDM_PKE_DEBUG_INFO_SIZE;
+		struct efa_rdm_pke_debug_info *info = &pkt_entry->debug_info->entries[idx];
+		uint8_t event = EFA_RDM_PKE_DEBUG_INFO_GET_EVENT(info);
+		EFA_WARN(FI_LOG_EP_DATA,
+		         "    [%d] counter=%u gen=%u qpn=%u qkey=%u (%s)\n",
+		         i, info->counter, EFA_RDM_PKE_DEBUG_INFO_GET_GEN(info),
+		         EFA_RDM_PKE_DEBUG_INFO_GET_QPN(info), info->qkey,
+		         event < EFA_RDM_PKE_DEBUG_EVENT_TYPE_COUNT ? event_str[event] : "UNKNOWN");
+	}
+}
+#endif

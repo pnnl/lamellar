@@ -6,88 +6,102 @@
 
 #include <stdbool.h>
 #include <ofi_mr.h>
-
-/*
- * Descriptor returned for FI_HMEM peer memory registrations
- */
-struct efa_mr_peer {
-	enum fi_hmem_iface  iface;
-	union {
-	    uint64_t        reserved;
-	    uint64_t        cuda;
-	    int             neuron;
-	    int             synapseai;
-	} device;
-	uint64_t            flags;
-	void                *hmem_data;
-};
+#include "efa_base_ep.h"
 
 struct efa_mr {
 	struct fid_mr		mr_fid;
 	struct ibv_mr		*ibv_mr;
 	struct efa_domain	*domain;
-	/* Used only in MR cache */
-	struct ofi_mr_entry	*entry;
-	/* Used only in rdm */
-	struct fid_mr		*shm_mr;
-	struct efa_mr_peer	peer;
-	bool			inserted_to_mr_map;
-	bool 			needs_sync;
+	/* HMEM interface fields */
+	enum fi_hmem_iface	iface;
+	/*
+	 * Cached copy of ibv_mr->lkey, captured at registration. Lets
+	 * the data path read the lkey via efa_mr->lkey without
+	 * dereferencing ibv_mr, which may be NULL after a concurrent
+	 * close. The cached value is left intact across dereg; the
+	 * gen check is what guards against using a stale lkey.
+	 */
+	uint32_t		lkey;
 };
 
-extern int efa_mr_cache_enable;
-extern size_t efa_mr_max_cached_count;
-extern size_t efa_mr_max_cached_size;
+struct efa_mr *efa_mr_alloc(struct efa_domain *efa_domain);
+void efa_mr_free(struct efa_mr *efa_mr);
+
+int efa_mr_reg_impl(struct efa_mr *efa_mr, uint64_t flags, const struct fi_mr_attr *mr_attr);
+int efa_mr_dereg_impl(struct efa_mr *efa_mr);
+int efa_mr_hmem_setup(struct efa_mr *efa_mr, const struct fi_mr_attr *attr, uint64_t flags);
+int efa_mr_validate_regattr(struct fid *fid, const struct fi_mr_attr *attr, uint64_t flags);
+
+#define EFA_MR_ATTR_INIT_SYSTEM(iov, count, access, offset, requested_key, context) \
+	{                                                                              \
+		.mr_iov = iov,                                                             \
+		.iov_count = count,                                                        \
+		.access = access,                                                          \
+		.offset = offset,                                                          \
+		.requested_key = requested_key,                                            \
+		.context = context,                                                        \
+		.iface = FI_HMEM_SYSTEM,                                                   \
+	}
 
 struct efa_domain;
 
-int efa_mr_cache_open(struct ofi_mr_cache **cache, struct efa_domain *domain);
-
 extern struct fi_ops_mr efa_domain_mr_ops;
-extern struct fi_ops_mr efa_domain_mr_cache_ops;
 
-int efa_mr_cache_entry_reg(struct ofi_mr_cache *cache,
-			   struct ofi_mr_entry *entry);
-
-void efa_mr_cache_entry_dereg(struct ofi_mr_cache *cache,
-			      struct ofi_mr_entry *entry);
+int efa_mr_regattr_validate(struct fid *fid, const struct fi_mr_attr *attr, uint64_t flags);
 
 static inline bool efa_mr_is_hmem(struct efa_mr *efa_mr)
 {
-	return efa_mr ? (efa_mr->peer.iface == FI_HMEM_CUDA ||
-			 efa_mr->peer.iface == FI_HMEM_NEURON ||
-			 efa_mr->peer.iface == FI_HMEM_SYNAPSEAI): false;
+	return efa_mr && (
+		efa_mr->iface == FI_HMEM_CUDA ||
+		efa_mr->iface == FI_HMEM_ROCR ||
+		efa_mr->iface == FI_HMEM_NEURON ||
+		efa_mr->iface == FI_HMEM_SYNAPSEAI);
 }
 
 static inline bool efa_mr_is_cuda(struct efa_mr *efa_mr)
 {
-	return efa_mr ? (efa_mr->peer.iface == FI_HMEM_CUDA) : false;
+	return efa_mr ? (efa_mr->iface == FI_HMEM_CUDA) : false;
 }
 
 static inline bool efa_mr_is_neuron(struct efa_mr *efa_mr)
 {
-	return efa_mr ? (efa_mr->peer.iface == FI_HMEM_NEURON) : false;
+	return efa_mr ? (efa_mr->iface == FI_HMEM_NEURON) : false;
 }
 
 static inline bool efa_mr_is_synapseai(struct efa_mr *efa_mr)
 {
-	return efa_mr ? (efa_mr->peer.iface == FI_HMEM_SYNAPSEAI) : false;
+	return efa_mr ? (efa_mr->iface == FI_HMEM_SYNAPSEAI) : false;
 }
 
-static inline void *efa_mr_get_shm_desc(struct efa_mr *efa_mr)
+static inline bool efa_mr_is_rocr(struct efa_mr *efa_mr)
 {
-	if (!efa_mr)
-		return NULL;
-
-	return efa_mr->shm_mr ? fi_mr_desc(efa_mr->shm_mr) : NULL;
+	return efa_mr && efa_mr->iface == FI_HMEM_ROCR;
 }
+
 #define EFA_MR_IOV_LIMIT 1
-#define EFA_MR_SUPPORTED_PERMISSIONS (FI_SEND | FI_RECV | FI_REMOTE_READ | FI_REMOTE_WRITE)
+#define EFA_MR_SUPPORTED_PERMISSIONS (FI_SEND | FI_RECV | FI_REMOTE_READ | FI_REMOTE_WRITE | FI_READ | FI_WRITE)
 
-/*
- * Multiplier to give some room in the device memory registration limits
- * to allow processes added to a running job to bootstrap.
+int efa_mr_ofi_to_ibv_access(uint64_t ofi_access,
+			     bool device_support_rdma_read,
+			     bool device_support_rdma_write,
+			     uint64_t flags);
+
+/**
+ * @brief Warn about MR descriptor references in an in-flight operation
+ *
+ * This helper function iterates through an operation's descriptor array and
+ * clears any references to the specified MR that is being closed. It logs a
+ * warning when such references are found, as this indicates the MR is being
+ * closed while operations are still in flight.
+ *
+ * @param[in,out] desc      The descriptor array
+ * @param[in]     iov_count Number of IOVs in the operation
+ * @param[in]     cq_entry  CQ entry with diagnostic info for the warning
+ * @param[in]     efa_mr    The MR being closed
+ * @param[in]     base_ep   The base ep
  */
-#define EFA_MR_CACHE_LIMIT_MULT (.9)
-
+void efa_mr_close_warn_inflight_ope(void **desc, size_t iov_count,
+					       struct fi_cq_tagged_entry *cq_entry,
+					       struct efa_mr *efa_mr,
+					       struct efa_base_ep *base_ep);
 #endif

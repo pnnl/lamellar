@@ -524,6 +524,10 @@ name = "shared_mem_region_collectives_test"
 path = "tests/memregion/collective/shared_mem_region_collectives_test.rs"
 
 [[example]]
+name = "large_collective_protocol_test"
+path = "tests/memregion/collective/large_collective_protocol_test.rs"
+
+[[example]]
 name = "shared_mem_region_subteam_collectives_test"
 path = "tests/memregion/collective/shared_mem_region_subteam_collectives_test.rs"
 

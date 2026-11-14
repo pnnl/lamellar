@@ -78,6 +78,7 @@ enum {
 	FI_OPT_INJECT_TAGGED_SIZE,	/* size_t */
 	FI_OPT_INJECT_RMA_SIZE,		/* size_t */
 	FI_OPT_INJECT_ATOMIC_SIZE,	/* size_t */
+	FI_OPT_FIREWALL_ADDR,           /* bool */
 };
 
 /*
@@ -106,6 +107,8 @@ struct fi_ops_ep {
 			void *context);
 	ssize_t (*rx_size_left)(struct fid_ep *ep);
 	ssize_t (*tx_size_left)(struct fid_ep *ep);
+	int	(*export_xpu)(struct fid_ep *ep, uint64_t flags,
+			struct fid_xpu_ep *xpu_ep);
 };
 
 struct fi_ops_msg {
@@ -228,7 +231,7 @@ static inline int fi_enable(struct fid_ep *ep)
 
 static inline ssize_t fi_cancel(fid_t fid, void *context)
 {
-	struct fid_ep *ep = container_of(fid, struct fid_ep, fid);
+	struct fid_ep *ep = (struct fid_ep *) fid;
 	return ep->ops->cancel(fid, context);
 }
 
@@ -236,7 +239,7 @@ static inline int
 fi_setopt(fid_t fid, int level, int optname,
 	  const void *optval, size_t optlen)
 {
-	struct fid_ep *ep = container_of(fid, struct fid_ep, fid);
+	struct fid_ep *ep = (struct fid_ep *) fid;
 	return ep->ops->setopt(fid, level, optname, optval, optlen);
 }
 
@@ -244,7 +247,7 @@ static inline int
 fi_getopt(fid_t fid, int level, int optname,
 	  void *optval, size_t *optlen)
 {
-	struct fid_ep *ep = container_of(fid, struct fid_ep, fid);
+	struct fid_ep *ep = (struct fid_ep *) fid;
 	return ep->ops->getopt(fid, level, optname, optval, optlen);
 }
 
@@ -255,7 +258,7 @@ static inline int fi_ep_alias(struct fid_ep *ep, struct fid_ep **alias_ep,
 	struct fid *fid;
 	ret = fi_alias(&ep->fid, &fid, flags);
 	if (!ret)
-		*alias_ep = container_of(fid, struct fid_ep, fid);
+		*alias_ep = (struct fid_ep *) fid;
 	return ret;
 }
 
@@ -357,6 +360,13 @@ fi_injectdata(struct fid_ep *ep, const void *buf, size_t len,
 		uint64_t data, fi_addr_t dest_addr)
 {
 	return ep->msg->injectdata(ep, buf, len, data, dest_addr);
+}
+
+static inline int
+fi_ep_export_xpu(struct fid_ep *ep, uint64_t flags,
+		 struct fid_xpu_ep *xpu_ep)
+{
+	return ep->ops->export_xpu(ep, flags, xpu_ep);
 }
 
 #endif

@@ -5,6 +5,7 @@
  * Copyright (c) 2015 Los Alamos Nat. Security, LLC. All rights reserved.
  * Copyright (c) 2020 Amazon.com, Inc. or its affiliates.
  * Copyright (c) 2022 DataDirect Networks, Inc. All rights reserved.
+ * Copyright (c) 2025 VDURA, Inc. All rights reserved.
  *
  * This software is available to you under a choice of one of two
  * licenses.  You may choose to be licensed under the terms of the GNU
@@ -84,10 +85,20 @@ struct ofi_common_locks common_locks = {
 	.util_fabric_lock = PTHREAD_MUTEX_INITIALIZER,
 };
 
+int ofi_fork_unsafe;
 size_t ofi_universe_size = 1024;
 int ofi_av_remove_cleanup;
 char *ofi_offload_coll_prov_name = NULL;
 
+
+void ofi_params_init(void)
+{
+	fi_param_get_bool(NULL, "fork_unsafe", &ofi_fork_unsafe);
+	fi_param_get_size_t(NULL, "universe_size", &ofi_universe_size);
+	fi_param_get_bool(NULL, "av_remove_cleanup", &ofi_av_remove_cleanup);
+	fi_param_get_str(NULL, "offload_coll_provider",
+			 &ofi_offload_coll_prov_name);
+}
 
 int ofi_genlock_init(struct ofi_genlock *lock,
 		     enum ofi_lock_type lock_type)
@@ -98,29 +109,16 @@ int ofi_genlock_init(struct ofi_genlock *lock,
 	switch (lock->lock_type) {
 	case OFI_LOCK_SPINLOCK:
 		ret = ofi_spin_init(&lock->base.spinlock);
-		lock->lock = (ofi_genlock_lockop_t) ofi_spin_lock_op;
-		lock->unlock = (ofi_genlock_lockop_t) ofi_spin_unlock_op;
-		lock->held = (ofi_genlock_lockheld_t) ofi_spin_held_op;
 		break;
 	case OFI_LOCK_MUTEX:
 		ret = ofi_mutex_init(&lock->base.mutex);
-		lock->lock = (ofi_genlock_lockop_t) ofi_mutex_lock_op;
-		lock->unlock = (ofi_genlock_lockop_t) ofi_mutex_unlock_op;
-		lock->held = (ofi_genlock_lockheld_t) ofi_mutex_held_op;
 		break;
 	case OFI_LOCK_NOOP:
 		/* Use mutex for debug no-op support */
 		ret = ofi_mutex_init(&lock->base.mutex);
-		lock->lock = (ofi_genlock_lockop_t) ofi_mutex_lock_noop;
-		lock->unlock = (ofi_genlock_lockop_t) ofi_mutex_unlock_noop;
-		lock->held = (ofi_genlock_lockheld_t) ofi_mutex_held_op;
 		break;
 	case OFI_LOCK_NONE:
 		ret = 0;
-		lock->base.nolock = NULL;
-		lock->lock = (ofi_genlock_lockop_t) ofi_nolock_lock_op;
-		lock->unlock = (ofi_genlock_lockop_t) ofi_nolock_unlock_op;
-		lock->held = (ofi_genlock_lockheld_t) ofi_nolock_held_op;
 		break;
 	default:
 		ret = -FI_EINVAL;
@@ -304,6 +302,52 @@ uint32_t ofi_generate_seed(void)
 	return rand_seed;
 }
 
+static bool ofi_parse_env_int(const char *name, int *out)
+{
+	const char *e = getenv(name);
+	if (!e || !*e)
+		return false;
+
+	char *ep;
+	long val = strtol(e, &ep, 10);
+	if (ep == e)
+		return false;
+
+	*out = (int) val;
+	return true;
+}
+
+void ofi_get_local_rank_info(int *local_rank_count, int *local_rank)
+{
+	static const struct {
+		const char *count_var;
+		const char *rank_var;
+	} launchers[] = {
+		{ "MPI_LOCALNRANKS", "MPI_LOCALRANKID" },
+		{ "OMPI_COMM_WORLD_LOCAL_SIZE", "OMPI_COMM_WORLD_LOCAL_RANK" },
+		{ "PSC_MPI_PPN", "PSC_MPI_NODE_RANK" },
+		{ "LOCAL_WORLD_SIZE", "LOCAL_RANK" },
+		{ "SLURM_NTASKS_PER_NODE", "SLURM_LOCALID" },
+		{ "CCL_LOCAL_SIZE", "CCL_LOCAL_RANK" },
+	};
+
+	if (local_rank_count)
+		*local_rank_count = -1;
+	if (local_rank)
+		*local_rank = -1;
+
+	for (size_t i = 0; i < ARRAY_SIZE(launchers); i++) {
+		int count;
+		if (ofi_parse_env_int(launchers[i].count_var, &count) && count > 0) {
+			if (local_rank_count)
+				*local_rank_count = count;
+			if (local_rank)
+				ofi_parse_env_int(launchers[i].rank_var, local_rank);
+			return;
+		}
+	}
+}
+
 uint64_t ofi_get_realtime_ns(void)
 {
 	struct timespec now;
@@ -353,6 +397,7 @@ uint16_t ofi_get_sa_family(const struct fi_info *info)
 	case FI_SOCKADDR_IB:
 		return AF_IB;
 	case FI_SOCKADDR:
+	case FI_SOCKADDR_IP:
 	case FI_FORMAT_UNSPEC:
 		if (info->src_addr)
 			return ((struct sockaddr *) info->src_addr)->sa_family;
@@ -380,6 +425,19 @@ const char *ofi_straddr(char *buf, size_t *len,
 
 	switch (addr_format) {
 	case FI_SOCKADDR:
+		sock_addr = addr;
+		switch (sock_addr->sa_family) {
+		case AF_INET:
+			goto sa_sin;
+		case AF_INET6:
+			goto sa_sin6;
+		case AF_IB:
+			goto sa_ib;
+		default:
+			return NULL;
+		}
+		break;
+	case FI_SOCKADDR_IP:
 		sock_addr = addr;
 		switch (sock_addr->sa_family) {
 		case AF_INET:
@@ -418,6 +476,7 @@ sa_sin6:
 				str, *((uint16_t *)addr + 8), *((uint32_t *)addr + 5));
 		break;
 	case FI_SOCKADDR_IB:
+sa_ib:
 		sib = addr;
 		memset(str, 0, sizeof(str));
 		if (!inet_ntop(AF_INET6, sib->sib_addr, str, INET6_ADDRSTRLEN))
@@ -444,7 +503,7 @@ sa_sin6:
 			     *((uint64_t *)addr + 2), *((uint64_t *)addr + 3));
 		break;
 	case FI_ADDR_OPX:
-		size = snprintf(buf, *len, "fi_addr_opx://%016lx", *(uint64_t *)addr);
+		size = snprintf(buf, *len, "fi_addr_opx://%016" PRIx64, *(uint64_t *)addr);
 		break;
 	case FI_ADDR_MLX:
 		size = snprintf(buf, *len, "fi_addr_mlx://%p", addr);
@@ -847,8 +906,9 @@ static int ofi_ifname_toaddr(const char *name, uint32_t *addr_format,
 		return ret;
 
 	for (ifa = ifaddrs; ifa; ifa = ifa->ifa_next) {
-		if (ifa->ifa_addr->sa_family != AF_INET &&
-		    ifa->ifa_addr->sa_family != AF_INET6)
+		if (ifa->ifa_addr == NULL ||
+		    (ifa->ifa_addr->sa_family != AF_INET &&
+		     ifa->ifa_addr->sa_family != AF_INET6))
 			continue;
 		if (!strcmp(name, ifa->ifa_name))
 			break;
@@ -988,6 +1048,7 @@ bool ofi_is_wildcard_listen_addr(const char *node, const char *service,
 
 	if (hints && hints->addr_format != FI_FORMAT_UNSPEC &&
 	    hints->addr_format != FI_SOCKADDR &&
+	    hints->addr_format != FI_SOCKADDR_IP &&
 	    hints->addr_format != FI_SOCKADDR_IN &&
 	    hints->addr_format != FI_SOCKADDR_IN6)
 		return false;
@@ -1053,19 +1114,19 @@ size_t ofi_mask_addr(struct sockaddr *maskaddr, const struct sockaddr *srcaddr,
 	return len;
 }
 
-void ofi_straddr_log_internal(const char *func, int line,
+void ofi_straddr_log_internal(const char *func, int line, uint32_t addr_format,
 			      const struct fi_provider *prov,
 			      enum fi_log_level level,
 			      enum fi_log_subsys subsys, char *log_str,
 			      const void *addr)
 {
 	char buf[OFI_ADDRSTRLEN];
-	uint32_t addr_format;
 	size_t len = sizeof(buf);
 
 	if (fi_log_enabled(prov, level, subsys)) {
 		if (addr) {
-			addr_format = ofi_translate_addr_format(ofi_sa_family(addr));
+			if (addr_format == FI_FORMAT_UNSPEC)
+				addr_format = ofi_translate_addr_format(ofi_sa_family(addr));
 			fi_log(prov, level, subsys, func, line, "%s: %s\n", log_str,
 			       ofi_straddr(buf, &len, addr_format, addr));
 		} else {
@@ -1417,16 +1478,39 @@ int ofi_bsock_async_done(const struct fi_provider *prov,
 	uint8_t ctrl[CMSG_SPACE(sizeof(*serr) * 2)];
 	int ret;
 
+	int val = 0;
+	socklen_t len = sizeof(val);
+	ret = getsockopt(bsock->sock, SOL_SOCKET, SO_ERROR, &val, &len);
+	if (ret < 0) {
+		FI_WARN(prov, FI_LOG_EP_DATA,
+			"Error reading socket error (%s)\n", strerror(errno));
+		return -errno;
+	}
+	if (val != 0) {
+		FI_WARN(prov, FI_LOG_EP_DATA,
+			"Socket error (%s)\n", strerror(val));
+		return -val;
+	}
+
 	msg.msg_control = &ctrl;
 	msg.msg_controllen = sizeof(ctrl);
 	ret = recvmsg(bsock->sock, &msg, MSG_ERRQUEUE);
 	if (ret < 0) {
+		if (OFI_SOCK_TRY_SND_RCV_AGAIN(errno))
+			return 0;
+
 		FI_WARN(prov, FI_LOG_EP_DATA,
 			"Error reading MSG_ERRQUEUE (%s)\n", strerror(errno));
 		return -errno;
 	}
 
-	assert(!(msg.msg_flags & MSG_CTRUNC));
+	if (msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) {
+		FI_WARN(prov, FI_LOG_EP_DATA,
+			"Truncated message on MSG_ERRQUEUE (flags: 0x%x, ctrl len: %zu, received len: %zu)\n",
+			msg.msg_flags, sizeof(ctrl), msg.msg_controllen);
+		return -FI_EINVAL;
+	}
+
 	cmsg = CMSG_FIRSTHDR(&msg);
 	if ((cmsg->cmsg_level != SOL_IP && cmsg->cmsg_type != IP_RECVERR) &&
 	    (cmsg->cmsg_level != SOL_IPV6 && cmsg->cmsg_type != IPV6_RECVERR)) {
@@ -1724,8 +1808,8 @@ int ofi_pollfds_wait(struct ofi_pollfds *pfds,
 			if (pfds->fds[i].revents) {
 				ctx = ofi_pollfds_get_ctx(pfds, pfds->fds[i].fd);
 				if (ctx) {
-					events[ret].events = pfds->fds[i].revents;
-					events[ret++].data.ptr = ctx->context;
+					OFI_EPOLL_EVT_EVENTS(events[ret]) = pfds->fds[i].revents;
+					OFI_EPOLL_EVT_DATA(events[ret++]) = ctx->context;
 				}
 				cnt--;
 			}
@@ -2073,31 +2157,29 @@ void ofi_get_list_of_addr(const struct fi_provider *prov, const char *env_name,
 	if (ret)
 		goto insert_lo;
 
-	if (iface) {
-		for (ifa = ifaddrs; ifa != NULL; ifa = ifa->ifa_next) {
-			if (!strncmp(iface, ifa->ifa_name, strlen(iface) + 1))
-				break;
-		}
-		if (ifa == NULL) {
-			FI_INFO(prov, FI_LOG_CORE,
-				"Can't set filter to unknown interface: (%s)\n",
-				iface);
-			iface = NULL;
-		}
-	}
 	for (ifa = ifaddrs; ifa != NULL; ifa = ifa->ifa_next) {
-		if (ifa->ifa_addr == NULL ||
-			!(ifa->ifa_flags & IFF_UP) ||
-			!(ifa->ifa_flags & IFF_RUNNING) ||
-			(ifa->ifa_flags & IFF_LOOPBACK) ||
-			((ifa->ifa_addr->sa_family != AF_INET) &&
-			(ifa->ifa_addr->sa_family != AF_INET6)))
-			continue;
 		if (iface && strncmp(iface, ifa->ifa_name, strlen(iface) + 1)) {
 			FI_DBG(prov, FI_LOG_CORE,
 				"Skip (%s) interface\n", ifa->ifa_name);
 			continue;
 		}
+		if (ifa->ifa_addr == NULL || !(ifa->ifa_flags & IFF_UP) ||
+		    !(ifa->ifa_flags & IFF_RUNNING) ||
+		    (ifa->ifa_flags & IFF_LOOPBACK) ||
+		    ((ifa->ifa_addr->sa_family != AF_INET) &&
+		    (ifa->ifa_addr->sa_family != AF_INET6)))
+			continue;
+
+		/* Skip VPN/PPP tunnels unless explicitly requested. IFF_POINTOPOINT
+		 * is not defined on Windows, so guard accordingly. */
+#ifdef IFF_POINTOPOINT
+		if (!iface && (ifa->ifa_flags & IFF_POINTOPOINT)) {
+			FI_DBG(prov, FI_LOG_CORE,
+				"Skip point-to-point interface (%s)\n",
+				ifa->ifa_name);
+			continue;
+		}
+#endif /* IFF_POINTOPOINT */
 
 		addr_entry = calloc(1, sizeof(*addr_entry));
 		if (!addr_entry)
@@ -2385,13 +2467,19 @@ size_t ofi_vrb_speed(uint8_t speed, uint8_t width)
 		break;
 	case 4:
 	case 8:
-		speed_val = 8 * gbit_2_bit_coef;
+		speed_val = 10 * gbit_2_bit_coef;
 		break;
 	case 16:
 		speed_val = 14 * gbit_2_bit_coef;
 		break;
 	case 32:
 		speed_val = 25 * gbit_2_bit_coef;
+		break;
+	case 64:
+		speed_val = 50 * gbit_2_bit_coef;
+		break;
+	case 128:
+		speed_val = 100 * gbit_2_bit_coef;
 		break;
 	default:
 		speed_val = 0;
@@ -2411,6 +2499,9 @@ size_t ofi_vrb_speed(uint8_t speed, uint8_t width)
 	case 8:
 		width_val = 12;
 		break;
+	case 16:
+		width_val = 2;
+		break;
 	default:
 		width_val = 0;
 		break;
@@ -2420,4 +2511,4 @@ size_t ofi_vrb_speed(uint8_t speed, uint8_t width)
 }
 
 /* log_prefix is used by fi_log and by prov/util */
-const char *log_prefix = "";
+OFI_THREAD_LOCAL const char *log_prefix = "";

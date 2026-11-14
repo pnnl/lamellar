@@ -251,7 +251,7 @@
       <Optimization>Disabled</Optimization>
       <PreprocessorDefinitions>WIN32;_WINSOCKAPI_=;_CRT_SECURE_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;_WINDOWS;_USRDLL;LIBFABRIC_EXPORTS;HAVE_CONFIG_H;ENABLE_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <DisableSpecificWarnings>4127;4200;4204;4221;4115;4201;4100</DisableSpecificWarnings>
-      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)include\windows;$(ProjectDir)prov\sockets\include;$(ProjectDir)prov\hook\src;$(ProjectDir)prov\hook\include;$(ProjectDir)prov\hook\perf\include;$(ProjectDir)prov\efa\src;$(ProjectDir)prov\efa\src\rxr;$(ProjectDir)prov\efa\src\windows;</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)include\windows;$(ProjectDir)prov\sockets\include;$(ProjectDir)prov\hook\src;$(ProjectDir)prov\hook\include;$(ProjectDir)prov\hook\perf\include;$(ProjectDir)prov\efa\src;$(ProjectDir)prov\efa\src\rdm;$(ProjectDir)prov\efa\src\windows;</AdditionalIncludeDirectories>
       <C99Support>true</C99Support>
       <RuntimeLibrary>MultiThreadedDebug</RuntimeLibrary>
       <UseMSVC>false</UseMSVC>
@@ -357,7 +357,7 @@
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <PreprocessorDefinitions>WIN32;_WINSOCKAPI_=;_CRT_SECURE_NO_WARNINGS;_WINSOCK_DEPRECATED_NO_WARNINGS;_WINDOWS;_USRDLL;LIBFABRIC_EXPORTS;HAVE_CONFIG_H;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)include\windows;$(ProjectDir)prov\sockets\include;$(ProjectDir)prov\hook\src;$(ProjectDir)prov\hook\include;$(ProjectDir)prov\hook\perf\include;$(ProjectDir)prov\efa\src;$(ProjectDir)prov\efa\src\rxr;$(ProjectDir)prov\efa\src\windows;</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(ProjectDir)include;$(ProjectDir)include\windows;$(ProjectDir)prov\sockets\include;$(ProjectDir)prov\hook\src;$(ProjectDir)prov\hook\include;$(ProjectDir)prov\hook\perf\include;$(ProjectDir)prov\efa\src;$(ProjectDir)prov\efa\src\rdm;$(ProjectDir)prov\efa\src\windows;</AdditionalIncludeDirectories>
       <DisableSpecificWarnings>4127;4200;4204;4221;4115;4201;4100</DisableSpecificWarnings>
       <SDLCheck>true</SDLCheck>
       <C99Support>true</C99Support>
@@ -449,6 +449,7 @@
     <ClCompile Include="prov\rxm\src\rxm_hmem.c" />
     <ClCompile Include="prov\rxm\src\rxm_fabric.c" />
     <ClCompile Include="prov\rxm\src\rxm_atomic.c" />
+    <ClCompile Include="prov\rxm\src\rxm_ep_selector.c" />
     <ClCompile Include="prov\rxm\src\rxm_init.c">
       <ForcedIncludeFiles Condition="'$(Configuration)|$(Platform)'=='Debug-v140|x64'">
       </ForcedIncludeFiles>
@@ -701,6 +702,7 @@
     <ClCompile Include="prov\tcp\src\xnet_cm.c" />
     <ClCompile Include="prov\tcp\src\xnet_cq.c" />
     <ClCompile Include="prov\tcp\src\xnet_domain.c" />
+    <ClCompile Include="prov\tcp\src\xnet_av.c" />
     <ClCompile Include="prov\tcp\src\xnet_ep.c" />
     <ClCompile Include="prov\tcp\src\xnet_eq.c" />
     <ClCompile Include="prov\tcp\src\xnet_fabric.c" />
@@ -755,8 +757,12 @@
     <ClCompile Include="prov\util\src\rocr_mem_monitor.c" />
     <ClCompile Include="prov\util\src\ze_mem_monitor.c" />
     <ClCompile Include="prov\util\src\cuda_ipc_monitor.c" />
+    <ClCompile Include="prov\util\src\ze_ipc_monitor.c" />
     <ClCompile Include="prov\util\src\rocr_ipc_monitor.c" />
     <ClCompile Include="prov\util\src\xpmem_monitor.c" />
+    <ClCompile Include="prov\util\src\kdreg2_mem_monitor.c" />
+    <ClCompile Include="prov\util\src\uffd_mem_monitor.c" />
+    <ClCompile Include="prov\util\src\import_mem_monitor.c" />
     <ClCompile Include="prov\coll\src\coll_attr.c" />
     <ClCompile Include="prov\coll\src\coll_av.c" />
     <ClCompile Include="prov\coll\src\coll_av_set.c" />
@@ -867,10 +873,15 @@
   <ItemGroup Condition="'$(Configuration)|$(Platform)'=='Debug-Efa-v142|x64' OR '$(Configuration)|$(Platform)'=='Release-Efa-v142|x64'">
     <ClCompile Include="prov\efa\src\windows\efawin.c" />
     <ClCompile Include="prov\efa\src\efa_av.c" />
+    <ClCompile Include="prov\efa\src\efa_av_array.c" />
+    <ClCompile Include="prov\efa\src\efa_ah.c" />
+    <ClCompile Include="prov\efa\src\efa_conn.c" />
     <ClCompile Include="prov\efa\src\efa_hmem.c" />
     <ClCompile Include="prov\efa\src\efa_device.c" />
     <ClCompile Include="prov\efa\src\efa_domain.c" />
+    <ClCompile Include="prov\efa\src\efa_domain_util.c" />
     <ClCompile Include="prov\efa\src\efa_fabric.c" />
+    <ClCompile Include="prov\efa\src\efa_fabric_util.c" />
     <ClCompile Include="prov\efa\src\efa_mr.c" />
     <ClCompile Include="prov\efa\src\efa_shm.c" />
     <ClCompile Include="prov\efa\src\efa_strerror.c" />
@@ -881,10 +892,14 @@
     <ClCompile Include="prov\efa\src\efa_prov.c" />
     <ClCompile Include="prov\efa\src\efa_env.c" />
     <ClCompile Include="prov\efa\src\efa_cntr.c" />
-    <ClCompile Include="prov\efa\src\dgram\efa_dgram_ep.c" />
-    <ClCompile Include="prov\efa\src\dgram\efa_dgram_cq.c" />
-    <ClCompile Include="prov\efa\src\dgram\efa_dgram_msg.c" />
-    <ClCompile Include="prov\efa\src\dgram\efa_dgram_rma.c" />
+    <ClCompile Include="prov\efa\src\efa_hw_cntr.c" />
+    <ClCompile Include="prov\efa\src\efa_msg.c" />
+    <ClCompile Include="prov\efa\src\efa_rma.c" />
+    <ClCompile Include="prov\efa\src\efa_cq.c" />
+    <ClCompile Include="prov\efa\src\efa_ep.c" />
+    <ClCompile Include="prov\efa\src\efa_direct_ope.c" />
+    <ClCompile Include="prov\efa\src\rdm\efa_rdm_domain.c" />
+    <ClCompile Include="prov\efa\src\rdm\efa_rdm_fabric.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_ope.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_rxe_map.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_atomic.c" />
@@ -893,6 +908,7 @@
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_msg.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_pke.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_pke_cmd.c" />
+    <ClCompile Include="prov\efa\src\rdm\efa_rdm_pke_print.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_pke_utils.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_pke_nonreq.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_pke_req.c" />
@@ -902,7 +918,9 @@
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_pke_rtr.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_pkt_type.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_rma.c" />
+    <ClCompile Include="prov\efa\src\rdm\efa_rdm_cntr.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_cq.c" />
+    <ClCompile Include="prov\efa\src\rdm\efa_rdm_mr.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_peer.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_srx.c" />
     <ClCompile Include="prov\efa\src\rdm\efa_rdm_util.c" />
@@ -950,6 +968,8 @@
     <ClInclude Include="include\rdma\fi_trigger.h" />
     <ClInclude Include="include\rdma\fi_collective.h" />
     <ClInclude Include="include\rdma\fi_profile.h" />
+    <ClInclude Include="include\rdma\fi_xpu.h" />
+    <ClInclude Include="include\rdma\fi_xpu_device.h" />
     <ClInclude Include="include\rdma\providers\fi_log.h" />
     <ClInclude Include="include\rdma\providers\fi_peer.h" />
     <ClInclude Include="include\rdma\providers\fi_prov.h" />
@@ -981,6 +1001,7 @@
     <ClInclude Include="prov\rxd\src\rxd.h" />
     <ClInclude Include="prov\rxd\src\rxd_proto.h" />
     <ClInclude Include="prov\rxm\src\rxm.h" />
+    <ClInclude Include="prov\rxm\src\rxm_ep_selector.h" />
     <ClInclude Include="prov\sockets\include\sock.h" />
     <ClInclude Include="prov\sockets\include\sock_util.h" />
     <ClInclude Include="prov\udp\src\udpx.h" />
@@ -1005,20 +1026,29 @@
     <ClInclude Include="prov\efa\src\windows\infiniband\verbs.h" />
     <ClInclude Include="prov\efa\src\windows\infiniband\verbs_defs.h" />
     <ClInclude Include="prov\efa\src\efa.h" />
+    <ClInclude Include="prov\efa\src\efa_fabric_util.h" />
     <ClInclude Include="prov\efa\src\efa_av.h" />
+    <ClInclude Include="prov\efa\src\efa_av_array.h" />
+    <ClInclude Include="prov\efa\src\efa_ah.h" />
+    <ClInclude Include="prov\efa\src\efa_conn.h" />
     <ClInclude Include="prov\efa\src\efa_base_ep.h" />
     <ClInclude Include="prov\efa\src\efa_cntr.h" />
-    <ClInclude Include="prov\efa\src\dgram\efa_dgram.h" />
+    <ClInclude Include="prov\efa\src\efa_hw_cntr.h" />
+    <ClInclude Include="prov\efa\src\rdm\efa_rdm_ep.h" />
+    <ClInclude Include="prov\efa\src\rdm\efa_rdm_fabric.h" />
+    <ClInclude Include="prov\efa\src\rdm\efa_rdm_cntr.h" />
     <ClInclude Include="prov\efa\src\rdm\efa_rdm_pke_utils.h" />
     <ClInclude Include="prov\efa\src\rdm\efa_rdm_pke_nonreq.h" />
     <ClInclude Include="prov\efa\src\rdm\efa_rdm_atomic.h" />
     <ClInclude Include="prov\efa\src\rdm\efa_rdm_msg.h" />
     <ClInclude Include="prov\efa\src\rdm\efa_rdm_pke.h" />
+    <ClInclude Include="prov\efa\src\rdm\efa_rdm_peer.h" />
     <ClInclude Include="prov\efa\src\rdm\efa_rdm_pkt_type.h" />
-    <ClInclude Include="prov\efa\src\rdm\rxr_pkt_type_req.h" />
+    <ClInclude Include="prov\efa\src\rdm\efa_rdm_pkt_type_req.h" />
     <ClInclude Include="prov\efa\src\rdm\efa_rdm_rma.h" />
     <ClInclude Include="prov\efa\src\rdm\efa_rdm_srx.h" />
     <ClInclude Include="prov\efa\src\rdm\efa_rdm_util.h" />
+    <ClInclude Include="prov\efa\src\rdm\efa_rdm_mr.h" />
   </ItemGroup>
   <ItemGroup>
     <None Include="libfabric.def" />

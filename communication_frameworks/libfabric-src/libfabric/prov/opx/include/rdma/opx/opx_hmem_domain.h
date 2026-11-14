@@ -1,5 +1,5 @@
 /*
- * Copyright (C) 2024-2024 Cornelis Networks.
+ * Copyright (C) 2024-2026 Cornelis Networks.
  *
  * This software is available to you under a choice of one of two
  * licenses.  You may choose to be licensed under the terms of the GNU
@@ -36,14 +36,22 @@
 #include "rdma/fi_domain.h"
 #include "rdma/opx/fi_opx_hfi1_packet.h"
 
+#include "ofi_hmem.h"
 #include "ofi_util.h"
 #include "ofi_mr.h"
 
 #define OPX_HMEM_NO_LOCK_ON_CLEANUP (0)
 
-#define OPX_HMEM_DEV_REG_SEND_THRESHOLD_DEFAULT	(4096)
-#define OPX_HMEM_DEV_REG_RECV_THRESHOLD_DEFAULT	(FI_OPX_HFI1_PACKET_MTU)
-#define OPX_HMEM_DEV_REG_THRESHOLD_MAX		(FI_OPX_HFI1_PACKET_MTU)
+#if HAVE_CUDA
+#define OPX_HMEM_DEV_REG_SEND_THRESHOLD_DEFAULT 512
+#elif HAVE_ROCR
+#define OPX_HMEM_DEV_REG_SEND_THRESHOLD_DEFAULT 512
+#else
+#define OPX_HMEM_DEV_REG_SEND_THRESHOLD_DEFAULT 4096
+#endif
+
+#define OPX_HMEM_DEV_REG_RECV_THRESHOLD_DEFAULT (OPX_HFI1_PKT_SIZE)
+#define OPX_HMEM_DEV_REG_THRESHOLD_MAX		(OPX_HFI1_PKT_SIZE)
 #define OPX_HMEM_DEV_REG_THRESHOLD_MIN		(0)
 
 #ifdef __cplusplus
@@ -55,18 +63,25 @@ struct opx_hmem_fabric {
 };
 
 struct opx_hmem_domain {
-	struct util_domain	util_domain;
-	struct ofi_mr_cache	*hmem_cache;
-	struct fi_opx_domain	*opx_domain;
-	struct dlist_entry	list_entry; /* linked to hmem_domain_list */
-	uint32_t		devreg_copy_from_threshold;
-	uint32_t		devreg_copy_to_threshold;
+	struct util_domain    util_domain;
+	struct ofi_mr_cache  *hmem_cache;
+	struct fi_opx_domain *opx_domain;
+	struct dlist_entry    list_entry; /* linked to hmem_domain_list */
+	struct ofi_mr_cache  *ipc_cache;
+#if HAVE_CUDA
+	struct {
+		CUstream stream;
+	} cuda;
+#endif
+	uint32_t devreg_copy_from_threshold;
+	uint32_t devreg_copy_to_threshold;
+	uint32_t dmabuf_supported;
 };
 
-int opx_hmem_close_domain(struct opx_hmem_domain *hmem_domain, int locked);
-int opx_hmem_open_domain(struct opx_hmem_fabric *hmem_fabric,
-			 struct fi_info *info,
-			 struct opx_hmem_domain **opx_hmem_domain);
+void opx_hmem_cleanup_mr_cache(struct opx_hmem_domain *hmem_domain, int locked);
+int  opx_hmem_close_domain(struct opx_hmem_domain *hmem_domain, int locked);
+int  opx_hmem_open_domain(struct opx_hmem_fabric *hmem_fabric, struct fi_info *info,
+			  struct opx_hmem_domain **opx_hmem_domain);
 
 int opx_hmem_close_fabric(struct opx_hmem_fabric *opx_hmem_fabric);
 int opx_hmem_open_fabric(struct opx_hmem_fabric **opx_hmem_fabric);

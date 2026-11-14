@@ -54,6 +54,7 @@
 #include "rdma/fi_errno.h"
 #include "ofi_enosys.h"
 #include "ofi.h"
+#include "ofi_util.h"
 
 #include "usnic_direct.h"
 #include "usnic_ip_utils.h"
@@ -481,7 +482,7 @@ usdf_am_insert_sync(struct fid_av *fav, const void *addr, size_t count,
 			u_dest->ds_dest.ds_udp.u_hdr.uh_ip.frag_off |=
 				htons(IP_DF);
 			dest->ds_dest = *u_dest;
-			fi_addr[i] = (fi_addr_t)dest;
+			fi_addr[i] = (fi_addr_t)(uintptr_t)dest;
 			LIST_INSERT_HEAD(&av->av_addresses, dest,
 					 ds_addresses_entry);
 			++ret_count;
@@ -688,7 +689,8 @@ static struct fi_ops_av usdf_am_ops_async = {
 	.insertsym = fi_no_av_insertsym,
 	.remove = usdf_am_remove,
 	.lookup = usdf_am_lookup,
-	.straddr = usdf_av_straddr
+	.straddr = usdf_av_straddr,
+	.lookup2 = ofi_av_lookup2,
 };
 
 static struct fi_ops_av usdf_am_ops_sync = {
@@ -698,7 +700,8 @@ static struct fi_ops_av usdf_am_ops_sync = {
 	.insertsym = fi_no_av_insertsym,
 	.remove = usdf_am_remove,
 	.lookup = usdf_am_lookup,
-	.straddr = usdf_av_straddr
+	.straddr = usdf_av_straddr,
+	.lookup2 = ofi_av_lookup2,
 };
 
 static int usdf_av_process_attr(struct fi_av_attr *attr)
@@ -829,6 +832,7 @@ struct sockaddr_in *usdf_format_to_sin(const struct fi_info *info, const void *a
 	switch (info->addr_format) {
 	case FI_FORMAT_UNSPEC:
 	case FI_SOCKADDR:
+	case FI_SOCKADDR_IP:
 	case FI_SOCKADDR_IN:
 		return (struct sockaddr_in *)addr;
 	case FI_ADDR_STR:
@@ -861,6 +865,7 @@ void *usdf_sin_to_format(const struct fi_info *info, void *addr, size_t *len)
 	switch (info->addr_format) {
 	case FI_FORMAT_UNSPEC:
 	case FI_SOCKADDR:
+	case FI_SOCKADDR_IP:
 	case FI_SOCKADDR_IN:
 		if (len)
 			*len = sizeof(struct sockaddr_in);

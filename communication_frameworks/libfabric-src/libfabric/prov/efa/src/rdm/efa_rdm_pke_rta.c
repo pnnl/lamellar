@@ -15,6 +15,7 @@
 #include "efa_rdm_protocol.h"
 #include "efa_rdm_pke_rta.h"
 #include "efa_rdm_pke_req.h"
+#include "efa_rdm_pke_utils.h"
 
 /**
  * @brief initialize the common elements of WRITE_RTA, FETCH_RTA and COMPARE_RTA
@@ -72,7 +73,8 @@ ssize_t efa_rdm_pke_init_rta_common(struct efa_rdm_pke *pkt_entry,
 	data_size = ret;
 
 	pkt_entry->pkt_size = hdr_size + data_size;
-	pkt_entry->ope = txe;
+	efa_rdm_pke_set_ope(pkt_entry, txe);
+	pkt_entry->peer = txe->peer;
 	return 0;
 }
 
@@ -91,17 +93,17 @@ struct efa_rdm_ope *efa_rdm_pke_alloc_rta_rxe(struct efa_rdm_pke *pkt_entry, int
 	struct efa_rdm_ope *rxe;
 	struct efa_rdm_rta_hdr *rta_hdr;
 
-	rxe = efa_rdm_ep_alloc_rxe(pkt_entry->ep, pkt_entry->addr, op);
+	rxe = efa_rdm_ep_alloc_rxe(pkt_entry->ep, pkt_entry->peer, op);
 	if (OFI_UNLIKELY(!rxe)) {
 		EFA_WARN(FI_LOG_CQ,
 			"RX entries exhausted.\n");
 		return NULL;
 	}
 
-	if (op == ofi_op_atomic) {
-		rxe->addr = pkt_entry->addr;
+	rxe->internal_flags |= EFA_RDM_OPE_INTERNAL;
+
+	if (op == ofi_op_atomic)
 		return rxe;
-	}
 
 	rta_hdr = (struct efa_rdm_rta_hdr *)pkt_entry->wiredata;
 	rxe->atomic_hdr.atomic_op = rta_hdr->atomic_op;
@@ -160,6 +162,7 @@ ssize_t efa_rdm_pke_init_write_rta(struct efa_rdm_pke *pkt_entry,
  */
 void efa_rdm_pke_handle_write_rta_send_completion(struct efa_rdm_pke *pkt_entry)
 {
+	efa_rdm_pke_assert_ope_valid(pkt_entry);
 	efa_rdm_ope_handle_send_completed(pkt_entry->ope);
 }
 
@@ -221,7 +224,7 @@ int efa_rdm_pke_proc_write_rta(struct efa_rdm_pke *pkt_entry)
 	for (i = 0; i < iov_count; ++i) {
 		/* Get hmem_iface from MR */
 		efa_mr = (struct efa_mr*) ofi_mr_map_get(&pkt_entry->ep->base_ep.util_ep.domain->mr_map, (rta_hdr->rma_iov + i)->key);
-		hmem_iface = efa_mr->peer.iface;
+		hmem_iface = efa_mr->iface;
 
 		if (hmem_iface == FI_HMEM_SYSTEM) {
 			ofi_atomic_write_handlers[op][dt](iov[i].iov_base,
@@ -397,7 +400,7 @@ int efa_rdm_pke_proc_fetch_rta(struct efa_rdm_pke *pkt_entry)
 	offset = 0;
 	for (i = 0; i < rxe->iov_count; ++i) {
 		efa_mr = (struct efa_mr*) ofi_mr_map_get(&ep->base_ep.util_ep.domain->mr_map, (efa_rdm_pke_get_rta_hdr(pkt_entry)->rma_iov + i)->key);
-		hmem_iface = efa_mr->peer.iface;
+		hmem_iface = efa_mr->iface;
 		if (hmem_iface == FI_HMEM_SYSTEM) {
 			ofi_atomic_readwrite_handlers[op][dt](rxe->iov[i].iov_base,
 			                                      data + offset,
@@ -531,7 +534,7 @@ int efa_rdm_pke_proc_compare_rta(struct efa_rdm_pke *pkt_entry)
 	offset = 0;
 	for (i = 0; i < rxe->iov_count; ++i) {
 		efa_mr = (struct efa_mr*) ofi_mr_map_get(&ep->base_ep.util_ep.domain->mr_map, (efa_rdm_pke_get_rta_hdr(pkt_entry)->rma_iov + i)->key);
-		hmem_iface = efa_mr->peer.iface;
+		hmem_iface = efa_mr->iface;
 
 		if (hmem_iface == FI_HMEM_SYSTEM) {
 			ofi_atomic_swap_handler(op, dt, rxe->iov[i].iov_base,

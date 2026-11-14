@@ -50,6 +50,12 @@
 #endif
 
 /*
+ * Explicitly declare cuCtxCreate_v2 so we can reference it by name regardless
+ * of what the cuCtxCreate macro expands to in a given CUDA toolkit version.
+ */
+CUresult CUDAAPI cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice dev);
+
+/*
  * Convenience higher-order macros for enumerating CUDA driver/runtime and
  * NVML API function names
  */
@@ -71,10 +77,24 @@
 	_(cuMemGetAddressRange)		\
 	_(cuDeviceGetAttribute)		\
 	_(cuDeviceGet)			\
+	_(cuCtxCreate_v2)		\
+	_(cuCtxDestroy)			\
+	_(cuMemAlloc)			\
+	_(cuMemFree)			\
+	_(cuStreamCreate)		\
+	_(cuStreamDestroy)		\
+	_(cuStreamSynchronize)		\
+	_(cuEventCreate)		\
+	_(cuEventDestroy)		\
+	_(cuEventRecord)		\
+	_(cuEventSynchronize)		\
+	_(cuEventQuery)			\
+	_(cuMemcpyDtoDAsync)		\
 	CUDA_DRIVER_DMABUF_FUNCS_DEF(_)
 
 #define CUDA_RUNTIME_FUNCS_DEF(_)	\
 	_(cudaMemcpy)			\
+	_(cudaMemcpyAsync)		\
 	_(cudaDeviceSynchronize)	\
 	_(cudaFree)			\
 	_(cudaMalloc)			\
@@ -87,7 +107,9 @@
 	_(cudaSetDevice)		\
 	_(cudaIpcOpenMemHandle)		\
 	_(cudaIpcGetMemHandle)		\
-	_(cudaIpcCloseMemHandle)
+	_(cudaIpcCloseMemHandle)	\
+	_(cudaHostAlloc)		\
+	_(cudaFreeHost)
 
 #define NVML_FUNCS_DEF(_)	        \
 	_(nvmlInit_v2)                  \
@@ -95,7 +117,8 @@
 	_(nvmlShutdown)
 
 static struct {
-	int   device_count;
+	int   device_count;                 /* Exposed CUDA device count - can be modified by CUDA_VISIBLE_DEVICES */
+	unsigned int  nvml_device_count;    /* NVML device count - cannot be modified by CUDA_VISIBLE_DEVICES */
 	bool  p2p_access_supported;
 	bool  use_gdrcopy;
 	bool  use_ipc;
@@ -105,6 +128,7 @@ static struct {
 	void *nvml_handle;
 } cuda_attr = {
 	.device_count         = -1,
+	.nvml_device_count    = 0,
 	.p2p_access_supported = false,
 	.use_gdrcopy          = false,
 	.use_ipc              = false,
@@ -117,6 +141,8 @@ static struct {
 static struct {
 	cudaError_t (*cudaMemcpy)(void *dst, const void *src, size_t size,
 				  enum cudaMemcpyKind kind);
+	cudaError_t (*cudaMemcpyAsync)(void *dst, const void *src, size_t size,
+				       enum cudaMemcpyKind kind, CUstream stream);
 	cudaError_t (*cudaDeviceSynchronize)(void);
 	cudaError_t (*cudaFree)(void* ptr);
 	cudaError_t (*cudaMalloc)(void** ptr, size_t size);
@@ -147,6 +173,10 @@ static struct {
 	CUresult (*cuDeviceGetAttribute)(int* pi,
 					 CUdevice_attribute attrib, CUdevice dev);
 	CUresult (*cuDeviceGet)(CUdevice* device, int ordinal);
+	CUresult (*cuCtxCreate_v2)(CUcontext *pctx, unsigned int flags, CUdevice dev);
+	CUresult (*cuCtxDestroy)(CUcontext ctx);
+	CUresult (*cuMemAlloc)(CUdeviceptr *dptr, size_t bytesize);
+	CUresult (*cuMemFree)(CUdeviceptr dptr);
 	cudaError_t (*cudaHostRegister)(void *ptr, size_t size,
 					unsigned int flags);
 	cudaError_t (*cudaHostUnregister)(void *ptr);
@@ -162,6 +192,18 @@ static struct {
 	nvmlReturn_t (*nvmlInit_v2)(void);
 	nvmlReturn_t (*nvmlDeviceGetCount_v2)(unsigned int *deviceCount);
 	nvmlReturn_t (*nvmlShutdown)(void);
+	CUresult (*cuStreamCreate)(CUstream *phStream, unsigned int flags);
+	CUresult (*cuStreamDestroy)(CUstream hStream);
+	CUresult (*cuStreamSynchronize)(CUstream hStream);
+	CUresult (*cuEventCreate)(CUevent *phEvent, unsigned int flags);
+	CUresult (*cuEventDestroy)(CUevent hEvent);
+	CUresult (*cuEventRecord)(CUevent hEvent, CUstream hStream);
+	CUresult (*cuEventSynchronize)(CUevent hEvent);
+	CUresult (*cuEventQuery)(CUevent hEvent);
+	CUresult (*cuMemcpyDtoDAsync)(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
+				      size_t byte_count, CUstream hStream);
+	cudaError_t (*cudaHostAlloc)(void **pHost, size_t size, unsigned int flags);
+	cudaError_t (*cudaFreeHost)(void *ptr);
 } cuda_ops
 #if !ENABLE_CUDA_DLOPEN
 #define CUDA_OPS_INIT(sym) .sym = sym,
@@ -270,7 +312,7 @@ int cuda_set_sync_memops(void *ptr)
 	ofi_cuGetErrorName(cu_result, &cu_error_name);
 	ofi_cuGetErrorString(cu_result, &cu_error_str);
 	FI_WARN(&core_prov, FI_LOG_CORE,
-		"Failed to perform cuPointerSetAttribute: %s:%s\n",
+		"Failed to set CU_POINTER_ATTRIBUTE_SYNC_MEMOPS: %s:%s\n",
 		cu_error_name, cu_error_str);
 	return -FI_EINVAL;
 }
@@ -324,6 +366,90 @@ cudaError_t ofi_cudaMalloc(void **ptr, size_t size)
 cudaError_t ofi_cudaFree(void *ptr)
 {
 	return cuda_ops.cudaFree(ptr);
+}
+
+CUresult ofi_cuDeviceGet(CUdevice *device, int ordinal)
+{
+	return cuda_ops.cuDeviceGet(device, ordinal);
+}
+
+/* Explicitly use cuCtxCreate_v2 for a stable API across CUDA toolkit versions.
+ * https://docs.nvidia.com/cuda/archive/12.6.3/cuda-driver-api/group__CUDA__CTX.html#group__CUDA__CTX_1g65dc0012348bc84810e2103a40d8e2cf
+ */
+CUresult ofi_cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice dev)
+{
+	return cuda_ops.cuCtxCreate_v2(pctx, flags, dev);
+}
+
+CUresult ofi_cuCtxDestroy(CUcontext ctx)
+{
+	return cuda_ops.cuCtxDestroy(ctx);
+}
+
+CUresult ofi_cuMemAlloc(CUdeviceptr *dptr, size_t bytesize)
+{
+	return cuda_ops.cuMemAlloc(dptr, bytesize);
+}
+
+CUresult ofi_cuMemFree(CUdeviceptr dptr)
+{
+	return cuda_ops.cuMemFree(dptr);
+}
+
+CUresult ofi_cuStreamCreate(CUstream *phStream, unsigned int flags)
+{
+	return cuda_ops.cuStreamCreate(phStream, flags);
+}
+
+CUresult ofi_cuStreamDestroy(CUstream hStream)
+{
+	return cuda_ops.cuStreamDestroy(hStream);
+}
+
+CUresult ofi_cuStreamSynchronize(CUstream hStream)
+{
+	return cuda_ops.cuStreamSynchronize(hStream);
+}
+
+CUresult ofi_cuEventCreate(CUevent *phEvent, unsigned int flags)
+{
+	return cuda_ops.cuEventCreate(phEvent, flags);
+}
+
+CUresult ofi_cuEventDestroy(CUevent hEvent)
+{
+	return cuda_ops.cuEventDestroy(hEvent);
+}
+
+CUresult ofi_cuEventRecord(CUevent hEvent, CUstream hStream)
+{
+	return cuda_ops.cuEventRecord(hEvent, hStream);
+}
+
+CUresult ofi_cuEventSynchronize(CUevent hEvent)
+{
+	return cuda_ops.cuEventSynchronize(hEvent);
+}
+
+CUresult ofi_cuEventQuery(CUevent hEvent)
+{
+	return cuda_ops.cuEventQuery(hEvent);
+}
+
+CUresult ofi_cuMemcpyDtoDAsync(CUdeviceptr dstDevice, CUdeviceptr srcDevice,
+			       size_t byte_count, CUstream hStream)
+{
+	return cuda_ops.cuMemcpyDtoDAsync(dstDevice, srcDevice, byte_count, hStream);
+}
+
+cudaError_t ofi_cudaHostAlloc(void **pHost, size_t size, unsigned int flags)
+{
+	return cuda_ops.cudaHostAlloc(pHost, size, flags);
+}
+
+cudaError_t ofi_cudaFreeHost(void *ptr)
+{
+	return cuda_ops.cudaFreeHost(ptr);
 }
 
 int cuda_copy_to_dev(uint64_t device, void *dst, const void *src, size_t size)
@@ -420,7 +546,7 @@ int cuda_open_handle(void **handle, size_t size, uint64_t device,
 	return (cuda_ret == cudaErrorAlreadyMapped) ? -FI_EALREADY:-FI_EINVAL;
 }
 
-int cuda_close_handle(void *ipc_ptr)
+int cuda_close_handle(void *ipc_ptr, void **handle)
 {
 	cudaError_t cuda_ret;
 
@@ -487,22 +613,17 @@ static int cuda_hmem_dl_init(void)
 		return -FI_ENOSYS;
 	}
 
-	cuda_attr.driver_handle = dlopen("libcuda.so", RTLD_NOW);
+	cuda_attr.driver_handle = dlopen("libcuda.so.1", RTLD_NOW);
 	if (!cuda_attr.driver_handle) {
 		FI_WARN(&core_prov, FI_LOG_CORE,
-			"Failed to dlopen libcuda.so\n");
+			"Failed to dlopen libcuda.so.1\n");
 		goto err_dlclose_cuda_runtime;
 	}
 
-	cuda_attr.nvml_handle = dlopen("libnvidia-ml.so", RTLD_NOW);
+	cuda_attr.nvml_handle = dlopen("libnvidia-ml.so.1", RTLD_NOW);
 	if (!cuda_attr.nvml_handle) {
 		FI_WARN(&core_prov, FI_LOG_CORE,
-			"Failed to dlopen libnvidia-ml.so.  Trying libnvidia-ml.so.1\n");
-		cuda_attr.nvml_handle = dlopen("libnvidia-ml.so.1", RTLD_NOW);
-		if (!cuda_attr.nvml_handle) {
-			FI_WARN(&core_prov, FI_LOG_CORE,
-			"Failed to dlopen libnvidia-ml.so.1 also, bypassing nvml calls\n");
-		}
+			"Failed to dlopen libnvidia-ml.so.1, bypassing nvml calls\n");
 	}
 
 	CUDA_DRIVER_FUNCS_DEF(CUDA_DRIVER_FUNCS_DLOPEN)
@@ -540,8 +661,6 @@ static int cuda_hmem_verify_devices(void)
 {
 	nvmlReturn_t nvml_ret;
         cudaError_t cuda_ret;
-	unsigned int nvml_device_count = 0;
-
 	/* Check w/ nvmlDeviceGetCount_v2() first, to avoid more expensive
 	 * call to cudaGetDeviceCount() when possible.
 	 */
@@ -555,7 +674,7 @@ static int cuda_hmem_verify_devices(void)
 			return -FI_ENOSYS;
 
 		/* Verify NVIDIA devices are present on the host. */
-		nvml_ret = ofi_nvmlDeviceGetCount_v2(&nvml_device_count);
+		nvml_ret = ofi_nvmlDeviceGetCount_v2(&cuda_attr.nvml_device_count);
 		if (nvml_ret != NVML_SUCCESS) {
 			ofi_nvmlShutdown();
 			return -FI_ENOSYS;
@@ -570,8 +689,8 @@ static int cuda_hmem_verify_devices(void)
 			return -FI_ENOSYS;
 
 		FI_INFO(&core_prov, FI_LOG_CORE,
-			"Number of NVIDIA devices detected: %u\n",
-			nvml_device_count);
+			"Number of NVIDIA devices detected with NVML: %u\n",
+			cuda_attr.nvml_device_count);
 	} else {
 		FI_INFO(&core_prov, FI_LOG_CORE,
 			"Skipping check for NVIDIA devices with NVML routines\n");
@@ -580,7 +699,7 @@ static int cuda_hmem_verify_devices(void)
         /* If NVIDIA devices are present, now perform more expensive check
          * for actual GPUs.
          */
-        if (!cuda_attr.nvml_handle || nvml_device_count > 0) {
+        if (!cuda_attr.nvml_handle || cuda_attr.nvml_device_count > 0) {
                 /* Verify CUDA compute-capable devices are present on the host. */
                 cuda_ret = ofi_cudaGetDeviceCount(&cuda_attr.device_count);
                 switch (cuda_ret) {
@@ -629,8 +748,15 @@ static int cuda_hmem_detect_p2p_access_support(void)
 	CUdevice dev, peer;
 	int can_access_peer = 1;
 
-	if (cuda_attr.device_count <= 1)
+	/* cuda_hmem_verify_devices will return -FI_ENOSYS if no CUDA devices
+	 * are available. If we got here, there must be at least one CUDA
+	 * device. */
+	assert(cuda_attr.device_count >= 1);
+
+	if (cuda_attr.device_count == 1) {
+		cuda_attr.p2p_access_supported = true;
 		return FI_SUCCESS;
+	}
 
 	/*
 	 * CUDA API always enumerates available devices contiguously starting
@@ -708,29 +834,47 @@ int cuda_get_dmabuf_fd(const void *addr, uint64_t size, int *fd,
 #if HAVE_CUDA_DMABUF
 	CUdeviceptr aligned_ptr;
 	CUresult cuda_ret;
-	int ret;
 
 	size_t aligned_size;
 	size_t host_page_size = ofi_get_page_size();
-	void *base_addr;
-	size_t total_size;
+	unsigned long long flags;
 
 	if (!cuda_is_dmabuf_supported())
 		return -FI_EOPNOTSUPP;
 
-	ret = cuda_get_base_addr(addr, size, &base_addr, &total_size);
-	if (ret)
-		return ret;
-
-	aligned_ptr = (uintptr_t) ofi_get_page_start(base_addr, host_page_size);
-	aligned_size = (uintptr_t) ofi_get_page_end((void *) ((uintptr_t) base_addr + total_size - 1),
+	/*
+	 * Use the caller-provided addr and size directly instead of
+	 * querying cuMemGetAddressRange(). For CUDA VMM allocations with
+	 * multiple physical segments mapped into a contiguous VA range,
+	 * cuMemGetAddressRange() only returns the size of the individual
+	 * segment containing the pointer, not the full reserved VA range.
+	 * cuMemGetHandleForAddressRange only requires page align.
+	 */
+	aligned_ptr = (uintptr_t) ofi_get_page_start(addr, host_page_size);
+	aligned_size = (uintptr_t) ofi_get_page_end((void *) ((uintptr_t) addr + size - 1),
 						    host_page_size) - (uintptr_t) aligned_ptr + 1;
 
+	flags = 0;
+#if HAVE_CUDA_DMABUF_MAPPING_TYPE_PCIE
+	flags = CU_MEM_RANGE_FLAG_DMA_BUF_MAPPING_TYPE_PCIE;
+# endif /* HAVE_CUDA_DMABUF_MAPPING_TYPE_PCIE */
 	cuda_ret = cuda_ops.cuMemGetHandleForAddressRange(
 						(void *)fd,
 						aligned_ptr, aligned_size,
 						CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
+						flags);
+
+	if ((cuda_ret == CUDA_ERROR_INVALID_VALUE || cuda_ret == CUDA_ERROR_NOT_SUPPORTED) && flags != 0) {
+		FI_INFO(&core_prov, FI_LOG_CORE,
+			"cuMemGetHandleForAddressRange failed with flags: %llu, "
+			"invalid argument. Retrying with no flags.\n", flags);
+		cuda_ret = cuda_ops.cuMemGetHandleForAddressRange(
+						(void *) fd,
+						aligned_ptr, aligned_size,
+						CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
 						0);
+	}
+
 	if (cuda_ret != CUDA_SUCCESS) {
 		CUDA_DRIVER_LOG_ERR(cuda_ret, "cuMemGetHandleForAddressRange");
 		return -FI_EIO;
@@ -753,6 +897,19 @@ int cuda_get_dmabuf_fd(const void *addr, uint64_t size, int *fd,
 #endif /* HAVE_CUDA_DMABUF */
 }
 
+int cuda_put_dmabuf_fd(int fd)
+{
+#if HAVE_CUDA_DMABUF
+	close(fd);
+	return FI_SUCCESS;
+#else
+	return -FI_ENOSYS;
+#endif /* HAVE_CUDA_DMABUF */
+}
+
+static int cuda_ipc_event_pool_init(void);
+static void cuda_ipc_event_pool_cleanup(void);
+
 int cuda_hmem_init(void)
 {
 	int ret;
@@ -762,6 +919,13 @@ int cuda_hmem_init(void)
 			"Use gdrcopy to copy data to/from CUDA GPU memory. "
 			"If libfabric is not compiled with gdrcopy support, "
 			"this variable is not checked. (default: true)");
+
+	fi_param_define(NULL, "hmem_cuda_use_dmabuf", FI_PARAM_BOOL,
+			"Use dma-buf for sharing buffer with hardware. (default: true)");
+
+	fi_param_define(NULL, "hmem_cuda_enable_async_copy", FI_PARAM_BOOL,
+			"Allow async copy for CUDA transfers. "
+			"(default: true)");
 
 	ret = cuda_hmem_dl_init();
 	if (ret != FI_SUCCESS)
@@ -802,7 +966,7 @@ int cuda_hmem_init(void)
 	 * - cudaMemcpy() is available
 	 */
 	cuda_attr.use_ipc =
-		cuda_attr.p2p_access_supported || cuda_attr.device_count == 1;
+		cuda_attr.p2p_access_supported || cuda_attr.nvml_device_count == 1;
 
 	return FI_SUCCESS;
 
@@ -817,6 +981,7 @@ int cuda_hmem_cleanup(void)
 	cuda_hmem_dl_cleanup();
 	if (cuda_attr.use_gdrcopy)
 		cuda_gdrcopy_hmem_cleanup();
+	cuda_ipc_event_pool_cleanup();
 	return FI_SUCCESS;
 }
 
@@ -929,14 +1094,197 @@ int cuda_get_ipc_handle_size(size_t *size)
 	return FI_SUCCESS;
 }
 
+/*
+ * Async copy event: wraps a CUDA stream + event for non-blocking IPC copies.
+ * Pool of CUDA stream+event pairs for async IPC copies.
+ * Fixed-size array of pre-created stream+event pairs, assigned round-robin.
+ * If more copies are in-flight than pool entries, copies share a stream
+ * (serialized by CUDA stream ordering). Matches UCX's approach of
+ * key->stream_id % max_streams.
+ */
+struct cuda_async_copy_event {
+	CUstream stream;
+	CUevent  event;
+};
+
+#define CUDA_IPC_EVENT_POOL_SIZE 128
+
+static struct cuda_async_copy_event cuda_ipc_events[CUDA_IPC_EVENT_POOL_SIZE];
+static ofi_atomic32_t cuda_ipc_event_pool_initialized;
+static ofi_atomic32_t cuda_ipc_event_next;
+static pthread_mutex_t cuda_ipc_event_pool_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int cuda_ipc_event_pool_init(void)
+{
+	CUresult ret;
+	int i;
+
+	pthread_mutex_lock(&cuda_ipc_event_pool_lock);
+	if (ofi_atomic_load_explicit32(&cuda_ipc_event_pool_initialized,
+				       memory_order_acquire)) {
+		pthread_mutex_unlock(&cuda_ipc_event_pool_lock);
+		return FI_SUCCESS;
+	}
+
+	for (i = 0; i < CUDA_IPC_EVENT_POOL_SIZE; i++) {
+		ret = cuda_ops.cuStreamCreate(&cuda_ipc_events[i].stream,
+					      CU_STREAM_NON_BLOCKING);
+		if (ret != CUDA_SUCCESS) {
+			FI_WARN(&core_prov, FI_LOG_CORE,
+				"cuStreamCreate failed: %d\n", ret);
+			goto fail;
+		}
+
+		ret = cuda_ops.cuEventCreate(&cuda_ipc_events[i].event,
+					     CU_EVENT_DISABLE_TIMING);
+		if (ret != CUDA_SUCCESS) {
+			FI_WARN(&core_prov, FI_LOG_CORE,
+				"cuEventCreate failed: %d\n", ret);
+			cuda_ops.cuStreamDestroy(cuda_ipc_events[i].stream);
+			goto fail;
+		}
+	}
+
+	ofi_atomic_initialize32(&cuda_ipc_event_next, 0);
+	ofi_atomic_store_explicit32(&cuda_ipc_event_pool_initialized, 1,
+				    memory_order_release);
+	pthread_mutex_unlock(&cuda_ipc_event_pool_lock);
+	return FI_SUCCESS;
+
+fail:
+	for (i--; i >= 0; i--) {
+		cuda_ops.cuEventDestroy(cuda_ipc_events[i].event);
+		cuda_ops.cuStreamDestroy(cuda_ipc_events[i].stream);
+	}
+	pthread_mutex_unlock(&cuda_ipc_event_pool_lock);
+	return -FI_ENOSYS;
+}
+
+static void cuda_ipc_event_pool_cleanup(void)
+{
+	int i;
+
+	if (!ofi_atomic_load_explicit32(&cuda_ipc_event_pool_initialized,
+					memory_order_acquire))
+		return;
+
+	for (i = 0; i < CUDA_IPC_EVENT_POOL_SIZE; i++) {
+		cuda_ops.cuEventDestroy(cuda_ipc_events[i].event);
+		cuda_ops.cuStreamDestroy(cuda_ipc_events[i].stream);
+	}
+	ofi_atomic_store_explicit32(&cuda_ipc_event_pool_initialized, 0,
+				    memory_order_release);
+}
+
+int cuda_create_async_copy_event(uint64_t device,
+				 ofi_hmem_async_event_t *event)
+{
+	int idx, ret;
+
+	if (!ofi_atomic_load_explicit32(&cuda_ipc_event_pool_initialized,
+					memory_order_acquire)) {
+		ret = cuda_ipc_event_pool_init();
+		if (ret)
+			return ret;
+	}
+
+	idx = ofi_atomic_inc32(&cuda_ipc_event_next) % CUDA_IPC_EVENT_POOL_SIZE;
+	*event = &cuda_ipc_events[idx];
+	return FI_SUCCESS;
+}
+
+int cuda_free_async_copy_event(uint64_t device, ofi_hmem_async_event_t event)
+{
+	return FI_SUCCESS;
+}
+
+int cuda_async_copy_to_dev(uint64_t device, void *dst, const void *src,
+			   size_t size, ofi_hmem_async_event_t event)
+{
+	struct cuda_async_copy_event *ev = event;
+	cudaError_t cuda_ret;
+	CUresult ret;
+
+	cuda_ret = cuda_ops.cudaMemcpyAsync(dst, src, size,
+					    cudaMemcpyDefault, ev->stream);
+	if (cuda_ret != cudaSuccess) {
+		FI_WARN(&core_prov, FI_LOG_CORE,
+			"cudaMemcpyAsync failed: %s:%s\n",
+			ofi_cudaGetErrorName(cuda_ret),
+			ofi_cudaGetErrorString(cuda_ret));
+		return -FI_EIO;
+	}
+
+	ret = cuda_ops.cuEventRecord(ev->event, ev->stream);
+	if (ret != CUDA_SUCCESS) {
+		FI_WARN(&core_prov, FI_LOG_CORE,
+			"cuEventRecord failed: %d\n", ret);
+		return -FI_EIO;
+	}
+
+	return FI_SUCCESS;
+}
+
+int cuda_async_copy_from_dev(uint64_t device, void *dst, const void *src,
+			     size_t size, ofi_hmem_async_event_t event)
+{
+	struct cuda_async_copy_event *ev = event;
+	cudaError_t cuda_ret;
+	CUresult ret;
+
+	cuda_ret = cuda_ops.cudaMemcpyAsync(dst, src, size,
+					    cudaMemcpyDefault, ev->stream);
+	if (cuda_ret != cudaSuccess) {
+		FI_WARN(&core_prov, FI_LOG_CORE,
+			"cudaMemcpyAsync failed: %s:%s\n",
+			ofi_cudaGetErrorName(cuda_ret),
+			ofi_cudaGetErrorString(cuda_ret));
+		return -FI_EIO;
+	}
+
+	ret = cuda_ops.cuEventRecord(ev->event, ev->stream);
+	if (ret != CUDA_SUCCESS) {
+		FI_WARN(&core_prov, FI_LOG_CORE,
+			"cuEventRecord failed: %d\n", ret);
+		return -FI_EIO;
+	}
+
+	return FI_SUCCESS;
+}
+
+int cuda_async_copy_query(ofi_hmem_async_event_t event)
+{
+	struct cuda_async_copy_event *ev = event;
+	CUresult ret;
+
+	ret = cuda_ops.cuEventQuery(ev->event);
+	if (ret == CUDA_SUCCESS)
+		return FI_SUCCESS;
+
+	if (ret == CUDA_ERROR_NOT_READY)
+		return -FI_EBUSY;
+
+	FI_WARN(&core_prov, FI_LOG_CORE,
+		"cuEventQuery failed: %d\n", ret);
+	return -FI_EIO;
+}
+
 bool cuda_is_gdrcopy_enabled(void)
 {
 	return cuda_attr.use_gdrcopy;
 }
 
+bool cuda_is_dmabuf_requested(void)
+{
+	int use_dmabuf = 1;
+
+	fi_param_get_bool(NULL, "hmem_cuda_use_dmabuf", &use_dmabuf);
+	return use_dmabuf;
+}
+
 bool cuda_is_dmabuf_supported(void)
 {
-	return cuda_attr.dmabuf_supported;
+	return cuda_is_dmabuf_requested() && cuda_attr.dmabuf_supported;
 }
 
 #else
@@ -947,6 +1295,33 @@ int cuda_copy_to_dev(uint64_t device, void *dev, const void *host, size_t size)
 }
 
 int cuda_copy_from_dev(uint64_t device, void *host, const void *dev, size_t size)
+{
+	return -FI_ENOSYS;
+}
+
+int cuda_create_async_copy_event(uint64_t device, ofi_hmem_async_event_t *event)
+{
+	return -FI_ENOSYS;
+}
+
+int cuda_free_async_copy_event(uint64_t device, ofi_hmem_async_event_t event)
+{
+	return -FI_ENOSYS;
+}
+
+int cuda_async_copy_to_dev(uint64_t device, void *dst, const void *src,
+			   size_t size, ofi_hmem_async_event_t event)
+{
+	return -FI_ENOSYS;
+}
+
+int cuda_async_copy_from_dev(uint64_t device, void *dst, const void *src,
+			     size_t size, ofi_hmem_async_event_t event)
+{
+	return -FI_ENOSYS;
+}
+
+int cuda_async_copy_query(ofi_hmem_async_event_t event)
 {
 	return -FI_ENOSYS;
 }
@@ -1009,7 +1384,7 @@ int cuda_open_handle(void **handle, size_t size, uint64_t device,
 	return -FI_ENOSYS;
 }
 
-int cuda_close_handle(void *ipc_ptr)
+int cuda_close_handle(void *ipc_ptr, void **handle)
 {
 	return -FI_ENOSYS;
 }
@@ -1039,8 +1414,18 @@ bool cuda_is_dmabuf_supported(void)
 	return false;
 }
 
+bool cuda_is_dmabuf_requested(void)
+{
+	return false;
+}
+
 int cuda_get_dmabuf_fd(const void *addr, uint64_t size, int *fd,
 		       uint64_t *offset)
+{
+	return -FI_ENOSYS;
+}
+
+int cuda_put_dmabuf_fd(int fd)
 {
 	return -FI_ENOSYS;
 }

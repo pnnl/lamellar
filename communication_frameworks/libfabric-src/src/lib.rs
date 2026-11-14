@@ -5,13 +5,13 @@ use std::path::{Path, PathBuf};
 use std::env;
 
 /// Vendored libfabric release: the official "make dist" tarball from a
-/// libfabric GitHub release (v1.22.0), NOT a git checkout. It ships with
+/// libfabric GitHub release (v2.7.0), NOT a git checkout. It ships with
 /// `configure` already generated, so no Flex/Autoconf/Automake/Libtool/
 /// autogen.sh is required to build it. Unlike PMIx/PRRTE's Sphinx docs, the
 /// tarball's `man/` pages are NOT stripped -- they're wired as an
 /// unconditional prerequisite of the generated `install` target with no
 /// configure-time opt-out, so removing them would break `make install`.
-const LIBFABRIC_VERSION: &str = "1.22.0";
+const LIBFABRIC_VERSION: &str = "2.7.0";
 
 /// Resolve a vendored source tree. The environment variable `env_var` overrides the default location
 /// (the tree shipped next to this crate's manifest, whose absolute path is
@@ -187,6 +187,7 @@ impl Build {
                 // regardless of mtimes lost during copy_rec/git checkout.
                 #[cfg(not(feature = "shared"))]
                 let install_dest = autotools::Config::new(ofi_src_path)
+                    .out_dir(self.out_dir.as_ref().unwrap().join(format!("libfabric-{LIBFABRIC_VERSION}")))
                     .disable_shared()
                     .enable_static()
                     // configure enables io_uring whenever the host has liburing >= 2.1 development files, and the
@@ -202,6 +203,7 @@ impl Build {
 
                 #[cfg(feature = "shared")]
                 let install_dest = autotools::Config::new(ofi_src_path)
+                    .out_dir(self.out_dir.as_ref().unwrap().join(format!("libfabric-{LIBFABRIC_VERSION}")))
                     .enable_shared()
                     .disable_static()
                     .cflag("-O3")
@@ -267,8 +269,12 @@ impl Build {
         let inlined_file_path = out_dir.join("inlined.c");
         let target = self.target.as_ref().expect("TARGET not set");
 
-        let dest = out_dir.join("src");
+        // Keep native source/build/install artifacts separate across bundled releases:
+        // reusing OUT_DIR/src would retain files and cached configure results removed upstream.
+        let native_out = out_dir.join(format!("libfabric-{LIBFABRIC_VERSION}"));
+        let dest = native_out.join("src");
         let src = source_dir();
+        println!("cargo:rerun-if-changed={}", src.display());
 
         copy_rec(&src, &dest).expect("Failed to copy source_dir() to OUT_DIR/src");
 

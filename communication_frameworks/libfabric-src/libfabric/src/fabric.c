@@ -85,6 +85,8 @@ int ofi_init = 0;
 extern struct ofi_common_locks common_locks;
 
 static struct ofi_filter prov_filter;
+static uint32_t ofi_addr_format_filter = FI_FORMAT_UNSPEC;
+static uint32_t ofi_parse_addr_format(const char *str);
 
 
 static struct ofi_prov *
@@ -260,6 +262,11 @@ static int ofi_is_core_prov(const struct fi_provider *provider)
 static int ofi_is_hook_prov(const struct fi_provider *provider)
 {
 	return ofi_prov_ctx(provider)->type == OFI_PROV_HOOK;
+}
+
+static int ofi_is_lnx_prov(const struct fi_provider *provider)
+{
+	return ofi_prov_ctx(provider)->type == OFI_PROV_LNX;
 }
 
 int ofi_apply_filter(struct ofi_filter *filter, const char *name)
@@ -474,7 +481,8 @@ static void ofi_ordered_provs_init(void)
 		/* These are hooking providers only.  Their order
 		 * doesn't matter
 		 */
-		"ofi_hook_perf", "ofi_hook_trace", "ofi_hook_profile", "ofi_hook_debug",
+		"ofi_hook_perf", "ofi_hook_trace", "ofi_hook_profile",
+		"ofi_hook_monitor", "ofi_hook_debug",
 		"ofi_hook_noop", "ofi_hook_hmem", "ofi_hook_dmabuf_peer_mem",
 
 		/* So do the offload providers. */
@@ -500,6 +508,8 @@ static void ofi_set_prov_type(struct fi_provider *provider)
 		ofi_prov_ctx(provider)->type = OFI_PROV_UTIL;
 	else if (ofi_has_offload_prefix(provider->name))
 		ofi_prov_ctx(provider)->type = OFI_PROV_OFFLOAD;
+	else if (ofi_is_lnx(provider->name))
+		ofi_prov_ctx(provider)->type = OFI_PROV_LNX;
 	else
 		ofi_prov_ctx(provider)->type = OFI_PROV_CORE;
 }
@@ -944,12 +954,12 @@ void fi_ini(void)
 			"(default: no). Setting this to yes could improve "
 			"performance at the expense of making fork() potentially "
 			"unsafe");
+
 	fi_param_define(NULL, "universe_size", FI_PARAM_SIZE_T,
 			"Defines the maximum number of processes that will be "
 			"used by distribute OFI application. The provider uses "
 			"this to optimize resource allocations "
 			"(default: provider specific)");
-	fi_param_get_size_t(NULL, "universe_size", &ofi_universe_size);
 
 	fi_param_define(NULL, "av_remove_cleanup", FI_PARAM_BOOL,
 			"When true, release any underlying resources, such as "
@@ -960,13 +970,22 @@ void fi_ini(void)
 			"from peers that are active at the time their "
 			"address is removed from the local AV.  "
 			"(default: false)");
-	fi_param_get_bool(NULL, "av_remove_cleanup", &ofi_av_remove_cleanup);
 
 	fi_param_define(NULL, "offload_coll_provider", FI_PARAM_STRING,
 			"The name of a colective offload provider (default: \
 			empty - no provider)");
-	fi_param_get_str(NULL, "offload_coll_provider",
-			    &ofi_offload_coll_prov_name);
+
+	fi_param_define(NULL, "addr_format", FI_PARAM_STRING,
+			"Filter fi_getinfo results to only return entries "
+			"matching the specified address format. "
+			"See fi_getinfo(3) Addressing Formats for valid values "
+			"(default: all)");
+	param_val = NULL;
+	fi_param_get_str(NULL, "addr_format", &param_val);
+	if (param_val)
+		ofi_addr_format_filter = ofi_parse_addr_format(param_val);
+
+	ofi_params_init();
 
 	ofi_load_dl_prov();
 
@@ -988,9 +1007,11 @@ void fi_ini(void)
 	ofi_register_provider(SOCKETS_INIT, NULL);
 	ofi_register_provider(TCP_INIT, NULL);
 
+	ofi_register_provider(LNX_INIT, NULL);
 	ofi_register_provider(HOOK_PERF_INIT, NULL);
 	ofi_register_provider(HOOK_TRACE_INIT, NULL);
 	ofi_register_provider(HOOK_PROFILE_INIT, NULL);
+	ofi_register_provider(HOOK_MONITOR_INIT, NULL);
 	ofi_register_provider(HOOK_DEBUG_INIT, NULL);
 	ofi_register_provider(HOOK_HMEM_INIT, NULL);
 	ofi_register_provider(HOOK_DMABUF_PEER_MEM_INIT, NULL);
@@ -1006,25 +1027,27 @@ unlock:
 	pthread_mutex_unlock(&common_locks.ini_lock);
 }
 
+static void ofi_free_prov_recursive(struct ofi_prov *prov)
+{
+	if (!prov)
+		return;
+
+	ofi_free_prov_recursive(prov->next);
+	ofi_free_prov(prov);
+}
+
 FI_DESTRUCTOR(fi_fini(void))
 {
-	struct ofi_prov *prov;
-
 	pthread_mutex_lock(&common_locks.ini_lock);
 
 	if (!ofi_init)
 		goto unlock;
 
-	while (prov_head) {
-		prov = prov_head;
-		prov_head = prov->next;
-		ofi_free_prov(prov);
-	}
-
+	ofi_free_prov_recursive(prov_head);
 	ofi_free_filter(&prov_filter);
+	ofi_shm_p2p_cleanup();
 	ofi_monitors_cleanup();
 	ofi_hmem_cleanup();
-	ofi_shm_p2p_cleanup();
 	ofi_hook_fini();
 	ofi_mem_fini();
 	fi_log_fini();
@@ -1070,7 +1093,61 @@ void DEFAULT_SYMVER_PRE(fi_freeinfo)(struct fi_info *info)
 		free(info);
 	}
 }
-CURRENT_SYMVER(fi_freeinfo_, fi_freeinfo);
+DEFAULT_SYMVER(fi_freeinfo_, fi_freeinfo, FABRIC_1.10);
+
+static const struct {
+	const char	*name;
+	uint32_t	fmt;
+} ofi_addr_formats[] = {
+	{ "FI_SOCKADDR",	FI_SOCKADDR },
+	{ "FI_SOCKADDR_IN",	FI_SOCKADDR_IN },
+	{ "FI_SOCKADDR_IN6",	FI_SOCKADDR_IN6 },
+	{ "FI_SOCKADDR_IB",	FI_SOCKADDR_IB },
+	{ "FI_ADDR_IB_UD",	FI_ADDR_IB_UD },
+	{ "FI_ADDR_EFA",	FI_ADDR_EFA },
+	{ "FI_ADDR_PSMX3",	FI_ADDR_PSMX3 },
+	{ "FI_ADDR_OPX",	FI_ADDR_OPX },
+	{ "FI_ADDR_CXI",	FI_ADDR_CXI },
+	{ "FI_ADDR_STR",	FI_ADDR_STR },
+};
+
+static uint32_t ofi_parse_addr_format(const char *str)
+{
+	size_t i;
+
+	if (!str)
+		return FI_FORMAT_UNSPEC;
+
+	for (i = 0; i < ARRAY_SIZE(ofi_addr_formats); i++) {
+		if (!strcasecmp(str, ofi_addr_formats[i].name))
+			return ofi_addr_formats[i].fmt;
+	}
+
+	FI_WARN(&core_prov, FI_LOG_CORE,
+		"Unknown addr_format filter value: %s\n", str);
+	return FI_FORMAT_UNSPEC;
+}
+
+static void
+ofi_filter_info_by_addr_format(struct fi_info **info, uint32_t addr_format)
+{
+	struct fi_info *cur, *prev = NULL, *next;
+
+	for (cur = *info; cur; cur = next) {
+		next = cur->next;
+
+		if (cur->addr_format != addr_format) {
+			if (prev)
+				prev->next = next;
+			else
+				*info = next;
+			cur->next = NULL;
+			fi_freeinfo(cur);
+		} else {
+			prev = cur;
+		}
+	}
+}
 
 static bool
 ofi_info_match_prov(struct fi_info *info, struct ofi_info_match *match)
@@ -1207,9 +1284,11 @@ static void ofi_set_prov_attr(struct fi_fabric_attr *attr,
 
 	core_name = attr->prov_name;
 	if (core_name) {
-		assert(ofi_is_util_prov(prov));
-		attr->prov_name = ofi_strdup_append(core_name, prov->name);
-		free(core_name);
+		if (!ofi_is_lnx_prov(prov)) {
+			assert(ofi_is_util_prov(prov));
+			attr->prov_name = ofi_strdup_append(core_name, prov->name);
+			free(core_name);
+		}
 	} else {
 		attr->prov_name = strdup(prov->name);
 	}
@@ -1406,9 +1485,12 @@ int DEFAULT_SYMVER_PRE(fi_getinfo)(uint32_t version, const char *node,
 		ofi_reorder_info(info);
 	}
 
+	if (ofi_addr_format_filter != FI_FORMAT_UNSPEC)
+		ofi_filter_info_by_addr_format(info, ofi_addr_format_filter);
+
 	return *info ? 0 : -FI_ENODATA;
 }
-CURRENT_SYMVER(fi_getinfo_, fi_getinfo);
+DEFAULT_SYMVER(fi_getinfo_, fi_getinfo, FABRIC_1.10);
 
 struct fi_info *ofi_allocinfo_internal(void)
 {
@@ -1539,7 +1621,7 @@ fail:
 	fi_freeinfo(dup);
 	return NULL;
 }
-CURRENT_SYMVER(fi_dupinfo_, fi_dupinfo);
+DEFAULT_SYMVER(fi_dupinfo_, fi_dupinfo, FABRIC_1.10);
 
 __attribute__((visibility ("default"),EXTERNALLY_VISIBLE))
 int DEFAULT_SYMVER_PRE(fi_fabric)(struct fi_fabric_attr *attr,
@@ -1595,6 +1677,17 @@ int DEFAULT_SYMVER_PRE(fi_fabric)(struct fi_fabric_attr *attr,
 DEFAULT_SYMVER(fi_fabric_, fi_fabric, FABRIC_1.1);
 
 __attribute__((visibility ("default"),EXTERNALLY_VISIBLE))
+int DEFAULT_SYMVER_PRE(fi_fabric2)(struct fi_info *info,
+		struct fid_fabric **fabric, uint64_t flags, void *context)
+{
+	if (flags || !info)
+		return -FI_EINVAL;
+
+	return fi_fabric(info->fabric_attr, fabric, context);
+}
+DEFAULT_SYMVER(fi_fabric2_, fi_fabric2, FABRIC_1.8);
+
+__attribute__((visibility ("default"),EXTERNALLY_VISIBLE))
 uint32_t DEFAULT_SYMVER_PRE(fi_version)(void)
 {
 	return FI_VERSION(FI_MAJOR_VERSION, FI_MINOR_VERSION);
@@ -1633,6 +1726,7 @@ static const char *const errstr[] = {
 	[FI_EOVERRUN - FI_ERRNO_OFFSET] = "Queue has been overrun",
 	[FI_ENORX - FI_ERRNO_OFFSET] = "Receiver not ready, no receive buffers available",
 	[FI_ENOMR - FI_ERRNO_OFFSET] = "Memory registration limit exceeded",
+	[FI_EFIREWALLADDR - FI_ERRNO_OFFSET] = "Host unreacheable due to firewall",
 };
 
 __attribute__((visibility ("default"),EXTERNALLY_VISIBLE))

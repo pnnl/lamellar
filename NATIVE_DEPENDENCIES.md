@@ -247,7 +247,7 @@ claimed minimum versions for a system installation.
 
 | Component | Version / range |
 | --- | --- |
-| libfabric | Bundled 1.22.0 plus a backport of the MR-cache deadlock fix (see below); no system minimum enforced. |
+| libfabric | Bundled 2.7.0 with local RxM collective-completion and MR-cache free-list safety fixes (see below); no system minimum enforced. |
 | UCX | Bundled 1.20.0; no system minimum enforced. |
 | UCC | Bundled 1.8.0; no system minimum enforced. |
 | ROFI | Bundled from upstream commit `d112544`; no system minimum enforced. |
@@ -261,11 +261,12 @@ claimed minimum versions for a system installation.
 inserts a new MR cache entry. With the default memhooks monitor this deadlocks
 against a concurrent `free()` that trims the heap (the allocator's lock is held
 while the intercepted `madvise`/`brk` waits on `mm_lock`), hanging RMA/memory
-registration under multithreaded load. The bundled 1.22.0 carries a backport of
-upstream commit `d27cfffdced9` ("util: Drop mm lock before memory operations",
-in `prov/util/src/util_mr_cache.c` and `src/tree.c`); drop the backport when the
-bundled libfabric moves to 2.6.0 or newer. A system libfabric supplied via
-`OFI_DIR` should be 2.6.0 or newer to avoid this hang. With an older system
+registration under multithreaded load. The bundled 2.7.0 contains upstream commit
+`d27cfffdced9` ("util: Drop mm lock before memory operations"), replacing the old
+1.22 backport. Lamellar retains a direct-allocation adjustment so preallocation
+does not pop the tree free list outside `mm_lock`, and retains the separate RxM
+large-collective completion fix. See [vendored libfabric provenance](communication_frameworks/libfabric-src/README.md#release-provenance-and-local-changes).
+A system libfabric supplied via `OFI_DIR` should be 2.6.0 or newer to avoid this hang. With an older system
 libfabric the hang can also be avoided by disabling the MR cache
 (`FI_MR_CACHE_MAX_COUNT=0` or `FI_MR_CACHE_MONITOR=disabled`), at a significant
 performance cost, since every registration then goes to the provider.

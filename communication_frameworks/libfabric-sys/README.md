@@ -23,8 +23,10 @@ release (2.x) also changes structures and removes deprecated APIs, so expect the
 
 | libfabric | Status |
 |-----------|--------|
-| 1.22.0 | vendored, the default |
-| anything else, including a system install through `OFI_DIR` | untested |
+| 2.7.0 | vendored default; combined-backend static build and two-node verbs/RxM correctness checks passed, including forced SAR/rendezvous thresholds |
+| 1.22.0 | previous vendored default, previously tested with local fixes |
+| 2.3 through 2.7 | header/API compatibility is probed by the build script; not a promise that every provider/runtime path was exercised |
+| other system installs through `OFI_DIR` | outside the build script's tested header range |
 
 The build script reads `FI_MAJOR_VERSION`/`FI_MINOR_VERSION` from the header and prints a `cargo:warning` when the version is outside the range
 above. Cargo shows build-script warnings only for path and workspace dependencies, so a crate that depends on the published

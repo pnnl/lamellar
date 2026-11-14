@@ -66,6 +66,11 @@ struct vrb_gl_data vrb_gl_data = {
 		.prefer_xrc		= 0,
 		.xrcd_filename		= "/tmp/verbs_xrcd",
 	},
+
+	.nic_affinity_policy	= "none",
+	.affinity_device	= NULL,
+	.nic_affinity_config	= NULL,
+	.use_flow_ctrl		= 1,
 };
 
 struct vrb_dev_preset {
@@ -87,16 +92,21 @@ struct fi_provider vrb_prov = {
 	.cleanup = vrb_fini
 };
 
+/* mutex for guarding the initialization of vrb_util_prov.info */
+ofi_mutex_t vrb_info_mutex;
+
 struct util_prov vrb_util_prov = {
 	.prov = &vrb_prov,
 	.info = NULL,
+	.info_lock = &vrb_info_mutex,
 	/* The support of the shared recieve contexts
 	 * is dynamically calculated */
 	.flags = 0,
 };
 
-/* mutex for guarding the initialization of vrb_util_prov.info */
+/* mutex for guarding concurrent calls to protect provider initialization */
 ofi_mutex_t vrb_init_mutex;
+DEFINE_LIST(vrb_devs);
 
 int vrb_sockaddr_len(struct sockaddr *addr)
 {
@@ -369,12 +379,9 @@ static int vrb_param_define(const char *param_name, const char *param_str,
 		switch (type) {
 		case FI_PARAM_STRING:
 			if (*(char **)param_default != NULL) {
-				param_default_sz =
-					MIN(strlen(*(char **)param_default),
-					    254);
-				strncpy(param_default_str, *(char **)param_default,
-					param_default_sz);
-				param_default_str[param_default_sz + 1] = '\0';
+				strncpy(param_default_str, *(char **)param_default, 255);
+				param_default_str[255] = '\0';
+				param_default_sz = strlen(param_default_str);
 			}
 			break;
 		case FI_PARAM_INT:
@@ -634,7 +641,7 @@ static int vrb_get_param_str(const char *param_name,
 	return 0;
 }
 
-int vrb_read_params(void)
+static int vrb_read_params(void)
 {
 	/* Common parameters */
 	if (vrb_get_param_int("tx_size", "Default maximum tx context size",
@@ -719,8 +726,9 @@ int vrb_read_params(void)
 		return -FI_EINVAL;
 	}
 
-	if (vrb_get_param_str("device_name", "The prefix or the full name of the "
-			      "verbs device to use", &vrb_gl_data.device_name)) {
+	if (vrb_get_param_str("device_name", "A comma separated list of prefixes "
+			      "or full names of verbs devices to use",
+			      &vrb_gl_data.device_name)) {
 		VRB_WARN(FI_LOG_CORE, "Invalid value of device_name\n");
 		return -FI_EINVAL;
 	}
@@ -728,7 +736,7 @@ int vrb_read_params(void)
 	if (vrb_gl_data.dmabuf_support) {
 		if (vrb_get_param_bool("use_dmabuf", "Enable dmabuf based memory "
 				       "registrations, if supported. Yes by default.",
-				       (int *)&vrb_gl_data.dmabuf_support)) {
+				       &vrb_gl_data.dmabuf_support)) {
 			VRB_WARN(FI_LOG_CORE, "Invalid value of use_dmabuf\n");
 			return -FI_EINVAL;
 		}
@@ -737,9 +745,9 @@ int vrb_read_params(void)
 		 vrb_gl_data.dmabuf_support ? "enabled" : "disabled");
 
 	/* MSG-specific parameter */
-	if (vrb_get_param_str("iface", "The prefix or the full name of the "
-			      "network interface associated with the verbs "
-			      "device", &vrb_gl_data.iface)) {
+	if (vrb_get_param_str("iface", "A comma separated list of prefixes or "
+			      "full names of network interfaces associated with "
+			      "the verbs devices to use", &vrb_gl_data.iface)) {
 		VRB_WARN(FI_LOG_CORE, "Invalid value of iface\n");
 		return -FI_EINVAL;
 	}
@@ -764,24 +772,98 @@ int vrb_read_params(void)
 		return -FI_EINVAL;
 	}
 
+	/* NIC affinity parameters */
+	if (vrb_get_param_str("nic_affinity_policy",
+			      "NIC affinity policy for ordering NICs in fi_getinfo results. "
+			      "(Default: 'none').",
+			      &vrb_gl_data.nic_affinity_policy)) {
+		VRB_WARN(FI_LOG_CORE, "Invalid value of nic_affinity_policy\n");
+		return -FI_EINVAL;
+	}
+	if (vrb_get_param_str("affinity_device",
+			      "PCI address of device for NIC affinity. ",
+			      &vrb_gl_data.affinity_device)) {
+		VRB_WARN(FI_LOG_CORE, "Invalid value of affinity_device\n");
+		return -FI_EINVAL;
+	}
+	if (vrb_get_param_str("nic_affinity_config",
+			      "Path to NIC affinity configuration file for 'manual' policy. ",
+			      &vrb_gl_data.nic_affinity_config)) {
+		VRB_WARN(FI_LOG_CORE, "Invalid value of nic_affinity_config\n");
+		return -FI_EINVAL;
+	}
+
+	if (vrb_get_param_bool("use_flow_ctrl", "Enable credit based flow control. "
+			       "Requires RxM to work. Yes by default.",
+			       &vrb_gl_data.use_flow_ctrl)) {
+		VRB_WARN(FI_LOG_CORE, "Invalid value of use_flow_ctrl\n");
+		return -FI_EINVAL;
+	}
+
 	return FI_SUCCESS;
 }
 
-static void verbs_devs_free(void)
+static int vrb_nic_affinity_init(void)
 {
-	struct verbs_dev_info *dev;
-	struct verbs_addr *addr;
+	vrb_gl_data.nic_affinity_handler = NULL;
 
-	while (!dlist_empty(&verbs_devs)) {
-		dlist_pop_front(&verbs_devs, struct verbs_dev_info, dev, entry);
-		while (!dlist_empty(&dev->addrs)) {
-			dlist_pop_front(&dev->addrs, struct verbs_addr, addr, entry);
-			rdma_freeaddrinfo(addr->rai);
-			free(addr);
-		}
-		free(dev->name);
-		free(dev);
+	if (!vrb_gl_data.nic_affinity_policy) {
+		VRB_INFO(FI_LOG_CORE, "NIC affinity policy not set, "
+			 "using default 'none' (no reordering)\n");
+		return FI_SUCCESS;
 	}
+
+	if (!strcmp(vrb_gl_data.nic_affinity_policy, "none")) {
+		VRB_INFO(FI_LOG_CORE, "NIC affinity policy 'none': "
+			 "no reordering\n");
+	} else if (!strcmp(vrb_gl_data.nic_affinity_policy, "manual")) {
+		VRB_INFO(FI_LOG_CORE, "NIC affinity policy 'manual' enabled\n");
+		vrb_gl_data.nic_affinity_handler = vrb_nic_affinity_manual;
+	} else if (!strcmp(vrb_gl_data.nic_affinity_policy, "auto")) {
+#ifdef HAVE_HWLOC
+		VRB_INFO(FI_LOG_CORE, "NIC affinity policy 'auto' enabled\n");
+		vrb_gl_data.nic_affinity_handler = vrb_nic_affinity_auto;
+#else
+		VRB_WARN(FI_LOG_CORE, "NIC affinity policy 'auto' requested but hwloc "
+			"support not available, falling back to 'none'\n");
+#endif
+	} else {
+		VRB_WARN(FI_LOG_CORE, "Invalid NIC affinity policy '%s', "
+			 "falling back to 'none'. Valid values: none, manual, auto\n",
+			 vrb_gl_data.nic_affinity_policy);
+	}
+
+	return FI_SUCCESS;
+}
+
+int vrb_init()
+{
+	int ret;
+
+	if (vrb_os_ini()) {
+		FI_WARN(&vrb_prov, FI_LOG_FABRIC,
+			"failed in OS specific device initialization\n");
+		return -FI_ENODATA;
+	}
+
+	vrb_prof_func_start("vrb_os_mem_support");
+	vrb_os_mem_support(&vrb_gl_data.peer_mem_support,
+				&vrb_gl_data.dmabuf_support);
+	vrb_prof_func_end("vrb_os_mem_support");
+
+	if (vrb_read_params()) {
+		VRB_INFO(FI_LOG_FABRIC, "failed to read parameters\n");
+		return -FI_ENODATA;
+	}
+
+	/* Initialize NIC affinity. */
+	ret = vrb_nic_affinity_init();
+	if (ret) {
+		VRB_INFO(FI_LOG_FABRIC, "failed to initialize NIC affinity\n");
+		return -FI_ENODATA;
+	}
+
+	return FI_SUCCESS;
 }
 
 static void vrb_fini(void)
@@ -791,9 +873,9 @@ static void vrb_fini(void)
 	ofi_hmem_cleanup();
 	ofi_mem_fini();
 #endif
+	ofi_mutex_destroy(&vrb_info_mutex);
 	ofi_mutex_destroy(&vrb_init_mutex);
-	fi_freeinfo((void *)vrb_util_prov.info);
-	verbs_devs_free();
+	fi_freeinfo(vrb_util_prov.info);
 	vrb_os_fini();
 	vrb_util_prov.info = NULL;
 }
@@ -804,11 +886,10 @@ VERBS_INI
 	ofi_mem_init();
 	ofi_hmem_init();
 	ofi_monitors_init();
+	ofi_params_init();
 #endif
+	ofi_mutex_init(&vrb_info_mutex);
 	ofi_mutex_init(&vrb_init_mutex);
-
-	if (vrb_os_ini())
-		return NULL;
 
 	vrb_prof_init();
 

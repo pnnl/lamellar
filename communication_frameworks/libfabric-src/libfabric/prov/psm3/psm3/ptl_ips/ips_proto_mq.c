@@ -67,23 +67,22 @@ PSMI_NEVER_INLINE(ips_scb_t *
 {
 	ips_scb_t *scb = NULL;
 	psmi_assert(npkts > 0);
-	psm2_error_t err;
+	psm2_error_t err = PSM2_OK;
 
 	proto->stats.scb_egr_unavail_cnt++;
 
 	PSMI_BLOCKUNTIL(proto->ep, err,
-			((scb =
-			  (istiny ?
-			   psm3_ips_scbctrl_alloc_tiny(&proto->scbc_egr) :
-			   psm3_ips_scbctrl_alloc(&proto->scbc_egr, npkts, len,
-					     flags))) != NULL));
+		(NULL != (scb = (istiny
+			? psm3_ips_scbctrl_alloc_tiny(&proto->scbc_egr, flags)
+			: psm3_ips_scbctrl_alloc(&proto->scbc_egr, npkts, len, flags)))));
+
 	psmi_assert(scb != NULL);
 	return scb;
 }
 
 PSMI_ALWAYS_INLINE(ips_scb_t *mq_alloc_tiny(struct ips_proto *proto))
 {
-	ips_scb_t *scb = psm3_ips_scbctrl_alloc_tiny(&proto->scbc_egr);
+	ips_scb_t *scb = psm3_ips_scbctrl_alloc_tiny(&proto->scbc_egr, 0);
 	/* common case should branch right through */
 	if_pt(scb != NULL)
 	    return scb;
@@ -149,7 +148,7 @@ int ips_proto_mq_eager_complete(void *reqp, uint32_t nbytes)
 	 * completion notification sent to the sender, this is the only place
 	 * where send side chb's can be freed and put back into the mpool.
 	 */
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	struct ips_gpu_hostbuf *chb;
 	if (req->gpu_hostbuf_used) {
 		while (!STAILQ_EMPTY(&req->sendreq_prefetch)) {
@@ -202,8 +201,8 @@ ips_shortcpy(void *vdest, const void *vsrc, uint32_t nchars))
 	unsigned char *dest = vdest;
 	const unsigned char *src = vsrc;
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
-	if (PSMI_IS_GPU_ENABLED && (PSMI_IS_GPU_MEM(vdest) || PSMI_IS_GPU_MEM(vsrc))) {
+#ifdef PSM_HAVE_GPU
+	if ((PSM3_IS_GPU_MEM(vdest) || PSM3_IS_GPU_MEM(vsrc))) {
 		PSM3_GPU_MEMCPY(vdest, vsrc, nchars);
 		return;
 	}
@@ -223,7 +222,7 @@ ips_shortcpy(void *vdest, const void *vsrc, uint32_t nchars))
 	return;
 }
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 PSMI_ALWAYS_INLINE(
 void
 ips_shortcpy_host_mem(void *vdest, const void *vsrc, uint32_t nchars))
@@ -336,8 +335,12 @@ ips_ptl_mq_eager(struct ips_proto *proto, psm2_mq_req_t req,
 			pktlen = min(chunk_size, nbytes_left);
 		}
 
-		scb = mq_alloc_pkts(proto, 1, 0, 0);
+		uint32_t alloc_flags
+			= req->flags_internal & PSMI_REQ_FLAG_FASTPATH
+			? IPS_SCB_FLAG_PRIORITY : 0;
+		scb = mq_alloc_pkts(proto, 1, 0, alloc_flags);
 		psmi_assert(scb != NULL);
+
 		ips_scb_opcode(scb) = OPCODE_EAGER;
 		ips_set_LMC_LID_choice(proto, scb, len);
 		scb->ips_lrh.khdr.kdeth0 = __cpu_to_le32(msgseq);
@@ -356,7 +359,7 @@ ips_ptl_mq_eager(struct ips_proto *proto, psm2_mq_req_t req,
 		}
 #endif
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		if (req->is_buf_gpu_mem) {
 			// flags will get handled in pio transfer_frame
 			// but use cuMemcpy instead of GDRCopy
@@ -369,7 +372,7 @@ ips_ptl_mq_eager(struct ips_proto *proto, psm2_mq_req_t req,
 			// TBD USER_BUF_GPU only useful for RTS
 			ips_scb_flags(scb) |= IPS_SEND_FLAG_USER_BUF_GPU;
 		}
-#endif // PSM_CUDA || PSM_ONEAPI
+#endif /* PSM_HAVE_GPU */
 
 		buf += pktlen;
 		offset += pktlen;
@@ -448,8 +451,12 @@ ips_ptl_mq_rndv(struct ips_proto *proto, psm2_mq_req_t req,
 	req->recv_msgoff = 0;
 	req->rts_peer = (psm2_epaddr_t) ipsaddr;
 
-	scb = mq_alloc_pkts(proto, 1, 0, 0);
+	uint32_t alloc_flags
+		= req->flags_internal & PSMI_REQ_FLAG_FASTPATH
+		? IPS_SCB_FLAG_PRIORITY : 0;
+	scb = mq_alloc_pkts(proto, 1, 0, alloc_flags);
 	psmi_assert(scb);
+
 	ips_scb_opcode(scb) = OPCODE_LONG_RTS;
 	ips_scb_flags(scb) |= IPS_SEND_FLAG_ACKREQ;
 	if (req->type & MQE_TYPE_WAITING)
@@ -463,7 +470,7 @@ ips_ptl_mq_rndv(struct ips_proto *proto, psm2_mq_req_t req,
 	// small synchronous payload is sent in RTS itself
 	// CTS becomes the synchronous ACK
 	if (len <= flow->frag_size &&
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	    !req->is_buf_gpu_mem &&
 #endif
 	    (psmi_hal_has_cap(PSM_HAL_CAP_NON_DW_PKT_SIZE) || !(len & 0x3))) {
@@ -476,7 +483,7 @@ ips_ptl_mq_rndv(struct ips_proto *proto, psm2_mq_req_t req,
 		req->send_msgoff = 0;
 	}
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	/* Used to indicate to the receiver that the send
 	 * is issued on a device buffer. This helps the
 	 * receiver select TID instead of using eager buffers.
@@ -492,7 +499,7 @@ ips_ptl_mq_rndv(struct ips_proto *proto, psm2_mq_req_t req,
 	    (len > GPUDIRECT_THRESH_RV)) ||
 	    ((proto->flags & IPS_PROTO_FLAG_GPUDIRECT_RDMA_SEND)  &&
 	    req->is_buf_gpu_mem &&
-	    (len > gpudirect_rdma_send_limit))) {
+	    (len > psm3_gpu_gpudirect_rdma_send_limit))) {
 		/* send from intermediate host buffer */
 		_HFI_VDBG("send from intermediate host buffer\n");
 		struct ips_gpu_hostbuf *chb;
@@ -566,7 +573,7 @@ ips_ptl_mq_rndv(struct ips_proto *proto, psm2_mq_req_t req,
 	// length, etc below)
 	//
 	// register buffer we will use as source for RDMA Write
-	// for PSM_CUDA/PSM_ONEAPI, a group of host bounce buffers may be used above
+	// for GPU, a group of host bounce buffers may be used above
 	// ips_scb_buffer catches when RTS contains the data, in which case no
 	// need for memory registration.  While unlkely we also skip
 	// registration for zero length sync messages
@@ -576,14 +583,14 @@ ips_ptl_mq_rndv(struct ips_proto *proto, psm2_mq_req_t req,
 			&& proto->protoexp 	/* expected tid recieve enabled */
 			&& ips_epaddr_rdma_connected(ipsaddr)
 			&& !req->mr
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
-			&& (!PSMI_IS_GPU_ENABLED || len > GPUDIRECT_THRESH_RV)
+#ifdef PSM_HAVE_GPU
+			&& (!PSM3_GPU_IS_ENABLED || len > GPUDIRECT_THRESH_RV)
 			&& ! req->gpu_hostbuf_used
 #endif
 		) {
 		req->mr = psm3_verbs_reg_mr(proto->mr_cache, 0,
 						 req->req_data.buf, req->req_data.send_msglen, IBV_ACCESS_RDMA
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 						| (req->is_buf_gpu_mem?IBV_ACCESS_IS_GPU_ADDR:0)
 #endif
 						);
@@ -610,7 +617,7 @@ fail:
 	return err;
 }
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 static inline
 int psm3_is_needed_rendezvous(struct ips_proto *proto, uint32_t len,
 				uint32_t flags_user)
@@ -623,7 +630,7 @@ int psm3_is_needed_rendezvous(struct ips_proto *proto, uint32_t len,
 
 	return 0;
 }
-#endif //PSM_CUDA || PSM_ONEAPI
+#endif /* PSM_HAVE_GPU */
 
 
 psm2_error_t
@@ -637,9 +644,9 @@ psm3_ips_proto_mq_isend(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags_user
 	ips_epaddr_t *ipsaddr;
 	ips_scb_t *scb;
 	psm2_mq_req_t req;
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	int gpu_mem = 0;
-#endif // PSM_CUDA || PSM_ONEAPI
+#endif /* PSM_HAVE_GPU */
 
 	req = psm3_mq_req_alloc(mq, MQE_TYPE_SEND);
 	if_pf(req == NULL)
@@ -655,7 +662,7 @@ psm3_ips_proto_mq_isend(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags_user
 	} else {
 		ipsaddr = (ips_epaddr_t *)mepaddr;
 	}
-	psmi_assert(ipsaddr->cstate_outgoing == CSTATE_ESTABLISHED);
+	psmi_assert(psm3_ips_proto_isconnected(ipsaddr));
 		// psmx3 layer never uses mq_isend for FI_INJECT
 	psmi_assert(! (flags_user & PSM2_MQ_FLAG_INJECT));
 
@@ -666,12 +673,12 @@ psm3_ips_proto_mq_isend(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags_user
 	req->req_data.tag = *tag;
 	req->req_data.context = context;
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	req->is_buf_gpu_mem = PSM3_IS_BUFFER_GPU_MEM(ubuf, len);
 	req->gpu_hostbuf_used = 0;
 	if (req->is_buf_gpu_mem) {
 		gpu_mem = 1;
-		PSM3_MARK_BUF_SYNCHRONOUS(ubuf);
+		PSM3_GPU_MARK_BUF_SYNCHRONOUS(ubuf);
 		if (psm3_is_needed_rendezvous(proto, len, 0))
 			goto do_rendezvous;
 	}
@@ -692,7 +699,7 @@ psm3_ips_proto_mq_isend(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags_user
 		ips_scb_copy_tag(scb->ips_lrh.tag, tag->tag);
 
 		const void *user_buffer = ubuf;
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		if (!req->is_buf_gpu_mem) {
 			mq_copy_tiny_host_mem((uint32_t *) &scb->ips_lrh.hdr_data,
 							  (uint32_t *) user_buffer, len);
@@ -707,7 +714,7 @@ psm3_ips_proto_mq_isend(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags_user
 			 * memcpy to move data between HFI resources
 			 * and the GPU
 			 */
-			if (len <= gdr_copy_limit_send &&
+			if (len <= psm3_gpu_gdr_copy_limit_send &&
 				NULL != (user_buffer = psmi_hal_gdr_convert_gpu_to_host_addr(
 						(unsigned long)ubuf, len, 0, proto->ep))) {
 				mq_copy_tiny_host_mem((uint32_t *) &scb->ips_lrh.hdr_data,
@@ -763,11 +770,11 @@ psm3_ips_proto_mq_isend(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags_user
 #ifdef PSM_HAVE_REG_MR
 		int used_send_dma = 0;
 #endif
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		if (req->is_buf_gpu_mem) {
 			// TBD USER_BUF_GPU only useful for RTS
 			ips_scb_flags(scb) |= IPS_SEND_FLAG_USER_BUF_GPU;
-			if (len <= gdr_copy_limit_send &&
+			if (len <= psm3_gpu_gdr_copy_limit_send &&
 				NULL != (user_buffer = psmi_hal_gdr_convert_gpu_to_host_addr(
 					(unsigned long)ubuf, len , 0, proto->ep))) {
 				/* init req so ips_proto_mq_eager_complete can unmap */
@@ -802,7 +809,7 @@ psm3_ips_proto_mq_isend(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags_user
 				}
 			}
 		} else
-#endif // PSM_CUDA || PSM_ONEAPI
+#endif /* PSM_HAVE_GPU */
 		{
 #ifdef PSM_HAVE_REG_MR
 			if (len > proto->iovec_thresh_eager) {
@@ -894,7 +901,7 @@ psm3_ips_proto_mq_isend(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags_user
 	} else if (len <= mq->rndv_nic_thresh) {
 		req->send_msgoff = 0;
 		req->rts_peer = (psm2_epaddr_t) ipsaddr;
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		if (req->is_buf_gpu_mem) {
 #ifdef PSM_HAVE_REG_MR
 			// TBD - no upper bound for send DMA here
@@ -913,7 +920,7 @@ psm3_ips_proto_mq_isend(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags_user
 				proto->strat_stats.eager_cuCopy_isend_bytes += len;
 			}
 		} else
-#endif // PSM_CUDA || PSM_ONEAPI
+#endif /* PSM_HAVE_GPU */
 		{
 #ifdef PSM_HAVE_REG_MR
 			// TBD - no upper bound for send DMA here
@@ -943,7 +950,7 @@ psm3_ips_proto_mq_isend(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags_user
 		     len, tag->tag[0], tag->tag[1], tag->tag[2], req);
 	} else {		/* skip eager accounting below */
 do_rendezvous:
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		if (gpu_mem) {
 			proto->strat_stats.rndv_gpu_isend++;
 			proto->strat_stats.rndv_gpu_isend_bytes += len;
@@ -969,7 +976,7 @@ do_rendezvous:
 	mq->stats.tx_num++;
 	mq->stats.tx_eager_num++;
 	mq->stats.tx_eager_bytes += len;
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	if (gpu_mem) {
 		mq->stats.tx_eager_gpu_num++;
 		mq->stats.tx_eager_gpu_bytes += len;
@@ -992,7 +999,7 @@ psm3_ips_proto_mq_send(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags,
 	ips_epaddr_t *ipsaddr;
 	ips_scb_t *scb;
 
-#if   defined(PSM_CUDA) || defined (PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	int gpu_mem = 0;
 #endif
 
@@ -1004,16 +1011,16 @@ psm3_ips_proto_mq_send(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags,
 	} else {
 		ipsaddr = (ips_epaddr_t *)mepaddr;
 	}
-	psmi_assert(ipsaddr->cstate_outgoing == CSTATE_ESTABLISHED);
+	psmi_assert(psm3_ips_proto_isconnected(ipsaddr));
 
 	proto = ((psm2_epaddr_t) ipsaddr)->proto;
 
 	psmi_assert(proto->msgflowid < EP_FLOW_LAST);
 
-#if defined(PSM_CUDA) || defined (PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	gpu_mem = PSM3_IS_BUFFER_GPU_MEM(ubuf, len);
 	if (gpu_mem) {
-		PSM3_MARK_BUF_SYNCHRONOUS(ubuf);
+		PSM3_GPU_MARK_BUF_SYNCHRONOUS(ubuf);
 		if (psm3_is_needed_rendezvous(proto, len, flags))
 			goto do_rendezvous;
 	}
@@ -1033,7 +1040,7 @@ psm3_ips_proto_mq_send(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags,
 		    ipsaddr->msgctl->mq_send_seqnum);
 		ipsaddr->msgctl->mq_send_seqnum++;
 		ips_scb_copy_tag(scb->ips_lrh.tag, tag->tag);
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		const void *user_buffer = ubuf;
 		if (!gpu_mem) {
 			mq_copy_tiny_host_mem((uint32_t *) &scb->ips_lrh.hdr_data,
@@ -1049,7 +1056,7 @@ psm3_ips_proto_mq_send(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags,
 			 * memcpy to move data between HFI resources
 			 * and the GPU
 			 */
-			if (len <= gdr_copy_limit_send &&
+			if (len <= psm3_gpu_gdr_copy_limit_send &&
 				NULL != (user_buffer = psmi_hal_gdr_convert_gpu_to_host_addr(
 						(unsigned long)ubuf, len, 0, proto->ep))) {
 				mq_copy_tiny_host_mem((uint32_t *) &scb->ips_lrh.hdr_data,
@@ -1091,13 +1098,13 @@ psm3_ips_proto_mq_send(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags,
 		ips_scb_copy_tag(scb->ips_lrh.tag, tag->tag);
 
 		const void * user_buffer = ubuf;
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		int converted = 0;
 		if (gpu_mem) {
 			// TBD USER_BUF_GPU only useful for RTS
 			ips_scb_flags(scb) |= IPS_SEND_FLAG_USER_BUF_GPU;
 			/* will use PIO */
-			if (len <= gdr_copy_limit_send &&
+			if (len <= psm3_gpu_gdr_copy_limit_send &&
 				NULL != (user_buffer = psmi_hal_gdr_convert_gpu_to_host_addr(
 						(unsigned long)ubuf, len, 0, proto->ep))) {
 				converted = 1;
@@ -1131,7 +1138,7 @@ psm3_ips_proto_mq_send(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags,
 				}
 			}
 		} else
-#endif // PSM_CUDA || PSM_ONEAPI
+#endif /* PSM_HAVE_GPU */
 		{
 #ifdef PSM_HAVE_REG_MR
 			if (len > proto->iovec_thresh_eager_blocking
@@ -1209,7 +1216,7 @@ psm3_ips_proto_mq_send(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags,
 				psmi_assert(flow->transfer == PSM_TRANSFER_PIO);
 				/* PIO and now have a bounce buffer */
 				/* copy to bounce buffer */
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 				if (!gpu_mem || converted) {
 					// host address
 					ips_shortcpy_host_mem
@@ -1245,7 +1252,7 @@ psm3_ips_proto_mq_send(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags,
 		if (err > PSM2_OK_NO_PROGRESS)
 			return err;
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		req->gpu_hostbuf_used = 0;
 		if (gpu_mem) {
 			req->is_buf_gpu_mem = 1;
@@ -1269,7 +1276,7 @@ psm3_ips_proto_mq_send(psm2_mq_t mq, psm2_epaddr_t mepaddr, uint32_t flags,
 			req->is_buf_gpu_mem = 0;
 #else
 		{
-#endif // PSM_CUDA || PSM_ONEAPI
+#endif /* PSM_HAVE_GPU */
 #ifdef PSM_HAVE_REG_MR
 			// TBD - no upper bound for send DMA here
 			// non-priority MR and will fallback if can't register
@@ -1319,7 +1326,7 @@ do_rendezvous:
 		req->flags_user = flags;
 		req->flags_internal |= PSMI_REQ_FLAG_IS_INTERNAL;
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		if (gpu_mem) {
 			req->is_buf_gpu_mem = 1;
 			proto->strat_stats.rndv_gpu_send++;
@@ -1348,7 +1355,7 @@ do_rendezvous:
 	mq->stats.tx_num++;
 	mq->stats.tx_eager_num++;
 	mq->stats.tx_eager_bytes += len;
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	if (gpu_mem) {
 		mq->stats.tx_eager_gpu_num++;
 		mq->stats.tx_eager_gpu_bytes += len;
@@ -1379,7 +1386,7 @@ ips_proto_mq_rts_match_callback(psm2_mq_req_t req, int was_posted)
 	psmi_assert(req->req_data.recv_msglen == req->req_data.send_msglen);
 	req->mq->stats.rx_user_num++;
 	req->mq->stats.rx_user_bytes += req->req_data.recv_msglen;
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	/* Cases where we do not use TIDs:
 	 * 0) Received full message as payload to RTS, CTS is just an ack
 	 * 1) Recv on a host buffer, Send on a gpu buffer and len is <= 3 bytes
@@ -1398,7 +1405,7 @@ ips_proto_mq_rts_match_callback(psm2_mq_req_t req, int was_posted)
 		|| ! ips_epaddr_rdma_connected((ips_epaddr_t *) epaddr)
 #endif
 		) {
-#else // PSM_CUDA || PSM_ONEAPI
+#else /* PSM_HAVE_GPU */
 	if (req->recv_msgoff >= req->req_data.recv_msglen ||
 	    proto->protoexp == NULL	/* no expected tid recieve */
 #ifdef PSM_HAVE_REG_MR
@@ -1406,7 +1413,7 @@ ips_proto_mq_rts_match_callback(psm2_mq_req_t req, int was_posted)
 #endif
 	    || req->req_data.recv_msglen <= proto->mq->rndv_nic_thresh /* less rv theshold */
 		) {  /* no expected tid recieve */
-#endif // PSM_CUDA || PSM_ONEAPI
+#endif /* PSM_HAVE_GPU */
 #ifdef PSM_HAVE_REG_MR
 //do_long_data:
 #endif
@@ -1414,8 +1421,13 @@ ips_proto_mq_rts_match_callback(psm2_mq_req_t req, int was_posted)
 
 		/* there is no order requirement, try to push CTS request
 		 * directly, if fails, then queue it for later try. */
+#ifdef PSM_HAVE_REG_MR
+		_HFI_MMDBG("receiver requesting LONG DATA rdma_connected=%d off %u len %u\n",
+			ips_epaddr_rdma_connected((ips_epaddr_t *) epaddr),
+			req->recv_msgoff, req->req_data.recv_msglen);
+#endif
 		_HFI_VDBG("pushing CTS recv off %u len %u"
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 			" rGPU %u sGPU %u"
 #endif
 			" rv thresh %u"
@@ -1424,7 +1436,7 @@ ips_proto_mq_rts_match_callback(psm2_mq_req_t req, int was_posted)
 #endif
 			" epaddr %p RDMA %u\n",
 			req->recv_msgoff, req->req_data.recv_msglen,
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 			req->is_buf_gpu_mem, req->is_sendbuf_gpu_mem,
 #endif
 			proto->mq->rndv_nic_thresh,
@@ -1435,7 +1447,7 @@ ips_proto_mq_rts_match_callback(psm2_mq_req_t req, int was_posted)
 
 		if (req->recv_msgoff < req->req_data.recv_msglen) {
 			// RTS did not have the message as payload
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 			if (req->is_buf_gpu_mem) {
 				proto->strat_stats.rndv_long_gpu_recv++;
 				proto->strat_stats.rndv_long_gpu_recv_bytes += req->req_data.recv_msglen;
@@ -1443,7 +1455,7 @@ ips_proto_mq_rts_match_callback(psm2_mq_req_t req, int was_posted)
 #endif
 				proto->strat_stats.rndv_long_cpu_recv++;
 				proto->strat_stats.rndv_long_cpu_recv_bytes += req->req_data.recv_msglen;
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 			}
 #endif
 		}
@@ -1483,7 +1495,7 @@ ips_proto_mq_rts_match_callback(psm2_mq_req_t req, int was_posted)
 		// various sized messages which may arrive in the buffer
 #ifdef PSM_HAVE_REG_MR
 		psmi_assert(req->req_data.send_msglen);	// 0 len uses LONG_DATA above
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		// for GPU receive buffer we need to sort things out at a lower level
 		// since may use a host bounce buffer for RDMA and need to register it
 		if (! req->is_buf_gpu_mem) {
@@ -1529,7 +1541,8 @@ psm3_ips_proto_mq_push_cts_req(struct ips_proto *proto, psm2_mq_req_t req)
 	PSM2_LOG_MSG("entering");
 	psmi_assert(proto->msgflowid < EP_NUM_FLOW_ENTRIES);
 	flow = &ipsaddr->flows[proto->msgflowid];
-	scb = psm3_ips_scbctrl_alloc(&proto->scbc_egr, 1, 0, 0);
+	scb = psm3_ips_scbctrl_alloc(&proto->scbc_egr, 1, 0,
+				     IPS_SCB_FLAG_PRIORITY);
 	if (scb == NULL)
 	{
 		PSM2_LOG_MSG("leaving");
@@ -1571,7 +1584,7 @@ psm3_ips_proto_mq_push_rts_data(struct ips_proto *proto, psm2_mq_req_t req)
 	uint32_t nbytes_left = req->req_data.send_msglen - req->recv_msgoff;
 	uint32_t nbytes_this, chunk_size;
 	uint32_t frag_size, unaligned_bytes;
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	int converted = 0;
 #endif
 	struct ips_flow *flow;
@@ -1585,7 +1598,7 @@ psm3_ips_proto_mq_push_rts_data(struct ips_proto *proto, psm2_mq_req_t req)
 	frag_size = flow->frag_size;
 	chunk_size = min(proto->ep->chunk_max_segs*frag_size,
 					 proto->ep->chunk_max_size);
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	if (req->is_buf_gpu_mem) {
 #ifdef PSM_HAVE_REG_MR
 		// rare, but when RV connection not available, we
@@ -1607,7 +1620,7 @@ psm3_ips_proto_mq_push_rts_data(struct ips_proto *proto, psm2_mq_req_t req)
 			// for GPU send buffer <= 3, receiver can select
 			// LONG DATA and we can use GDRCopy
 			// must repin per attempt
-		if (req->req_data.send_msglen <= gdr_copy_limit_send &&
+		if (req->req_data.send_msglen <= psm3_gpu_gdr_copy_limit_send &&
 				0 != (buf =  (uintptr_t)psmi_hal_gdr_convert_gpu_to_host_addr(
 				(unsigned long)req->req_data.buf,
 				req->req_data.send_msglen, 0, proto->ep))) {
@@ -1620,7 +1633,7 @@ psm3_ips_proto_mq_push_rts_data(struct ips_proto *proto, psm2_mq_req_t req)
 			proto->strat_stats.rndv_long_cuCopy_send_bytes += dostats*req->req_data.send_msglen;
 		}
 	} else {
-#endif /* defined(PSM_CUDA) || defined(PSM_ONEAPI) */
+#endif /* PSM_HAVE_GPU */
 #ifdef PSM_HAVE_REG_MR
 		// TBD - no upper bound for send DMA here
 		// non-priority MR and will fallback if can't register
@@ -1636,9 +1649,9 @@ psm3_ips_proto_mq_push_rts_data(struct ips_proto *proto, psm2_mq_req_t req)
 #endif /* PSM_HAVE_REG_MR */
 		{
 			proto->strat_stats.rndv_long_copy_cpu_send += dostats;
-			proto->strat_stats.rndv_long_copy_cpu_send_bytes += (uint64_t)dostats*req->req_data.send_msglen;
+			proto->strat_stats.rndv_long_copy_cpu_send_bytes += dostats*(uint64_t)req->req_data.send_msglen;
 		}
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	}
 #endif
 
@@ -1660,7 +1673,8 @@ psm3_ips_proto_mq_push_rts_data(struct ips_proto *proto, psm2_mq_req_t req)
 		 */
 
 		scb = psm3_ips_scbctrl_alloc(proto->scbc_rv ? proto->scbc_rv
-					: &proto->scbc_egr, 1, 0, 0);
+					: &proto->scbc_egr, 1, 0,
+					IPS_SCB_FLAG_PRIORITY);
 		if (scb == NULL) {
 			err = PSM2_OK_NO_PROGRESS;
 			break;
@@ -1673,7 +1687,7 @@ psm3_ips_proto_mq_push_rts_data(struct ips_proto *proto, psm2_mq_req_t req)
 		/* attached unaligned bytes into packet header */
 		unaligned_bytes = nbytes_left & 0x3;
 		if (unaligned_bytes) {
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 			if (!req->is_buf_gpu_mem || converted)
 				mq_copy_tiny_host_mem((uint32_t *)&scb->ips_lrh.mdata,
 					(uint32_t *)buf, unaligned_bytes);
@@ -1700,7 +1714,7 @@ psm3_ips_proto_mq_push_rts_data(struct ips_proto *proto, psm2_mq_req_t req)
 			ips_scb_flags(scb) |= IPS_SEND_FLAG_SEND_MR;
 		}
 #endif
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		// SDMA identifies GPU buffers itself. But PIO path needs flags
 		if (req->is_buf_gpu_mem) {
 #ifdef PSM_HAVE_REG_MR
@@ -1712,7 +1726,7 @@ psm3_ips_proto_mq_push_rts_data(struct ips_proto *proto, psm2_mq_req_t req)
 			// TBD USER_BUF_GPU only useful for RTS
 			ips_scb_flags(scb) |= IPS_SEND_FLAG_USER_BUF_GPU;
 		}
-#endif /* PSM_CUDA || PSM_ONEAPI */
+#endif /* PSM_HAVE_GPU */
 
 		scb->frag_size = frag_size;
 		nbytes_this = min(chunk_size, nbytes_left);
@@ -1799,7 +1813,7 @@ psm3_ips_proto_mq_handle_cts(struct ips_recvhdrq_event *rcv_ev)
 			    p_hdr->data[1].u32w0);
 		proto->epaddr_stats.cts_rdma_recv++;
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 		psmi_assert(p_hdr->data[1].u32w1 > min(psm3_gpu_thresh_rndv, mq->rndv_nic_thresh));	// msglen
 #else
 		psmi_assert(p_hdr->data[1].u32w1 > mq->rndv_nic_thresh);	// msglen
@@ -1815,7 +1829,7 @@ psm3_ips_proto_mq_handle_cts(struct ips_recvhdrq_event *rcv_ev)
 
 #ifdef PSM_HAVE_REG_MR
 		if (! req->mr
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 			&& ! req->gpu_hostbuf_used
 #endif
 			) {
@@ -1823,14 +1837,15 @@ psm3_ips_proto_mq_handle_cts(struct ips_recvhdrq_event *rcv_ev)
 			// or we failed to register memory previously.
 			req->mr = psm3_verbs_reg_mr(proto->mr_cache, 0,
 							req->req_data.buf, req->req_data.send_msglen, IBV_ACCESS_RDMA
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 								| (req->is_buf_gpu_mem?IBV_ACCESS_IS_GPU_ADDR:0)
 #endif
 							);
 			// if we still don't have an MR, we will try again later
 		}
 #endif // PSM_HAVE_REG_MR
-		_HFI_MMDBG("ips_proto_mq_handle_cts for TID CTS\n");
+		_HFI_MMDBG("ips_proto_mq_handle_cts for TID CTS rkey 0x%x sreq=%p paylen %u\n",
+			payload->tsess_rkey, req, paylen);
 		if (psm3_ips_tid_send_handle_tidreq(proto->protoexp,
 					       rcv_ev->ipsaddr, req, p_hdr->data[0],
 					       p_hdr->mdata, payload, paylen) == 0) {
@@ -1847,6 +1862,8 @@ psm3_ips_proto_mq_handle_cts(struct ips_recvhdrq_event *rcv_ev)
 		}
 	} else {
 		// we will use LONG DATA push
+		_HFI_MMDBG("ips_proto_mq_handle_cts with LONG_DATA for TID CTS sreq=%p paylen %u\n",
+			req, paylen);
 		PSM2_LOG_EPM(OPCODE_LONG_CTS,PSM2_LOG_RX,rcv_ev->ipsaddr->epaddr.epid,
 			    mq->ep->epid, "long data");
 		proto->epaddr_stats.cts_long_data_recv++;
@@ -1870,7 +1887,7 @@ psm3_ips_proto_mq_handle_cts(struct ips_recvhdrq_event *rcv_ev)
 			// for send DMA if req->mr != NULL.
 			if (req->mr &&
 				(!psm3_verbs_user_space_mr(req->mr)
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 				|| (req->is_buf_gpu_mem && req->req_data.send_msglen <= proto->iovec_gpu_thresh_eager)
 				|| (!req->is_buf_gpu_mem && req->req_data.send_msglen <= proto->iovec_thresh_eager)
 #else
@@ -2000,7 +2017,7 @@ psm3_ips_proto_mq_handle_rts(struct ips_recvhdrq_event *rcv_ev)
 	if (p_hdr->flags & IPS_SEND_FLAG_BLOCKING)
 		req->type |= MQE_TYPE_WAITING_PEER;
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	if (p_hdr->flags & IPS_SEND_FLAG_USER_BUF_GPU)
 		req->is_sendbuf_gpu_mem = 1;
 	else
@@ -2256,7 +2273,7 @@ psm3_ips_proto_mq_handle_eager(struct ips_recvhdrq_event *rcv_ev)
 		 */
 		if (req) {
 			//u32w0 is offset - only cnt recv msgs on 1st pkt in msg
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 			int use_gdrcopy = 0;
 			if (!req->is_buf_gpu_mem) {
 				if (req->state == MQ_STATE_UNEXP) {
@@ -2287,7 +2304,7 @@ psm3_ips_proto_mq_handle_eager(struct ips_recvhdrq_event *rcv_ev)
 			}
 			psm3_mq_handle_data(mq, req,
 				p_hdr->data[1].u32w0, payload, paylen);
-#endif // PSM_CUDA || PSM_ONEAPI
+#endif /* PSM_HAVE_GPU */
 
 			if (msgorder == IPS_MSG_ORDER_FUTURE_RECV)
 				ret = IPS_RECVHDRQ_BREAK;
@@ -2403,10 +2420,10 @@ psm3_ips_proto_mq_handle_data(struct ips_recvhdrq_event *rcv_ev)
 	psm2_mq_req_t req;
 	struct ips_flow *flow;
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	int use_gdrcopy = 0;
 	struct ips_proto *proto = rcv_ev->proto;
-#endif // PSM_CUDA || PSM_ONEAPI
+#endif /* PSM_HAVE_GPU */
 	psmi_copy_tiny_fn_t psmi_copy_tiny_fn = mq_copy_tiny;
 
 
@@ -2426,7 +2443,7 @@ psm3_ips_proto_mq_handle_data(struct ips_recvhdrq_event *rcv_ev)
 	paylen = ips_recvhdrq_event_paylen(rcv_ev);
 	psmi_assert(paylen == 0 || payload);
 
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 	// cpu stats already tracked when sent CTS
 	if (req->is_buf_gpu_mem) {
 		req->req_data.buf = req->user_gpu_buffer;
@@ -2470,7 +2487,7 @@ psm3_ips_proto_mq_handle_data(struct ips_recvhdrq_event *rcv_ev)
 	}
 
 	psm3_mq_handle_data(mq, req, p_hdr->data[1].u32w0, payload, paylen
-#if defined(PSM_CUDA) || defined(PSM_ONEAPI)
+#ifdef PSM_HAVE_GPU
 				, use_gdrcopy, rcv_ev->proto->ep);
 #else
 				);

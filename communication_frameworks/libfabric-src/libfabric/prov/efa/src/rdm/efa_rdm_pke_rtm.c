@@ -120,9 +120,9 @@ ssize_t efa_rdm_pke_init_rtm_with_payload(struct efa_rdm_pke *pkt_entry,
 		if (data_size + segment_offset < txe->total_len) {
 			if (efa_mr_is_cuda(txe->desc[0])) {
 				if (txe->ep->sendrecv_in_order_aligned_128_bytes)
-					data_size &= ~(EFA_RDM_IN_ORDER_ALIGNMENT - 1);
+					data_size &= ~(EFA_RDM_EP_IN_ORDER_ALIGNMENT - 1);
 				else
-					data_size &= ~(EFA_RDM_CUDA_MEMORY_ALIGNMENT -1);
+					data_size &= ~(EFA_RDM_EP_CUDA_MEMORY_ALIGNMENT -1);
 			}
 		}
 	}
@@ -162,7 +162,6 @@ void efa_rdm_pke_rtm_update_rxe(struct efa_rdm_pke *pkt_entry,
 		rxe->cq_entry.data = efa_rdm_pke_get_req_cq_data(pkt_entry);
 	}
 
-	rxe->addr = pkt_entry->addr;
 	rxe->msg_id = efa_rdm_pke_get_rtm_msg_id(pkt_entry);
 	rxe->total_len = efa_rdm_pke_get_rtm_msg_length(pkt_entry);
 	if (rxe->op == ofi_op_tagged) {
@@ -175,7 +174,6 @@ void efa_rdm_pke_rtm_update_rxe(struct efa_rdm_pke *pkt_entry,
  * @brief process a RTM that has been matched to a RX entry
  *
  * @param[in,out]	pkt_entry	RTM packet entry
- * @param[in,out]	rxe		RX entry that matches the RTM
  *
  * @returns
  * 0 on success
@@ -183,19 +181,21 @@ void efa_rdm_pke_rtm_update_rxe(struct efa_rdm_pke *pkt_entry,
  */
 ssize_t efa_rdm_pke_proc_matched_rtm(struct efa_rdm_pke *pkt_entry)
 {
-	struct efa_rdm_ep *ep;
 	struct efa_rdm_ope *rxe;
 	int pkt_type;
 	ssize_t ret;
 
+#if ENABLE_DEBUG
+	struct efa_rdm_ep *ep;
 	ep = pkt_entry->ep;
+#endif
+
 	rxe = pkt_entry->ope;
 	assert(rxe && rxe->state == EFA_RDM_RXE_MATCHED);
 
 	efa_rdm_tracepoint(rx_pke_proc_matched_msg_begin, (size_t) pkt_entry, pkt_entry->payload_size, rxe->msg_id, (size_t) rxe->cq_entry.op_context, rxe->total_len);
 	if (!rxe->peer) {
-		rxe->addr = pkt_entry->addr;
-		rxe->peer = efa_rdm_ep_get_peer(ep, rxe->addr);
+		rxe->peer = pkt_entry->peer;
 		assert(rxe->peer);
 		dlist_insert_tail(&rxe->peer_entry, &rxe->peer->rxe_list);
 	}
@@ -281,7 +281,14 @@ ssize_t efa_rdm_pke_proc_msgrtm(struct efa_rdm_pke *pkt_entry)
 
 	rtm_hdr = (struct efa_rdm_rtm_base_hdr *)pkt_entry->wiredata;
 	if (rtm_hdr->flags & EFA_RDM_REQ_READ_NACK) {
-		rxe = efa_rdm_rxe_map_lookup(&ep->rxe_map, pkt_entry);
+		rxe = efa_rdm_rxe_map_lookup(&pkt_entry->peer->rxe_map, efa_rdm_pke_get_rtm_msg_id(pkt_entry));
+		if (OFI_UNLIKELY(!rxe)) {
+			efa_base_ep_write_eq_error(
+				&ep->base_ep, FI_EINVAL,
+				FI_EFA_ERR_PKT_PROC_MSGRTM);
+			efa_rdm_pke_release_rx(pkt_entry);
+			return -FI_EINVAL;
+		}
 		rxe->internal_flags |= EFA_RDM_OPE_READ_NACK;
 	} else {
 		rxe = efa_rdm_msg_alloc_rxe_for_msgrtm(ep, &pkt_entry);
@@ -294,13 +301,13 @@ ssize_t efa_rdm_pke_proc_msgrtm(struct efa_rdm_pke *pkt_entry)
 		}
 	}
 
-	pkt_entry->ope = rxe;
+	efa_rdm_pke_set_ope(pkt_entry, rxe);
 
 	if (rxe->state == EFA_RDM_RXE_MATCHED) {
 		err = efa_rdm_pke_proc_matched_rtm(pkt_entry);
 		if (OFI_UNLIKELY(err)) {
+			/* proc_matched_rtm() (via the copy layer) releases pkt_entry on error; do not release it here. */
 			efa_rdm_rxe_handle_error(rxe, -err, FI_EFA_ERR_PKT_PROC_MSGRTM);
-			efa_rdm_pke_release_rx(pkt_entry);
 			efa_rdm_rxe_release(rxe);
 			return err;
 		}
@@ -317,7 +324,7 @@ ssize_t efa_rdm_pke_proc_msgrtm(struct efa_rdm_pke *pkt_entry)
  *
  * @param[in,out]	pkt_entry	non-tagged RTM packet entry
  */
-ssize_t efa_rdm_pke_proc_tagrtm(struct efa_rdm_pke *pkt_entry)
+static ssize_t efa_rdm_pke_proc_tagrtm(struct efa_rdm_pke *pkt_entry)
 {
 	ssize_t err;
 	struct efa_rdm_ep *ep;
@@ -329,7 +336,14 @@ ssize_t efa_rdm_pke_proc_tagrtm(struct efa_rdm_pke *pkt_entry)
 
 	rtm_hdr = (struct efa_rdm_rtm_base_hdr *) pkt_entry->wiredata;
 	if (rtm_hdr->flags & EFA_RDM_REQ_READ_NACK) {
-		rxe = efa_rdm_rxe_map_lookup(&ep->rxe_map, pkt_entry);
+		rxe = efa_rdm_rxe_map_lookup(&pkt_entry->peer->rxe_map, efa_rdm_pke_get_rtm_msg_id(pkt_entry));
+		if (OFI_UNLIKELY(!rxe)) {
+			efa_base_ep_write_eq_error(
+				&ep->base_ep, FI_EINVAL,
+				FI_EFA_ERR_PKT_PROC_TAGRTM);
+			efa_rdm_pke_release_rx(pkt_entry);
+			return -FI_EINVAL;
+		}
 		rxe->internal_flags |= EFA_RDM_OPE_READ_NACK;
 	} else {
 		rxe = efa_rdm_msg_alloc_rxe_for_tagrtm(ep, &pkt_entry);
@@ -342,15 +356,15 @@ ssize_t efa_rdm_pke_proc_tagrtm(struct efa_rdm_pke *pkt_entry)
 		}
 	}
 
-	pkt_entry->ope = rxe;
+	efa_rdm_pke_set_ope(pkt_entry, rxe);
 
 	if (rxe->state == EFA_RDM_RXE_MATCHED) {
 		err = efa_rdm_pke_proc_matched_rtm(pkt_entry);
 		if (OFI_UNLIKELY(err)) {
 			if (err == -FI_ENOMR)
 				return err;
+			/* proc_matched_rtm() (via the copy layer) releases pkt_entry on error; do not release it here. */
 			efa_rdm_rxe_handle_error(rxe, -err, FI_EFA_ERR_PKT_PROC_TAGRTM);
-			efa_rdm_pke_release_rx(pkt_entry);
 			efa_rdm_rxe_release(rxe);
 			return err;
 		}
@@ -370,8 +384,9 @@ ssize_t efa_rdm_pke_proc_tagrtm(struct efa_rdm_pke *pkt_entry)
  * by msg_id in the packet header
  *
  * @param[in,out]	pkt_entry	received RTM or RTA packet entry
+ * @param[in]	peer	efa_rdm_peer struct of the sender
  */
-ssize_t efa_rdm_pke_proc_rtm_rta(struct efa_rdm_pke *pkt_entry)
+ssize_t efa_rdm_pke_proc_rtm_rta(struct efa_rdm_pke *pkt_entry, struct efa_rdm_peer *peer)
 {
 	struct efa_rdm_ep *ep;
 	struct efa_rdm_base_hdr *base_hdr;
@@ -430,13 +445,17 @@ ssize_t efa_rdm_pke_proc_rtm_rta(struct efa_rdm_pke *pkt_entry)
 void efa_rdm_pke_handle_rtm_rta_recv(struct efa_rdm_pke *pkt_entry)
 {
 	struct efa_rdm_ep *ep;
-	struct efa_rdm_base_hdr *base_hdr;
 	struct efa_rdm_peer *peer;
+	struct efa_rdm_base_hdr *base_hdr;
 	struct efa_rdm_rtm_base_hdr *rtm_hdr;
 	bool slide_recvwin;
-	int ret, msg_id;
+	int ret;
+	uint32_t exp_msg_id;
 
 	ep = pkt_entry->ep;
+
+	peer = pkt_entry->peer;
+	assert(peer);
 
 	base_hdr = efa_rdm_pke_get_base_hdr(pkt_entry);
 	assert(base_hdr->type >= EFA_RDM_BASELINE_REQ_PKT_BEGIN);
@@ -445,52 +464,29 @@ void efa_rdm_pke_handle_rtm_rta_recv(struct efa_rdm_pke *pkt_entry)
 		struct efa_rdm_ope *rxe;
 		struct efa_rdm_pke *unexp_pkt_entry;
 
-		rxe = efa_rdm_rxe_map_lookup(&pkt_entry->ep->rxe_map, pkt_entry);
+		rxe = efa_rdm_rxe_map_lookup(&peer->rxe_map, efa_rdm_pke_get_rtm_msg_id(pkt_entry));
 		if (rxe) {
 			if (rxe->state == EFA_RDM_RXE_MATCHED) {
-				pkt_entry->ope = rxe;
+				efa_rdm_pke_set_ope(pkt_entry, rxe);
 				efa_rdm_pke_proc_matched_mulreq_rtm(pkt_entry);
 			} else {
 				assert(rxe->unexp_pkt);
 				unexp_pkt_entry = efa_rdm_pke_get_unexp(&pkt_entry);
 				efa_rdm_pke_append(rxe->unexp_pkt, unexp_pkt_entry);
-				unexp_pkt_entry->ope = rxe;
+				efa_rdm_pke_set_ope(unexp_pkt_entry, rxe);
 			}
 
 			return;
 		}
 	}
 
-	peer = efa_rdm_ep_get_peer(pkt_entry->ep, pkt_entry->addr);
-	assert(peer);
-
-	msg_id = efa_rdm_pke_get_rtm_msg_id(pkt_entry);
 	ret = efa_rdm_peer_reorder_msg(peer, pkt_entry->ep, pkt_entry);
 	if (ret == 1) {
 		/* Packet was queued */
 		return;
 	} else if (OFI_UNLIKELY(ret < 0)) {
-		if (OFI_UNLIKELY(ret == -FI_EALREADY)) {
-			/* Packet with same msg_id has been processed before */
-			EFA_WARN(FI_LOG_EP_CTRL,
-				"Invalid msg_id: %" PRIu32
-				" robuf->exp_msg_id: %" PRIu32 "\n",
-			       msg_id, peer->robuf.exp_msg_id);
-			efa_base_ep_write_eq_error(&ep->base_ep, ret, FI_EFA_ERR_PKT_ALREADY_PROCESSED);
-			efa_rdm_pke_release_rx(pkt_entry);
-			return;
-		}
-
-		if (OFI_UNLIKELY(ret == -FI_ENOMEM)) {
-			/* running out of memory while copy packet */
-			efa_base_ep_write_eq_error(&ep->base_ep, FI_ENOBUFS, FI_EFA_ERR_OOM);
-			return;
-		}
-
-		EFA_WARN(FI_LOG_EP_CTRL,
-			"Unknown error %d processing REQ packet msg_id: %"
-			PRIu32 "\n", ret, msg_id);
-		efa_base_ep_write_eq_error(&ep->base_ep, ret, FI_EFA_ERR_OTHER);
+		/* reorder_msg already reported error to the EQ */
+		efa_rdm_pke_release_rx(pkt_entry);
 		return;
 	}
 
@@ -504,15 +500,21 @@ void efa_rdm_pke_handle_rtm_rta_recv(struct efa_rdm_pke *pkt_entry)
 
 	/*
 	 * efa_rdm_pke_proc_rtm_rta() will write error cq entry if needed,
-	 * thus we do not write error cq entry
+	 * thus we do not write error cq entry.
+	 *
+	 * Even if we hit an error processing the packets contents, we still
+	 * need to slide the recv window so we can continue to do work.
 	 */
-	ret = efa_rdm_pke_proc_rtm_rta(pkt_entry);
-	if (OFI_UNLIKELY(ret))
-		return;
+	(void) efa_rdm_pke_proc_rtm_rta(pkt_entry, peer);
 
 	if (slide_recvwin) {
 		ofi_recvwin_slide((&peer->robuf));
 	}
+
+	exp_msg_id = ofi_recvwin_next_exp_id((&peer->robuf));
+	if (exp_msg_id % efa_env.recvwin_size == 0)
+		efa_rdm_peer_move_overflow_pke_to_recvwin(peer);
+
 	efa_rdm_peer_proc_pending_items_in_robuf(peer, ep);
 }
 
@@ -526,8 +528,8 @@ static inline
 ssize_t efa_rdm_pke_init_eager_msgrtm_zero_hdr(struct efa_rdm_pke *pkt_entry,
 				      struct efa_rdm_ope *txe)
 {
-	pkt_entry->ope = txe;
-	pkt_entry->addr = txe->addr;
+	efa_rdm_pke_set_ope(pkt_entry, txe);
+	pkt_entry->peer = txe->peer;
 
 	return efa_rdm_pke_init_payload_from_ope(pkt_entry, txe,
 						0, 0, txe->total_len);
@@ -544,7 +546,7 @@ ssize_t efa_rdm_pke_init_eager_msgrtm(struct efa_rdm_pke *pkt_entry,
 {
 	int ret;
 
-	if (pkt_entry->flags & EFA_RDM_PKE_SEND_TO_USER_RECV_QP)
+	if (pkt_entry->flags & EFA_RDM_PKE_HAS_NO_BASE_HDR)
 		ret = efa_rdm_pke_init_eager_msgrtm_zero_hdr(pkt_entry, txe);
 	else
 		ret = efa_rdm_pke_init_rtm_with_payload(pkt_entry,
@@ -664,10 +666,11 @@ ssize_t efa_rdm_pke_proc_matched_eager_rtm(struct efa_rdm_pke *pkt_entry)
 	/*
 	 * On success, efa_rdm_pke_copy_data_to_ope will write rx completion,
 	 * release pkt_entry and rxe
+	 *
+	 * On error, efa_rdm_pke_copy_payload_to_ope() releases pkt_entry;
+	 * the caller must NOT release it. rxe is released by the caller.
 	 */
 	err = efa_rdm_pke_copy_payload_to_ope(pkt_entry, rxe);
-	if (err)
-		efa_rdm_pke_release_rx(pkt_entry);
 
 	return err;
 }
@@ -833,7 +836,14 @@ void efa_rdm_pke_handle_medium_rtm_send_completion(struct efa_rdm_pke *pkt_entry
 
 	txe = pkt_entry->ope;
 	txe->bytes_acked += pkt_entry->payload_size;
-	if (txe->total_len == txe->bytes_acked)
+	/* An aborting txe's single completion + release are owned by the
+	 * peer-abort drain helper. This success completion is a WR drain, so
+	 * drive it (a no-op until the txe's last WR drains, then it emits the
+	 * PEER_ERROR_PKT / writes the one completion); otherwise take the
+	 * normal full-completion path. */
+	if (txe->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING)
+		efa_rdm_txe_progress_peer_abort_if_drained(txe);
+	else if (txe->total_len == txe->bytes_acked)
 		efa_rdm_ope_handle_send_completed(txe);
 }
 
@@ -851,14 +861,12 @@ ssize_t efa_rdm_pke_proc_matched_mulreq_rtm(struct efa_rdm_pke *pkt_entry)
 	struct efa_rdm_ep *ep;
 	struct efa_rdm_ope *rxe;
 	struct efa_rdm_pke *cur, *nxt;
-	struct efa_rdm_peer *peer;
 	int pkt_type;
 	ssize_t ret, err;
 	uint64_t msg_id;
 
 	ep = pkt_entry->ep;
 	rxe = pkt_entry->ope;
-	peer = rxe->peer;
 	pkt_type = efa_rdm_pke_get_base_hdr(pkt_entry)->type;
 
 	ret = 0;
@@ -877,19 +885,10 @@ ssize_t efa_rdm_pke_proc_matched_mulreq_rtm(struct efa_rdm_pke *pkt_entry)
 			efa_rdm_tracepoint(runtread_read_posted, rxe->msg_id,
 				    (size_t) rxe->cq_entry.op_context, rxe->total_len);
 
-			err = efa_rdm_ope_post_remote_read_or_queue(rxe);
+			err = efa_rdm_pke_post_remote_read_or_nack(ep, pkt_entry, rxe);
 			if (err) {
-				if (err == -FI_ENOMR) {
-					if (efa_rdm_peer_support_read_nack(peer))
-						/* Only set the flag here. The NACK
-						 * packet is sent after all runting read
-						 * RTM packets have been received */
-						rxe->internal_flags |= EFA_RDM_OPE_READ_NACK;
-					else
-						ret = -FI_EAGAIN;
-				} else {
-					return err;
-				}
+				efa_rdm_pke_release_rx_list(pkt_entry);
+				return err;
 			}
 		}
 	}
@@ -906,18 +905,20 @@ ssize_t efa_rdm_pke_proc_matched_mulreq_rtm(struct efa_rdm_pke *pkt_entry)
 		if (efa_rdm_ope_mulreq_total_data_size(rxe, pkt_type) ==
 		    rxe->bytes_received_via_mulreq) {
 			if (rxe->internal_flags & EFA_RDM_OPE_READ_NACK) {
-				EFA_WARN(FI_LOG_EP_CTRL,
+				EFA_INFO(FI_LOG_EP_CTRL,
 					 "Receiver sending long read NACK "
 					 "packet because memory registration "
 					 "limit was reached on the receiver\n");
 				err = efa_rdm_ope_post_send_or_queue(
 					rxe, EFA_RDM_READ_NACK_PKT);
-				if (err)
+				if (err) {
+					efa_rdm_pke_release_rx_list(cur);
 					return err;
+				}
 			} else {
 				msg_id = efa_rdm_pke_get_rtm_msg_id(cur);
-				efa_rdm_rxe_map_remove(&ep->rxe_map, msg_id,
-						       cur->addr, rxe);
+				efa_rdm_rxe_map_remove(&cur->peer->rxe_map, msg_id,
+						       rxe);
 			}
 		}
 
@@ -929,7 +930,8 @@ ssize_t efa_rdm_pke_proc_matched_mulreq_rtm(struct efa_rdm_pke *pkt_entry)
 
 		err = efa_rdm_pke_copy_payload_to_ope(cur, rxe);
 		if (err) {
-			efa_rdm_pke_release_rx(cur);
+			/* efa_rdm_pke_copy_payload_to_ope() frees cur on error no matter where it
+			 * sits in the chain; the rest are freed by later iterations. */
 			ret = err;
 		}
 
@@ -1063,7 +1065,7 @@ void efa_rdm_pke_handle_longcts_rtm_sent(struct efa_rdm_pke *pkt_entry)
 	txe->bytes_sent += pkt_entry->payload_size;
 	assert(txe->bytes_sent < txe->total_len);
 
-	if (efa_is_cache_available(efa_rdm_ep_domain(pkt_entry->ep)))
+	if (efa_is_cache_available(efa_rdm_ep_rdm_domain(pkt_entry->ep)))
 		efa_rdm_ope_try_fill_desc(txe, 0, FI_SEND);
 }
 
@@ -1078,9 +1080,29 @@ void efa_rdm_pke_handle_longcts_rtm_send_completion(struct efa_rdm_pke *pkt_entr
 {
 	struct efa_rdm_ope *txe;
 
+	/**
+	 * A zero-payload longcts rtm pkt currently should only happen when it's
+	 * used for the READ NACK protocol. In this case, this pkt doesn't
+	 * contribute to the send completion, and the associated tx entry
+	 * may be released earlier as the CTSDATA pkts have already kicked off
+	 * and finished the send.
+	 */
+	if (pkt_entry->payload_size == 0) {
+		assert(efa_rdm_pke_get_rtm_base_hdr(pkt_entry)->flags & EFA_RDM_REQ_READ_NACK);
+		return;
+	}
+
 	txe = pkt_entry->ope;
+
 	txe->bytes_acked += pkt_entry->payload_size;
-	if (txe->total_len == txe->bytes_acked)
+	/* An aborting txe's single completion + release are owned by the
+	 * peer-abort drain helper. This success completion is a WR drain, so
+	 * drive it (a no-op until the txe's last WR drains, then it emits the
+	 * PEER_ERROR_PKT / writes the one completion); otherwise take the
+	 * normal full-completion path. */
+	if (txe->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING)
+		efa_rdm_txe_progress_peer_abort_if_drained(txe);
+	else if (txe->total_len == txe->bytes_acked)
 		efa_rdm_ope_handle_send_completed(txe);
 }
 
@@ -1117,7 +1139,8 @@ ssize_t efa_rdm_pke_init_longread_rtm(struct efa_rdm_pke *pkt_entry,
 		return err;
 
 	pkt_entry->pkt_size = hdr_size + txe->iov_count * sizeof(struct fi_rma_iov);
-	pkt_entry->ope = txe;
+	efa_rdm_pke_set_ope(pkt_entry, txe);
+	pkt_entry->peer = txe->peer;
 	return 0;
 }
 
@@ -1162,7 +1185,14 @@ ssize_t efa_rdm_pke_init_longread_tagrtm(struct efa_rdm_pke *pkt_entry,
  */
 void efa_rdm_pke_handle_longread_rtm_sent(struct efa_rdm_pke *pkt_entry)
 {
-	efa_rdm_ep_domain(pkt_entry->ep)->num_read_msg_in_flight += 1;
+	ofi_atomic_inc64(&efa_rdm_ep_rdm_domain(pkt_entry->ep)->num_read_msg_in_flight);
+	/*
+	 * Record the bump on the txe so a sender-side abort, which receives
+	 * none of the packets that normally decrement the counter, can
+	 * balance it.
+	 */
+	assert(pkt_entry->ope);
+	pkt_entry->ope->internal_flags |= EFA_RDM_TXE_READ_MSG_COUNTED;
 }
 
 /**
@@ -1180,12 +1210,10 @@ ssize_t efa_rdm_pke_proc_matched_longread_rtm(struct efa_rdm_pke *pkt_entry)
 	struct efa_rdm_longread_rtm_base_hdr *rtm_hdr;
 	struct fi_rma_iov *read_iov;
 	struct efa_rdm_ep *ep;
-	struct efa_rdm_peer *peer;
 	int err;
 
 	rxe = pkt_entry->ope;
 	ep = rxe->ep;
-	peer = rxe->peer;
 
 	rtm_hdr = efa_rdm_pke_get_longread_rtm_base_hdr(pkt_entry);
 	read_iov = (struct fi_rma_iov *)(pkt_entry->wiredata + efa_rdm_pke_get_req_hdr_size(pkt_entry));
@@ -1198,24 +1226,8 @@ ssize_t efa_rdm_pke_proc_matched_longread_rtm(struct efa_rdm_pke *pkt_entry)
 	efa_rdm_tracepoint(longread_read_posted, rxe->msg_id,
 		    (size_t) rxe->cq_entry.op_context, rxe->total_len);
 
-	err = efa_rdm_ope_post_remote_read_or_queue(rxe);
-	if (err == -FI_ENOMR) {
-		if (efa_rdm_peer_support_read_nack(peer)) {
-			EFA_WARN(FI_LOG_EP_CTRL, "Receiver sending long read "
-						 "NACK packet because memory "
-						 "registration limit was "
-						 "reached on the receiver\n");
-			efa_rdm_rxe_map_insert(&ep->rxe_map, pkt_entry, rxe);
-			rxe->internal_flags |= EFA_RDM_OPE_READ_NACK;
-			err = efa_rdm_ope_post_send_or_queue(
-				rxe, EFA_RDM_READ_NACK_PKT);
-		} else {
-			/* Peer does not support the READ_NACK packet. So we
-			 * return EAGAIN and hope that the app runs progress
-			 * again which will free some MR registrations */
-			err = -FI_EAGAIN;
-		}
-	}
+	err = efa_rdm_pke_post_remote_read_or_nack(ep, pkt_entry, rxe);
+	/* This function owns pkt_entry on both success and error (the caller no longer releases it). */
 	efa_rdm_pke_release_rx(pkt_entry);
 	return err;
 }
@@ -1325,16 +1337,13 @@ ssize_t efa_rdm_pke_init_runtread_tagrtm(struct efa_rdm_pke *pkt_entry,
  * This function applies to both RUNTREAD_MSGRTM and RUNTREAD_TAGRTM.
  *
  * @param[in,out]	pkt_entry	packet entry
+ * @param[in,out]	peer	efa_rdm_peer struct of the sender
  */
-void efa_rdm_pke_handle_runtread_rtm_sent(struct efa_rdm_pke *pkt_entry)
+void efa_rdm_pke_handle_runtread_rtm_sent(struct efa_rdm_pke *pkt_entry, struct efa_rdm_peer *peer)
 {
-	struct efa_rdm_ep *ep;
 	struct efa_rdm_ope *txe;
-	struct efa_rdm_peer *peer;
 	size_t pkt_data_size = pkt_entry->payload_size;
 
-	ep = pkt_entry->ep;
-	peer = efa_rdm_ep_get_peer(ep, pkt_entry->addr);
 	assert(peer);
 
 	txe = pkt_entry->ope;
@@ -1342,8 +1351,12 @@ void efa_rdm_pke_handle_runtread_rtm_sent(struct efa_rdm_pke *pkt_entry)
 	peer->num_runt_bytes_in_flight += pkt_data_size;
 
 	if (efa_rdm_pke_get_runtread_rtm_base_hdr(pkt_entry)->seg_offset == 0 &&
-	    txe->total_len > txe->bytes_runt)
-		efa_rdm_ep_domain(pkt_entry->ep)->num_read_msg_in_flight += 1;
+	    txe->total_len > txe->bytes_runt) {
+		ofi_atomic_inc64(&efa_rdm_ep_rdm_domain(pkt_entry->ep)->num_read_msg_in_flight);
+		/* Record the bump so a sender-side abort can balance the
+		 * counter; see EFA_RDM_TXE_READ_MSG_COUNTED. */
+		txe->internal_flags |= EFA_RDM_TXE_READ_MSG_COUNTED;
+	}
 }
 
 /**
@@ -1356,20 +1369,25 @@ void efa_rdm_pke_handle_runtread_rtm_sent(struct efa_rdm_pke *pkt_entry)
  */
 void efa_rdm_pke_handle_runtread_rtm_send_completion(struct efa_rdm_pke *pkt_entry)
 {
-	struct efa_rdm_ep *ep;
 	struct efa_rdm_ope *txe;
 	struct efa_rdm_peer *peer;
 	size_t pkt_data_size;
 
-	ep = pkt_entry->ep;
 	txe = pkt_entry->ope;
 	pkt_data_size = pkt_entry->payload_size;
 	txe->bytes_acked += pkt_data_size;
 
-	peer = efa_rdm_ep_get_peer(ep, pkt_entry->addr);
+	peer = txe->peer;
 	assert(peer);
 	assert(peer->num_runt_bytes_in_flight >= pkt_data_size);
 	peer->num_runt_bytes_in_flight -= pkt_data_size;
-	if (txe->total_len == txe->bytes_acked)
+	/* An aborting txe's single completion + release are owned by the
+	 * peer-abort drain helper. This success completion is a WR drain, so
+	 * drive it (a no-op until the txe's last WR drains, then it emits the
+	 * PEER_ERROR_PKT / writes the one completion); otherwise take the
+	 * normal full-completion path. */
+	if (txe->internal_flags & EFA_RDM_OPE_PEER_ABORT_PENDING)
+		efa_rdm_txe_progress_peer_abort_if_drained(txe);
+	else if (txe->total_len == txe->bytes_acked)
 		efa_rdm_ope_handle_send_completed(txe);
 }
