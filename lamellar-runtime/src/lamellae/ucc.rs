@@ -607,6 +607,79 @@ fn generate_coll_args<T: 'static>(
     args
 }
 
+fn generate_allreduce_inplace_args<T: 'static>(
+    res: &mut [T],
+    op: AllReduceOp,
+) -> ucc_coll_args_t {
+    // UCC reads the input from dst for an in-place collective. Do not construct
+    // a shared slice aliasing res or describe this as an out-of-place operation.
+    let mut args = generate_coll_args::<T>(
+        &[],
+        res,
+        ucc_coll_type_t_UCC_COLL_TYPE_ALLREDUCE,
+        None,
+        Some(op),
+    );
+    args.mask |= ucc_coll_args_field_UCC_COLL_ARGS_FIELD_FLAGS as u64;
+    args.flags |= ucc_coll_args_flags_t_UCC_COLL_ARGS_FLAG_IN_PLACE as u64;
+    args.src.info.buffer = std::ptr::null_mut();
+    args
+}
+
+#[cfg(test)]
+mod inplace_tests {
+    use super::*;
+
+    #[test]
+    fn inplace_allreduce_declares_flags_and_destination_only() {
+        let mut values = [1u64; 4096];
+        let pointer = values.as_mut_ptr().cast();
+        let args = generate_allreduce_inplace_args(&mut values, AllReduceOp::Sum);
+        assert_ne!(args.mask & ucc_coll_args_field_UCC_COLL_ARGS_FIELD_FLAGS as u64, 0);
+        assert_ne!(args.flags & ucc_coll_args_flags_t_UCC_COLL_ARGS_FLAG_IN_PLACE as u64, 0);
+        assert_eq!(args.coll_type, ucc_coll_type_t_UCC_COLL_TYPE_ALLREDUCE);
+        assert_eq!(args.op, ucc_reduction_op_t_UCC_OP_SUM);
+        // SAFETY: the argument builder initialized these union members as buffer info.
+        unsafe {
+            assert!(args.src.info.buffer.is_null());
+            assert_eq!(args.src.info.count, 0);
+            assert_eq!(args.dst.info.buffer, pointer);
+            assert_eq!(args.dst.info.count, 4096);
+            assert_eq!(args.dst.info.datatype, UCC_DT_UINT64);
+            assert_eq!(args.dst.info.mem_type, ucc_memory_type_UCC_MEMORY_TYPE_HOST);
+        }
+    }
+
+    #[test]
+    fn inplace_allreduce_retains_float_type_and_empty_count() {
+        let mut values: [f64; 0] = [];
+        let args = generate_allreduce_inplace_args(&mut values, AllReduceOp::Max);
+        assert_eq!(args.op, ucc_reduction_op_t_UCC_OP_MAX);
+        unsafe {
+            assert_eq!(args.dst.info.count, 0);
+            assert_eq!(args.dst.info.datatype, UCC_DT_FLOAT64);
+            assert!(args.src.info.buffer.is_null());
+        }
+    }
+
+    #[test]
+    fn ordinary_allreduce_keeps_distinct_source_and_destination() {
+        let source = [1u64, 2];
+        let mut destination = [0u64; 2];
+        let source_pointer = source.as_ptr() as *mut c_void;
+        let destination_pointer = destination.as_mut_ptr().cast();
+        let args = generate_coll_args(&source, &mut destination,
+            ucc_coll_type_t_UCC_COLL_TYPE_ALLREDUCE, None, Some(AllReduceOp::Sum));
+        assert_eq!(args.flags & ucc_coll_args_flags_t_UCC_COLL_ARGS_FLAG_IN_PLACE as u64, 0);
+        unsafe {
+            assert_eq!(args.src.info.buffer, source_pointer);
+            assert_eq!(args.src.info.count, 2);
+            assert_eq!(args.dst.info.buffer, destination_pointer);
+            assert_eq!(args.dst.info.count, 2);
+        }
+    }
+}
+
 impl UccTeam {
     /// This PE's team PE (what UCC calls a root or an endpoint), as opposed to its world PE.
     pub(crate) fn team_pe(&self) -> usize {
@@ -651,6 +724,14 @@ impl UccTeam {
             Some(op),
         );
         self.post_coll_req(allreduce_args)
+    }
+
+    pub(crate) fn allreduce_inplace<T: 'static>(
+        &self,
+        res: &mut [T],
+        op: AllReduceOp,
+    ) -> Result<UccRequest, Error> {
+        self.post_coll_req(generate_allreduce_inplace_args(res, op))
     }
 
     pub(crate) fn allgather<T: 'static>(

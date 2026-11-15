@@ -35,10 +35,12 @@ registrations/unregistrations per node with four concurrent threads, unmaps and
 allocator trimming, with cache-search/notification statistics confirming that the
 cache was active. It is not an exhaustive concurrency proof.
 
-The new large-message regression additionally exposes an existing UCX/UCX-opt
-in-place all-reduce error at 32 KiB; it reproduces with the preserved executable
-from before this libfabric refresh. Those UCX cases are **not** reported as
-passing or repaired by this vendor update.
+The large-message regression exposed a pre-existing UCX/UCX-opt in-place
+all-reduce error at 32 KiB, reproduced with the preserved executable from before
+this libfabric refresh. A separate runtime fix now declares UCC's in-place flag
+instead of passing overlapping slices to ordinary all-reduce. The expanded
+regression passed on both UCX backends after that fix; this is not attributed to
+the vendor update.
 
 ## Usage
 

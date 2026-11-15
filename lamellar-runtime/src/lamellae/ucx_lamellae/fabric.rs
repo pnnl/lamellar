@@ -1933,9 +1933,17 @@ impl UcxAlloc {
         src_and_result: &mut [T],
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
-        let src =
-            unsafe { std::slice::from_raw_parts(src_and_result.as_ptr(), src_and_result.len()) };
-        self.allreduce_inner(op, src, src_and_result, blocking)
+        if let Some(ucc_team) = &self.ucc_team {
+            let req = ucc_team.allreduce_inplace(src_and_result, op.clone())?;
+            if blocking {
+                self.wait_ucc_request(&req)?;
+                Ok(None)
+            } else {
+                Ok(Some(req))
+            }
+        } else {
+            panic!("UCC team not initialized for allreduce");
+        }
     }
 
     pub(crate) fn alltoall_inner<T: Copy + 'static>(
