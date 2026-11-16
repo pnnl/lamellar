@@ -65,6 +65,19 @@ impl ShmemSegment {
         self.len
     }
 
+    /// Remove the name of a posix segment once every PE that needs it has mapped it: the mapping stays valid and the memory
+    /// goes with the last unmap, so nothing is left in `/dev/shm` however the processes end.  A no-op for every other kind of
+    /// segment, and when the name is already gone.
+    pub(crate) fn unlink_name(&self) {
+        if let Backing::Posix(shm) = &self.backing {
+            if let Ok(name) = std::ffi::CString::new(shm.get_os_id()) {
+                unsafe {
+                    libc::shm_unlink(name.as_ptr());
+                }
+            }
+        }
+    }
+
     /// Teardown, phase one: a peer's xpmem attachment is detached and released NOW (idempotent; a no-op for every other
     /// kind of segment).  After this the segment must not be accessed.  Run on every PE, followed by a job-wide barrier,
     /// before any owner drops its segment: the kernel's `xpmem_remove` then finds no attachments left to clear.

@@ -1033,6 +1033,11 @@ impl ShmemAllocator {
         status[self.my_pe].store(0, Ordering::SeqCst);
         barrier2[self.my_pe] = my_base as usize;
         sync(0); // every PE has exported its region (or failed to)
+        // every PE has mapped the small segment by now: drop its name, so a process that exits before the deferred free of an
+        // xpmem region has run (and so never drops this segment) cannot leave the file in /dev/shm
+        if let Some(sh) = small.shmem.as_ref() {
+            sh.unlink_name();
+        }
 
         let mut bases = vec![0usize; n];
         let mut peers: Vec<Option<ShmemSegment>> = Vec::with_capacity(n);
