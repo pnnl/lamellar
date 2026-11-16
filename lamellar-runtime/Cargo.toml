@@ -132,6 +132,7 @@ default = [
     "enable-lamellar-main",
     "vendored-libevent",
     "vendored-pmix",
+    "enable-xpmem",
 ]
 
 # --- launcher (lamellar_main / hpc_launch) ---
@@ -186,7 +187,7 @@ vendored-pmi = ["pmi/vendored"]
 # PKG_CONFIG_PATH or pointed to via PMIX_DIR/LIBEVENT_DIR:
 #   cargo build --no-default-features --features system-pmix-launcher
 # Kept in sync with `default` by hand — if `default`'s core set changes, update both.
-system-pmix-launcher = ["with-pmix", "enable-lamellar-main"]
+system-pmix-launcher = ["with-pmix", "enable-lamellar-main", "enable-xpmem"]
 
 # --- network backends ---
 rofi-c = []
