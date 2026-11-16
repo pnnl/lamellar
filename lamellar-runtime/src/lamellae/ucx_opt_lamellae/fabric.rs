@@ -458,6 +458,13 @@ impl UcxOptWorld {
         my_pe: usize,
         num_pes: usize,
     ) {
+        // The point of this warm-up is to make UCX wire up the put lane to every peer before any concurrent progress / flush
+        // can race with a lazy wire-up.  `put_inner_on` takes the same-node shortcut (a plain memory copy) when the buffer has
+        // same-node bases, which would leave the lanes to same-node peers unwired; use a view of the buffer without them.
+        #[cfg(feature = "enable-on-node-shmem")]
+        let network_view = buffer.without_same_node();
+        #[cfg(feature = "enable-on-node-shmem")]
+        let buffer = &network_view;
         for shard in 0..=extra.len() {
             for pe in 0..num_pes {
                 if pe == my_pe {
@@ -1545,6 +1552,25 @@ impl UcxOptAlloc {
                 }
             }
         }
+    }
+    /// True when an operation on `pe` completes synchronously, with no UCX request: the local PE, or (with the same-node fast path)
+    /// a peer whose segment is attached, where puts and gets are plain memory copies.  The futures for such operations must not wait
+    /// with a worker flush: that is a flush of EVERY endpoint of the worker, issued once per operation.
+    #[inline]
+    pub(crate) fn direct_op(&self, pe: usize) -> bool {
+        #[cfg(feature = "enable-on-node-shmem")]
+        if self.same_node_bases.get(pe).map_or(false, |b| b.is_some()) {
+            return true;
+        }
+        pe == self.my_pe
+    }
+
+    /// A handle to the same allocation that has no same-node shortcut: every operation on it goes through UCX.
+    #[cfg(feature = "enable-on-node-shmem")]
+    fn without_same_node(&self) -> Self {
+        let mut view = self.clone();
+        view.same_node_bases = Arc::new(vec![None; self.num_pes]);
+        view
     }
     #[cfg(feature = "enable-on-node-shmem")]
     pub(crate) fn same_node_addr(&self, pe: usize, offset_bytes: usize) -> Option<CommAllocAddr> {

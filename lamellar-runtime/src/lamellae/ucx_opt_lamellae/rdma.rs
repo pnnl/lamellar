@@ -555,7 +555,7 @@ impl CommAllocRdma for UcxOptAlloc {
             self.start() + offset,
             std::mem::size_of::<T>()
         );
-        let local_op = pe == self.my_pe;
+        let local_op = self.direct_op(pe);
         UcxOptPutFuture {
             alloc: self.clone(),
             offset,
@@ -604,7 +604,7 @@ impl CommAllocRdma for UcxOptAlloc {
     ) -> RdmaHandle<T> {
         //  self.put_amt
         //     .fetch_add(src.len() * std::mem::size_of::<T>(), Ordering::SeqCst);
-        let local_op = pe == self.my_pe;
+        let local_op = self.direct_op(pe);
         UcxOptPutFuture {
             alloc: self.clone(),
             offset,
@@ -718,7 +718,7 @@ impl CommAllocRdma for UcxOptAlloc {
         pe: usize,
         offset: usize,
     ) -> RdmaGetHandle<T> {
-        let local_op = pe == self.my_pe;
+        let local_op = self.direct_op(pe);
         UcxOptGetFuture {
             alloc: self.clone(),
             pe,
@@ -756,7 +756,7 @@ impl CommAllocRdma for UcxOptAlloc {
             len,
             self
         );
-        let local_op = pe == self.my_pe;
+        let local_op = self.direct_op(pe);
         UcxOptGetBufferFuture {
             alloc: self.clone(),
             pe,
@@ -796,7 +796,7 @@ impl CommAllocRdma for UcxOptAlloc {
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) -> RdmaGetIntoBufferHandle<T, B> {
-        let local_op = pe == self.my_pe;
+        let local_op = self.direct_op(pe);
         UcxOptGetIntoBufferFuture {
             alloc: self.clone(),
             pe,
