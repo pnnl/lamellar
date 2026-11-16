@@ -51,8 +51,11 @@ const DEFAULT_REGION: usize = 1 << 40; // 1 TiB
 const INIT_TIMEOUT: Duration = Duration::from_secs(120);
 // bound on the xpmem teardown wait for all peers to detach; on expiry the owner skips xpmem_remove/munmap
 // and leaves the cleanup to process exit rather than risk blocking
+#[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
 const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
 const SEG_NONE: u64 = 0; // segid slot not yet published
+#[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
 const SEG_FAILED: u64 = u64::MAX; // xpmem_make failed
 const SPIN_BEFORE_YIELD: usize = 1 << 10;
 
@@ -451,6 +454,7 @@ impl ShmemOptHeap {
         false
     }
 
+    #[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
     fn segid_slot(&self, pe: usize) -> &AtomicU64 {
         unsafe {
             let p = (self.ctl as *mut u8)

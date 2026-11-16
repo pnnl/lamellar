@@ -8,7 +8,6 @@ pub(crate) mod command_queues_put_eager;
 pub(crate) mod command_queues_put_slots;
 pub(crate) mod local_lamellae;
 pub(crate) mod shmem_lamellae;
-#[cfg(feature = "enable-shmem-opt")]
 pub(crate) mod shmem_opt_lamellae;
 
 // not every build uses every helper (xpmem, the same-node peers): the module is shared by all the shared-memory lamellae
@@ -26,7 +25,6 @@ pub use comm::atomic::{AtomicCompareExchangeOpHandle, AtomicFetchOpHandle, Atomi
 pub use comm::rdma::RdmaHandle;
 use local_lamellae::{Local, LocalBuilder};
 use shmem_lamellae::{Shmem, ShmemBuilder};
-#[cfg(feature = "enable-shmem-opt")]
 use shmem_opt_lamellae::{ShmemOpt, ShmemOptBuilder};
 
 #[cfg(feature = "enable-rofi-c")]
@@ -99,8 +97,6 @@ pub enum Backend {
     Local,
     /// The Shmem backend -- intended for multi process environments single node environments
     Shmem,
-    #[cfg(feature = "enable-shmem-opt")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "enable-shmem-opt")))]
     /// The optimized Shmem backend -- single node, multi process, universal-address shared heap
     ShmemOpt,
 }
@@ -160,10 +156,7 @@ impl Default for Backend {
                 return Backend::Shmem;
             }
             "shmem-opt" => {
-                #[cfg(feature = "enable-shmem-opt")]
                 return Backend::ShmemOpt;
-                #[cfg(not(feature = "enable-shmem-opt"))]
-                panic!("unable to set shmem-opt backend, recompile with 'enable-shmem-opt' feature")
             }
             "local" => {
                 return Backend::Local;
@@ -337,7 +330,6 @@ pub(crate) enum LamellaeBuilder {
     #[cfg(feature = "enable-ucx-opt")]
     UcxOptBuilder,
     ShmemBuilder,
-    #[cfg(feature = "enable-shmem-opt")]
     ShmemOptBuilder,
     LocalBuilder,
 }
@@ -384,7 +376,6 @@ pub(crate) enum Lamellae {
     // #[cfg(feature = "enable-libfabric")]
     // LibfabricAsync,
     Shmem,
-    #[cfg(feature = "enable-shmem-opt")]
     ShmemOpt,
     Local,
 }
@@ -406,7 +397,6 @@ impl Lamellae {
             #[cfg(feature = "enable-ucx-opt")]
             Lamellae::UcxOpt(ucx_opt) => ucx_opt.comm(),
             Lamellae::Shmem(shmem) => shmem.comm(),
-            #[cfg(feature = "enable-shmem-opt")]
             Lamellae::ShmemOpt(shmem_opt) => shmem_opt.comm(),
             Lamellae::Local(local) => local.comm(),
         }
@@ -429,7 +419,6 @@ impl Lamellae {
             // #[cfg(feature = "enable-libfabric")]
             // Lamellae::LibfabricAsync => println!("libfabric async - nothing to print"),
             Lamellae::Shmem(shmem) => shmem.wait_all_print(),
-            #[cfg(feature = "enable-shmem-opt")]
             Lamellae::ShmemOpt(shmem_opt) => shmem_opt.wait_all_print(),
             Lamellae::Local(local) => local.wait_all_print(),
         }
@@ -443,7 +432,6 @@ impl Lamellae {
     #[inline(always)]
     pub(crate) fn stream_write<F: FnOnce(&mut [u8])>(&self, dst: usize, len: usize, fill: F) -> Result<(), F> {
         match self {
-            #[cfg(feature = "enable-shmem-opt")]
             Lamellae::ShmemOpt(shmem_opt) => shmem_opt.stream_write(dst, len, fill),
             #[allow(unreachable_patterns)]
             _ => {
@@ -530,7 +518,6 @@ pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> Lamellae
         #[cfg(feature = "enable-ucx-opt")]
         Backend::UcxOpt => LamellaeBuilder::UcxOptBuilder(UcxOptBuilder::new()),
         Backend::Shmem => LamellaeBuilder::ShmemBuilder(ShmemBuilder::new()),
-        #[cfg(feature = "enable-shmem-opt")]
         Backend::ShmemOpt => LamellaeBuilder::ShmemOptBuilder(ShmemOptBuilder::new()),
         Backend::Local => LamellaeBuilder::LocalBuilder(LocalBuilder::new()),
     }

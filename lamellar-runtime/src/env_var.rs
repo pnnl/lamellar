@@ -165,9 +165,7 @@ pub fn available_backends() -> Vec<&'static str> {
         backends.push("ucx-opt");
     }
     backends.push("shmem");
-    if cfg!(feature = "enable-shmem-opt") {
-        backends.push("shmem-opt");
-    }
+    backends.push("shmem-opt");
     backends.push("local");
     backends
 }

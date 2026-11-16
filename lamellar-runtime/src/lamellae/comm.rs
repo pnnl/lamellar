@@ -47,7 +47,6 @@ use crate::lamellae::rofi_c_lamellae::comm::RofiCComm;
 use crate::lamellae::ucx_lamellae::comm::UcxComm;
 #[cfg(feature = "enable-ucx-opt")]
 use crate::lamellae::ucx_opt_lamellae::comm::UcxOptComm;
-#[cfg(feature = "enable-shmem-opt")]
 use crate::lamellae::shmem_opt_lamellae::comm::ShmemOptComm;
 use crate::lamellae::{
     collective::ReduceOp, local_lamellae::comm::LocalComm, shmem_lamellae::comm::ShmemComm,
@@ -100,7 +99,6 @@ pub(crate) enum Comm {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(RofiCComm),
     Shmem(ShmemComm),
-    #[cfg(feature = "enable-shmem-opt")]
     ShmemOpt(ShmemOptComm),
     Local(LocalComm),
 }
