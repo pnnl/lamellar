@@ -11,16 +11,8 @@ pub(crate) mod shmem_lamellae;
 #[cfg(feature = "enable-shmem-opt")]
 pub(crate) mod shmem_opt_lamellae;
 
-#[cfg(all(
-    feature = "enable-on-node-shmem",
-    any(
-        feature = "enable-libfabric",
-        feature = "enable-libfabric-sys",
-        feature = "enable-libfabric-sys-opt",
-        feature = "enable-ucx",
-        feature = "enable-ucx-opt"
-    )
-))]
+// not every build uses every helper (xpmem, the same-node peers): the module is shared by all the shared-memory lamellae
+#[allow(dead_code)]
 pub(crate) mod shmem_utils;
 
 #[cfg(feature = "enable-libfabric-sys")]

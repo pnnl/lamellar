@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 /// How the same-node segments are backed.
 ///
-/// * `memfd` (default): every PE creates an anonymous `memfd` for each segment and publishes `<pid> <fd>` in a tiny side
+/// * `memfd` (the fallback): every PE creates an anonymous `memfd` for each segment and publishes `<pid> <fd>` in a tiny side
 ///   file; the other PEs of the node open `/proc/<pid>/fd/<fd>` and map it.  The data pages are ordinary shared memory
 ///   charged to RAM, NOT to the size-limited `/dev/shm` tmpfs (64 PEs x 2 GiB does not fit in a 126 GB tmpfs), and they
 ///   disappear with the last mapping, so an aborted job leaves nothing behind but the 20-byte side files.
@@ -14,6 +14,10 @@ use std::path::PathBuf;
 ///   PEs as a token in the per-allocation key exchange (no side file); peers `xpmem_get` + `xpmem_attach` it after the
 ///   exchange.  A peer whose get/attach fails gets `None` and reaches that PE through UCX.
 /// * `posix` (`LAMELLAR_ON_NODE_SHM_BACKING=posix`): the original `shm_open` segments under `/dev/shm`.
+///
+/// Default order: xpmem when usable; otherwise posix for every segment that fits (see `posix_fits`: the segment size times
+/// the PEs of the node must stay within three quarters of the `/dev/shm` capacity), memfd for the rest.  The choice is a
+/// pure function of the segment size and node-wide constants, so the owner and every attaching PE of a segment agree.
 enum Backing {
     Posix(#[allow(dead_code)] Shmem),
     /// The owner of an xpmem segment: anonymous memory that is exported, not shared memory.
@@ -120,6 +124,39 @@ enum Kind {
     Xpmem,
     Memfd,
     Posix,
+    /// no explicit choice and no xpmem: posix when the segment fits in `/dev/shm`, else memfd (per segment)
+    Auto,
+}
+
+static PES_ON_NODE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Record how many PEs of the job run on this node (the lamellae call this once when they work out their same-node PEs).
+/// Until it is known (0) no segment is considered to fit in `/dev/shm`.
+pub(crate) fn set_pes_on_node(n: usize) {
+    PES_ON_NODE.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Capacity of the `/dev/shm` tmpfs in bytes (0 when it cannot be read).
+fn dev_shm_capacity() -> usize {
+    static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *CAP.get_or_init(|| unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        let path = b"/dev/shm\0";
+        if libc::statvfs(path.as_ptr() as *const libc::c_char, &mut st) == 0 {
+            (st.f_blocks as usize).saturating_mul(st.f_frsize as usize)
+        } else {
+            0
+        }
+    })
+}
+
+/// True when a posix segment of `size` bytes can be used: all PEs of the node together stay within three quarters of the
+/// `/dev/shm` capacity (the rest is left for the node's other segments).  Depends only on `size`, the PEs per node and the
+/// tmpfs capacity -- the same for every PE of the node -- so the owner and the attachers pick the same backing.
+fn posix_fits(size: usize) -> bool {
+    let pes = PES_ON_NODE.load(std::sync::atomic::Ordering::Relaxed);
+    let cap = dev_shm_capacity();
+    pes > 0 && cap > 0 && size.saturating_mul(pes) <= cap / 4 * 3
 }
 
 #[cfg(feature = "enable-xpmem")]
@@ -129,7 +166,8 @@ fn xpmem_usable() -> bool {
 }
 
 /// `LAMELLAR_ON_NODE_SHM_BACKING` = `xpmem` | `memfd` | `posix`; unset: xpmem when built with `enable-xpmem` and usable
-/// on this node, else memfd.  An explicit but unusable `xpmem` falls back to memfd with a warning.
+/// on this node, else `Auto` (posix where it fits in `/dev/shm`, memfd otherwise).  An explicit but unusable `xpmem` falls
+/// back to `Auto` with a warning.
 fn backing_kind() -> Kind {
     static KIND: std::sync::OnceLock<Kind> = std::sync::OnceLock::new();
     *KIND.get_or_init(|| {
@@ -144,14 +182,14 @@ fn backing_kind() -> Kind {
                         return Kind::Xpmem;
                     }
                     if other == Some("xpmem") {
-                        eprintln!("lamellar: LAMELLAR_ON_NODE_SHM_BACKING=xpmem but /dev/xpmem is not usable on this node; using memfd");
+                        eprintln!("lamellar: LAMELLAR_ON_NODE_SHM_BACKING=xpmem but /dev/xpmem is not usable on this node; using posix/memfd");
                     }
                 }
                 #[cfg(not(feature = "enable-xpmem"))]
                 if other == Some("xpmem") {
-                    eprintln!("lamellar: LAMELLAR_ON_NODE_SHM_BACKING=xpmem but lamellar was built without the enable-xpmem feature; using memfd");
+                    eprintln!("lamellar: LAMELLAR_ON_NODE_SHM_BACKING=xpmem but lamellar was built without the enable-xpmem feature; using posix/memfd");
                 }
-                Kind::Memfd
+                Kind::Auto
             }
         }
     })
@@ -167,6 +205,8 @@ pub(crate) fn attach_shmem_segment(
 ) -> ShmemSegment {
     match backing_kind() {
         Kind::Posix => attach_posix(job_id, size, align, id, header, create),
+        // (`Kind::Xpmem` only gets here for callers that cannot use xpmem, e.g. the plain shmem lamellae: same as `Auto`)
+        Kind::Auto | Kind::Xpmem if posix_fits(size) => attach_posix(job_id, size, align, id, header, create),
         // `Kind::Xpmem` never gets here: callers check `use_xpmem()` and use `create_xpmem_segment` /
         // `attach_xpmem_peer`, which need the key exchange; this is only the memfd/posix side-file path.
         _ => attach_memfd(job_id, size, align, id, header, create),
@@ -297,6 +337,20 @@ fn try_attach_xpmem(token: u64, size: usize) -> Result<ShmemSegment, String> {
         }
         Ok(ShmemSegment { base_addr: att as *mut u8, backing: Backing::XpmemPeer { att, apid, released: Default::default() }, len: size })
     }
+}
+
+/// A memfd segment regardless of the backing choice: its attachers close the descriptor right after mapping (a posix
+/// segment keeps one open per attacher for as long as it lives, which per-PE layouts -- one segment per PE per
+/// allocation -- would multiply by the PEs of the node and run into RLIMIT_NOFILE).
+pub(crate) fn attach_memfd_segment(
+    job_id: usize,
+    size: usize,
+    align: usize,
+    id: &str,
+    header: usize,
+    create: bool,
+) -> ShmemSegment {
+    attach_memfd(job_id, size, align, id, header, create)
 }
 
 fn attach_memfd(

@@ -89,7 +89,7 @@ thiserror = { version = "2.0.16", optional = true }
 # --- codegen / reflection / diagnostics ---
 backtrace = { version = "0.3", optional = true }
 inventory = "0.3.21"
-libc = { version = "0.2.175", optional = true }
+libc = "0.2.175"
 tracing = "0.1.41"
 
 [dev-dependencies]
@@ -196,12 +196,11 @@ rofi-c = []
 # only options). Vendoring PMIx here is controlled by the top-level
 # vendored-pmix feature (which pulls in rofisys?/vendored-pmix); omit it and
 # set PMIX_LIB_DIR/PMIX_INCLUDE_DIR to link a system PMIx instead.
-enable-rofi-c = ["dep:rofisys", "dep:libc", "libfabric"]
+enable-rofi-c = ["dep:rofisys", "libfabric"]
 enable-rofi-c-pmix = ["enable-rofi-c", "rofisys/pmix"]
 enable-rofi-c-shared = [
     "dep:rofisys",
     "rofisys/shared",
-    "dep:libc",
     "libfabric",
     "libfabric-sys/shared",
 ]
@@ -216,10 +215,10 @@ enable-rofi-c-cxi-pmix = ["enable-rofi-c-pmix", "rofi-cxi"]
 enable-rofi-c-shared-cxi = ["enable-rofi-c-shared", "rofi-cxi"]
 enable-rofi-c-shared-cxi-pmix = ["enable-rofi-c-shared-pmix", "rofi-cxi"]
 enable-rofi-rust = []
-enable-libfabric = ["libfabric", "pmi", "dep:libc"]
-enable-libfabric-sys = ["libfabric-sys", "pmi", "dep:libc"]
-enable-libfabric-sys-opt = ["libfabric-sys", "pmi", "dep:libc"]
-enable-shmem-opt = ["dep:libc"]
+enable-libfabric = ["libfabric", "pmi"]
+enable-libfabric-sys = ["libfabric-sys", "pmi"]
+enable-libfabric-sys-opt = ["libfabric-sys", "pmi"]
+enable-shmem-opt = []
 enable-xpmem = ["enable-on-node-shmem", "dep:lamellar-xpmem-sys"]
 enable-ucx = [
     "dep:lamellar-ucx-sys",
@@ -242,7 +241,7 @@ tokio-executor = ["dep:tokio"]
 disable-runtime-warnings = []
 runtime-warnings-panic = []
 enable-stats = []
-enable-on-node-shmem = ["dep:libc"]
+enable-on-node-shmem = []
 slurm-test = []
 enable-prof = [
     "lamellar-prof/use-lamellar",
