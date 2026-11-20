@@ -1,3 +1,11 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
+// Public safe operations delegate to owned local AMs; those AMs acquire the shared GlobalRwDarc
+// read/write guard before using the UnsafeArray and retain it across lower-transfer completion.
+// A wrapper call alone does not hold a lock. Subarray index mapping, per-PE region coordinates,
+// buffer ownership and existing unmanaged contracts remain unchanged. The raw-byte/padding and
+// allocation-provenance assumptions below UnsafeArray are inherited, not proved by this lint.
+// The known partial-subarray collective offset issue is outside this RDMA forwarding cleanup.
 use parking_lot::Mutex;
 
 use crate::{
@@ -44,6 +52,8 @@ impl<T: Dist> GlobalLockArray<T> {
     /// array.barrier();
     ///```
     pub fn put(&self, index: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: the owned local AM acquires the global write guard and retains its input and
+        // backing across the existing awaited transfer; this wrapper does not access memory directly.
         unsafe { <Self as LamellarRdmaPut<T>>::put(self, index, data, Sealed) }
     }
 
@@ -75,6 +85,8 @@ impl<T: Dist> GlobalLockArray<T> {
     /// array.barrier();
     ///```
     pub fn put_unmanaged(&self, index: usize, data: T) {
+        // SAFETY: the existing spawned local AM owns the value/array and holds its global write
+        // guard across the lower transfer; unmanaged launch and completion semantics are unchanged.
         unsafe { <Self as LamellarRdmaPut<T>>::put_unmanaged(self, index, data, Sealed) }
     }
 
@@ -112,6 +124,8 @@ impl<T: Dist> GlobalLockArray<T> {
         index: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: the local AM retains the input and acquires the global write guard before the
+        // existing index-mapped write, awaiting completion before releasing the guard.
         unsafe { <Self as LamellarRdmaPut<T>>::put_buffer(self, index, buf.into(), Sealed) }
     }
 
@@ -144,6 +158,8 @@ impl<T: Dist> GlobalLockArray<T> {
     /// array.barrier();
     ///```
     pub fn put_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(&self, index: usize, buf: U) {
+        // SAFETY: the existing local task owns its input/array and acquires the global write
+        // guard around the awaited transfer; no unmanaged behavior is changed here.
         unsafe {
             <Self as LamellarRdmaPut<T>>::put_buffer_unmanaged(self, index, buf.into(), Sealed)
         }
@@ -182,6 +198,8 @@ impl<T: Dist> GlobalLockArray<T> {
     #[track_caller]
     pub fn put_pe(&self, pe: usize, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::put_pe");
+        // SAFETY: the guard above preserves whole-array coordinates; the owned local AM then
+        // holds the global write guard across the lower per-PE write.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, Sealed) }
     }
 
@@ -214,6 +232,8 @@ impl<T: Dist> GlobalLockArray<T> {
     #[track_caller]
     pub fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T) {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::put_pe_unmanaged");
+        // SAFETY: whole-array per-PE coordinates pass unchanged to the existing owned task,
+        // which acquires the write guard and waits its lower transfer before releasing it.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_unmanaged(self, pe, offset, data, Sealed) }
     }
 
@@ -258,6 +278,8 @@ impl<T: Dist> GlobalLockArray<T> {
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::put_pe_buffer");
+        // SAFETY: after the public whole-array check, the local AM owns the input and retains
+        // its global write guard while the existing per-PE buffer transfer completes.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer(self, pe, offset, buf.into(), Sealed) }
     }
 
@@ -298,6 +320,8 @@ impl<T: Dist> GlobalLockArray<T> {
         buf: U,
     ) {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::put_pe_buffer_unmanaged");
+        // SAFETY: the existing spawned task owns the input and takes the global write guard
+        // before transferring; public coordinates and unmanaged completion semantics are preserved.
         unsafe {
             <Self as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
                 self,
@@ -342,6 +366,8 @@ impl<T: Dist> GlobalLockArray<T> {
     #[track_caller]
     pub fn put_all(&self, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::put_all");
+        // SAFETY: only whole-array handles pass the guard; the local AM holds the global write
+        // guard and owns the value while awaiting the existing lower put-all operation.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all(self, offset, data, Sealed) }
     }
 
@@ -374,6 +400,8 @@ impl<T: Dist> GlobalLockArray<T> {
     #[track_caller]
     pub fn put_all_unmanaged(&self, offset: usize, data: T) {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::put_all_unmanaged");
+        // SAFETY: the existing owned local task takes the global write guard before put-all
+        // and retains it through lower completion; the guard and unmanaged behavior are unchanged.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_unmanaged(self, offset, data, Sealed) }
     }
 
@@ -417,6 +445,8 @@ impl<T: Dist> GlobalLockArray<T> {
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::put_all_buffer");
+        // SAFETY: the guarded whole-array call creates an input-owning AM, which holds the
+        // global write guard while all existing buffer writes complete.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed) }
     }
 
@@ -452,6 +482,8 @@ impl<T: Dist> GlobalLockArray<T> {
     #[track_caller]
     pub fn put_all_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(&self, offset: usize, buf: U) {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::put_all_buffer_unmanaged");
+        // SAFETY: the existing local task retains the input and awaits lower writes while
+        // holding its global write guard; this only documents the unchanged delegation.
         unsafe {
             <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed)
         }
@@ -483,6 +515,8 @@ impl<T: Dist> GlobalLockArray<T> {
     /// println!("PE{my_pe} got array[0] = {val}");
     ///```
     pub fn get(&self, index: usize) -> ArrayRdmaGetHandle<T> {
+        // SAFETY: the local AM retains the array and acquires its global read guard across the
+        // lower mapped receive; the returned handle owns the AM/result, not an unguarded reference.
         unsafe { <Self as LamellarRdmaGet<T>>::get(self, index, Sealed) }
     }
 
@@ -512,6 +546,8 @@ impl<T: Dist> GlobalLockArray<T> {
     /// println!("PE{my_pe} got array[0] = {val}");
     ///```
     pub fn blocking_get(&self, index: usize) -> T {
+        // SAFETY: the same owned local read AM holds the global read guard until its lower
+        // receive finishes; this wrapper waits that existing completion path.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get(self, index, Sealed) }
     }
 
@@ -540,6 +576,8 @@ impl<T: Dist> GlobalLockArray<T> {
     /// println!("PE{my_pe} first 10 elements: {:?}", data);
     ///```
     pub fn get_buffer(&self, index: usize, num_elems: usize) -> ArrayRdmaGetBufferHandle<T> {
+        // SAFETY: the AM keeps a global read guard and the source alive across all lower
+        // receives; existing Block/Cyclic window mapping and owned result assembly are delegated.
         unsafe { <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed) }
     }
 
@@ -568,6 +606,8 @@ impl<T: Dist> GlobalLockArray<T> {
     /// println!("PE{my_pe} first 10 elements: {:?}", data);
     ///```
     pub fn blocking_get_buffer(&self, index: usize, num_elems: usize) -> Vec<T> {
+        // SAFETY: the owned local AM holds the global read guard while the lower receive
+        // request completes, and returns an owned Vec rather than borrowing unprotected backing.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_buffer(self, index, num_elems, Sealed) }
     }
 
@@ -607,6 +647,8 @@ impl<T: Dist> GlobalLockArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
+        // SAFETY: the consumed destination token moves into the local AM; that AM holds the
+        // global read guard until the existing lower receive completes, with buffer contracts intact.
         unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }
     }
 
@@ -642,6 +684,8 @@ impl<T: Dist> GlobalLockArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
+        // SAFETY: the local read AM owns the destination token and holds its global guard
+        // through the lower receive; this blocks on that existing guarded completion.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer(self, index, data, Sealed) }
     }
 
@@ -678,6 +722,8 @@ impl<T: Dist> GlobalLockArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
+        // SAFETY: preserve the existing owned, globally guarded local-AM delegation and
+        // caller-managed destination completion/access semantics; no unmanaged behavior changes.
         unsafe {
             <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(self, index, data, Sealed)
         }
@@ -715,6 +761,8 @@ impl<T: Dist> GlobalLockArray<T> {
     #[track_caller]
     pub fn get_pe(&self, pe: usize, offset: usize) -> ArrayRdmaGetHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::get_pe");
+        // SAFETY: after the whole-array guard, the owned local AM holds a global read guard
+        // across the existing region-relative scalar read and retains the result/backing.
         unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }
     }
 
@@ -749,6 +797,8 @@ impl<T: Dist> GlobalLockArray<T> {
     #[track_caller]
     pub fn blocking_get_pe(&self, pe: usize, offset: usize) -> T {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::blocking_get_pe");
+        // SAFETY: the whole-array guard precedes the existing read AM; its global read guard
+        // and source ownership remain live until the lower scalar receive completes.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_pe(self, pe, offset, Sealed) }
     }
 
@@ -788,6 +838,8 @@ impl<T: Dist> GlobalLockArray<T> {
         num_elems: usize,
     ) -> ArrayRdmaGetBufferHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::get_buffer_pe");
+        // SAFETY: the public guard preserves whole-array coordinates; the local AM holds its
+        // global read guard through the lower owned receive, with existing bounds handling.
         unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }
     }
 
@@ -822,6 +874,8 @@ impl<T: Dist> GlobalLockArray<T> {
     #[track_caller]
     pub fn blocking_get_buffer_pe(&self, pe: usize, offset: usize, num_elems: usize) -> Vec<T> {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::blocking_get_buffer_pe");
+        // SAFETY: the owned local read AM retains the global guard while waiting for the
+        // lower per-PE receive; the public guard has already checked whole-array capability.
         unsafe {
             <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
                 self, pe, offset, num_elems, Sealed,
@@ -871,6 +925,8 @@ impl<T: Dist> GlobalLockArray<T> {
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::get_into_buffer_pe");
+        // SAFETY: the whole-array call moves the destination token into a local AM, which
+        // retains it and a global read guard across the existing lower receive.
         unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
     }
 
@@ -916,6 +972,8 @@ impl<T: Dist> GlobalLockArray<T> {
         data: LamellarBuffer<T, B>,
     ) {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::blocking_get_into_buffer_pe");
+        // SAFETY: the local AM retains destination/source ownership and its global read
+        // guard until lower completion; this waits the unchanged whole-array per-PE path.
         unsafe {
             <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
                 self, pe, offset, data, Sealed,
@@ -963,6 +1021,8 @@ impl<T: Dist> GlobalLockArray<T> {
         data: LamellarBuffer<T, B>,
     ) {
         self.array.reject_per_pe_call_on_sub_array("GlobalLockArray::get_into_buffer_unmanaged_pe");
+        // SAFETY: preserve the existing globally guarded local-AM path, whole-array check
+        // and caller-managed completion/access contracts without altering unmanaged behavior.
         unsafe {
             <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
                 self, pe, offset, data, Sealed,
@@ -973,6 +1033,8 @@ impl<T: Dist> GlobalLockArray<T> {
 impl<T: Dist> LamellarRdmaPut<T> for GlobalLockArray<T> {
     unsafe fn put(&self, index: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            // SAFETY: preserve the existing checked index mapping and pass its region offset
+            // to the sibling sealed operation, whose owned local AM takes the global write guard.
             unsafe { <Self as crate::array::rdma::private::LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, crate::array::rdma::private::Sealed) }
         } else {
             panic!("index out of bounds");
@@ -980,6 +1042,8 @@ impl<T: Dist> LamellarRdmaPut<T> for GlobalLockArray<T> {
     }
     unsafe fn put_unmanaged(&self, index: usize, data: T, _: Sealed) {
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            // SAFETY: the existing index mapping supplies the same region offset and value
+            // to the owned write-locked AM; its existing spawned completion is unchanged.
             let _ = unsafe { <Self as crate::array::rdma::private::LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, crate::array::rdma::private::Sealed) }.spawn();
         } else {
             panic!("index out of bounds");
@@ -1136,7 +1200,9 @@ impl<T: Dist> LamellarRdmaGet<T> for GlobalLockArray<T> {
         }
     }
     unsafe fn blocking_get(&self, index: usize, _: Sealed) -> T {
-        <Self as LamellarRdmaGet<T>>::get(self, index, Sealed).block()
+        // SAFETY: the sibling creates the same owned read-locked AM; only that unsafe
+        // delegation is enclosed, with blocking completion and all scopes unchanged.
+        unsafe { <Self as LamellarRdmaGet<T>>::get(self, index, Sealed) }.block()
     }
     unsafe fn get_buffer(
         &self,
@@ -1157,7 +1223,9 @@ impl<T: Dist> LamellarRdmaGet<T> for GlobalLockArray<T> {
     }
 
     unsafe fn blocking_get_buffer(&self, index: usize, num_elems: usize, _: Sealed) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed).block()
+        // SAFETY: the sibling owns its AM/result and holds the global read guard across
+        // the lower receives; this preserves its existing index mapping and completion.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed) }.block()
     }
     unsafe fn get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
@@ -1183,7 +1251,9 @@ impl<T: Dist> LamellarRdmaGet<T> for GlobalLockArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed).block()
+        // SAFETY: ownership of the destination token passes to the same guarded local AM;
+        // the lower receive completes before its global read guard and this blocking call end.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }.block()
     }
     unsafe fn get_into_buffer_unmanaged<B: AsLamellarBuffer<T>>(
         &self,
@@ -1191,7 +1261,9 @@ impl<T: Dist> LamellarRdmaGet<T> for GlobalLockArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        let _ = <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed).spawn();
+        // SAFETY: the existing owned local AM carries the destination and global read guard;
+        // keep its existing spawned unmanaged completion/access behavior unchanged.
+        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }.spawn();
     }
 
     unsafe fn get_pe(&self, pe: usize, offset: usize, _: Sealed) -> ArrayRdmaGetHandle<T> {
@@ -1208,7 +1280,9 @@ impl<T: Dist> LamellarRdmaGet<T> for GlobalLockArray<T> {
     }
 
     unsafe fn blocking_get_pe(&self, pe: usize, offset: usize, _: Sealed) -> T {
-        <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed).block()
+        // SAFETY: forward original region-relative coordinates to the sibling's owned AM;
+        // it holds the global read guard until this blocking scalar receive completes.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }.block()
     }
     unsafe fn get_buffer_pe(
         &self,
@@ -1237,7 +1311,9 @@ impl<T: Dist> LamellarRdmaGet<T> for GlobalLockArray<T> {
         num_elems: usize,
         _: Sealed,
     ) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed).block()
+        // SAFETY: the sibling retains source/result ownership under the global read guard;
+        // the region-relative coordinates and blocking completion are unchanged.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }.block()
     }
     unsafe fn get_into_buffer_pe<B: AsLamellarBuffer<T>>(
         &self,
@@ -1266,7 +1342,9 @@ impl<T: Dist> LamellarRdmaGet<T> for GlobalLockArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed).block()
+        // SAFETY: the sibling consumes the buffer token and its local AM holds the global
+        // read guard through the existing receive; no addressing/completion scope changes.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }.block()
     }
     unsafe fn get_into_buffer_unmanaged_pe<B: AsLamellarBuffer<T>>(
         &self,
@@ -1275,7 +1353,9 @@ impl<T: Dist> LamellarRdmaGet<T> for GlobalLockArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        let _ = <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
+        // SAFETY: preserve the existing local-AM launch carrying the buffer and global read
+        // guard, including its unmanaged caller-completion contract and region-relative offset.
+        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
             .spawn();
     }
 }
@@ -1291,6 +1371,8 @@ struct InitGetPeAm<T: Dist> {
 impl<T: Dist + 'static> LamellarAm for InitGetPeAm<T> {
     async fn exec(self) -> T {
         let _global_lock = self.array.read_lock().await;
+        // SAFETY: the global read guard remains live across this awaited region-relative
+        // read; the AM retains backing ownership while the lower request owns the scalar result.
         unsafe { <crate::UnsafeArray<T> as crate::array::rdma::private::LamellarRdmaGet<T>>::get_pe(&self.array.array, self.pe, self.offset, crate::array::rdma::private::Sealed).await }
     }
 }
@@ -1306,6 +1388,8 @@ struct InitGetBufferAm<T: Dist> {
 impl<T: Dist + 'static> LamellarAm for InitGetBufferAm<T> {
     async fn exec(self) -> Vec<T> {
         let _global_lock = self.array.read_lock().await;
+        // SAFETY: the global read guard protects the immutable source until every lower
+        // receive completes; the existing index mapping and owned Vec result path are unchanged.
         unsafe { self.array.array.get_buffer(self.index, self.len).await }
     }
 }
@@ -1322,6 +1406,8 @@ struct InitGetBufferPeAm<T: Dist> {
 impl<T: Dist + 'static> LamellarAm for InitGetBufferPeAm<T> {
     async fn exec(self) -> Vec<T> {
         let _global_lock = self.array.read_lock().await;
+        // SAFETY: the global read guard spans the awaited receive; backing ownership and
+        // the original region-relative offset remain live and unchanged throughout.
         unsafe {
             <crate::UnsafeArray<T> as crate::array::rdma::private::LamellarRdmaGet<T>>::get_buffer_pe(&self.array.array, self.pe, self.offset, self.len, crate::array::rdma::private::Sealed)
                 .await
@@ -1341,6 +1427,8 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm for InitGetIntoBuffer
     async fn exec(self) {
         let _global_lock = self.array.read_lock().await;
         let buf = self.buf.lock().split_off(0);
+        // SAFETY: the temporary buffer mutex guard has dropped; its disjoint token is moved
+        // into the lower receive while the global read guard and source AM remain live.
         unsafe {
             self.array.array.get_into_buffer(self.index, buf).await;
         }
@@ -1360,6 +1448,8 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm for InitGetIntoBuffer
     async fn exec(self) {
         let _global_lock = self.array.read_lock().await;
         let buf = self.buf.lock().split_off(0);
+        // SAFETY: the destination token is transferred after releasing its buffer mutex;
+        // the global read guard spans lower completion with the same region-relative offset.
         unsafe {
             <crate::UnsafeArray<T> as crate::array::rdma::private::LamellarRdmaGet<T>>::get_into_buffer_pe(&self.array.array, self.pe, self.offset, buf, crate::array::rdma::private::Sealed)
                 .await;
@@ -1378,6 +1468,8 @@ struct InitPutBufferAm<T: Dist> {
 impl<T: Dist + 'static> LamellarAm for InitPutBufferAm<T> {
     async fn exec(self) {
         let _global_lock = self.array.write_lock().await;
+        // SAFETY: the AM retains its input and the global write guard across the awaited
+        // transfer, excluding array readers/writers while existing distribution mapping is used.
         unsafe {
             <crate::UnsafeArray<T> as LamellarRdmaPut<T>>::put_buffer(
                 &self.array.array,
@@ -1402,6 +1494,8 @@ struct InitPePutAm<T: Dist> {
 impl<T: Dist + 'static> LamellarAm for InitPePutAm<T> {
     async fn exec(self) {
         let _global_lock = self.array.write_lock().await;
+        // SAFETY: the global write guard is held until the scalar write completes, with
+        // the AM owning its value/array and the original region-relative coordinates unchanged.
         unsafe {
             <crate::UnsafeArray<T> as crate::array::rdma::private::LamellarRdmaPut<T>>::put_pe(&self.array.array, self.pe, self.offset, self.val, crate::array::rdma::private::Sealed)
                 .await;
@@ -1420,6 +1514,8 @@ struct InitPutAllAm<T: Dist> {
 impl<T: Dist + 'static> LamellarAm for InitPutAllAm<T> {
     async fn exec(self) {
         let _global_lock = self.array.write_lock().await;
+        // SAFETY: the global write guard and AM-owned scalar/backing are live until the
+        // existing lower put-all completes; no unguarded references are exposed here.
         unsafe {
             <crate::UnsafeArray<T> as crate::array::rdma::private::LamellarRdmaPut<T>>::put_all(&self.array.array, self.offset, self.val, crate::array::rdma::private::Sealed).await;
         }
@@ -1438,6 +1534,8 @@ struct InitPePutBufferAm<T: Dist> {
 impl<T: Dist + 'static> LamellarAm for InitPePutBufferAm<T> {
     async fn exec(self) {
         let _global_lock = self.array.write_lock().await;
+        // SAFETY: the AM-owned source buffer and global write guard outlive the awaited
+        // lower transfer; cloning/input layout and original per-PE coordinates are preserved.
         unsafe {
             <crate::UnsafeArray<T> as LamellarRdmaPut<T>>::put_pe_buffer(
                 &self.array.array,
@@ -1462,6 +1560,8 @@ struct InitPutAllBufferAm<T: Dist> {
 impl<T: Dist + 'static> LamellarAm for InitPutAllBufferAm<T> {
     async fn exec(self) {
         let _global_lock = self.array.write_lock().await;
+        // SAFETY: the global write guard and retained input buffer span completion of every
+        // lower put-all request; this preserves the existing serialization/access contracts.
         unsafe {
             <crate::UnsafeArray<T> as LamellarRdmaPut<T>>::put_all_buffer(
                 &self.array.array,

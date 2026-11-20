@@ -1,3 +1,14 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
+// UnsafeArray does not establish mutual exclusion: public unsafe callers must uphold the
+// documented range, source/destination validity and conflicting-access requirements through
+// completion. The sealed paths are also used by array families that supply their own read-only
+// mode or locking. Private distribution helpers are reachable only through those paths and
+// inherit their transfer contracts; they do not independently make raw transfers safe.
+//
+// This cleanup preserves provider dispatch, unmanaged caller-arranged completion, region-relative
+// per-PE offsets and allocation ownership. It does not establish a general POD/padding guarantee
+// for Dist, repair underlying region-view aliases, or change the existing integer-address boundary.
 use futures_util::stream::FuturesOrdered;
 use tracing::trace;
 
@@ -50,19 +61,28 @@ impl<T: Dist> UnsafeArray<T> {
             let offset = dist_index - pe_full_start_index;
             let len = std::cmp::min(full_num_elems_on_pe - offset, buf.len() - buf_index);
             if len > 0 {
-                unsafe {
+                {
                     if unmanaged {
-                        self.mem_region.put_buffer_unmanaged(
-                            self.world_pe(pe),
-                            offset,
-                            buf.sub_region(buf_index..(buf_index + len)),
-                        );
+                        // SAFETY: the enclosing unsafe array operation requires a valid, stable source
+                        // and exclusive destination access. The block mapping selects this PE's chunk;
+                        // unmanaged source lifetime and completion remain the caller's responsibility.
+                        unsafe {
+                            self.mem_region.put_buffer_unmanaged(
+                                self.world_pe(pe),
+                                offset,
+                                buf.sub_region(buf_index..(buf_index + len)),
+                            )
+                        };
                     } else {
-                        rdma_requests.push(self.mem_region.put_buffer(
-                            self.world_pe(pe),
-                            offset,
-                            buf.sub_region(buf_index..(buf_index + len)),
-                        ))
+                        // SAFETY: the enclosing operation supplies the transfer-access contract; this
+                        // mapped chunk is borrowed from the retained input and moved into its request.
+                        rdma_requests.push(unsafe {
+                            self.mem_region.put_buffer(
+                                self.world_pe(pe),
+                                offset,
+                                buf.sub_region(buf_index..(buf_index + len)),
+                            )
+                        })
                     }
                 };
                 buf_index += len;
@@ -103,7 +123,9 @@ impl<T: Dist> UnsafeArray<T> {
             let offset = dist_index - pe_full_start_index;
             let len = std::cmp::min(full_num_elems_on_pe - offset, num_elems - buf_index);
             if len > 0 {
-                unsafe { rdma_requests.push_back(self.mem_region.get_buffer(self.world_pe(pe), offset, len)) };
+                // SAFETY: the enclosing unsafe read requires stable, valid source elements; the
+                // block mapping selects their registered segment and the request owns its result.
+                { rdma_requests.push_back(unsafe { self.mem_region.get_buffer(self.world_pe(pe), offset, len) }) };
                 buf_index += len;
                 dist_index += len;
             }
@@ -144,8 +166,10 @@ impl<T: Dist> UnsafeArray<T> {
             if len > 0 {
                 let dsts = dst.split(len);
                 dst = dsts.1;
-                unsafe {
-                    rdma_requests.push_back(self.mem_region.get_into_buffer(self.world_pe(pe), offset, dsts.0))
+                // SAFETY: the enclosing read supplies stable source access and valid destination
+                // ownership. split produced this disjoint destination token, retained by the request.
+                {
+                    rdma_requests.push_back(unsafe { self.mem_region.get_into_buffer(self.world_pe(pe), offset, dsts.0) })
                 };
                 buf_index += len;
                 dist_index += len;
@@ -186,6 +210,8 @@ impl<T: Dist> UnsafeArray<T> {
             if len > 0 {
                 let dsts = dst.split(len);
                 dst = dsts.1;
+                // SAFETY: the enclosing unmanaged read requires stable source access and a valid
+                // destination until caller-arranged completion; splitting preserves its chunk range.
                 unsafe {
                     self.mem_region
                         .get_into_buffer_unmanaged(self.world_pe(pe), offset, dsts.0)
@@ -224,11 +250,15 @@ impl<T: Dist> UnsafeArray<T> {
                     pe_index += 1;
                 }
                 if unmanaged {
+                    // SAFETY: the enclosing put requires exclusive destination access and caller-
+                    // arranged unmanaged completion. data contains this PE's initialized cyclic shard.
                     unsafe {
                         self.mem_region.put_buffer_unmanaged(self.world_pe(pe), pe_index, data);
                     }
                 } else {
-                    unsafe { rdma_requests.push(self.mem_region.put_buffer(self.world_pe(pe), pe_index, data)) };
+                    // SAFETY: the enclosing put supplies the destination contract; the mapped,
+                    // initialized shard moves into the managed request's existing ownership path.
+                    { rdma_requests.push(unsafe { self.mem_region.put_buffer(self.world_pe(pe), pe_index, data) }) };
                 }
             }
         }
@@ -258,8 +288,10 @@ impl<T: Dist> UnsafeArray<T> {
             if offset < remainder {
                 pe_num_elems += 1;
             }
-            unsafe {
-                rdma_requests.push_back(self.mem_region.get_buffer(self.world_pe(pe), pe_index, pe_num_elems))
+            // SAFETY: the enclosing read requires valid, stable source elements. Cyclic mapping
+            // selects this PE's shard and the returned request owns its receive/result allocation.
+            {
+                rdma_requests.push_back(unsafe { self.mem_region.get_buffer(self.world_pe(pe), pe_index, pe_num_elems) })
             }
         }
         rdma_requests
@@ -656,7 +688,9 @@ impl<T: Dist> UnsafeArray<T> {
     /// array.barrier();
     ///```
     pub unsafe fn put(&self, index: usize, data: T) -> ArrayRdmaPutHandle<T> {
-        <Self as LamellarRdmaPut<T>>::put(self, index, data, Sealed)
+        // SAFETY: this public unsafe entry requires a valid destination index and exclusion of
+        // conflicting accesses; the sealed operation preserves that contract and owns the value.
+        unsafe { <Self as LamellarRdmaPut<T>>::put(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -691,7 +725,9 @@ impl<T: Dist> UnsafeArray<T> {
     /// array.barrier();
     ///```
     pub unsafe fn put_unmanaged(&self, index: usize, data: T) {
-        <Self as LamellarRdmaPut<T>>::put_unmanaged(self, index, data, Sealed)
+        // SAFETY: the caller supplies this unmanaged put's range, exclusion and completion
+        // requirements; the existing sealed operation receives exactly the same arguments.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_unmanaged(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -733,7 +769,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
-        <Self as LamellarRdmaPut<T>>::put_buffer(self, index, buf.into(), Sealed)
+        // SAFETY: the caller requires a valid destination range and excludes conflicting access;
+        // the input is converted and moved into the unchanged managed transfer path.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_buffer(self, index, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -774,7 +812,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         buf: U,
     ) {
-        <Self as LamellarRdmaPut<T>>::put_buffer_unmanaged(self, index, buf.into(), Sealed)
+        // SAFETY: the caller supplies the valid range, exclusive destination access and source
+        // lifetime through unmanaged completion; forwarding does not change those obligations.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_buffer_unmanaged(self, index, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -816,7 +856,9 @@ impl<T: Dist> UnsafeArray<T> {
     #[track_caller]
     pub unsafe fn put_pe(&self, pe: usize, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::put_pe");
-        <Self as LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, Sealed)
+        // SAFETY: after the whole-array guard, the unsafe caller supplies a valid PE/region
+        // offset and excludes conflicting accesses; the managed request owns its scalar operand.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -854,7 +896,9 @@ impl<T: Dist> UnsafeArray<T> {
     #[track_caller]
     pub unsafe fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T) {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::put_pe_unmanaged");
-        <Self as LamellarRdmaPut<T>>::put_pe_unmanaged(self, pe, offset, data, Sealed)
+        // SAFETY: the guard runs first; the caller supplies the per-PE bounds, exclusion and
+        // existing unmanaged lifetime/completion contract. No coordinate transformation is added.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_pe_unmanaged(self, pe, offset, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -901,7 +945,9 @@ impl<T: Dist> UnsafeArray<T> {
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::put_pe_buffer");
-        <Self as LamellarRdmaPut<T>>::put_pe_buffer(self, pe, offset, buf.into(), Sealed)
+        // SAFETY: the guarded unsafe call requires this PE's range to be valid and excludes
+        // conflicting destination access. The same owned input reaches the managed transfer.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer(self, pe, offset, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -946,7 +992,9 @@ impl<T: Dist> UnsafeArray<T> {
         buf: U,
     ) {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::put_pe_buffer_unmanaged");
-        <Self as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(self, pe, offset, buf.into(), Sealed)
+        // SAFETY: the guard excludes proper windows; the caller guarantees the per-PE range,
+        // access exclusion and stable source through caller-arranged unmanaged completion.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(self, pe, offset, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -985,7 +1033,9 @@ impl<T: Dist> UnsafeArray<T> {
     #[track_caller]
     pub unsafe fn put_all(&self, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::put_all");
-        <Self as LamellarRdmaPut<T>>::put_all(self, offset, data, Sealed)
+        // SAFETY: the guarded caller requires this region offset valid on every target PE and
+        // excludes conflicting destination access; the existing request owns the scalar input.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_all(self, offset, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1021,7 +1071,9 @@ impl<T: Dist> UnsafeArray<T> {
     #[track_caller]
     pub unsafe fn put_all_unmanaged(&self, offset: usize, data: T) {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::put_all_unmanaged");
-        <Self as LamellarRdmaPut<T>>::put_all_unmanaged(self, offset, data, Sealed)
+        // SAFETY: after the guard, the caller supplies all-target bounds/exclusion and the
+        // existing unmanaged completion contract; forwarding adds no synchronization or remapping.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_all_unmanaged(self, offset, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1067,7 +1119,9 @@ impl<T: Dist> UnsafeArray<T> {
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::put_all_buffer");
-        <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed)
+        // SAFETY: the guarded caller supplies a valid destination range on every PE and excludes
+        // conflicting accesses; the buffer input is retained by the existing managed request.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1111,7 +1165,9 @@ impl<T: Dist> UnsafeArray<T> {
         buf: U,
     ) {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::put_all_buffer_unmanaged");
-        <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed)
+        // SAFETY: this guarded unsafe entry requires all-target range/access validity and source
+        // storage through caller-arranged completion, exactly as the sealed unmanaged operation.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1145,7 +1201,9 @@ impl<T: Dist> UnsafeArray<T> {
     /// println!("PE{my_pe} got array[0] = {val}");
     ///```
     pub unsafe fn get(&self, index: usize) -> ArrayRdmaGetHandle<T> {
-        <Self as LamellarRdmaGet<T>>::get(self, index, Sealed)
+        // SAFETY: the unsafe caller supplies a valid global index and stable initialized source;
+        // the unchanged sealed path maps it and retains its scalar receive through completion.
+        unsafe { <Self as LamellarRdmaGet<T>>::get(self, index, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1177,7 +1235,9 @@ impl<T: Dist> UnsafeArray<T> {
     ///```
     pub unsafe fn blocking_get(&self, index: usize) -> T {
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let res = self.mem_region.blocking_get(self.world_pe(pe), offset);
+            // SAFETY: the checked global-index mapping identifies this region element; the caller
+            // excludes source writes and the lower blocking operation completes its receive.
+            let res = unsafe { self.mem_region.blocking_get(self.world_pe(pe), offset) };
             res
         } else {
             panic!("index out of bounds in LamellarArray put");
@@ -1216,7 +1276,9 @@ impl<T: Dist> UnsafeArray<T> {
     /// println!("PE{my_pe} first 10 elements: {:?}", data);
     ///```
     pub unsafe fn get_buffer(&self, index: usize, num_elems: usize) -> ArrayRdmaGetBufferHandle<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed)
+        // SAFETY: the enclosing unsafe read supplies a valid stable source range; the existing
+        // managed request owns the receive shards and their completion/result assembly.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1249,7 +1311,9 @@ impl<T: Dist> UnsafeArray<T> {
     /// println!("PE{my_pe} first 10 elements: {:?}", data);
     ///```
     pub unsafe fn blocking_get_buffer(&self, index: usize, num_elems: usize) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::blocking_get_buffer(self, index, num_elems, Sealed)
+        // SAFETY: the unsafe caller provides stable initialized source data in the requested
+        // range; the unchanged blocking path waits before returning its owned result.
+        unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_buffer(self, index, num_elems, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1295,7 +1359,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed)
+        // SAFETY: the enclosing unsafe entry supplies the source/destination access and range
+        // contract; the same token follows the managed receive path through completion.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1336,7 +1402,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer(self, index, data, Sealed)
+        // SAFETY: the caller upholds this read's source/destination range and alias contracts;
+        // the lower blocking path completes before releasing the consumed destination token.
+        unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1378,7 +1446,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(self, index, data, Sealed)
+        // SAFETY: the unsafe caller supplies valid/stable source data and destination storage
+        // through caller-arranged completion. No unmanaged completion behavior changes here.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1420,7 +1490,9 @@ impl<T: Dist> UnsafeArray<T> {
     #[track_caller]
     pub unsafe fn get_pe(&self, pe: usize, offset: usize) -> ArrayRdmaGetHandle<T> {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::get_pe");
-        <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed)
+        // SAFETY: the whole-array guard runs first; the caller supplies valid region-relative
+        // PE/offset coordinates and excludes source writes through managed receive completion.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1458,7 +1530,9 @@ impl<T: Dist> UnsafeArray<T> {
     #[track_caller]
     pub unsafe fn blocking_get_pe(&self, pe: usize, offset: usize) -> T {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::blocking_get_pe");
-        self.mem_region.blocking_get(self.world_pe(pe), offset)
+        // SAFETY: the enclosing unsafe entry supplies valid region coordinates and stable source
+        // access; this unchanged lower operation returns after completing its scalar receive.
+        unsafe { self.mem_region.blocking_get(self.world_pe(pe), offset) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1503,7 +1577,9 @@ impl<T: Dist> UnsafeArray<T> {
         num_elems: usize,
     ) -> ArrayRdmaGetBufferHandle<T> {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::get_buffer_pe");
-        <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed)
+        // SAFETY: the guarded caller provides this PE's valid source range and excludes writers;
+        // the lower managed operation keeps its owned receive storage alive through completion.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1547,7 +1623,9 @@ impl<T: Dist> UnsafeArray<T> {
         num_elems: usize,
     ) -> Vec<T> {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::blocking_get_buffer_pe");
-        <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(self, pe, offset, num_elems, Sealed)
+        // SAFETY: after the guard the caller guarantees the PE's source range/access; lower
+        // blocking completion precedes returning the owned result. Offsets remain region-relative.
+        unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(self, pe, offset, num_elems, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1598,7 +1676,9 @@ impl<T: Dist> UnsafeArray<T> {
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::get_into_buffer_pe");
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
+        // SAFETY: the guarded unsafe entry requires valid source and destination ranges/access;
+        // the consumed destination token follows the unchanged managed request ownership path.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1648,7 +1728,9 @@ impl<T: Dist> UnsafeArray<T> {
         data: LamellarBuffer<T, B>,
     ) {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::blocking_get_into_buffer_pe");
-        <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(self, pe, offset, data, Sealed)
+        // SAFETY: the caller's PE/range and conflicting-access obligations apply after the guard;
+        // the lower blocking receive completes before releasing the consumed destination token.
+        unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(self, pe, offset, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1699,14 +1781,18 @@ impl<T: Dist> UnsafeArray<T> {
         data: LamellarBuffer<T, B>,
     ) {
         self.reject_per_pe_call_on_sub_array("UnsafeArray::get_into_buffer_unmanaged_pe");
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(self, pe, offset, data, Sealed)
+        // SAFETY: the guard runs first; this unsafe caller supplies valid region coordinates,
+        // stable source and destination lifetime/access through caller-arranged completion.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(self, pe, offset, data, Sealed) }
     }
 }
 
 impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
     unsafe fn put(&self, index: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let req = self.mem_region.put(self.world_pe(pe), offset, data);
+            // SAFETY: the global-index mapping selects this registered region element; the
+            // enclosing unsafe put supplies valid initialization and exclusive destination access.
+            let req = unsafe { self.mem_region.put(self.world_pe(pe), offset, data) };
             ArrayRdmaPutHandle {
                 array: self.as_lamellar_byte_array(),
                 state: ArrayRdmaPutState::RdmaPut(req),
@@ -1718,7 +1804,9 @@ impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
     }
     unsafe fn put_unmanaged(&self, index: usize, data: T, _: Sealed) {
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region.put_unmanaged(self.world_pe(pe), offset, data);
+            // SAFETY: the checked index mapping supplies region coordinates; the enclosing
+            // unmanaged put requires destination exclusion and caller-arranged completion.
+            unsafe { self.mem_region.put_unmanaged(self.world_pe(pe), offset, data) };
         } else {
             panic!("index out of bounds in LamellarArray put");
         }
@@ -1755,7 +1843,9 @@ impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
         };
     }
     unsafe fn put_pe(&self, pe: usize, offset: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
-        let req = self.mem_region.put(self.world_pe(pe), offset, data);
+        // SAFETY: the enclosing unsafe entry supplies valid region-relative coordinates and
+        // exclusive destination access. Team PE translation and operand ownership stay unchanged.
+        let req = unsafe { self.mem_region.put(self.world_pe(pe), offset, data) };
         ArrayRdmaPutHandle {
             array: self.as_lamellar_byte_array(),
             state: ArrayRdmaPutState::RdmaPut(req),
@@ -1763,7 +1853,9 @@ impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
         }
     }
     unsafe fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T, _: Sealed) {
-        self.mem_region.put_unmanaged(self.world_pe(pe), offset, data);
+        // SAFETY: the enclosing unsafe operation requires valid region-relative bounds,
+        // exclusive destination access and the unchanged unmanaged completion contract.
+        unsafe { self.mem_region.put_unmanaged(self.world_pe(pe), offset, data) };
     }
     unsafe fn put_pe_buffer<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
@@ -1772,7 +1864,9 @@ impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
         buf: U,
         _: Sealed,
     ) -> ArrayRdmaPutHandle<T> {
-        let req = self.mem_region.put_buffer(self.world_pe(pe), offset, buf);
+        // SAFETY: the enclosing unsafe put supplies this PE's valid range/access contract;
+        // the existing managed region path retains its input until buffer-safe completion.
+        let req = unsafe { self.mem_region.put_buffer(self.world_pe(pe), offset, buf) };
         ArrayRdmaPutHandle {
             array: self.as_lamellar_byte_array(),
             state: ArrayRdmaPutState::RdmaPut(req),
@@ -1786,11 +1880,15 @@ impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
         buf: U,
         _: Sealed,
     ) {
-        self.mem_region.put_buffer_unmanaged(self.world_pe(pe), offset, buf);
+        // SAFETY: the enclosing unmanaged put requires this destination range be valid and
+        // exclusive, and its source remain valid until caller-arranged transfer completion.
+        unsafe { self.mem_region.put_buffer_unmanaged(self.world_pe(pe), offset, buf) };
     }
 
     unsafe fn put_all(&self, offset: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
-        let req = self.mem_region.put_all(offset, data);
+        // SAFETY: the enclosing unsafe operation requires this region offset valid on every
+        // target and excludes conflicting access; the managed request owns the scalar input.
+        let req = unsafe { self.mem_region.put_all(offset, data) };
         ArrayRdmaPutHandle {
             array: self.as_lamellar_byte_array(),
             state: ArrayRdmaPutState::RdmaPut(req),
@@ -1798,7 +1896,9 @@ impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
         }
     }
     unsafe fn put_all_unmanaged(&self, offset: usize, data: T, _: Sealed) {
-        self.mem_region.put_all_unmanaged(offset, data);
+        // SAFETY: all-target range/exclusion and unmanaged completion obligations come from
+        // the enclosing unsafe entry. This only forwards the existing scalar operation.
+        unsafe { self.mem_region.put_all_unmanaged(offset, data) };
     }
     unsafe fn put_all_buffer<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
@@ -1806,7 +1906,9 @@ impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
         buf: U,
         _: Sealed,
     ) -> ArrayRdmaPutHandle<T> {
-        let req = self.mem_region.put_all_buffer(offset, buf);
+        // SAFETY: the enclosing unsafe caller supplies all-target bounds and destination
+        // exclusion; the unchanged managed operation retains the input through completion.
+        let req = unsafe { self.mem_region.put_all_buffer(offset, buf) };
         ArrayRdmaPutHandle {
             array: self.as_lamellar_byte_array(),
             state: ArrayRdmaPutState::RdmaPut(req),
@@ -1819,14 +1921,18 @@ impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
         buf: U,
         _: Sealed,
     ) {
-        self.mem_region.put_all_buffer_unmanaged(offset, buf);
+        // SAFETY: the enclosing unmanaged entry requires all destination ranges valid and
+        // exclusive, with source backing held through caller-arranged completion.
+        unsafe { self.mem_region.put_all_buffer_unmanaged(offset, buf) };
     }
 }
 
 impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
     unsafe fn get(&self, index: usize, _: Sealed) -> ArrayRdmaGetHandle<T> {
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let req = self.mem_region.get(self.world_pe(pe), offset);
+            // SAFETY: the global index mapped to this registered region element; the enclosing
+            // unsafe read excludes source writes and the result is retained by its request.
+            let req = unsafe { self.mem_region.get(self.world_pe(pe), offset) };
             ArrayRdmaGetHandle {
                 array: self.as_lamellar_byte_array(),
                 state: ArrayRdmaGetState::RdmaGet(req),
@@ -1838,7 +1944,9 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
     }
     unsafe fn blocking_get(&self, index: usize, _: Sealed) -> T {
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region.blocking_get(self.world_pe(pe), offset)
+            // SAFETY: the index mapping selects a valid element under the enclosing unsafe read
+            // contract; stable source access lasts until this blocking receive returns.
+            unsafe { self.mem_region.blocking_get(self.world_pe(pe), offset) }
         } else {
             panic!("index out of bounds in LamellarArray put");
         }
@@ -1869,7 +1977,9 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
 
     //TODO update so we don't just call get_into_buffer and block
     unsafe fn blocking_get_buffer(&self, index: usize, num_elems: usize, _: Sealed) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed).block()
+        // SAFETY: the enclosing unsafe read supplies a valid stable source range; the existing
+        // managed request owns the receive shards and their completion/result assembly.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed) }.block()
     }
     unsafe fn get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
@@ -1903,7 +2013,9 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed).block()
+        // SAFETY: the enclosing unsafe entry supplies the source/destination access and range
+        // contract; the same token follows the managed receive path through completion.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }.block()
     }
 
     unsafe fn get_into_buffer_unmanaged<B: AsLamellarBuffer<T>>(
@@ -1930,7 +2042,9 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
     }
 
     unsafe fn get_pe(&self, pe: usize, offset: usize, _: Sealed) -> ArrayRdmaGetHandle<T> {
-        let req = self.mem_region.get(self.world_pe(pe), offset);
+        // SAFETY: the enclosing unsafe caller supplies region-relative PE/bounds and stable
+        // source access; the existing request owns the scalar receive through completion.
+        let req = unsafe { self.mem_region.get(self.world_pe(pe), offset) };
         ArrayRdmaGetHandle {
             array: self.as_lamellar_byte_array(),
             state: ArrayRdmaGetState::RdmaGet(req),
@@ -1938,7 +2052,9 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
         }
     }
     unsafe fn blocking_get_pe(&self, pe: usize, offset: usize, _: Sealed) -> T {
-        self.mem_region.blocking_get(self.world_pe(pe), offset)
+        // SAFETY: the enclosing unsafe entry supplies valid region coordinates and stable source
+        // access; this unchanged lower operation returns after completing its scalar receive.
+        unsafe { self.mem_region.blocking_get(self.world_pe(pe), offset) }
     }
     unsafe fn get_buffer_pe(
         &self,
@@ -1947,7 +2063,9 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
         num_elems: usize,
         _: Sealed,
     ) -> ArrayRdmaGetBufferHandle<T> {
-        let req = self.mem_region.get_buffer(self.world_pe(pe), offset, num_elems);
+        // SAFETY: the enclosing unsafe read requires a valid initialized source range without
+        // conflicting writes; the returned managed request owns its receive storage.
+        let req = unsafe { self.mem_region.get_buffer(self.world_pe(pe), offset, num_elems) };
         ArrayRdmaGetBufferHandle {
             array: self.as_lamellar_byte_array(),
             state: ArrayRdmaGetBufferState::RdmaGet(req),
@@ -1961,7 +2079,9 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
         num_elems: usize,
         _: Sealed,
     ) -> Vec<T> {
-        self.mem_region.blocking_get_buffer(self.world_pe(pe), offset, num_elems)
+        // SAFETY: the enclosing unsafe entry supplies PE/range/source-access validity; the
+        // existing blocking region operation finishes its owned receive before returning.
+        unsafe { self.mem_region.blocking_get_buffer(self.world_pe(pe), offset, num_elems) }
     }
 
     unsafe fn get_into_buffer_pe<B: AsLamellarBuffer<T>>(
@@ -1971,7 +2091,9 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
-        let req = self.mem_region.get_into_buffer(self.world_pe(pe), offset, data);
+        // SAFETY: the enclosing unsafe entry supplies source bounds/exclusion and destination
+        // validity/access. The token is moved into the managed region receive unchanged.
+        let req = unsafe { self.mem_region.get_into_buffer(self.world_pe(pe), offset, data) };
         ArrayRdmaGetIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
             state: ArrayRdmaGetIntoBufferState::RdmaGet(req),
@@ -1985,7 +2107,9 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        self.mem_region.blocking_get_into_buffer(self.world_pe(pe), offset, data);
+        // SAFETY: the enclosing unsafe caller supplies source and destination range/access
+        // validity; the lower operation returns only after its blocking receive completes.
+        unsafe { self.mem_region.blocking_get_into_buffer(self.world_pe(pe), offset, data) };
     }
     unsafe fn get_into_buffer_unmanaged_pe<B: AsLamellarBuffer<T>>(
         &self,
@@ -1995,7 +2119,9 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
         _: Sealed,
     ) {
         // let _ = self.mem_region.get_into_buffer(self.world_pe(pe), offset, data).spawn();
-        self.mem_region.get_into_buffer_unmanaged(self.world_pe(pe), offset, data);
+        // SAFETY: the enclosing unsafe unmanaged read supplies stable source and valid
+        // destination backing/access through caller-arranged completion; behavior is unchanged.
+        unsafe { self.mem_region.get_into_buffer_unmanaged(self.world_pe(pe), offset, data) };
     }
 }
 
@@ -2005,15 +2131,21 @@ impl __UnsafeByteArray {
         index: usize,
         len: usize,
     ) -> Option<(&mut [u8], Box<dyn Iterator<Item = usize>>)> {
-        self.inner.local_elements_for_range(index, len)
+        // SAFETY: the enclosing unsafe helper requires this global range valid and exclusive
+        // access compatible with the returned mutable local byte slice for its whole lifetime.
+        unsafe { self.inner.local_elements_for_range(index, len) }
     }
 
     pub(crate) unsafe fn element_for_local_index(&self, index: usize) -> &mut [u8] {
-        self.inner.element_for_local_index(index)
+        // SAFETY: the enclosing unsafe helper requires a valid local element and exclusive
+        // access compatible with the returned byte slice; the inner mapping is unchanged.
+        unsafe { self.inner.element_for_local_index(index) }
     }
 
     pub(crate) unsafe fn ptr_for_local_index(&self, index: usize) -> *mut u8 {
-        self.inner.ptr_for_local_index(index)
+        // SAFETY: the enclosing unsafe helper requires a local in-allocation index; use of the
+        // resulting raw pointer retains the caller's lifetime, initialization and alias obligations.
+        unsafe { self.inner.ptr_for_local_index(index) }
     }
 
     // pub(crate) fn comm_slice_for_range(&self, index: usize, len: usize) -> CommSlice<u8> {
@@ -2055,11 +2187,15 @@ impl UnsafeArrayInner {
     }
 
     pub(crate) unsafe fn element_for_local_index(&self, index: usize) -> &mut [u8] {
-        &mut self.local_as_mut_slice()[index * self.elem_size..(index + 1) * self.elem_size]
+        // SAFETY: this unsafe helper's caller must hold the access required by local_as_mut_slice
+        // for its complete local backing view, not merely the subsequently selected element.
+        unsafe { &mut self.local_as_mut_slice()[index * self.elem_size..(index + 1) * self.elem_size] }
     }
 
     pub(crate) unsafe fn ptr_for_local_index(&self, index: usize) -> *mut u8 {
-        self.local_as_mut_ptr().add(index * self.elem_size)
+        // SAFETY: the caller supplies a local index whose scaled offset remains in the backing
+        // allocation, and retains the allocation for any later pointer use. No reference is formed.
+        unsafe { self.local_as_mut_ptr().add(index * self.elem_size) }
     }
 
     //index with respect to inner
@@ -2114,8 +2250,11 @@ impl UnsafeArrayInner {
                 //     subarray_start_index, start_index, end_index, num_elems_local, self.elem_size
                 // );
                 Some((
-                    &mut self.local_as_mut_slice()
-                        [start_index * self.elem_size..end_index * self.elem_size],
+                    // SAFETY: the unsafe caller supplies the complete local mutable-view access
+                    // contract, including exclusion on any broader slice built by the existing
+                    // backing accessor. Distribution mapping only narrows the selected byte range.
+                    unsafe { &mut self.local_as_mut_slice()
+                        [start_index * self.elem_size..end_index * self.elem_size] },
                     Box::new(start_index..end_index),
                 ))
             }
@@ -2147,8 +2286,10 @@ impl UnsafeArrayInner {
                     let end_index = start_index + num_elems;
                     // println!("li {:?} si {:?} ei {:?}",local_index,start_index,end_index);
                     Some((
-                        &mut self.local_as_mut_slice()
-                            [start_index * self.elem_size..end_index * self.elem_size],
+                        // SAFETY: the unsafe caller supplies the complete local mutable-view
+                        // access contract; this existing cyclic mapping selects the byte range.
+                        unsafe { &mut self.local_as_mut_slice()
+                            [start_index * self.elem_size..end_index * self.elem_size] },
                         Box::new(start_index..end_index),
                     ))
                 } else {
