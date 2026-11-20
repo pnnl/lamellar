@@ -388,6 +388,9 @@ fn build_bindings() {
 
 
 fn main() {
+    // Changing the selected UCX installation must reconfigure/relink UCC even
+    // when the Cargo feature set and the UCC output directory are unchanged.
+    println!("cargo:rerun-if-env-changed=DEP_UCX_ROOT");
     println!("cargo:rerun-if-changed={}", "build.rs");
     println!("cargo:rerun-if-changed={}", "wrapper.h");
     println!("cargo:rerun-if-changed={}", "wrapper.c");

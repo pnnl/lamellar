@@ -152,6 +152,7 @@ fn check_lib_for_function(lib: PathBuf, func: &str) -> Option<()> {
 }
 
 fn build_bindings() {
+    println!("cargo:rerun-if-env-changed=UCX_DIR");
     let out_path = PathBuf::from(env::var("OUT_DIR").unwrap());
 
     let ucx_env = match env::var("UCX_DIR") {
@@ -204,7 +205,9 @@ fn build_bindings() {
     let ucx_inc_dir = ucx_env.join("include");
     let ucx_lib_dir_base = lib_dir_of(&ucx_env, &["libucp.so", "libucp.a"]);
 
-    println!("cargo:root={}", out_path.display());
+    // Consumers such as UCC must use the selected installation, not OUT_DIR:
+    // an external UCX_DIR can otherwise be mixed with a stale vendored archive.
+    println!("cargo:root={}", ucx_env.display());
     println!(
         "cargo:rustc-link-search=native={}",
         ucx_lib_dir_base.display()
