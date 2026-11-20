@@ -1,3 +1,5 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use crate::{
     array::{
         collective::{
@@ -113,7 +115,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.sum_all(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.sum_all(index, len) }
         }
     }
 
@@ -173,7 +179,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.prod_all(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.prod_all(index, len) }
         }
     }
 }
@@ -235,7 +245,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.max_all(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.max_all(index, len) }
         }
     }
 
@@ -295,7 +309,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.min_all(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.min_all(index, len) }
         }
     }
 }
@@ -361,7 +379,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_and_all(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_and_all(index, len) }
         }
     }
 
@@ -425,7 +447,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_xor_all(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_xor_all(index, len) }
         }
     }
 
@@ -485,7 +511,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_or_all(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_or_all(index, len) }
         }
     }
 }
@@ -556,7 +586,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.sum_all_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.sum_all_into_buffer(index, len, buffer) }
         }
     }
 
@@ -625,7 +659,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.prod_all_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.prod_all_into_buffer(index, len, buffer) }
         }
     }
 }
@@ -696,7 +734,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.max_all_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.max_all_into_buffer(index, len, buffer) }
         }
     }
 
@@ -765,7 +807,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.min_all_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.min_all_into_buffer(index, len, buffer) }
         }
     }
 }
@@ -836,7 +882,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_and_all_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_and_all_into_buffer(index, len, buffer) }
         }
     }
 
@@ -905,7 +955,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_xor_all_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_xor_all_into_buffer(index, len, buffer) }
         }
     }
 
@@ -974,7 +1028,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_or_all_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_or_all_into_buffer(index, len, buffer) }
         }
     }
 }
@@ -1082,7 +1140,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.sum_at_pe(index, len, pe)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.sum_at_pe(index, len, pe) }
         }
     }
 
@@ -1149,7 +1211,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.prod_at_pe(index, len, pe)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.prod_at_pe(index, len, pe) }
         }
     }
 }
@@ -1218,7 +1284,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.max_at_pe(index, len, pe)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.max_at_pe(index, len, pe) }
         }
     }
 
@@ -1285,7 +1355,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.min_at_pe(index, len, pe)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.min_at_pe(index, len, pe) }
         }
     }
 }
@@ -1354,7 +1428,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_and_at_pe(index, len, pe)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_and_at_pe(index, len, pe) }
         }
     }
 
@@ -1421,7 +1499,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_xor_at_pe(index, len, pe)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_xor_at_pe(index, len, pe) }
         }
     }
 
@@ -1488,7 +1570,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_or_at_pe(index, len, pe)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_or_at_pe(index, len, pe) }
         }
     }
 }
@@ -1560,7 +1646,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.sum_at_pe_into_buffer(index, len, target)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.sum_at_pe_into_buffer(index, len, target) }
         }
     }
 
@@ -1630,7 +1720,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.prod_at_pe_into_buffer(index, len, target)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.prod_at_pe_into_buffer(index, len, target) }
         }
     }
 }
@@ -1702,7 +1796,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.max_at_pe_into_buffer(index, len, target)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.max_at_pe_into_buffer(index, len, target) }
         }
     }
 
@@ -1772,7 +1870,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.min_at_pe_into_buffer(index, len, target)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.min_at_pe_into_buffer(index, len, target) }
         }
     }
 }
@@ -1844,7 +1946,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_and_at_pe_into_buffer(index, len, target)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_and_at_pe_into_buffer(index, len, target) }
         }
     }
 
@@ -1914,7 +2020,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_xor_at_pe_into_buffer(index, len, target)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_xor_at_pe_into_buffer(index, len, target) }
         }
     }
 
@@ -1984,7 +2094,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_or_at_pe_into_buffer(index, len, target)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_or_at_pe_into_buffer(index, len, target) }
         }
     }
 }
@@ -2124,7 +2238,11 @@ impl<T: Dist + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.gather_all(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.gather_all(index, len) }
         }
     }
 
@@ -2192,7 +2310,11 @@ impl<T: Dist + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.gather_all_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.gather_all_into_buffer(index, len, buffer) }
         }
     }
 }
@@ -2260,7 +2382,11 @@ impl<T: Dist + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.gather_at_pe(index, len, pe)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.gather_at_pe(index, len, pe) }
         }
     }
 
@@ -2328,7 +2454,11 @@ impl<T: Dist + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.gather_at_pe_into_buffer(index, len, target)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.gather_at_pe_into_buffer(index, len, target) }
         }
     }
 }
@@ -2390,7 +2520,11 @@ impl<T: Dist + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.alltoall(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.alltoall(index, len) }
         }
     }
 
@@ -2458,7 +2592,11 @@ impl<T: Dist + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.alltoall_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.alltoall_into_buffer(index, len, buffer) }
         }
     }
 }
@@ -2547,7 +2685,11 @@ impl<T: Dist + Default> GenericAtomicArray<T> {
                 },
             }
         } else {
-            self.array.broadcast_from_pe(src_or_root_pe, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.broadcast_from_pe(src_or_root_pe, len) }
         }
     }
 
@@ -2613,7 +2755,11 @@ impl<T: Dist + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.broadcast_from_pe_into_buffer(target, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.broadcast_from_pe_into_buffer(target, len) }
         }
     }
 }
@@ -2702,7 +2848,11 @@ impl<T: Dist + Default> GenericAtomicArray<T> {
                 },
             }
         } else {
-            self.array.scatter_from_pe(src_or_root_pe, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.scatter_from_pe(src_or_root_pe, len) }
         }
     }
 
@@ -2796,8 +2946,12 @@ impl<T: Dist + Default> GenericAtomicArray<T> {
                 },
             }
         } else {
-            self.array
-                .scatter_from_pe_into_buffer(buf, src_or_root_pe, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array
+                .scatter_from_pe_into_buffer(buf, src_or_root_pe, len) }
         }
     }
 }
@@ -2865,7 +3019,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.sum_scatter(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.sum_scatter(index, len) }
         }
     }
 
@@ -2930,7 +3088,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.prod_scatter(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.prod_scatter(index, len) }
         }
     }
 }
@@ -2997,7 +3159,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.max_scatter(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.max_scatter(index, len) }
         }
     }
 
@@ -3062,7 +3228,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.min_scatter(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.min_scatter(index, len) }
         }
     }
 }
@@ -3129,7 +3299,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_and_scatter(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_and_scatter(index, len) }
         }
     }
 
@@ -3194,7 +3368,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_xor_scatter(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_xor_scatter(index, len) }
         }
     }
 
@@ -3259,7 +3437,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_or_scatter(index, len)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_or_scatter(index, len) }
         }
     }
 }
@@ -3318,7 +3500,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.sum_scatter_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.sum_scatter_into_buffer(index, len, buffer) }
         }
     }
 
@@ -3375,7 +3561,11 @@ impl<T: ElementArithmeticOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.prod_scatter_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.prod_scatter_into_buffer(index, len, buffer) }
         }
     }
 }
@@ -3434,7 +3624,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.max_scatter_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.max_scatter_into_buffer(index, len, buffer) }
         }
     }
 
@@ -3491,7 +3685,11 @@ impl<T: ElementComparePartialEqOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.min_scatter_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.min_scatter_into_buffer(index, len, buffer) }
         }
     }
 }
@@ -3550,7 +3748,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_and_scatter_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_and_scatter_into_buffer(index, len, buffer) }
         }
     }
 
@@ -3607,7 +3809,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_xor_scatter_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_xor_scatter_into_buffer(index, len, buffer) }
         }
     }
 
@@ -3664,7 +3870,11 @@ impl<T: ElementBitWiseOps + Default> GenericAtomicArray<T> {
                 spawned: false,
             }
         } else {
-            self.array.bit_or_scatter_into_buffer(index, len, buffer)
+            // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
+            // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
+            // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
+            // so this call inherits exactly that contract from our caller.
+            unsafe { self.array.bit_or_scatter_into_buffer(index, len, buffer) }
         }
     }
 }
