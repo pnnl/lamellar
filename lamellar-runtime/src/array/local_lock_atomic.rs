@@ -1,6 +1,7 @@
 //! This module provides the implementation of the `LocalLockArray` type, which is a distributed array with local locking semantics.
 
 mod iteration;
+mod shared_view;
 pub(crate) mod local_chunks;
 pub use local_chunks::{LocalLockLocalChunks, LocalLockLocalChunksMut};
 pub(crate) mod handle;
@@ -95,7 +96,16 @@ pub struct LocalLockMutLocalData<T: Dist> {
 impl<T: Dist> Deref for LocalLockMutLocalData<T> {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
-        unsafe { &self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
+        // SAFETY: this object owns the backing array and its exclusive write guard. A shared reborrow of
+        // self cannot overlap DerefMut; project only its initialized local range without creating another &mut.
+        unsafe {
+            shared_view::shared_slice(
+                self.array.array.local_as_mut_ptr().cast_const(),
+                self.array.num_elems_local(),
+                self.start_index,
+                self.end_index,
+            )
+        }
     }
 }
 impl<T: Dist> DerefMut for LocalLockMutLocalData<T> {
@@ -195,8 +205,7 @@ impl<T: Dist + serde::Serialize> serde::Serialize for LocalLockLocalData<T> {
     where
         S: serde::Serializer,
     {
-        unsafe { &self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
-            .serialize(serializer)
+        self.deref().serialize(serializer)
     }
 }
 
@@ -223,9 +232,7 @@ impl<'a, T: Dist> IntoIterator for &'a LocalLockLocalData<T> {
     type IntoIter = LocalLockLocalDataIter<'a, T>;
     fn into_iter(self) -> Self::IntoIter {
         LocalLockLocalDataIter {
-            data: unsafe {
-                &self.array.array.local_as_mut_slice()[self.start_index..self.end_index]
-            },
+            data: self.deref(),
             index: 0,
         }
     }
@@ -235,7 +242,17 @@ impl<T: Dist> Deref for LocalLockLocalData<T> {
     type Target = [T];
 
     fn deref(&self) -> &Self::Target {
-        unsafe { &self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
+        // SAFETY: the owned array keeps its initialized local storage live, and the shared read guard
+        // excludes writers for this borrow. The raw accessor performs no intermediate slice borrow;
+        // project only this object's checked range, with the result lifetime tied to &self.
+        unsafe {
+            shared_view::shared_slice(
+                self.array.array.local_as_mut_ptr().cast_const(),
+                self.array.num_elems_local(),
+                self.start_index,
+                self.end_index,
+            )
+        }
     }
 }
 
@@ -507,8 +524,21 @@ impl<T: Dist> LocalLockArray<T> {
     }
 
     #[doc(hidden)]
+    /// # Safety
+    /// The caller must exclude writes to the local elements for the returned borrow, for example by holding this
+    /// array's read or write lock. This accessor does not acquire a lock itself.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn __local_as_slice(&self) -> &[T] {
-        self.array.local_as_mut_slice()
+        // SAFETY: the array retains initialized backing; the caller supplies synchronization for this borrow.
+        // The raw accessor creates no intermediate mutable slice and the result lifetime is tied to &self.
+        unsafe {
+            shared_view::shared_slice(
+                self.array.local_as_mut_ptr().cast_const(),
+                self.num_elems_local(),
+                0,
+                self.num_elems_local(),
+            )
+        }
     }
 
     #[doc(alias = "Collective")]

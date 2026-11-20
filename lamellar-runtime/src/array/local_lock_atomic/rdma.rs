@@ -1,3 +1,10 @@
+//! Lock-based RDMA facade. Array accesses retain the existing per-PE lock discipline.
+//!
+//! Transfers still use raw object bytes of `T`, including padding. `Dist`/`Copy` alone does not
+//! establish that those bytes are initialized or that this representation is portable. This
+//! cleanup does not resolve that pre-existing transfer-layer limitation or change its wire format.
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use futures_util::future::join_all;
 use parking_lot::Mutex;
 
@@ -43,6 +50,8 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.barrier();
     ///```
     pub fn put(&self, index: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaPut<T>>::put(self, index, data, Sealed) }
     }
 
@@ -74,6 +83,8 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.barrier();
     ///```
     pub fn put_unmanaged(&self, index: usize, data: T) {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaPut<T>>::put_unmanaged(self, index, data, Sealed) }
     }
 
@@ -111,6 +122,8 @@ impl<T: Dist> LocalLockArray<T> {
         index: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaPut<T>>::put_buffer(self, index, buf.into(), Sealed) }
     }
 
@@ -143,6 +156,8 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.barrier();
     ///```
     pub fn put_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(&self, index: usize, buf: U) {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe {
             <Self as LamellarRdmaPut<T>>::put_buffer_unmanaged(self, index, buf.into(), Sealed)
         }
@@ -181,6 +196,8 @@ impl<T: Dist> LocalLockArray<T> {
     #[track_caller]
     pub fn put_pe(&self, pe: usize, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_pe");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, Sealed) }
     }
 
@@ -213,6 +230,8 @@ impl<T: Dist> LocalLockArray<T> {
     #[track_caller]
     pub fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T) {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_pe_unmanaged");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_unmanaged(self, pe, offset, data, Sealed) }
     }
 
@@ -257,6 +276,8 @@ impl<T: Dist> LocalLockArray<T> {
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_pe_buffer");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer(self, pe, offset, buf.into(), Sealed) }
     }
 
@@ -297,6 +318,8 @@ impl<T: Dist> LocalLockArray<T> {
         buf: U,
     ) {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_pe_buffer_unmanaged");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe {
             <Self as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
                 self,
@@ -341,6 +364,8 @@ impl<T: Dist> LocalLockArray<T> {
     #[track_caller]
     pub fn put_all(&self, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_all");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all(self, offset, data, Sealed) }
     }
 
@@ -373,6 +398,8 @@ impl<T: Dist> LocalLockArray<T> {
     #[track_caller]
     pub fn put_all_unmanaged(&self, offset: usize, data: T) {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_all_unmanaged");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_unmanaged(self, offset, data, Sealed) }
     }
 
@@ -416,6 +443,8 @@ impl<T: Dist> LocalLockArray<T> {
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_all_buffer");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed) }
     }
 
@@ -451,6 +480,8 @@ impl<T: Dist> LocalLockArray<T> {
     #[track_caller]
     pub fn put_all_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(&self, offset: usize, buf: U) {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_all_buffer_unmanaged");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe {
             <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed)
         }
@@ -482,6 +513,8 @@ impl<T: Dist> LocalLockArray<T> {
     /// println!("PE{my_pe} got array[0] = {val}");
     ///```
     pub fn get(&self, index: usize) -> ArrayRdmaGetHandle<T> {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaGet<T>>::get(self, index, Sealed) }
     }
 
@@ -511,6 +544,8 @@ impl<T: Dist> LocalLockArray<T> {
     /// println!("PE{my_pe} got array[0] = {val}");
     ///```
     pub fn blocking_get(&self, index: usize) -> T {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get(self, index, Sealed) }
     }
 
@@ -539,6 +574,8 @@ impl<T: Dist> LocalLockArray<T> {
     /// println!("PE{my_pe} first 10 elements: {:?}", data);
     ///```
     pub fn get_buffer(&self, index: usize, num_elems: usize) -> ArrayRdmaGetBufferHandle<T> {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed) }
     }
 
@@ -567,6 +604,8 @@ impl<T: Dist> LocalLockArray<T> {
     /// println!("PE{my_pe} first 10 elements: {:?}", data);
     ///```
     pub fn blocking_get_buffer(&self, index: usize, num_elems: usize) -> Vec<T> {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_buffer(self, index, num_elems, Sealed) }
     }
 
@@ -606,6 +645,8 @@ impl<T: Dist> LocalLockArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }
     }
 
@@ -641,6 +682,8 @@ impl<T: Dist> LocalLockArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer(self, index, data, Sealed) }
     }
 
@@ -677,6 +720,8 @@ impl<T: Dist> LocalLockArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe {
             <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(self, index, data, Sealed)
         }
@@ -714,6 +759,8 @@ impl<T: Dist> LocalLockArray<T> {
     #[track_caller]
     pub fn get_pe(&self, pe: usize, offset: usize) -> ArrayRdmaGetHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::get_pe");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }
     }
 
@@ -748,6 +795,8 @@ impl<T: Dist> LocalLockArray<T> {
     #[track_caller]
     pub fn blocking_get_pe(&self, pe: usize, offset: usize) -> T {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::blocking_get_pe");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_pe(self, pe, offset, Sealed) }
     }
 
@@ -787,6 +836,8 @@ impl<T: Dist> LocalLockArray<T> {
         num_elems: usize,
     ) -> ArrayRdmaGetBufferHandle<T> {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::get_buffer_pe");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }
     }
 
@@ -821,6 +872,8 @@ impl<T: Dist> LocalLockArray<T> {
     #[track_caller]
     pub fn blocking_get_buffer_pe(&self, pe: usize, offset: usize, num_elems: usize) -> Vec<T> {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::blocking_get_buffer_pe");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe {
             <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
                 self, pe, offset, num_elems, Sealed,
@@ -870,6 +923,8 @@ impl<T: Dist> LocalLockArray<T> {
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::get_into_buffer_pe");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
     }
 
@@ -915,6 +970,8 @@ impl<T: Dist> LocalLockArray<T> {
         data: LamellarBuffer<T, B>,
     ) {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::blocking_get_into_buffer_pe");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe {
             <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
                 self, pe, offset, data, Sealed,
@@ -962,6 +1019,8 @@ impl<T: Dist> LocalLockArray<T> {
         data: LamellarBuffer<T, B>,
     ) {
         self.array.reject_per_pe_call_on_sub_array("LocalLockArray::get_into_buffer_unmanaged_pe");
+        // SAFETY: dispatches to the LocalLock implementation: remote array accesses use its
+        // per-PE locks and checked ranges; owned inputs/destinations stay with the operation.
         unsafe {
             <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
                 self, pe, offset, data, Sealed,
@@ -1016,6 +1075,8 @@ impl<T: Dist> LamellarRdmaPut<T> for LocalLockArray<T> {
             LocalLockRemotePePutAm {
                 array: self.clone().into(), //inner of the indices we need to place data into
                 byte_start_index: offset * std::mem::size_of::<T>(),
+                // SAFETY: borrows the live scalar for exactly its size while copying it.
+                // Requires initialized object bytes, including padding; Dist alone does not prove this.
                 data: unsafe {
                     std::slice::from_raw_parts(
                         &data as *const T as *const u8,
@@ -1037,6 +1098,8 @@ impl<T: Dist> LamellarRdmaPut<T> for LocalLockArray<T> {
             LocalLockRemotePePutAm {
                 array: self.clone().into(), //inner of the indices we need to place data into
                 byte_start_index: offset * std::mem::size_of::<T>(),
+                // SAFETY: borrows the live scalar for exactly its size while copying it.
+                // Requires initialized object bytes, including padding; Dist alone does not prove this.
                 data: unsafe {
                     std::slice::from_raw_parts(
                         &data as *const T as *const u8,
@@ -1088,6 +1151,8 @@ impl<T: Dist> LamellarRdmaPut<T> for LocalLockArray<T> {
         let req = self.exec_am_all_tg(LocalLockRemotePePutAm {
             array: self.clone().into(), //inner of the indices we need to place data into
             byte_start_index: offset * std::mem::size_of::<T>(),
+            // SAFETY: borrows the live scalar for exactly its size while copying it.
+            // Requires initialized object bytes, including padding; Dist alone does not prove this.
             data: unsafe {
                 std::slice::from_raw_parts(&data as *const T as *const u8, std::mem::size_of::<T>())
                     .to_vec()
@@ -1103,6 +1168,8 @@ impl<T: Dist> LamellarRdmaPut<T> for LocalLockArray<T> {
         let _ = self.spawn_am_all_tg(LocalLockRemotePePutAm {
             array: self.clone().into(), //inner of the indices we need to place data into
             byte_start_index: offset * std::mem::size_of::<T>(),
+            // SAFETY: borrows the live scalar for exactly its size while copying it.
+            // Requires initialized object bytes, including padding; Dist alone does not prove this.
             data: unsafe {
                 std::slice::from_raw_parts(&data as *const T as *const u8, std::mem::size_of::<T>())
                     .to_vec()
@@ -1160,7 +1227,9 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
         }
     }
     unsafe fn blocking_get(&self, index: usize, _: Sealed) -> T {
-        <Self as LamellarRdmaGet<T>>::get(self, index, Sealed).block()
+        // SAFETY: forwards unchanged arguments to the sibling LocalLock operation, retaining its
+        // checked-range, lock, ownership and completion handling.
+        unsafe { <Self as LamellarRdmaGet<T>>::get(self, index, Sealed) }.block()
     }
     unsafe fn get_buffer(
         &self,
@@ -1181,7 +1250,9 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
     }
 
     unsafe fn blocking_get_buffer(&self, index: usize, num_elems: usize, _: Sealed) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed).block()
+        // SAFETY: forwards unchanged arguments to the sibling LocalLock operation, retaining its
+        // checked-range, lock, ownership and completion handling.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed) }.block()
     }
     unsafe fn get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
@@ -1207,7 +1278,9 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed).block()
+        // SAFETY: forwards unchanged arguments to the sibling LocalLock operation, retaining its
+        // checked-range, lock, ownership and completion handling.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }.block()
     }
     unsafe fn get_into_buffer_unmanaged<B: AsLamellarBuffer<T>>(
         &self,
@@ -1215,7 +1288,9 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        let _ = <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed).spawn();
+        // SAFETY: forwards unchanged arguments to the sibling LocalLock operation, retaining its
+        // checked-range, lock, ownership and completion handling.
+        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }.spawn();
     }
 
     unsafe fn get_pe(&self, pe: usize, offset: usize, _: Sealed) -> ArrayRdmaGetHandle<T> {
@@ -1233,7 +1308,9 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
         }
     }
     unsafe fn blocking_get_pe(&self, pe: usize, offset: usize, _: Sealed) -> T {
-        <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed).block()
+        // SAFETY: forwards unchanged arguments to the sibling LocalLock operation, retaining its
+        // checked-range, lock, ownership and completion handling.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }.block()
     }
 
     unsafe fn get_buffer_pe(
@@ -1243,7 +1320,8 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
         num_elems: usize,
         _: Sealed,
     ) -> ArrayRdmaGetBufferHandle<T> {
-        // filled by the remote get-buffer AM before the handle returns it
+        // SAFETY: private receive allocation; only the byte view is sent. The handle retains it
+        // and waits for the remote AM to initialize all requested elements before reading it.
         let buf = unsafe { self.array.team_rt().alloc_one_sided_mem_region_uninit(num_elems) };
         let req = self.exec_am_pe_tg(
             pe,
@@ -1251,6 +1329,7 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
                 array: self.clone().into(),
                 offset,
                 num_elems,
+                // SAFETY: byte view covers the same receive allocation without reading uninitialized T.
                 buf: unsafe { buf.clone().to_base::<u8>() },
             },
         );
@@ -1267,7 +1346,9 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
         num_elems: usize,
         _: Sealed,
     ) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed).block()
+        // SAFETY: forwards unchanged arguments to the sibling LocalLock operation, retaining its
+        // checked-range, lock, ownership and completion handling.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }.block()
     }
 
     unsafe fn get_into_buffer_pe<B: AsLamellarBuffer<T>>(
@@ -1298,7 +1379,9 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed).block()
+        // SAFETY: forwards unchanged arguments to the sibling LocalLock operation, retaining its
+        // checked-range, lock, ownership and completion handling.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }.block()
     }
     unsafe fn get_into_buffer_unmanaged_pe<B: AsLamellarBuffer<T>>(
         &self,
@@ -1307,7 +1390,9 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        let _ = <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
+        // SAFETY: forwards unchanged arguments to the sibling LocalLock operation, retaining its
+        // checked-range, lock, ownership and completion handling.
+        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
             .spawn();
     }
 }
@@ -1322,12 +1407,18 @@ struct LocalLockGetPeAm {
 impl LamellarAm for LocalLockGetPeAm<T> {
     async fn exec(self) -> Vec<u8> {
         let _lock = self.array.lock.read().await;
-        unsafe {
-            self.array
-                .array
-                .element_for_local_index(self.local_index)
-                .to_vec()
-        }
+        // SAFETY: the read guard excludes writers, but permits other readers: obtain only a raw
+        // pointer and a shared byte view, never the mutable slice returned by element_for_local_index.
+        // The view covers this sub-array's local allocation; the element selection is bounds checked.
+        // Object-byte validity (including padding) remains the existing transfer-layer requirement.
+        let bytes = unsafe {
+            std::slice::from_raw_parts(
+                self.array.array.ptr_for_local_index(0),
+                self.array.array.inner.num_elems_local() * self.array.array.inner.elem_size,
+            )
+        };
+        let elem_size = self.array.array.inner.elem_size;
+        bytes[self.local_index * elem_size..(self.local_index + 1) * elem_size].to_vec()
     }
 }
 #[lamellar_impl::AmLocalDataRT]
@@ -1342,7 +1433,8 @@ impl<T: Dist + 'static> LamellarAm for LocalLockInitGetBufferAm<T> {
     async fn exec(self) -> Vec<T> {
         let mut reqs = vec![];
         let mut cur_index = 0;
-        // every sub-region is filled by a remote get-buffer AM before it is read
+        // SAFETY: private receive storage partitioned into disjoint per-PE shards below. Each
+        // AM fills its whole shard; join_all completes every write before a typed view is read.
         let buf = unsafe { lamellar::team.alloc_one_sided_mem_region_uninit::<T>(self.array.len()) };
         let mut bufs = vec![];
         for pe in self
@@ -1358,30 +1450,26 @@ impl<T: Dist + 'static> LamellarAm for LocalLockInitGetBufferAm<T> {
                 array: self.array.clone().into(),
                 // start_index: self.index,
                 // len: self.len,
+                // SAFETY: same allocation and byte extent; the remote AM only writes this shard.
                 buf: unsafe { temp_buf.clone().to_base::<u8>() },
             };
             bufs.push(temp_buf.clone());
             reqs.push(self.array.spawn_am_pe_tg(pe, remote_am));
             cur_index += len;
         }
-        let num_pes = reqs.len();
         join_all(reqs).await;
         match self.array.array.inner.distribution {
+            // SAFETY: join_all completed all disjoint shard writes; buf keeps the initialized
+            // allocation alive and no remote writer remains.
             Distribution::Block => unsafe { buf.as_slice().to_vec() },
             Distribution::Cyclic => {
-                let len = self.array.len();
-                let mut data: Vec<T> = unsafe {
-                    let mut v = Vec::with_capacity(len);
-                    v.set_len(len);
-                    v
-                };
-                for (k, buf) in bufs.iter().enumerate() {
-                    let buf_slice = unsafe { buf.as_slice() };
-                    for (i, val) in buf_slice.iter().enumerate() {
-                        data[i * num_pes + k] = *val;
-                    }
-                }
-                data
+                let shards: Vec<&[T]> = bufs.iter().map(|buf| {
+                    // SAFETY: all shard writes completed above. Derive only a shared view of
+                    // this live shard: as_slice() would first borrow the whole backing allocation
+                    // mutably, conflicting with the other shard views retained in this Vec.
+                    unsafe { std::slice::from_raw_parts(buf.as_ptr().unwrap(), buf.len()) }
+                }).collect();
+                crate::array::rdma::cyclic_get::interleave(&shards, self.array.len())
             }
         }
     }
@@ -1401,22 +1489,30 @@ impl LamellarAm for LocalLockRemoteGetBufferAm {
     async fn exec(self) {
         // println!("in LocalLock remotegetam {:?} {:?}",self.start_index,self.len);
         let _lock = self.array.lock.read().await;
-        unsafe {
-            // let data = match self
-            //     .array
-            //     .array
-            //     .local_elements_for_range(self.start_index, self.len)
-            // {
-            //     Some((elems, _indices)) => {
-            //         elems.to_vec() //copy the data
-            //     } //locks dropped
-            //     None => vec![],
-            // };
-            let data = self.array.array.local_data();
+        // let data = match self
+        //     .array
+        //     .array
+        //     .local_elements_for_range(self.start_index, self.len)
+        // {
+        //     Some((elems, _indices)) => {
+        //         elems.to_vec() //copy the data
+        //     } //locks dropped
+        //     None => vec![],
+        // };
+        // SAFETY: the read guard excludes writers while allowing concurrent shared reads.
+        // Use a raw pointer, not local_data(), whose implementation first creates a mutable slice.
+        // The length is this sub-array's local byte extent; raw object-byte validity is unchanged.
+        let data = unsafe { std::slice::from_raw_parts(
+            self.array.array.ptr_for_local_index(0),
+            self.array.array.inner.num_elems_local() * self.array.array.inner.elem_size,
+        ) };
 
-            let data_comm_slice = CommSlice::<u8>::from_raw_parts(data.as_ptr(), data.len());
-            RTMemoryRegionRDMA::put_buffer(&self.buf, self.buf.orig_pe(), 0, data_comm_slice).await;
-        }
+        // SAFETY: non-owning source stays alive under the read guard until the awaited put completes.
+        let data_comm_slice = unsafe { CommSlice::<u8>::from_raw_parts(data.as_ptr(), data.len()) };
+        // SAFETY: requester retains the exact-size destination shard until this AM completes;
+        // source bytes and the array read guard remain live across completion.
+        unsafe { RTMemoryRegionRDMA::put_buffer(&self.buf, self.buf.orig_pe(), 0, data_comm_slice) }.await;
+
     }
 }
 
@@ -1442,47 +1538,54 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm for LocalLockInitGetI
             reqs.push(self.array.spawn_am_pe_tg(pe, remote_am));
         }
 
-        unsafe {
-            match self.array.array.inner.distribution {
-                Distribution::Block => {
-                    let mut cur_index = 0;
+        match self.array.array.inner.distribution {
+            Distribution::Block => {
+                let mut cur_index = 0;
 
-                    let buf_slice = buf.as_mut_slice();
-                    let buf_u8_slice = std::slice::from_raw_parts_mut(
-                        buf_slice.as_mut_ptr() as *mut u8,
-                        buf_slice.len() * std::mem::size_of::<T>(),
-                    );
-                    for req in reqs.drain(..) {
-                        let data = req.await;
-                        buf_u8_slice[cur_index..(cur_index + data.len())].copy_from_slice(&data);
-                        cur_index += data.len();
-                    }
+                let buf_slice = buf.as_mut_slice();
+                // SAFETY: buf owns this destination range; the byte view covers exactly its
+                // initialized elements, with no other access until the AM completes. Object-byte
+                // validity, including padding, remains a transfer-layer requirement.
+                let buf_u8_slice = unsafe { std::slice::from_raw_parts_mut(
+                    buf_slice.as_mut_ptr() as *mut u8,
+                    buf_slice.len() * std::mem::size_of::<T>(),
+                ) };
+                for req in reqs.drain(..) {
+                    let data = req.await;
+                    buf_u8_slice[cur_index..(cur_index + data.len())].copy_from_slice(&data);
+                    cur_index += data.len();
                 }
-                Distribution::Cyclic => {
-                    let buf_slice = buf.as_mut_slice();
-                    let num_pes = reqs.len();
-                    for (start_index, req) in reqs.drain(..).enumerate() {
-                        let data = req.await;
-                        let data_aligned = data.as_ptr() as usize % std::mem::align_of::<T>() == 0;
-                        if data_aligned {
-                            let data_t_slice = std::slice::from_raw_parts(
-                                data.as_ptr() as *const T,
-                                data.len() / std::mem::size_of::<T>(),
-                            );
-                            for (i, val) in data_t_slice.iter().enumerate() {
-                                buf_slice[start_index + i * num_pes] = *val;
-                            }
-                        } else {
-                            let data_t_ptr = data.as_ptr() as *mut T;
-                            for i in 0..(data.len() / std::mem::size_of::<T>()) {
-                                buf_slice[start_index + i * num_pes] =
-                                    std::ptr::read_unaligned(data_t_ptr.offset(i as isize));
-                            }
+            }
+            Distribution::Cyclic => {
+                let buf_slice = buf.as_mut_slice();
+                let num_pes = reqs.len();
+                for (start_index, req) in reqs.drain(..).enumerate() {
+                    let data = req.await;
+                    let data_aligned = data.as_ptr() as usize % std::mem::align_of::<T>() == 0;
+                    if data_aligned {
+                        // SAFETY: alignment was checked above; the completed AM returned whole
+                        // T object representations from its read-locked local segment. data keeps
+                        // the bytes live. This relies on the existing raw-byte representation contract.
+                        let data_t_slice = unsafe { std::slice::from_raw_parts(
+                            data.as_ptr() as *const T,
+                            data.len() / std::mem::size_of::<T>(),
+                        ) };
+                        for (i, val) in data_t_slice.iter().enumerate() {
+                            buf_slice[start_index + i * num_pes] = *val;
+                        }
+                    } else {
+                        let data_t_ptr = data.as_ptr() as *mut T;
+                        for i in 0..(data.len() / std::mem::size_of::<T>()) {
+                            buf_slice[start_index + i * num_pes] =
+                                // SAFETY: i is bounded by the whole T objects in this completed
+                                // response; read_unaligned needs no T alignment. No references escape.
+                                unsafe { std::ptr::read_unaligned(data_t_ptr.offset(i as isize)) };
                         }
                     }
                 }
             }
         }
+
     }
 }
 
@@ -1512,7 +1615,15 @@ impl LamellarAm for LocalLockRemoteGetIntoBufferAm {
         //         None => vec![],
         //     }
         // }
-        self.array.array.local_data().to_vec()
+        // SAFETY: only a shared view is formed under the read guard, which excludes writers.
+        // local_data() would manufacture an overlapping mutable slice for concurrent readers.
+        // The view is bounded to this sub-array; object-byte/padding validity is not changed here.
+        unsafe {
+            std::slice::from_raw_parts(
+                self.array.array.ptr_for_local_index(0),
+                self.array.array.inner.num_elems_local() * self.array.array.inner.elem_size,
+            ).to_vec()
+        }
     }
 }
 
@@ -1527,8 +1638,15 @@ struct LocalLockRemoteGetBufferPeAm {
 #[lamellar_impl::rt_am]
 impl LamellarAm for LocalLockRemoteGetBufferPeAm {
     async fn exec(self) {
+        crate::array::rdma::pe_bounds::assert_local_range(
+            self.offset, self.num_elems, self.array.array.inner.num_elems_local(),
+        );
         let _lock = self.array.lock.read().await;
+        // SAFETY: assert_local_range checked this sub-array-local extent before any pointer
+        // arithmetic; the read guard excludes writers until the response/transfer is complete.
         let local_ptr = unsafe { self.array.array.ptr_for_local_index(self.offset) };
+        // SAFETY: the checked element range lies within the live local allocation and the
+        // read guard permits shared reads. Object-byte validity is the existing requirement.
         let data = unsafe {
             std::slice::from_raw_parts(
                 local_ptr as *const u8,
@@ -1537,10 +1655,11 @@ impl LamellarAm for LocalLockRemoteGetBufferPeAm {
             // .to_vec()
         };
 
-        unsafe {
-            let data_comm_slice = CommSlice::<u8>::from_raw_parts(data.as_ptr(), data.len());
-            RTMemoryRegionRDMA::put_buffer(&self.buf, self.buf.orig_pe(), 0, data_comm_slice).await;
-        };
+        // SAFETY: non-owning view of the checked source; source and read guard outlive the put.
+        let data_comm_slice = unsafe { CommSlice::<u8>::from_raw_parts(data.as_ptr(), data.len()) };
+        // SAFETY: the requester retains its exact-size receive buffer until this AM returns;
+        // awaiting completion keeps the source protected by the read guard throughout.
+        unsafe { RTMemoryRegionRDMA::put_buffer(&self.buf, self.buf.orig_pe(), 0, data_comm_slice) }.await;
     }
 }
 #[lamellar_impl::AmDataRT(Debug)]
@@ -1553,8 +1672,15 @@ struct LocalLockRemoteGetIntoBufferPeAm {
 #[lamellar_impl::rt_am]
 impl LamellarAm for LocalLockRemoteGetIntoBufferPeAm {
     async fn exec(self) -> Vec<u8> {
+        crate::array::rdma::pe_bounds::assert_local_range(
+            self.offset, self.num_elems, self.array.array.inner.num_elems_local(),
+        );
         let _lock = self.array.lock.read().await;
+        // SAFETY: assert_local_range checked this sub-array-local extent before any pointer
+        // arithmetic; the read guard excludes writers until the response/transfer is complete.
         let local_ptr = unsafe { self.array.array.ptr_for_local_index(self.offset) };
+        // SAFETY: the checked range is within the live allocation; copying completes while
+        // the read guard is held. Raw object-byte/padding validity is still required.
         unsafe {
             std::slice::from_raw_parts(
                 local_ptr as *const u8,
@@ -1574,93 +1700,92 @@ struct InitPutBufferAm<T: Dist> {
 #[lamellar_impl::rt_am_local]
 impl<T: Dist + 'static> LamellarAm for InitPutBufferAm<T> {
     async fn exec(self) {
-        unsafe {
-            // let u8_buf = self.buf.clone().to_base::<u8>();
-            let mut reqs = vec![];
-            match self.array.array.inner.distribution {
-                Distribution::Block => {
-                    let mut cur_index = 0;
-                    for pe in self
-                        .array
-                        .array
-                        .pes_for_range(self.index, self.buf.len())
-                        .into_iter()
-                    {
-                        if let Some(len) = self.array.array.num_elements_on_pe_for_range(
-                            pe,
-                            self.index,
-                            self.buf.len(),
-                        ) {
-                            // let u8_buf_len = len * std::mem::size_of::<T>();
-                            // println!("pe {:?} index: {:?} len {:?} buflen {:?} putting {:?}",pe,self.index,len, self.buf.len(),&u8_buf.as_slice().unwrap()[cur_index..(cur_index+u8_buf_len)]);
-                            let remote_am = LocalLockRemotePutAm {
-                                array: self.array.clone().into(), //inner of the indices we need to place data into
-                                start_index: self.index,
-                                len: self.buf.len(),
-                                data: self.buf.sub_region(cur_index..(cur_index + len)).to_bytes(),
-                            };
-                            reqs.push(self.array.spawn_am_pe_tg(pe, remote_am));
-                            cur_index += len;
-                        } else {
-                            panic!("this should not be possible");
-                        }
-                    }
-                }
-                Distribution::Cyclic => {
-                    let num_pes = ArrayExecAm::team_rt(&self.array).num_pes();
-                    let mut pe_u8_vecs: HashMap<usize, Vec<u8>> = HashMap::new();
-                    let buf_slice = self.buf.as_slice();
-                    for pe in self
-                        .array
-                        .array
-                        .pes_for_range(self.index, self.buf.len())
-                        .into_iter()
-                    {
-                        if let Some(len) = self.array.array.num_elements_on_pe_for_range(
-                            pe,
-                            self.index,
-                            self.buf.len(),
-                        ) {
-                            // println!("len {:?} buf len {:?} ",len,self.buf.len());
-                            let u8_vec = vec![0u8; len * std::mem::size_of::<T>()];
-                            pe_u8_vecs.insert(pe, u8_vec);
-                        }
-                    }
-                    for (buf_index, index) in
-                        (self.index..(self.index + self.buf.len())).enumerate()
-                    {
-                        let pe = match self.array.array.pe_for_dist_index(index) {
-                            Some(pe) => pe % num_pes,
-                            None => panic!(
-                                "Index: {index} is out of bounds for array of length: {:?}",
-                                self.array.array.inner.size
-                            ),
-                        };
-                        // println!("pe {:?} tslice index {:?} buf_index {:?}",pe,buf_index/num_pes,buf_index);
-                        // the staging buffers are bytes: never form a `T` reference over them
-                        crate::array::rdma::cyclic_put::write_slot(
-                            pe_u8_vecs.get_mut(&pe).unwrap(),
-                            buf_index / num_pes,
-                            buf_slice[buf_index],
-                        );
-                    }
-                    for (pe, vec) in pe_u8_vecs.drain() {
-                        // println!("pe {:?} vec {:?}",pe,vec);
+        // let u8_buf = self.buf.clone().to_base::<u8>();
+        let mut reqs = vec![];
+        match self.array.array.inner.distribution {
+            Distribution::Block => {
+                let mut cur_index = 0;
+                for pe in self
+                    .array
+                    .array
+                    .pes_for_range(self.index, self.buf.len())
+                    .into_iter()
+                {
+                    if let Some(len) = self.array.array.num_elements_on_pe_for_range(
+                        pe,
+                        self.index,
+                        self.buf.len(),
+                    ) {
+                        // let u8_buf_len = len * std::mem::size_of::<T>();
+                        // println!("pe {:?} index: {:?} len {:?} buflen {:?} putting {:?}",pe,self.index,len, self.buf.len(),&u8_buf.as_slice().unwrap()[cur_index..(cur_index+u8_buf_len)]);
                         let remote_am = LocalLockRemotePutAm {
                             array: self.array.clone().into(), //inner of the indices we need to place data into
                             start_index: self.index,
                             len: self.buf.len(),
-                            data: vec,
+                            data: self.buf.sub_region(cur_index..(cur_index + len)).to_bytes(),
                         };
                         reqs.push(self.array.spawn_am_pe_tg(pe, remote_am));
+                        cur_index += len;
+                    } else {
+                        panic!("this should not be possible");
                     }
                 }
             }
-            for req in reqs.drain(..) {
-                req.await;
+            Distribution::Cyclic => {
+                let num_pes = ArrayExecAm::team_rt(&self.array).num_pes();
+                let mut pe_u8_vecs: HashMap<usize, Vec<u8>> = HashMap::new();
+                let buf_slice = self.buf.as_slice();
+                for pe in self
+                    .array
+                    .array
+                    .pes_for_range(self.index, self.buf.len())
+                    .into_iter()
+                {
+                    if let Some(len) = self.array.array.num_elements_on_pe_for_range(
+                        pe,
+                        self.index,
+                        self.buf.len(),
+                    ) {
+                        // println!("len {:?} buf len {:?} ",len,self.buf.len());
+                        let u8_vec = vec![0u8; len * std::mem::size_of::<T>()];
+                        pe_u8_vecs.insert(pe, u8_vec);
+                    }
+                }
+                for (buf_index, index) in
+                    (self.index..(self.index + self.buf.len())).enumerate()
+                {
+                    let pe = match self.array.array.pe_for_dist_index(index) {
+                        Some(pe) => pe % num_pes,
+                        None => panic!(
+                            "Index: {index} is out of bounds for array of length: {:?}",
+                            self.array.array.inner.size
+                        ),
+                    };
+                    // println!("pe {:?} tslice index {:?} buf_index {:?}",pe,buf_index/num_pes,buf_index);
+                    // the staging buffers are bytes: never form a `T` reference over them
+                    crate::array::rdma::cyclic_put::write_slot(
+                        pe_u8_vecs.get_mut(&pe).unwrap(),
+                        buf_index / num_pes,
+                        buf_slice[buf_index],
+                    );
+                }
+                for (pe, vec) in pe_u8_vecs.drain() {
+                    // println!("pe {:?} vec {:?}",pe,vec);
+                    let remote_am = LocalLockRemotePutAm {
+                        array: self.array.clone().into(), //inner of the indices we need to place data into
+                        start_index: self.index,
+                        len: self.buf.len(),
+                        data: vec,
+                    };
+                    reqs.push(self.array.spawn_am_pe_tg(pe, remote_am));
+                }
             }
-            // println!("done local put");
         }
+        for req in reqs.drain(..) {
+            req.await;
+        }
+        // println!("done local put");
+
     }
 }
 
@@ -1678,23 +1803,27 @@ impl LamellarAm for LocalLockRemotePutAm {
     async fn exec(self) {
         let _lock = self.array.lock.write().await;
         // println!("got write lock");
-        unsafe {
-            match self
-                .array
-                .array
-                .local_elements_for_range(self.start_index, self.len)
-            {
-                Some((elems, _)) => {
-                    // println!("elems: {:?}",elems);
-                    std::ptr::copy_nonoverlapping(
-                        self.data.as_ptr(),
-                        elems.as_mut_ptr(),
-                        elems.len(),
-                    )
-                }
-                None => {}
+        // SAFETY: the helper checks the global range and returns this PE's portion;
+        // the write guard excludes all competing array accesses for the full copy.
+        match unsafe { self
+            .array
+            .array
+            .local_elements_for_range(self.start_index, self.len) }
+        {
+            Some((elems, _)) => {
+                // println!("elems: {:?}",elems);
+                // SAFETY: the private request carries exactly this PE's portion of the range
+                // in its own Vec, disjoint from elems. Both stay live under the write guard.
+                // The existing object-byte/padding representation requirement is unchanged.
+                unsafe { std::ptr::copy_nonoverlapping(
+                    self.data.as_ptr(),
+                    elems.as_mut_ptr(),
+                    elems.len(),
+                ) }
             }
+            None => {}
         }
+
         // println!("done remote put dropping write lock");
     }
 }

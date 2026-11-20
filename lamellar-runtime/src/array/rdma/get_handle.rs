@@ -226,21 +226,12 @@ impl<T: Dist> ArrayRdmaGetBufferHandle<T> {
                 let mut tasks = FuturesOrdered::new().collect();
                 std::mem::swap(&mut tasks, reqs);
                 self.array.spawn(async move {
-                    // let mut results = Vec::with_capacity(tasks.len());
                     let results = tasks.await;
                     let num_elems = results.iter().map(|data| data.len()).sum();
-                    let mut dst: Vec<T> = unsafe {
-                        let mut v = Vec::with_capacity(num_elems);
-                        v.set_len(num_elems);
-                        v
-                    };
-                    let results_len = results.len();
-                    for (k, data) in results.into_iter().enumerate() {
-                        for (i, v) in data.into_iter().enumerate() {
-                            dst[i * results_len + k] = v;
-                        }
-                    }
-                    dst
+                    // Completed owned Vec shards are in first-PE-appearance order. Borrow only
+                    // shared slices and push initialized values into the globally ordered result.
+                    let shards: Vec<&[T]> = results.iter().map(Vec::as_slice).collect();
+                    super::cyclic_get::interleave(&shards, num_elems)
                 })
             }
         };
@@ -293,21 +284,10 @@ impl<T: Dist> ArrayRdmaGetBufferHandle<T> {
                 std::mem::swap(&mut tasks, reqs);
                 self.array.team().block_on(async move {
                     let results = tasks.await;
-                    let results_len = results.len();
                     let num_elems = results.iter().map(|data| data.len()).sum();
-                    let mut dst: Vec<T> = unsafe {
-                        let mut v = Vec::with_capacity(num_elems);
-                        v.set_len(num_elems);
-                        v
-                    };
-
-                    //results are ordered based on the pe where the first index was located, so we need to interleave them
-                    for (k, data) in results.into_iter().enumerate() {
-                        for (i, v) in data.into_iter().enumerate() {
-                            dst[i * results_len + k] = v;
-                        }
-                    }
-                    dst
+                    // Same completed, first-PE-ordered Vec shards as the spawned path.
+                    let shards: Vec<&[T]> = results.iter().map(Vec::as_slice).collect();
+                    super::cyclic_get::interleave(&shards, num_elems)
                 })
             }
         }
@@ -338,20 +318,11 @@ impl<T: Dist> Future for ArrayRdmaGetBufferHandle<T> {
             },
             ArrayRdmaGetBufferStateProj::MultiRdmaCyclicGet(reqs) => {
                 match reqs.poll(cx) {
-                    Poll::Ready(mut results) => {
+                    Poll::Ready(results) => {
                         let num_elems = results.iter().map(|data| data.len()).sum();
-                        let results_len = results.len();
-                        let mut dst: Vec<T> = unsafe {
-                            let mut v = Vec::with_capacity(num_elems);
-                            v.set_len(num_elems);
-                            v
-                        };
-                        for (k, data) in results.drain(..).enumerate() {
-                            for (i, v) in data.into_iter().enumerate() {
-                                dst[i * results_len + k] = v;
-                            }
-                        }
-                        Poll::Ready(dst)
+                        // No receive-region access here: each completed shard is an owned Vec<T>.
+                        let shards: Vec<&[T]> = results.iter().map(Vec::as_slice).collect();
+                        Poll::Ready(super::cyclic_get::interleave(&shards, num_elems))
                     } //continue to process below
                     Poll::Pending => return Poll::Pending,
                 }
