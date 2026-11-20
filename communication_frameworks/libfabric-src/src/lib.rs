@@ -265,6 +265,9 @@ impl Build {
 }
 
     pub fn build(&self) -> Artifacts {
+        // Explicit external-prefix changes (including unsetting the variable)
+        // must not reuse a prior bundled/external selection from Cargo's cache.
+        println!("cargo:rerun-if-env-changed=OFI_DIR");
         let out_dir = self.out_dir.as_ref().expect("OUT_DIR not set");
         let inlined_file_path = out_dir.join("inlined.c");
         let target = self.target.as_ref().expect("TARGET not set");
