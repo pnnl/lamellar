@@ -136,6 +136,11 @@ pub struct MappedMemoryRegionKey {
 }
 
 impl MappedMemoryRegionKey {
+    #[cfg(test)]
+    pub(crate) fn for_atomic_test(key: u64) -> Self {
+        Self { inner: MyRc::new(MappedMemoryRegionKeyImpl::Key(key)) }
+    }
+
     /// Construct a new [MappedMemoryRegionKey] from a slice of bytes, usually received
     /// from a peer in the network
     pub unsafe fn from_raw<EQ: ?Sized + SyncSend + 'static>(

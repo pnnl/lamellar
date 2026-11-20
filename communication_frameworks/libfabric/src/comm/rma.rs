@@ -1,3 +1,5 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use crate::mr::MemoryRegionSlice;
 use crate::mr::MemoryRegionSliceMut;
 use crate::RemoteMemoryAddress;
@@ -32,7 +34,84 @@ use crate::FI_ADDR_UNSPEC;
 
 use super::message::extract_raw_addr_and_ctx;
 
+#[cfg(test)]
+mod posting_shape_tests {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    struct Probe(crate::fid::OwnedTypedFid<EpRawFid>);
+    impl AsTypedFid<EpRawFid> for Probe {
+        fn as_typed_fid(&self) -> crate::fid::BorrowedTypedFid<'_, EpRawFid> { self.0.as_typed_fid() }
+        fn as_typed_fid_mut(&self) -> crate::fid::MutBorrowedTypedFid<'_, EpRawFid> { self.0.as_typed_fid_mut() }
+    }
+    impl ReadEpImpl for Probe {}
+    impl WriteEpImpl for Probe {}
+    unsafe extern "C" fn close(_fid: *mut libfabric_sys::fid) -> i32 { 0 }
+    unsafe extern "C" fn read_vector(
+        _ep: EpRawFid, iov: *const libfabric_sys::iovec, desc: *mut *mut c_void,
+        count: usize, dest: u64, addr: u64, key: u64, context: *mut c_void,
+    ) -> isize {
+        // SAFETY: the test supplies live disjoint destination vectors to this synchronous fake provider.
+        unsafe {
+            if count != 2 || desc.is_null() || *desc != 0x10usize as *mut c_void || dest != FI_ADDR_UNSPEC
+                || addr != 0x1008 || key != 7 || context.is_null() { return -22; }
+            let vectors = std::slice::from_raw_parts(iov, count);
+            if vectors[0].iov_len != 16 || vectors[1].iov_len != 8 { return -22; }
+            std::slice::from_raw_parts_mut(vectors[0].iov_base.cast::<u64>(), 2).copy_from_slice(&[3, 5]);
+            std::slice::from_raw_parts_mut(vectors[1].iov_base.cast::<u64>(), 1).copy_from_slice(&[7]);
+        }
+        CALLS.fetch_add(1, Ordering::SeqCst); 0
+    }
+    unsafe extern "C" fn write_message(_ep: EpRawFid, msg: *const libfabric_sys::fi_msg_rma, flags: u64) -> isize {
+        // SAFETY: the test retains the real native message and all referenced metadata for this callback.
+        unsafe {
+            let msg = &*msg;
+            if msg.iov_count != 1 || msg.rma_iov_count != 1 || msg.desc.is_null()
+                || *msg.desc != 0x10usize as *mut c_void || msg.context.is_null()
+                || msg.data != 0x55 || msg.addr != FI_ADDR_UNSPEC || flags != libfabric_sys::FI_COMPLETION as u64 { return -22; }
+            let remote = &*msg.rma_iov; let local = &*msg.msg_iov;
+            if remote.addr != 0x1008 || remote.len != 16 || remote.key != 7 || local.iov_len != 16 { return -22; }
+            if std::slice::from_raw_parts(local.iov_base.cast::<u64>(), 2) != [11, 13] { return -22; }
+        }
+        CALLS.fetch_add(1, Ordering::SeqCst); -11
+    }
+    #[test]
+    fn production_rma_vector_message_shapes_and_errors() {
+        CALLS.store(0, Ordering::SeqCst);
+        // SAFETY: all function pointers are nullable and raw pointer fields have valid zero representations.
+        let mut rma: libfabric_sys::fi_ops_rma = unsafe { std::mem::zeroed() };
+        rma.size = std::mem::size_of_val(&rma); rma.readv = Some(read_vector); rma.writemsg = Some(write_message);
+        let mut ops: libfabric_sys::fi_ops = unsafe { std::mem::zeroed() }; ops.close = Some(close);
+        let mut endpoint: libfabric_sys::fid_ep = unsafe { std::mem::zeroed() }; endpoint.rma = &mut rma; endpoint.fid.ops = &mut ops;
+        let probe = Probe(crate::fid::OwnedTypedFid::from(&mut endpoint as EpRawFid));
+        let key = MappedMemoryRegionKey::for_atomic_test(7);
+        let desc = [MemoryRegionDesc::from_raw(0x10usize as *mut c_void); 2];
+        let mut out0 = [0u64; 2]; let mut out1 = [0u64];
+        let vectors = [crate::iovec::IoVecMut::from_slice(&mut out0), crate::iovec::IoVecMut::from_slice(&mut out1)];
+        let mut context_word = 0u64;
+        // SAFETY: fake provider completes synchronously with live descriptor/vector/context storage.
+        unsafe { probe.readv_impl(&vectors, Some(&desc), None, RemoteMemoryAddress::from_raw(0x1008usize as *const u8), &key,
+            Some((&mut context_word as *mut u64).cast())) }.unwrap();
+        assert_eq!(out0, [3, 5]); assert_eq!(out1, [7]);
+        let input = [11u64, 13]; let vectors = [crate::iovec::IoVec::from_slice(&input)];
+        let mut remote = crate::iovec::RemoteMemAddrVec::new();
+        remote.push_raw(RemoteMemoryAddress::from_raw(0x1008usize as *const u8), 16, &key);
+        let mut context = crate::Context(crate::ContextType::Context1(Box::new(crate::Context1::new(9))));
+        let message = crate::msg::MsgRmaConnected::from_iov_slice(&vectors, Some(&desc[..1]), &remote, Some(0x55), &mut context);
+        // SAFETY: every referenced input/message/context remains live through synchronous callback completion.
+        let error = unsafe { probe.writemsg_impl(Either::Right(&message), WriteMsgOptions::new().completion()) }.unwrap_err();
+        assert_eq!(error.c_err, 11); assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+        drop(probe);
+    }
+}
+
 pub(crate) trait ReadEpImpl: AsTypedFid<EpRawFid> {
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_impl<T: Copy, RT: Copy>(
         &self,
         buf: &mut [T],
@@ -43,6 +122,8 @@ pub(crate) trait ReadEpImpl: AsTypedFid<EpRawFid> {
         context: Option<*mut std::ffi::c_void>,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(src_addr, context);
+        // SAFETY: the unsafe caller guarantees the documented range/descriptor/ownership/completion contract;
+        // this FFI call preserves its exact pointers, byte counts, address/key, flags and optional context.
         let err = unsafe {
             libfabric_sys::inlined_fi_read(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -58,6 +139,12 @@ pub(crate) trait ReadEpImpl: AsTypedFid<EpRawFid> {
         check_error(err)
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_impl(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -68,6 +155,8 @@ pub(crate) trait ReadEpImpl: AsTypedFid<EpRawFid> {
         context: Option<*mut std::ffi::c_void>,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(src_addr, context);
+        // SAFETY: the unsafe caller guarantees the documented range/descriptor/ownership/completion contract;
+        // this FFI call preserves its exact pointers, byte counts, address/key, flags and optional context.
         let err = unsafe {
             libfabric_sys::inlined_fi_readv(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -83,6 +172,12 @@ pub(crate) trait ReadEpImpl: AsTypedFid<EpRawFid> {
         check_error(err)
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readmsg_impl(
         &self,
         msg: Either<&crate::msg::MsgRmaMut, &crate::msg::MsgRmaConnectedMut>,
@@ -93,6 +188,8 @@ pub(crate) trait ReadEpImpl: AsTypedFid<EpRawFid> {
             Either::Right(msg) => msg.inner(),
         };
 
+        // SAFETY: the unsafe caller guarantees the documented range/descriptor/ownership/completion contract;
+        // this FFI call preserves its exact pointers, byte counts, address/key, flags and optional context.
         let err = unsafe {
             libfabric_sys::inlined_fi_readmsg(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -213,6 +310,11 @@ pub trait ReadEpMrSlice: ReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_read` without a provided context
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_mr_slice_from<T: Copy, RT: Copy>(
         &self,
         mr_slice: &mut MemoryRegionSliceMut,
@@ -222,7 +324,9 @@ pub trait ReadEpMrSlice: ReadEp {
     ) -> Result<(), crate::error::Error> {
         let desc =  mr_slice.desc();
 
-        self.read_from(mr_slice.as_mut_slice(), Some(desc), src_addr, mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_from(mr_slice.as_mut_slice(), Some(desc), src_addr, mem_addr, mapped_key) }
     }
 
     /// Similar to [ReadEp::read_from] but with a context argument provided
@@ -234,6 +338,11 @@ pub trait ReadEpMrSlice: ReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_read`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_mr_slice_from_with_context<T: Copy, RT: Copy>(
         &self,
         mr_slice: &mut MemoryRegionSliceMut,
@@ -244,9 +353,17 @@ pub trait ReadEpMrSlice: ReadEp {
     ) -> Result<(), crate::error::Error> {
         let desc =  mr_slice.desc();
 
-        self.read_from_with_context(mr_slice.as_mut_slice(), Some(desc), src_addr, mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_from_with_context(mr_slice.as_mut_slice(), Some(desc), src_addr, mem_addr, mapped_key, context) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_mr_slice_from_triggered<T: Copy, RT: Copy>(
         &self,
         mr_slice: &mut MemoryRegionSliceMut,
@@ -257,7 +374,9 @@ pub trait ReadEpMrSlice: ReadEp {
     ) -> Result<(), crate::error::Error> {
         let desc =  mr_slice.desc();
 
-        self.read_from_triggered(mr_slice.as_mut_slice(), Some(desc), src_addr, mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_from_triggered(mr_slice.as_mut_slice(), Some(desc), src_addr, mem_addr, mapped_key, context) }
     }
 }
 
@@ -273,6 +392,11 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_read` without a provided context
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_slice_from<T: Copy>(
         &self,
         buf: &mut [T],
@@ -284,14 +408,16 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
             std::mem::size_of_val(buf) == rma_iov.mem_size(),
             "Source and destination slice sizes do not match"
         );
-        ReadEp::read_from(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ReadEp::read_from(
             self,
             buf,
             desc,
             src_addr,
             rma_iov.mem_address(),
             rma_iov.key(),
-        )
+        ) }
     }
 
     /// Similar to [ReadEp::read_from] but with a context argument provided
@@ -303,6 +429,11 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_read`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_slice_from_with_context<T: Copy>(
         &self,
         buf: &mut [T],
@@ -315,7 +446,9 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
             std::mem::size_of_val(buf) == rma_iov.mem_size(),
             "Source and destination slice sizes do not match"
         );
-        ReadEp::read_from_with_context(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ReadEp::read_from_with_context(
             self,
             buf,
             desc,
@@ -323,9 +456,15 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_slice_from_triggered<T: Copy>(
         &self,
         buf: &mut [T],
@@ -338,7 +477,9 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
             std::mem::size_of_val(buf) == rma_iov.mem_size(),
             "Source and destination slice sizes do not match"
         );
-        ReadEp::read_from_triggered(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ReadEp::read_from_triggered(
             self,
             buf,
             desc,
@@ -346,7 +487,7 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
     /// Similar to [ReadEp::read_from] with a list of buffers `iov` instead of a single buffer to store the data ranges read
@@ -358,6 +499,12 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_readv` with no context`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_slice_from(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -365,14 +512,16 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
         src_addr: &crate::MappedAddress,
         rma_iov: &RemoteMemAddrSlice<u8>,
     ) -> Result<(), crate::error::Error> {
-        ReadEp::readv_from(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ReadEp::readv_from(
             self,
             iov,
             desc,
             src_addr,
             rma_iov.mem_address(),
             rma_iov.key(),
-        )
+        ) }
     }
 
     /// Similar to [ReadEp::readv_from] but providing a context
@@ -384,6 +533,12 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_readv`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_slice_from_with_context(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -392,7 +547,9 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
         rma_iov: &RemoteMemAddrSlice<u8>,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        ReadEp::readv_from_with_context(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ReadEp::readv_from_with_context(
             self,
             iov,
             desc,
@@ -400,9 +557,16 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_slice_from_triggered(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -411,7 +575,9 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
         rma_iov: &RemoteMemAddrSlice<u8>,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        ReadEp::readv_from_triggered(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ReadEp::readv_from_triggered(
             self,
             iov,
             desc,
@@ -419,15 +585,23 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readmsg_slice_from(
         &self,
         msg: &crate::msg::MsgRmaMut,
         options: ReadMsgOptions,
     ) -> Result<(), crate::error::Error> {
-        ReadEp::readmsg_from(self, msg, options)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ReadEp::readmsg_from(self, msg, options) }
     }
 }
 
@@ -544,6 +718,11 @@ pub trait ConnectedReadEpMrSlice: ConnectedReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_read` with no context and `src_addr` = `FI_ADDR_UNSPEC`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_mr_slice<T: Copy, RT: Copy>(
         &self,
         mr_slice: &mut MemoryRegionSliceMut,
@@ -552,7 +731,9 @@ pub trait ConnectedReadEpMrSlice: ConnectedReadEp {
     ) -> Result<(), crate::error::Error> {
         let desc =  mr_slice.desc();
 
-        self.read(mr_slice.as_mut_slice(), Some(desc), mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read(mr_slice.as_mut_slice(), Some(desc), mem_addr, mapped_key) }
     }
 
     /// Similar to [ConnectedReadEp::read] but providing a context
@@ -564,6 +745,11 @@ pub trait ConnectedReadEpMrSlice: ConnectedReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_read` with `src_addr` = `FI_ADDR_UNSPEC`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_mr_slice_with_context<T: Copy, RT: Copy>(
         &self,
         mr_slice: &mut MemoryRegionSliceMut,
@@ -574,9 +760,17 @@ pub trait ConnectedReadEpMrSlice: ConnectedReadEp {
 
         let desc =  mr_slice.desc();
 
-        self.read_with_context(mr_slice.as_mut_slice(), Some(desc), mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_with_context(mr_slice.as_mut_slice(), Some(desc), mem_addr, mapped_key, context) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_mr_slice_triggered<T: Copy, RT: Copy>(
         &self,
         mr_slice: &mut MemoryRegionSliceMut,
@@ -586,7 +780,9 @@ pub trait ConnectedReadEpMrSlice: ConnectedReadEp {
     ) -> Result<(), crate::error::Error> {
         let desc =  mr_slice.desc();
 
-        self.read_triggered(mr_slice.as_mut_slice(), Some(desc), mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_triggered(mr_slice.as_mut_slice(), Some(desc), mem_addr, mapped_key, context) }
     }
 }
 
@@ -602,13 +798,20 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_read` with no context and `src_addr` = `FI_ADDR_UNSPEC`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_slice<T: Copy>(
         &self,
         buf: &mut [T],
         desc: Option<MemoryRegionDesc<'_>>,
         rma_iov: &RemoteMemAddrSlice<T>,
     ) -> Result<(), crate::error::Error> {
-        ConnectedReadEp::read(self, buf, desc, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ConnectedReadEp::read(self, buf, desc, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// Similar to [ReadEp::read] but providing a context
@@ -620,6 +823,11 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_read` with `src_addr` = `FI_ADDR_UNSPEC`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_slice_with_context<T: Copy>(
         &self,
         buf: &mut [T],
@@ -627,16 +835,24 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
         rma_iov: &RemoteMemAddrSlice<T>,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        ConnectedReadEp::read_with_context(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ConnectedReadEp::read_with_context(
             self,
             buf,
             desc,
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_slice_triggered<T: Copy>(
         &self,
         buf: &mut [T],
@@ -644,14 +860,16 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
         rma_iov: &RemoteMemAddrSlice<T>,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        ConnectedReadEp::read_triggered(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ConnectedReadEp::read_triggered(
             self,
             buf,
             desc,
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
     /// Similar to [ReadEp::readv_from] but without specifying a network address
@@ -663,13 +881,21 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_readv` with no context and `src_addr` set to `FI_ADDR_UNSPEC`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_slice(
         &self,
         iov: &[crate::iovec::IoVecMut],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         rma_iov: &RemoteMemAddrSlice<u8>,
     ) -> Result<(), crate::error::Error> {
-        ConnectedReadEp::readv(self, iov, desc, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ConnectedReadEp::readv(self, iov, desc, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// Similar to [ReadEp::readv] but with a provided context
@@ -681,6 +907,12 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_readv` with `src_addr` set to `FI_ADDR_UNSPEC`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_slice_with_context(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -688,16 +920,25 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
         rma_iov: &RemoteMemAddrSlice<u8>,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        ConnectedReadEp::readv_with_context(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ConnectedReadEp::readv_with_context(
             self,
             iov,
             desc,
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_slice_triggered(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -705,14 +946,16 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
         rma_iov: &RemoteMemAddrSlice<u8>,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        ConnectedReadEp::readv_triggered(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ConnectedReadEp::readv_triggered(
             self,
             iov,
             desc,
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
     /// Read from remote node with the specifications provided by the `msg` argument
@@ -724,16 +967,29 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_readmsg`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readmsg_slice(
         &self,
         msg: &crate::msg::MsgRmaConnectedMut,
         options: ReadMsgOptions,
     ) -> Result<(), crate::error::Error> {
-        ConnectedReadEp::readmsg(self, msg, options)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { ConnectedReadEp::readmsg(self, msg, options) }
     }
 }
 
 impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_from<T: Copy, RT: Copy>(
         &self,
         buf: &mut [T],
@@ -742,8 +998,15 @@ impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.read_impl(buf, desc, Some(src_addr), mem_addr, mapped_key, None)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_impl(buf, desc, Some(src_addr), mem_addr, mapped_key, None) }
     }
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_from_with_context<T: Copy, RT: Copy>(
         &self,
         buf: &mut [T],
@@ -753,15 +1016,23 @@ impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.read_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_impl(
             buf,
             desc,
             Some(src_addr),
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_from_triggered<T: Copy, RT: Copy>(
         &self,
         buf: &mut [T],
@@ -771,15 +1042,23 @@ impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.read_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_impl(
             buf,
             desc,
             Some(src_addr),
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_from(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -788,8 +1067,16 @@ impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
         mem_addr: RemoteMemoryAddress<u8>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.readv_impl(iov, desc, Some(src_addr), mem_addr, mapped_key, None)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.readv_impl(iov, desc, Some(src_addr), mem_addr, mapped_key, None) }
     }
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_from_with_context(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -799,15 +1086,24 @@ impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.readv_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.readv_impl(
             iov,
             desc,
             Some(src_addr),
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_from_triggered(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -817,27 +1113,42 @@ impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.readv_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.readv_impl(
             iov,
             desc,
             Some(src_addr),
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readmsg_from(
         &self,
         msg: &crate::msg::MsgRmaMut,
         options: ReadMsgOptions,
     ) -> Result<(), crate::error::Error> {
-        self.readmsg_impl(Either::Left(msg), options)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.readmsg_impl(Either::Left(msg), options) }
     }
 }
 
 impl<EP: ReadEp> ReadRemoteMemAddrSliceEp for EP {}
 
 impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read<T: Copy, RT: Copy>(
         &self,
         buf: &mut [T],
@@ -845,9 +1156,16 @@ impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.read_impl(buf, desc, None, mem_addr, mapped_key, None)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_impl(buf, desc, None, mem_addr, mapped_key, None) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_with_context<T: Copy, RT: Copy>(
         &self,
         buf: &mut [T],
@@ -856,16 +1174,24 @@ impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.read_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_impl(
             buf,
             desc,
             None,
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn read_triggered<T: Copy, RT: Copy>(
         &self,
         buf: &mut [T],
@@ -874,16 +1200,24 @@ impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.read_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.read_impl(
             buf,
             desc,
             None,
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -891,9 +1225,17 @@ impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
         mem_addr: RemoteMemoryAddress<u8>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.readv_impl(iov, desc, None, mem_addr, mapped_key, None)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.readv_impl(iov, desc, None, mem_addr, mapped_key, None) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_with_context(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -902,16 +1244,25 @@ impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.readv_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.readv_impl(
             iov,
             desc,
             None,
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readv_triggered(
         &self,
         iov: &[crate::iovec::IoVecMut],
@@ -920,22 +1271,32 @@ impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.readv_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.readv_impl(
             iov,
             desc,
             None,
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
+    /// destination ranges must be writable, mutually disjoint and exclusive, with matching registration descriptors.
+    /// Keep local buffers/registrations, remote ownership, address mapping and context live until read completion.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn readmsg(
         &self,
         msg: &crate::msg::MsgRmaConnectedMut,
         options: ReadMsgOptions,
     ) -> Result<(), crate::error::Error> {
-        self.readmsg_impl(Either::Right(msg), options)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.readmsg_impl(Either::Right(msg), options) }
     }
 }
 
@@ -960,6 +1321,12 @@ impl<E: ReadEpImpl> ReadEpImpl for EndpointBase<E, Connected> {}
 impl<E: ReadEpImpl> ReadEpImpl for EndpointBase<E, Connectionless> {}
 
 pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_impl<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -970,6 +1337,8 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
         context: Option<*mut std::ffi::c_void>,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(dest_addr, context);
+        // SAFETY: the unsafe caller guarantees the documented range/descriptor/ownership/completion contract;
+        // this FFI call preserves its exact pointers, byte counts, address/key, flags and optional context.
         let err = unsafe {
             libfabric_sys::inlined_fi_write(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -985,6 +1354,12 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
         check_error(err)
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_write_impl<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -998,6 +1373,8 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
             FI_ADDR_UNSPEC
         };
 
+        // SAFETY: the unsafe caller guarantees the documented range/descriptor/ownership/completion contract;
+        // this FFI call preserves its exact pointers, byte counts, address/key, flags and optional context.
         let err = unsafe {
             libfabric_sys::inlined_fi_inject_write(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -1011,6 +1388,13 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
         check_error(err)
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_impl(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -1021,6 +1405,8 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
         context: Option<*mut std::ffi::c_void>,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(dest_addr, context);
+        // SAFETY: the unsafe caller guarantees the documented range/descriptor/ownership/completion contract;
+        // this FFI call preserves its exact pointers, byte counts, address/key, flags and optional context.
         let err = unsafe {
             libfabric_sys::inlined_fi_writev(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -1037,6 +1423,12 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_impl<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -1048,6 +1440,8 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
         context: Option<*mut std::ffi::c_void>,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(dest_addr, context);
+        // SAFETY: the unsafe caller guarantees the documented range/descriptor/ownership/completion contract;
+        // this FFI call preserves its exact pointers, byte counts, address/key, flags and optional context.
         let err = unsafe {
             libfabric_sys::inlined_fi_writedata(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -1064,6 +1458,12 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
         check_error(err)
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_writedata_impl<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -1077,6 +1477,8 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
         } else {
             FI_ADDR_UNSPEC
         };
+        // SAFETY: the unsafe caller guarantees the documented range/descriptor/ownership/completion contract;
+        // this FFI call preserves its exact pointers, byte counts, address/key, flags and optional context.
         let err = unsafe {
             libfabric_sys::inlined_fi_inject_writedata(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -1091,6 +1493,13 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
         check_error(err)
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writemsg_impl(
         &self,
         msg: Either<&crate::msg::MsgRma, &crate::msg::MsgRmaConnected>,
@@ -1100,6 +1509,8 @@ pub(crate) trait WriteEpImpl: AsTypedFid<EpRawFid> {
             Either::Left(msg) => msg.inner(),
             Either::Right(msg) => msg.inner(),
         };
+        // SAFETY: the unsafe caller guarantees the documented range/descriptor/ownership/completion contract;
+        // this FFI call preserves its exact pointers, byte counts, address/key, flags and optional context.
         let err = unsafe {
             libfabric_sys::inlined_fi_writemsg(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -1121,6 +1532,12 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_write` without a provided context
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_slice_to<T: Copy>(
         &self,
         buf: &[T],
@@ -1128,7 +1545,9 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
         dest_addr: &crate::MappedAddress,
         rma_iov: &RemoteMemAddrSliceMut<T>,
     ) -> Result<(), crate::error::Error> {
-        self.write_to(buf, desc, dest_addr, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_to(buf, desc, dest_addr, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// Similar to [WriteEp::write_to] but with a provided context
@@ -1140,6 +1559,12 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_write`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_slice_to_with_context<T: Copy>(
         &self,
         buf: &[T],
@@ -1148,14 +1573,16 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
         rma_iov: &RemoteMemAddrSliceMut<T>,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.write_to_with_context(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_to_with_context(
             buf,
             desc,
             dest_addr,
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
     /// Similar to [WriteEp::write_to] but with a provided context
@@ -1167,6 +1594,13 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_write`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_slice_to_triggered<T: Copy>(
         &self,
         buf: &[T],
@@ -1175,14 +1609,16 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
         rma_iov: &RemoteMemAddrSliceMut<T>,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.write_to_triggered(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_to_triggered(
             buf,
             desc,
             dest_addr,
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
     /// # Safety
@@ -1190,13 +1626,21 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_inject`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_write_slice_to<T: Copy>(
         &self,
         buf: &[T],
         dest_addr: &crate::MappedAddress,
         rma_iov: &RemoteMemAddrSliceMut<T>,
     ) -> Result<(), crate::error::Error> {
-        self.inject_write_to(buf, dest_addr, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_write_to(buf, dest_addr, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// # Safety
@@ -1204,6 +1648,12 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_inject_writedata`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_writedata_slice_to<T: Copy>(
         &self,
         buf: &[T],
@@ -1211,7 +1661,9 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
         dest_addr: &crate::MappedAddress,
         rma_iov: &RemoteMemAddrSliceMut<T>,
     ) -> Result<(), crate::error::Error> {
-        self.inject_writedata_to(buf, data, dest_addr, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_writedata_to(buf, data, dest_addr, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// Similar to [WriteEp::write_to] but with a list of buffers `iov` instead of a single buffer to transfer
@@ -1223,6 +1675,13 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writev` without a provided context
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_slice_to(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -1230,7 +1689,9 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
         dest_addr: &crate::MappedAddress,
         rma_iov: &RemoteMemAddrSliceMut<u8>,
     ) -> Result<(), crate::error::Error> {
-        self.writev_to(iov, desc, dest_addr, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_to(iov, desc, dest_addr, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// Similar to [WriteEp::writev_to] but with a provided context
@@ -1242,6 +1703,13 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writev`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_slice_to_with_context(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -1250,14 +1718,16 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
         rma_iov: &RemoteMemAddrSliceMut<u8>,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.writev_to_with_context(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_to_with_context(
             iov,
             desc,
             dest_addr,
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
     /// Similar to [WriteEp::writev_to] but with a provided context
@@ -1269,6 +1739,14 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writev`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_slice_to_triggered(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -1277,14 +1755,16 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
         rma_iov: &RemoteMemAddrSliceMut<u8>,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.writev_to_triggered(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_to_triggered(
             iov,
             desc,
             dest_addr,
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
     /// # Safety
@@ -1292,6 +1772,12 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writedata` without providing a context.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_slice_to<T: Copy>(
         &self,
         buf: &[T],
@@ -1300,14 +1786,16 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
         dest_addr: &crate::MappedAddress,
         rma_iov: &RemoteMemAddrSliceMut<T>,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_to(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_to(
             buf,
             desc,
             data,
             dest_addr,
             rma_iov.mem_address(),
             rma_iov.key(),
-        )
+        ) }
     }
 
     /// # Safety
@@ -1316,6 +1804,12 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     ///  
     /// Equivalent to `fi_writedata` .
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_slice_to_with_context<T: Copy>(
         &self,
         buf: &[T],
@@ -1325,7 +1819,9 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
         rma_iov: &RemoteMemAddrSliceMut<T>,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_to_with_context(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_to_with_context(
             buf,
             desc,
             data,
@@ -1333,7 +1829,7 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
     /// # Safety
@@ -1342,6 +1838,13 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     ///  
     /// Equivalent to `fi_writedata` .
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_slice_to_triggered<T: Copy>(
         &self,
         buf: &[T],
@@ -1351,7 +1854,9 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
         rma_iov: &RemoteMemAddrSliceMut<T>,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_to_triggered(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_to_triggered(
             buf,
             desc,
             data,
@@ -1359,15 +1864,24 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writemsg_slice_to(
         &self,
         msg: &crate::msg::MsgRma,
         options: WriteMsgOptions,
     ) -> Result<(), crate::error::Error> {
-        self.writemsg_to(msg, options)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writemsg_to(msg, options) }
     }
 }
 
@@ -1764,6 +2278,12 @@ pub trait WriteEpMrSlice: WriteEp {
     ///
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_mr_slice_to<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1773,13 +2293,21 @@ pub trait WriteEpMrSlice: WriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.write_to(mr_slice.as_slice(), Some(desc), dest_addr, mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_to(mr_slice.as_slice(), Some(desc), dest_addr, mem_addr, mapped_key) }
     }
 
     /// Similar to [WriteEpMrSlice::write_mr_slice_to] but with a provided context
     ///
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_mr_slice_to_with_context<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1790,13 +2318,22 @@ pub trait WriteEpMrSlice: WriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.write_to_with_context(mr_slice.as_slice(), Some(desc), dest_addr, mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_to_with_context(mr_slice.as_slice(), Some(desc), dest_addr, mem_addr, mapped_key, context) }
     }
 
     /// Similar to [WriteEpMrSlice::write_mr_slice_to] but with a provided triggered context
     ///
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_mr_slice_to_triggered<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1807,11 +2344,19 @@ pub trait WriteEpMrSlice: WriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.write_to_triggered(mr_slice.as_slice(), Some(desc), dest_addr, mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_to_triggered(mr_slice.as_slice(), Some(desc), dest_addr, mem_addr, mapped_key, context) }
     }
 
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_mr_slice_to<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1822,11 +2367,19 @@ pub trait WriteEpMrSlice: WriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
         
-        self.writedata_to(mr_slice.as_slice(), Some(desc), data, dest_addr, mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_to(mr_slice.as_slice(), Some(desc), data, dest_addr, mem_addr, mapped_key) }
     }
 
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_mr_slice_to_with_context<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1838,11 +2391,20 @@ pub trait WriteEpMrSlice: WriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.writedata_to_with_context(mr_slice.as_slice(), Some(desc), data, dest_addr, mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_to_with_context(mr_slice.as_slice(), Some(desc), data, dest_addr, mem_addr, mapped_key, context) }
     }
 
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_mr_slice_to_triggered<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1854,11 +2416,19 @@ pub trait WriteEpMrSlice: WriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.writedata_to_triggered(mr_slice.as_slice(), Some(desc), data, dest_addr, mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_to_triggered(mr_slice.as_slice(), Some(desc), data, dest_addr, mem_addr, mapped_key, context) }
     }
 
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_write_mr_slice_to<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1866,11 +2436,19 @@ pub trait WriteEpMrSlice: WriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.inject_write_to(mr_slice.as_slice(), dest_addr, mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_write_to(mr_slice.as_slice(), dest_addr, mem_addr, mapped_key) }
     }
 
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_writedata_mr_slice_to<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1879,7 +2457,9 @@ pub trait WriteEpMrSlice: WriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.inject_writedata_to(mr_slice.as_slice(), data, dest_addr, mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_writedata_to(mr_slice.as_slice(), data, dest_addr, mem_addr, mapped_key) }
     }
 }
 
@@ -1890,6 +2470,12 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
     ///
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_mr_slice<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1898,13 +2484,21 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.write(mr_slice.as_slice(), Some(desc), mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write(mr_slice.as_slice(), Some(desc), mem_addr, mapped_key) }
     }
 
     /// Similar to [ConnectedWriteEpMrSlice::write_mr_slice] but with a provided context
     ///
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_mr_slice_with_context<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1914,13 +2508,22 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.write_with_context(mr_slice.as_slice(), Some(desc), mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_with_context(mr_slice.as_slice(), Some(desc), mem_addr, mapped_key, context) }
     }
 
     /// Similar to [ConnectedWriteEpMrSlice::write_mr_slice] but with a provided triggered context
     ///
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_mr_slice_triggered<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1930,11 +2533,19 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.write_triggered(mr_slice.as_slice(), Some(desc), mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_triggered(mr_slice.as_slice(), Some(desc), mem_addr, mapped_key, context) }
     }
 
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_mr_slice<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1944,11 +2555,19 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.writedata(mr_slice.as_slice(), Some(desc), data, mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata(mr_slice.as_slice(), Some(desc), data, mem_addr, mapped_key) }
     }
 
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_mr_slice_with_context<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1959,11 +2578,20 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.writedata_with_context(mr_slice.as_slice(), Some(desc), data, mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_with_context(mr_slice.as_slice(), Some(desc), data, mem_addr, mapped_key, context) }
     }
 
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_mr_slice_triggered<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1974,22 +2602,38 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
 
-        self.writedata_triggered(mr_slice.as_slice(), Some(desc), data, mem_addr, mapped_key, context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_triggered(mr_slice.as_slice(), Some(desc), data, mem_addr, mapped_key, context) }
     }
 
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_write_mr_slice<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.inject_write(mr_slice.as_slice(), mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_write(mr_slice.as_slice(), mem_addr, mapped_key) }
     }
 
     /// # Safety
     /// This function is unsafe because the remote memory address that it's writing to cannot be guaranteed to be valid
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_writedata_mr_slice<T: Copy, RT: Copy>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -1997,7 +2641,9 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.inject_writedata(mr_slice.as_slice(), data, mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_writedata(mr_slice.as_slice(), data, mem_addr, mapped_key) }
     }
 }
 
@@ -2013,13 +2659,21 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_write` with dest_addr = FI_ADDR_UNSPEC and no context.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_slice<T: Copy>(
         &self,
         buf: &[T],
         desc: Option<MemoryRegionDesc<'_>>,
         rma_iov: &RemoteMemAddrSliceMut<T>,
     ) -> Result<(), crate::error::Error> {
-        self.write(buf, desc, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write(buf, desc, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// Similar to [WriteEp::write] but with a provided context
@@ -2031,6 +2685,12 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_write` with `dest_addr` = `FI_ADDR_UNSPEC`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_slice_with_context<T: Copy>(
         &self,
         buf: &[T],
@@ -2038,7 +2698,9 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
         rma_iov: &RemoteMemAddrSliceMut<T>,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.write_with_context(buf, desc, rma_iov.mem_address(), rma_iov.key(), context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_with_context(buf, desc, rma_iov.mem_address(), rma_iov.key(), context) }
     }
 
     /// Similar to [WriteEp::write] but with a provided context
@@ -2050,6 +2712,13 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_write` with `dest_addr` = `FI_ADDR_UNSPEC`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_slice_triggered<T: Copy>(
         &self,
         buf: &[T],
@@ -2057,7 +2726,9 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
         rma_iov: &RemoteMemAddrSliceMut<T>,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.write_triggered(buf, desc, rma_iov.mem_address(), rma_iov.key(), context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_triggered(buf, desc, rma_iov.mem_address(), rma_iov.key(), context) }
     }
 
     /// # Safety
@@ -2065,12 +2736,20 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_inject` with `dest_addr` = `FI_ADDR_UNSPEC`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_write_slice<T: Copy>(
         &self,
         buf: &[T],
         rma_iov: &RemoteMemAddrSliceMut<T>,
     ) -> Result<(), crate::error::Error> {
-        self.inject_write(buf, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_write(buf, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// # Safety
@@ -2078,13 +2757,21 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_inject_writedata` with `dest_addr` = `FI_ADDR_UNSPEC`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_writedata_slice<T: Copy>(
         &self,
         buf: &[T],
         data: u64,
         rma_iov: &RemoteMemAddrSliceMut<T>,
     ) -> Result<(), crate::error::Error> {
-        self.inject_writedata(buf, data, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_writedata(buf, data, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// Similar to [WriteEp::writev_to] but without specifying a network address
@@ -2096,13 +2783,22 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writev` with `dest_addr` = `FI_ADDR_UNSPEC` and no contex.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_slice(
         &self,
         iov: &[crate::iovec::IoVec],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         rma_iov: &RemoteMemAddrSliceMut<u8>,
     ) -> Result<(), crate::error::Error> {
-        self.writev(iov, desc, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev(iov, desc, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// Similar to [WriteEp::writev] but with a provided context
@@ -2114,6 +2810,13 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writev` with `dest_addr` = `FI_ADDR_UNSPEC`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_slice_with_context(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -2121,7 +2824,9 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
         rma_iov: &RemoteMemAddrSliceMut<u8>,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.writev_with_context(iov, desc, rma_iov.mem_address(), rma_iov.key(), context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_with_context(iov, desc, rma_iov.mem_address(), rma_iov.key(), context) }
     }
 
     /// Similar to [WriteEp::writev] but with a provided context
@@ -2133,6 +2838,14 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writev` with `dest_addr` = `FI_ADDR_UNSPEC`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_slice_triggered(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -2140,7 +2853,9 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
         rma_iov: &RemoteMemAddrSliceMut<u8>,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.writev_triggered(iov, desc, rma_iov.mem_address(), rma_iov.key(), context)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_triggered(iov, desc, rma_iov.mem_address(), rma_iov.key(), context) }
     }
 
     /// # Safety
@@ -2148,6 +2863,12 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writedata` with no context and `dest_addr` = `FI_ADDR_UNSPEC`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_slice<T: Copy>(
         &self,
         buf: &[T],
@@ -2155,7 +2876,9 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
         data: u64,
         rma_iov: &RemoteMemAddrSliceMut<T>,
     ) -> Result<(), crate::error::Error> {
-        self.writedata(buf, desc, data, rma_iov.mem_address(), rma_iov.key())
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata(buf, desc, data, rma_iov.mem_address(), rma_iov.key()) }
     }
 
     /// # Safety
@@ -2163,6 +2886,12 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writedata` `dest_addr` = `FI_ADDR_UNSPEC`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_slice_with_context<T: Copy>(
         &self,
         buf: &[T],
@@ -2171,14 +2900,16 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
         rma_iov: &RemoteMemAddrSliceMut<T>,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_with_context(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_with_context(
             buf,
             desc,
             data,
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
     /// # Safety
@@ -2186,6 +2917,13 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writedata` `dest_addr` = `FI_ADDR_UNSPEC`.
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_slice_triggered<T: Copy>(
         &self,
         buf: &[T],
@@ -2194,14 +2932,16 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
         rma_iov: &RemoteMemAddrSliceMut<T>,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_triggered(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_triggered(
             buf,
             desc,
             data,
             rma_iov.mem_address(),
             rma_iov.key(),
             context,
-        )
+        ) }
     }
 
     /// Transfer data base on the specifications provided by the `msg`
@@ -2213,17 +2953,32 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     /// to be valid
     ///  
     /// Equivalent to `fi_writemsg`
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writemsg_slice(
         &self,
         msg: &crate::msg::MsgRmaConnected,
         options: WriteMsgOptions,
     ) -> Result<(), crate::error::Error> {
-        self.writemsg(msg, options)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writemsg(msg, options) }
     }
 }
 
 impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_to<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2232,9 +2987,17 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.write_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, None)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, None) }
     }
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_to_with_context<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2244,16 +3007,25 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.write_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_impl(
             buf,
             desc,
             Some(dest_addr),
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_to_triggered<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2263,17 +3035,25 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.write_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_impl(
             buf,
             desc,
             Some(dest_addr),
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_write_to<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2281,10 +3061,19 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.inject_write_impl(buf, Some(dest_addr), mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_write_impl(buf, Some(dest_addr), mem_addr, mapped_key) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_to(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -2293,9 +3082,18 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mem_addr: RemoteMemoryAddress,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.writev_impl(iov, desc, Some(dest_addr), mem_addr, mapped_key, None)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_impl(iov, desc, Some(dest_addr), mem_addr, mapped_key, None) }
     }
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_to_with_context(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -2305,16 +3103,26 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.writev_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_impl(
             iov,
             desc,
             Some(dest_addr),
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_to_triggered(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -2324,17 +3132,25 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.writev_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_impl(
             iov,
             desc,
             Some(dest_addr),
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_to<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2344,10 +3160,18 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_impl(buf, desc, data, Some(dest_addr), mem_addr, mapped_key, None)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_impl(buf, desc, data, Some(dest_addr), mem_addr, mapped_key, None) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_to_with_context<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2358,7 +3182,9 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_impl(
             buf,
             desc,
             data,
@@ -2366,10 +3192,17 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_to_triggered<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2380,7 +3213,9 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_impl(
             buf,
             desc,
             data,
@@ -2388,10 +3223,16 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_writedata_to<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2400,16 +3241,27 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.inject_writedata_impl(buf, data, Some(dest_addr), mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_writedata_impl(buf, data, Some(dest_addr), mem_addr, mapped_key) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writemsg_to(
         &self,
         msg: &crate::msg::MsgRma,
         options: WriteMsgOptions,
     ) -> Result<(), crate::error::Error> {
-        self.writemsg_impl(Either::Left(msg), options)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writemsg_impl(Either::Left(msg), options) }
     }
 }
 
@@ -2417,6 +3269,12 @@ impl<EP: WriteEp> WriteRemoteMemAddrSliceEp for EP {}
 
 impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2424,10 +3282,18 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.write_impl(buf, desc, None, mem_addr, mapped_key, None)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_impl(buf, desc, None, mem_addr, mapped_key, None) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_with_context<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2436,17 +3302,26 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.write_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_impl(
             buf,
             desc,
             None,
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn write_triggered<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2455,27 +3330,44 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.write_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.write_impl(
             buf,
             desc,
             None,
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_write<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.inject_write_impl(buf, None, mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_write_impl(buf, None, mem_addr, mapped_key) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -2483,10 +3375,19 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
         mem_addr: RemoteMemoryAddress,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.writev_impl(iov, desc, None, mem_addr, mapped_key, None)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_impl(iov, desc, None, mem_addr, mapped_key, None) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_with_context(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -2495,17 +3396,27 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.writev_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_impl(
             iov,
             desc,
             None,
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writev_triggered(
         &self,
         iov: &[crate::iovec::IoVec],
@@ -2514,17 +3425,25 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.writev_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writev_impl(
             iov,
             desc,
             None,
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2533,10 +3452,18 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_impl(buf, desc, data, None, mem_addr, mapped_key, None)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_impl(buf, desc, data, None, mem_addr, mapped_key, None) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_with_context<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2546,7 +3473,9 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_impl(
             buf,
             desc,
             data,
@@ -2554,10 +3483,17 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// The trigger/context and referenced buffers additionally remain valid through deferred execution/completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writedata_triggered<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2567,7 +3503,9 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.writedata_impl(
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writedata_impl(
             buf,
             desc,
             data,
@@ -2575,10 +3513,16 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
             mem_addr,
             mapped_key,
             Some(context.inner_mut()),
-        )
+        ) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Inject copies local operands before returning, but remote completion/visibility still requires synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn inject_writedata<T: Copy, RT: Copy>(
         &self,
         buf: &[T],
@@ -2586,16 +3530,27 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        self.inject_writedata_impl(buf, data, None, mem_addr, mapped_key)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.inject_writedata_impl(buf, data, None, mem_addr, mapped_key) }
     }
 
     #[inline]
+    /// # Safety
+    /// The remote registered range/key/address must cover the transferred byte count and permit writes. Local
+    /// input and registration descriptors must match and remain readable; exclude conflicting target accesses.
+    /// Retain buffers/registrations, remote ownership, address mapping and context until the required completion.
+    /// Local completion permits source reuse only; do not infer remote visibility or delivery completion from posting.
+    /// Vector descriptor arrays must cover every entry; local and remote byte totals and message flags must agree.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn writemsg(
         &self,
         msg: &crate::msg::MsgRmaConnected,
         options: WriteMsgOptions,
     ) -> Result<(), crate::error::Error> {
-        self.writemsg_impl(Either::Right(msg), options)
+        // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
+        // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
+        unsafe { self.writemsg_impl(Either::Right(msg), options) }
     }
 }
 

@@ -1,3 +1,5 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use super::message::extract_raw_addr_and_ctx;
 use crate::conn_ep::ConnectedEp;
 use crate::connless_ep::ConnlessEp;
@@ -37,6 +39,9 @@ use crate::RemoteMemAddrSliceMut;
 use crate::RemoteMemoryAddress;
 use crate::FI_ADDR_UNSPEC;
 
+// Internal posting invariant: these crate-private traits are not reexported, and all calls are made by this
+// module's unsafe public/generated operation APIs. Those APIs require the type/count/registration agreement and
+// buffer/context lifetime through completion. Helpers only post; they do not establish ownership themselves.
 pub(crate) trait AtomicWriteEpImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
     #[allow(clippy::too_many_arguments)]
     fn atomic_impl<T: AsFiOrBoolType, RT: AsFiOrBoolType>(
@@ -50,6 +55,8 @@ pub(crate) trait AtomicWriteEpImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
         op: crate::enums::AtomicOp,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(dest_addr, context);
+        // SAFETY: the closed set of unsafe posting entry points establishes the module invariant above;
+        // this call preserves their pointers/counts/descriptors and provider metadata without extending lifetimes.
         let err = unsafe {
             libfabric_sys::inlined_fi_atomic(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -79,6 +86,8 @@ pub(crate) trait AtomicWriteEpImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
         op: crate::enums::AtomicOp,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(dest_addr, context);
+        // SAFETY: the closed set of unsafe posting entry points establishes the module invariant above;
+        // this call preserves their pointers/counts/descriptors and provider metadata without extending lifetimes.
         let err = unsafe {
             libfabric_sys::inlined_fi_atomicv(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -106,6 +115,8 @@ pub(crate) trait AtomicWriteEpImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
             Either::Right(msg) => msg.inner(),
         };
 
+        // SAFETY: the closed set of unsafe posting entry points establishes the module invariant above;
+        // this call preserves their pointers/counts/descriptors and provider metadata without extending lifetimes.
         let err = unsafe {
             libfabric_sys::inlined_fi_atomicmsg(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -130,6 +141,8 @@ pub(crate) trait AtomicWriteEpImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
         } else {
             FI_ADDR_UNSPEC
         };
+        // SAFETY: the closed set of unsafe posting entry points establishes the module invariant above;
+        // this call preserves their pointers/counts/descriptors and provider metadata without extending lifetimes.
         let err = unsafe {
             libfabric_sys::inlined_fi_inject_atomic(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -170,7 +183,32 @@ macro_rules! gen_atomic_op_decl {
     }
 }
 
+macro_rules! gen_compare_atomic_op_def_single {
+    ($func:ident (< $( $N:ident $(: $b0:ident $(+$b:ident)* )? ),* >), ($self:ident, $($p:ident : $t:ty),*), $inner:ident ($($vals:expr),*), $op:path) => {
+        /// # Safety
+        /// The underlying compare-atomic operation's type/count, descriptor, remote address/key/range and
+        /// provider requirements apply. Operand/compare buffers stay readable and result buffers exclusive,
+        /// with registrations/address mapping/context (and trigger when used) retained until completion.
+        #[inline]
+        #[deny(unsafe_op_in_unsafe_fn)]
+        unsafe fn $func< $( $N $(: $b0 $(+$b)* )? ),* >(&$self, $($p:$t),*) -> Result<(), crate::error::Error> {
+            // SAFETY: this unsafe adapter preserves buffers/counts/address/context metadata and operation;
+            // its caller upholds all compare-atomic validity, aliasing and asynchronous lifetime requirements.
+            unsafe { $self.$inner($($vals,)* $op) }
+        }
+    };
+}
+
 macro_rules! gen_atomic_op_def_single {
+    ($func:ident $gen:tt, $args:tt, compare_atomic_impl $vals:tt, $op:path) => {
+        gen_compare_atomic_op_def_single!($func $gen, $args, compare_atomic_impl $vals, $op);
+    };
+    ($func:ident $gen:tt, $args:tt, compare_atomicv_impl $vals:tt, $op:path) => {
+        gen_compare_atomic_op_def_single!($func $gen, $args, compare_atomicv_impl $vals, $op);
+    };
+    ($func:ident $gen:tt, $args:tt, compare_atomicmsg_impl $vals:tt, $op:path) => {
+        gen_compare_atomic_op_def_single!($func $gen, $args, compare_atomicmsg_impl $vals, $op);
+    };
     ($func:ident (< $( $N:ident $(: $b0:ident $(+$b:ident)* )? ),* >),  ($self: ident, $($p: ident : $t: ty),*), $inner_func:ident ($($vals: expr),*), $op: path) =>
     {
         #[inline]
@@ -451,13 +489,22 @@ pub trait AtomicWriteEp {
 macro_rules! gen_atomic_mr_op_def_single {
     ($func:ident (< $( $N:ident $(: $b0:ident $(+$b:ident)* )? ),* >),  ($self: ident, $($p: ident : $t: ty),*), ($($vals: expr),*), $base_func: ident) =>
     {
+        /// # Safety
+        /// The underlying atomic operation's requirements apply: the endpoint/provider must support the type,
+        /// operation and count; remote address/key/range and all local descriptors must match those buffers.
+        /// Keep buffers, registrations, address mapping and any context alive and appropriately unaliased until
+        /// completion (or operand-copy completion for inject); triggered operations must also retain their trigger.
+        /// Slice wrappers do not by themselves validate cross-type counts or asynchronous buffer lifetimes.
+        #[deny(unsafe_op_in_unsafe_fn)]
         unsafe fn $func< $( $N $(: $b0 $(+$b)* )? ),* >
         (
             &$self,
             $($p: $t),*
         ) -> Result<(), crate::error::Error>
         {
-            $self.$base_func($($vals,)*)
+            // SAFETY: this unsafe adapter forwards the same buffers/registration/address/context metadata;
+            // the caller upholds the underlying operation's type, count, access and completion-lifetime contract.
+            unsafe { $self.$base_func($($vals,)*) }
         }
     };
 
@@ -797,6 +844,54 @@ pub trait ConnectedAtomicWriteEpMrSlice: ConnectedAtomicWriteEp {
 
 impl<EP: ConnectedAtomicWriteEp> ConnectedAtomicWriteEpMrSlice for EP {}
 
+#[cfg(test)]
+mod mr_forwarding_macro_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Probe(AtomicUsize);
+
+    impl Probe {
+        unsafe fn generic_base<T: Copy>(&self, input: &[T], output: &mut [T]) -> Result<(), crate::error::Error> {
+            output.copy_from_slice(input);
+            self.0.fetch_add(input.len(), Ordering::Relaxed);
+            Ok(())
+        }
+
+        unsafe fn bool_base(&self, input: &[bool], output: &mut [bool]) -> Result<(), crate::error::Error> {
+            output.copy_from_slice(input);
+            self.0.fetch_add(input.len(), Ordering::Relaxed);
+            Ok(())
+        }
+
+        gen_atomic_mr_op_def_single!(forward_generic(<T: Copy>),
+            (self, input: &[T], output: &mut [T]), (input, output), generic_base);
+        gen_atomic_mr_op_def_single!(forward_bool(),
+            (self, input: &[bool], output: &mut [bool]), (input, output), bool_base);
+    }
+
+    #[test]
+    fn generic_adapter_forwards_each_buffer_once() {
+        let probe = Probe(AtomicUsize::new(0));
+        let input = [3u64, 5, 7];
+        let mut output = [0u64; 3];
+        // SAFETY: the probe copies between live disjoint same-length slices synchronously.
+        unsafe { probe.forward_generic(&input, &mut output) }.unwrap();
+        assert_eq!(output, input);
+        assert_eq!(probe.0.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn non_generic_adapter_and_empty_buffers_are_preserved() {
+        let probe = Probe(AtomicUsize::new(0));
+        let mut output = [false; 2];
+        // SAFETY: live disjoint matching slices, and this probe completes synchronously.
+        unsafe { probe.forward_bool(&[true, false], &mut output) }.unwrap();
+        assert_eq!(output, [true, false]);
+        unsafe { probe.forward_bool(&[], &mut []) }.unwrap();
+        assert_eq!(probe.0.load(Ordering::Relaxed), 2);
+    }
+}
+
 pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
     gen_atomic_mr_op_def!((<T: AsFiType>), (
         self,
@@ -1017,13 +1112,21 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         atomicv_lor_to_triggered, atomicv_land_to_triggered, atomicv_lxor_to_triggered,, atomicv_lor_mr_slice_to_triggered, atomicv_land_mr_slice_to_triggered, atomicv_lxor_mr_slice_to_triggered
     );
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicmsg_slice_to<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgAtomic<T>,
         options: AtomicMsgOptions,
     ) -> Result<(), crate::error::Error> {
         // assert!(msg.slice().mem_len() == std::mem::size_of_val(msg.buf()));
-        self.atomicmsg_to(msg, options)
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.atomicmsg_to(msg, options) }
     }
 
     gen_atomic_mr_op_def!((<T: AsFiType>), (
@@ -1253,13 +1356,21 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         atomicv_lor_triggered, atomicv_land_triggered, atomicv_lxor_triggered,, atomicv_lor_tmr_slice_riggered, atomicv_land_mr_slice_triggered, atomicv_lxor_mr_slice_triggered
     );
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicmsg_slice<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgAtomicConnected<T>,
         options: AtomicMsgOptions,
     ) -> Result<(), crate::error::Error> {
         // assert!(msg.slice().mem_len() == std::mem::size_of_val(msg.buf()));
-        self.atomicmsg(msg, options)
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.atomicmsg(msg, options) }
     }
 
     gen_atomic_mr_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -1292,6 +1403,11 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
 impl<EP: AtomicWriteEp> AtomicWriteRemoteMemAddrSliceEp for EP {}
 
 impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomic_to<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -1329,6 +1445,11 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         atomic_lor_to, atomic_land_to, atomic_lxor_to
     );
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomic_to_with_context<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -1370,6 +1491,12 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
     );
 
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomic_to_triggered<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -1410,6 +1537,11 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
     );
 
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicv_to<T: AsFiType, RT: AsFiType>(
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -1447,6 +1579,11 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
     );
 
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicv_to_with_context<T: AsFiType, RT: AsFiType>(
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -1487,6 +1624,12 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
     );
 
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicv_to_triggered<T: AsFiType, RT: AsFiType>(
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -1527,6 +1670,12 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
     );
 
     #[inline]
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicmsg_to<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgAtomic<T>,
@@ -1535,6 +1684,11 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         self.atomicmsg_impl(Either::Left(msg), options)
     }
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomic_inject_to<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -1570,6 +1724,11 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
 }
 
 impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomic<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -1617,6 +1776,11 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         atomic_min_with_context, atomic_max_with_context, atomic_sum_with_context, atomic_prod_with_context, atomic_bor_with_context, atomic_band_with_context, atomic_bxor_with_context, atomic_write_with_context
     );
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomic_with_context<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -1643,6 +1807,12 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
     );
 
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomic_triggered<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -1696,6 +1866,11 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         atomic_lor_triggered, atomic_land_triggered, atomic_lxor_triggered
     );
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicv<T: AsFiType, RT: AsFiType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -1731,6 +1906,11 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         atomicv_lor, atomicv_land, atomicv_lxor
     );
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicv_with_context<T: AsFiType, RT: AsFiType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -1769,6 +1949,12 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         atomicv_lor_with_context, atomicv_land_with_context, atomicv_lxor_with_context
     );
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicv_triggered<T: AsFiType, RT: AsFiType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -1807,6 +1993,12 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         atomicv_lor_triggered, atomicv_land_triggered, atomicv_lxor_triggered
     );
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicmsg<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgAtomicConnected<T>,
@@ -1816,6 +2008,11 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
     }
 
 
+    /// # Safety
+    /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
+    /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
+    /// inject releases operand storage after copying, not necessarily after remote completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomic_inject<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -1870,6 +2067,9 @@ impl<I: AtomicCap + WriteMod, STATE: EpState, CQ: ?Sized + ReadCq> AtomicWriteEp
 impl<E: AtomicWriteEpImpl> AtomicWriteEpImpl for EndpointBase<E, Connected> {}
 impl<E: AtomicWriteEpImpl> AtomicWriteEpImpl for EndpointBase<E, Connectionless> {}
 
+// Internal posting invariant: these crate-private traits are not reexported, and all calls are made by this
+// module's unsafe public/generated operation APIs. Those APIs require the type/count/registration agreement and
+// buffer/context lifetime through completion. Helpers only post; they do not establish ownership themselves.
 pub(crate) trait AtomicFetchEpImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
     #[allow(clippy::too_many_arguments)]
     fn fetch_atomic_impl<T: AsFiOrBoolType, RT: AsFiOrBoolType>(
@@ -1885,6 +2085,8 @@ pub(crate) trait AtomicFetchEpImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
         op: crate::enums::FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(dest_addr, context);
+        // SAFETY: the closed set of unsafe posting entry points establishes the module invariant above;
+        // this call preserves their pointers/counts/descriptors and provider metadata without extending lifetimes.
         let err = unsafe {
             libfabric_sys::inlined_fi_fetch_atomic(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -1918,6 +2120,8 @@ pub(crate) trait AtomicFetchEpImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
         op: crate::enums::FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(dest_addr, context);
+        // SAFETY: the closed set of unsafe posting entry points establishes the module invariant above;
+        // this call preserves their pointers/counts/descriptors and provider metadata without extending lifetimes.
         let err = unsafe {
             libfabric_sys::inlined_fi_fetch_atomicv(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -1950,6 +2154,8 @@ pub(crate) trait AtomicFetchEpImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
             Either::Right(msg) => msg.inner(),
         };
 
+        // SAFETY: the closed set of unsafe posting entry points establishes the module invariant above;
+        // this call preserves their pointers/counts/descriptors and provider metadata without extending lifetimes.
         let err = unsafe {
             libfabric_sys::inlined_fi_fetch_atomicmsg(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -2453,6 +2659,11 @@ pub trait ConnectedAtomicFetchEp {
 
 // Implementations for the new per-op trait methods
 impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_from<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -2494,6 +2705,11 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         fetch_atomic_lor_from, fetch_atomic_land_from, fetch_atomic_lxor_from
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_from_with_context<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -2539,6 +2755,12 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         fetch_atomic_lor_from_with_context, fetch_atomic_land_from_with_context, fetch_atomic_lxor_from_with_context
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_from_triggered<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -2584,6 +2806,11 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         fetch_atomic_lor_from_triggered, fetch_atomic_land_from_triggered, fetch_atomic_lxor_from_triggered
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicv_from<T: AsFiType, RT: AsFiType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2626,6 +2853,11 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         fetch_atomicv_lor_from, fetch_atomicv_land_from, fetch_atomicv_lxor_from
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicv_from_with_context<T: AsFiType, RT: AsFiType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2671,6 +2903,12 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         fetch_atomicv_lor_from_with_context, fetch_atomicv_land_from_with_context, fetch_atomicv_lxor_from_with_context
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicv_from_triggered<T: AsFiType, RT: AsFiType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2716,6 +2954,12 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         fetch_atomicv_lor_from_triggered, fetch_atomicv_land_from_triggered, fetch_atomicv_lxor_from_triggered
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicmsg_from<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgFetchAtomic<T>,
@@ -2728,6 +2972,11 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
 }
 
 impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -2767,6 +3016,11 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         fetch_atomic_lor, fetch_atomic_land, fetch_atomic_lxor
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_with_context<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -2809,6 +3063,12 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         fetch_atomic_lor_with_context, fetch_atomic_land_with_context, fetch_atomic_lxor_with_context
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_triggered<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -2851,6 +3111,11 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         fetch_atomic_lor_triggered, fetch_atomic_land_triggered, fetch_atomic_lxor_triggered
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicv<T: AsFiType, RT: AsFiType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2890,6 +3155,11 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         fetch_atomicv_lor, fetch_atomicv_land, fetch_atomicv_lxor
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicv_with_context<T: AsFiType, RT: AsFiType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2932,6 +3202,12 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         fetch_atomicv_lor_with_context, fetch_atomicv_land_with_context, fetch_atomicv_lxor_with_context
     );
     
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicv_triggered<T: AsFiType, RT: AsFiType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2974,6 +3250,12 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         fetch_atomicv_lor_triggered, fetch_atomicv_land_triggered, fetch_atomicv_lxor_triggered
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicmsg<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgFetchAtomicConnected<T>,
@@ -2987,6 +3269,11 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
 
 pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_min_mr_slice_from<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -2997,7 +3284,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_min_from(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_min_from(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3005,10 +3294,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_max_mr_slice_from<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3019,7 +3313,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_max_from(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_max_from(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3027,10 +3323,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_sum_mr_slice_from<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3041,7 +3342,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_sum_from(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_sum_from(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3049,10 +3352,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_prod_mr_slice_from<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3063,7 +3371,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_prod_from(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_prod_from(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3071,10 +3381,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_bor_mr_slice_from<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3085,7 +3400,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bor_from(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bor_from(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3093,10 +3410,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_band_mr_slice_from<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3107,7 +3429,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_band_from(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_band_from(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3115,10 +3439,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_bxor_mr_slice_from<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3129,7 +3458,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bxor_from(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bxor_from(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3137,10 +3468,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_write_mr_slice_from<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3151,7 +3487,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_write_from(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_write_from(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3159,10 +3497,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_read_mr_slice_from<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3173,7 +3516,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_read_from(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_read_from(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3181,10 +3526,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_min_mr_slice_from_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3196,7 +3546,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_min_from_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_min_from_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3205,10 +3557,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_max_mr_slice_from_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3220,7 +3577,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_max_from_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_max_from_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3229,10 +3588,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_sum_mr_slice_from_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3244,7 +3608,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_sum_from_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_sum_from_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3253,10 +3619,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_prod_mr_slice_from_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3268,7 +3639,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_prod_from_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_prod_from_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3277,10 +3650,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_bor_mr_slice_from_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3292,7 +3670,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bor_from_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bor_from_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3301,10 +3681,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_band_mr_slice_from_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3316,7 +3701,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_band_from_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_band_from_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3325,10 +3712,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_bxor_mr_slice_from_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3340,7 +3732,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bxor_from_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bxor_from_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3349,10 +3743,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_write_mr_slice_from_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3364,7 +3763,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_write_from_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_write_from_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3373,10 +3774,15 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_read_mr_slice_from_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3388,7 +3794,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_read_from_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_read_from_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3397,10 +3805,16 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_min_mr_slice_from_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3412,7 +3826,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_min_from_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_min_from_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3421,10 +3837,16 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_max_mr_slice_from_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3436,7 +3858,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_max_from_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_max_from_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3445,10 +3869,16 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_sum_mr_slice_from_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3460,7 +3890,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_sum_from_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_sum_from_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3469,10 +3901,16 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_prod_mr_slice_from_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3484,7 +3922,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_prod_from_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_prod_from_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3493,10 +3933,16 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_bor_mr_slice_from_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3508,7 +3954,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bor_from_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bor_from_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3517,10 +3965,16 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_band_mr_slice_from_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3532,7 +3986,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_band_from_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_band_from_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3541,10 +3997,16 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_bxor_mr_slice_from_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3556,7 +4018,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bxor_from_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bxor_from_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3565,10 +4029,16 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_write_mr_slice_from_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3580,7 +4050,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_write_from_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_write_from_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3589,10 +4061,16 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_read_mr_slice_from_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3604,7 +4082,9 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_read_from_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_read_from_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3613,7 +4093,7 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 }
 
@@ -3621,6 +4101,11 @@ impl<EP: AtomicFetchEp> AtomicFetchEpMrSlice for EP {}
 
 pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_min<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3630,17 +4115,24 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_min(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_min(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
             Some(result_desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_max<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3650,17 +4142,24 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_max(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_max(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
             Some(result_desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_sum<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3670,17 +4169,24 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_sum(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_sum(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
             Some(result_desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_prod<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3690,17 +4196,24 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_prod(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_prod(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
             Some(result_desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_bor<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3710,17 +4223,24 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bor(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bor(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
             Some(result_desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_band<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3730,17 +4250,24 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_band(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_band(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
             Some(result_desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_bxor<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3750,17 +4277,24 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bxor(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bxor(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
             Some(result_desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_write<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3770,17 +4304,24 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_write(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_write(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
             Some(result_desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_read<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3790,17 +4331,24 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_read(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_read(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
             Some(result_desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_min_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3811,7 +4359,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_min_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_min_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3819,10 +4369,15 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_max_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3833,7 +4388,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_max_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_max_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3841,10 +4398,15 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_sum_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3855,7 +4417,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_sum_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_sum_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3863,10 +4427,15 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_prod_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3877,7 +4446,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_prod_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_prod_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3885,10 +4456,15 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_bor_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3899,7 +4475,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bor_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bor_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3907,10 +4485,15 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_band_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3921,7 +4504,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_band_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_band_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3929,10 +4514,15 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_bxor_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3943,7 +4533,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bxor_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bxor_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3951,10 +4543,15 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_write_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3965,7 +4562,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_write_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_write_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3973,10 +4572,15 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_read_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -3987,7 +4591,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_read_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_read_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -3995,10 +4601,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_min_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -4009,7 +4621,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_min_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_min_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -4017,10 +4631,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_max_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -4031,7 +4651,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_max_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_max_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -4039,10 +4661,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_sum_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -4053,7 +4681,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_sum_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_sum_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -4061,10 +4691,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_prod_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -4075,7 +4711,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_prod_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_prod_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -4083,10 +4721,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_bor_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -4097,7 +4741,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bor_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bor_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -4105,10 +4751,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_band_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -4119,7 +4771,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_band_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_band_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -4127,10 +4781,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_bxor_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -4141,7 +4801,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_bxor_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_bxor_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -4149,10 +4811,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_write_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -4163,7 +4831,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_write_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_write_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -4171,10 +4841,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomic_mr_read_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -4185,7 +4861,9 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
     ) -> Result<(), crate::error::Error> {
         let result_desc = res_slice.desc();
 
-        self.fetch_atomic_read_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomic_read_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             res_slice.as_mut_slice(),
@@ -4193,7 +4871,7 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
             mem_addr,
             mapped_key,
             context,
-        )
+        ) }
     }
 }
 
@@ -4534,6 +5212,12 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
     //     )
     // }
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicmsg_slice_from<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgFetchAtomic<T>,
@@ -4542,7 +5226,9 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         options: AtomicFetchMsgOptions,
     ) -> Result<(), crate::error::Error> {
         // Optionally, you can check msg.slice().mem_len() == total resultv size
-        self.fetch_atomicmsg_from(msg, resultv, res_desc, options)
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomicmsg_from(msg, resultv, res_desc, options) }
     }
 }
 
@@ -4805,6 +5491,12 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         fetch_atomicv_lor_mr_slice_triggered, fetch_atomicv_land_mr_slice_triggered, fetch_atomicv_lxor_mr_slice_triggered
     );
 
+    /// # Safety
+    /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
+    /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
+    /// registrations, address mapping and context until completion; byte MR slices do not validate typed extents.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicmsg_slice<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgFetchAtomicConnected<T>,
@@ -4813,7 +5505,9 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         options: AtomicFetchMsgOptions,
     ) -> Result<(), crate::error::Error> {
         // Optionally, you can check msg.slice().mem_len() == total resultv size
-        self.fetch_atomicmsg(msg, resultv, res_desc, options)
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.fetch_atomicmsg(msg, resultv, res_desc, options) }
     }
 }
 
@@ -4838,7 +5532,13 @@ impl<E: AtomicFetchEpImpl> AtomicFetchEpImpl for EndpointBase<E, Connected> {}
 impl<E: AtomicFetchEpImpl> AtomicFetchEpImpl for EndpointBase<E, Connectionless> {}
 
 pub(crate) trait AtomicCASImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
+    /// # Safety
+    /// Provider/endpoint must support this datatype, operation and count. Local operand/compare/result extents
+    /// must cover buf.len() T elements, descriptors must match their registrations, and remote key/address/type
+    /// must name the corresponding writable range. Keep inputs readable, results exclusive and all registrations,
+    /// mappings and context alive until completion; posting does not complete the asynchronous operation.
     #[allow(clippy::too_many_arguments)]
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_impl<T: AsFiOrBoolType, RT: AsFiOrBoolType>(
         &self,
         buf: &[T],
@@ -4854,6 +5554,8 @@ pub(crate) trait AtomicCASImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
         op: crate::enums::CompareAtomicOp,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(dest_addr, context);
+        // SAFETY: self supplies a live endpoint handle and slice pointers/count. The unsafe caller guarantees
+        // supported matching types, complete compare/result extents, descriptors/key/address and completion lifetime.
         let err = unsafe {
             libfabric_sys::inlined_fi_compare_atomic(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -4875,7 +5577,13 @@ pub(crate) trait AtomicCASImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
         check_error(err)
     }
 
+    /// # Safety
+    /// Vector element totals and datatype must agree across operands/compare/results and fit provider limits.
+    /// Every non-null descriptor array must cover its vector and match registered storage; remote key/address
+    /// must identify the target range. Retain all referenced storage/registrations/mapping/context until completion,
+    /// with operands readable and result ranges exclusive/disjoint from inputs and other results.
     #[allow(clippy::too_many_arguments)]
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomicv_impl<T: AsFiOrBoolType, RT: AsFiOrBoolType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -4891,6 +5599,8 @@ pub(crate) trait AtomicCASImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
         op: crate::enums::CompareAtomicOp,
     ) -> Result<(), crate::error::Error> {
         let (raw_addr, ctx) = extract_raw_addr_and_ctx(dest_addr, context);
+        // SAFETY: the caller supplies consistent vector totals and descriptor lengths, valid target metadata
+        // and asynchronous access/lifetime guarantees. Raw vectors/descriptors are passed without changing counts.
         let err = unsafe {
             libfabric_sys::inlined_fi_compare_atomicv(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -4914,7 +5624,13 @@ pub(crate) trait AtomicCASImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
         check_error(err)
     }
 
+    /// # Safety
+    /// Message and compare/result vectors must describe matching supported datatype/operation/counts and valid
+    /// remote registrations. Descriptor lengths/registrations must match each vector; result ranges must be
+    /// exclusive and disjoint from input. Retain all referenced buffers, registrations, address mapping and any
+    /// message context/trigger until the operation completes, honoring the selected completion flags.
     #[allow(clippy::too_many_arguments)]
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomicmsg_impl<T: AsFiType>(
         &self,
         msg: Either<&crate::msg::MsgCompareAtomic<T>, &crate::msg::MsgCompareAtomicConnected<T>>,
@@ -4929,6 +5645,8 @@ pub(crate) trait AtomicCASImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
             Either::Right(msg) => msg.inner(),
         };
 
+        // SAFETY: message construction supplies its native layout; the unsafe caller guarantees matching valid
+        // operand/compare/result metadata, descriptor coverage, access exclusion and asynchronous lifetimes.
         let err: isize = unsafe {
             libfabric_sys::inlined_fi_compare_atomicmsg(
                 self.as_typed_fid_mut().as_raw_typed_fid(),
@@ -4944,6 +5662,53 @@ pub(crate) trait AtomicCASImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
         };
 
         check_error(err)
+    }
+}
+
+#[cfg(test)]
+mod compare_forwarding_macro_tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    enum Op { Swap }
+    struct Probe(AtomicUsize);
+    impl Probe {
+        unsafe fn compare_atomic_impl<T: Copy + PartialEq>(&self, current: &mut T, compare: T, desired: T, op: Op) -> Result<T, crate::error::Error> {
+            let old = *current;
+            match op { Op::Swap if old == compare => *current = desired, _ => {} }
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Ok(old)
+        }
+        fn safe_inner<T: Copy>(&self, value: T, _op: Op) -> Result<T, crate::error::Error> { Ok(value) }
+    }
+    // Real generated APIs return Result<(), Error>; this probe records old values in an explicit output.
+    impl Probe {
+        unsafe fn compare_atomicv_impl<T: Copy + PartialEq>(&self, current: &mut T, compare: T, desired: T, result: &mut T, op: Op) -> Result<(), crate::error::Error> {
+            // SAFETY: this synchronous probe has live disjoint arguments and forwards the same operation.
+            *result = unsafe { self.compare_atomic_impl(current, compare, desired, op) }?;
+            Ok(())
+        }
+        fn safe_void(&self, flag: &mut bool, _op: Op) -> Result<(), crate::error::Error> { *flag = true; Ok(()) }
+        gen_atomic_op_def_single!(compare_probe(<T: Copy + PartialEq>),
+            (self, current: &mut T, compare: T, desired: T, result: &mut T),
+            compare_atomicv_impl(current, compare, desired, result), Op::Swap);
+        gen_atomic_op_def_single!(safe_probe(<T: Copy>),
+            (self, flag: &mut bool, unused: T), safe_void(flag), Op::Swap);
+    }
+    #[test]
+    fn compare_specialization_preserves_success_failure_and_old_value() {
+        let p = Probe(AtomicUsize::new(0)); let mut current = 5u64; let mut result = 0;
+        // SAFETY: synchronous live disjoint probe state/result; no provider or deferred references involved.
+        unsafe { p.compare_probe(&mut current, 5, 7, &mut result) }.unwrap();
+        assert_eq!((current, result), (7, 5));
+        unsafe { p.compare_probe(&mut current, 5, 9, &mut result) }.unwrap();
+        assert_eq!((current, result), (7, 7));
+        assert_eq!(p.0.load(Ordering::Relaxed), 2);
+    }
+    #[test]
+    fn safe_inner_macro_branch_stays_free_of_unsafe_blocks() {
+        let p = Probe(AtomicUsize::new(0)); let mut flag = false;
+        // SAFETY: the public generated wrapper is unsafe, but the delegated inner call remains safe.
+        unsafe { p.safe_probe(&mut flag, 0u8) }.unwrap();
+        assert!(flag);
     }
 }
 
@@ -5063,6 +5828,11 @@ pub trait AtomicCASEp {
 
 pub trait AtomicCASEpMrSlice: AtomicCASEp {
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_mr_to<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5074,7 +5844,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_to(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_to(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5084,10 +5856,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ne_mr_to<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5099,7 +5876,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ne_to(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ne_to(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5109,10 +5888,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_le_mr_to<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5124,7 +5908,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_le_to(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_le_to(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5134,10 +5920,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_lt_mr_to<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5149,7 +5940,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_lt_to(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_lt_to(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5159,10 +5952,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ge_mr_to<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5174,7 +5972,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ge_to(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ge_to(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5184,10 +5984,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_gt_mr_to<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5199,7 +6004,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_gt_to(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_gt_to(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5209,10 +6016,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_mswap_mr_to<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5224,7 +6036,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_mswap_to(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_mswap_to(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5234,10 +6048,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             dest_addr,
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_mr_to_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5250,7 +6069,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_to_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_to_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5261,10 +6082,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ne_mr_to_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5277,7 +6103,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ne_to_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ne_to_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5288,10 +6116,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_le_mr_to_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5304,7 +6137,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_le_to_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_le_to_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5315,10 +6150,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_lt_mr_to_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5331,7 +6171,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_lt_to_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_lt_to_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5342,10 +6184,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ge_mr_to_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5358,7 +6205,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ge_to_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ge_to_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5369,10 +6218,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_gt_mr_to_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5385,7 +6239,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_gt_to_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_gt_to_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5396,10 +6252,15 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_mswap_mr_to_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5412,7 +6273,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_mswap_to_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_mswap_to_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5423,10 +6286,16 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_mr_to_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5439,7 +6308,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_to_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_to_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5450,10 +6321,16 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ne_mr_to_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5466,7 +6343,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ne_to_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ne_to_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5477,10 +6356,16 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_le_mr_to_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5493,7 +6378,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_le_to_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_le_to_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5504,10 +6391,16 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_lt_mr_to_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5520,7 +6413,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_lt_to_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_lt_to_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5531,10 +6426,16 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ge_mr_to_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5547,7 +6448,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ge_to_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ge_to_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5558,10 +6461,16 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_gt_mr_to_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5574,7 +6483,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_gt_to_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_gt_to_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5585,10 +6496,16 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_mswap_mr_to_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5601,7 +6518,9 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_mswap_to_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_mswap_to_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5612,7 +6531,7 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 }
 
@@ -5620,6 +6539,11 @@ impl<EP: AtomicCASEp> AtomicCASEpMrSlice for EP {}
 
 pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_mr<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5630,7 +6554,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5639,10 +6565,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             Some(desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ne_mr<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5654,7 +6585,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ne(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ne(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5663,10 +6596,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             Some(desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_le_mr<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5677,7 +6615,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_le(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_le(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5686,10 +6626,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             Some(desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_lt_mr<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5700,7 +6645,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_lt(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_lt(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5709,10 +6656,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             Some(desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ge_mr<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5723,7 +6675,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ge(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ge(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5732,10 +6686,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             Some(desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_gt_mr<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5746,7 +6705,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_gt(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_gt(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5755,10 +6716,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             Some(desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_mswap_mr<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5769,7 +6735,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_mswap(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_mswap(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5778,10 +6746,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             Some(desc),
             mem_addr,
             mapped_key,
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_mr_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5793,7 +6766,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5803,10 +6778,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ne_mr_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5818,7 +6798,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ne_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ne_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5828,10 +6810,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_le_mr_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5843,7 +6830,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_le_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_le_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5853,10 +6842,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_lt_mr_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5868,7 +6862,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_lt_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_lt_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5878,10 +6874,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ge_mr_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5893,7 +6894,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ge_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ge_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5903,10 +6906,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_gt_mr_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5918,7 +6926,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_gt_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_gt_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5928,10 +6938,15 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_mswap_mr_with_context<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5943,7 +6958,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_mswap_with_context(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_mswap_with_context(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5953,10 +6970,16 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_mr_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5968,7 +6991,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -5978,10 +7003,16 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ne_mr_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -5993,7 +7024,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ne_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ne_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -6003,10 +7036,16 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_le_mr_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -6018,7 +7057,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_le_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_le_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -6028,10 +7069,16 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_lt_mr_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -6043,7 +7090,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_lt_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_lt_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -6053,10 +7102,16 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_ge_mr_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -6068,7 +7123,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_ge_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_ge_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -6078,10 +7135,16 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_swap_gt_mr_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -6093,7 +7156,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_swap_gt_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_swap_gt_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -6103,10 +7168,16 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Triggered operations additionally retain the trigger/context and referenced storage until execution completes.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomic_mswap_mr_triggered<T: AsFiType>(
         &self,
         mr_slice: &MemoryRegionSlice,
@@ -6118,7 +7189,9 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
         
-        self.compare_atomic_mswap_triggered(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomic_mswap_triggered(
             mr_slice.as_slice(),
             Some(mr_slice.desc()),
             compare_slice.as_slice(),
@@ -6128,7 +7201,7 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
             mem_addr,
             mapped_key,
             context
-        )
+        ) }
     }
 
 }
@@ -6423,6 +7496,12 @@ impl<EP: AtomicCASImpl + ConnlessEp> AtomicCASEp for EP {
 
     #[inline]
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomicmsg_to<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgCompareAtomic<T>,
@@ -6432,14 +7511,16 @@ impl<EP: AtomicCASImpl + ConnlessEp> AtomicCASEp for EP {
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         options: AtomicMsgOptions,
     ) -> Result<(), crate::error::Error> {
-        self.compare_atomicmsg_impl(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomicmsg_impl(
             Either::Left(msg),
             comparev,
             compare_desc,
             resultv,
             res_desc,
             options,
-        )
+        ) }
     }
 }
 
@@ -6621,6 +7702,12 @@ impl<EP: AtomicCASImpl + ConnectedEp> ConnectedAtomicCASEp for EP {
 
     #[inline]
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomicmsg<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgCompareAtomicConnected<T>,
@@ -6630,14 +7717,16 @@ impl<EP: AtomicCASImpl + ConnectedEp> ConnectedAtomicCASEp for EP {
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         options: AtomicMsgOptions,
     ) -> Result<(), crate::error::Error> {
-        self.compare_atomicmsg_impl(
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomicmsg_impl(
             Either::Right(msg),
             comparev,
             compare_desc,
             resultv,
             res_desc,
             options,
-        )
+        ) }
     }
 }
 
@@ -6807,6 +7896,12 @@ pub trait AtomicCASRemoteMemAddrSliceEp: AtomicCASEp {
     );
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomicmsg_slice_to<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgCompareAtomic<T>,
@@ -6817,7 +7912,9 @@ pub trait AtomicCASRemoteMemAddrSliceEp: AtomicCASEp {
         options: AtomicMsgOptions,
     ) -> Result<(), crate::error::Error> {
         // Optionally, check msg.slice().mem_len() == total resultv size
-        self.compare_atomicmsg_to(msg, comparev, compare_desc, resultv, res_desc, options)
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomicmsg_to(msg, comparev, compare_desc, resultv, res_desc, options) }
     }
 }
 
@@ -6977,6 +8074,12 @@ pub trait ConnectedAtomicCASRemoteMemAddrSliceEp: ConnectedAtomicCASEp {
     );
 
     #[allow(clippy::too_many_arguments)]
+    /// # Safety
+    /// The compare operation requires matching operand/compare/result element totals, datatype and provider
+    /// support; remote address/key/range and descriptors must match the registered storage. Keep inputs readable
+    /// and results exclusive/disjoint, retaining buffers, registrations, mapping and context until completion.
+    /// Message/vector descriptor lengths and completion flags must satisfy the native operation contract.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomicmsg_slice<T: AsFiType>(
         &self,
         msg: &crate::msg::MsgCompareAtomicConnected<T>,
@@ -6987,7 +8090,9 @@ pub trait ConnectedAtomicCASRemoteMemAddrSliceEp: ConnectedAtomicCASEp {
         options: AtomicMsgOptions,
     ) -> Result<(), crate::error::Error> {
         // Optionally, check msg.slice().mem_len() == total resultv size
-        self.compare_atomicmsg(msg, comparev, compare_desc, resultv, res_desc, options)
+        // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
+        // documented type/count/registration/access and completion-lifetime requirements.
+        unsafe { self.compare_atomicmsg(msg, comparev, compare_desc, resultv, res_desc, options) }
     }
 }
 
@@ -7011,7 +8116,110 @@ impl<I: AtomicCap + ReadMod + WriteMod, STATE: EpState, CQ: ?Sized + ReadCq> Ato
 impl<E: AtomicCASImpl> AtomicCASImpl for EndpointBase<E, Connected> {}
 impl<E: AtomicCASImpl> AtomicCASImpl for EndpointBase<E, Connectionless> {}
 
+#[cfg(test)]
+mod posting_shape_tests {
+    use super::*;
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CALLS: AtomicUsize = AtomicUsize::new(0);
+    struct Probe(crate::fid::OwnedTypedFid<EpRawFid>);
+    impl AsTypedFid<EpRawFid> for Probe {
+        fn as_typed_fid(&self) -> crate::fid::BorrowedTypedFid<'_, EpRawFid> { self.0.as_typed_fid() }
+        fn as_typed_fid_mut(&self) -> crate::fid::MutBorrowedTypedFid<'_, EpRawFid> { self.0.as_typed_fid_mut() }
+    }
+    impl AtomicValidEp for Probe {}
+    impl AtomicWriteEpImpl for Probe {}
+    impl AtomicFetchEpImpl for Probe {}
+    impl AtomicCASImpl for Probe {}
+
+    unsafe extern "C" fn close(_fid: *mut libfabric_sys::fid) -> i32 { 0 }
+    unsafe extern "C" fn vector(
+        _ep: EpRawFid, iov: *const libfabric_sys::fi_ioc, desc: *mut *mut c_void, count: usize,
+        result: *mut libfabric_sys::fi_ioc, result_desc: *mut *mut c_void, result_count: usize,
+        dest: u64, addr: u64, key: u64, datatype: libfabric_sys::fi_datatype,
+        op: libfabric_sys::fi_op, context: *mut c_void,
+    ) -> isize {
+        // SAFETY: this test installs a synchronous callback and supplies live matching local vectors.
+        unsafe {
+            if count != 2 || result_count != 2 || desc.is_null() || result_desc.is_null() || dest != FI_ADDR_UNSPEC
+                || addr != 0x1000 || key != 7 || datatype != u64::as_fi_datatype()
+                || op != FetchAtomicOp::Sum.as_raw() || context.is_null() { return -22; }
+            let input = std::slice::from_raw_parts(iov, count);
+            let output = std::slice::from_raw_parts_mut(result, result_count);
+            if *desc != 0x10usize as *mut c_void || *result_desc != 0x20usize as *mut c_void { return -22; }
+            for (a, b) in input.iter().zip(output.iter_mut()) {
+                if a.count != b.count { return -22; }
+                std::ptr::copy_nonoverlapping(a.addr.cast::<u64>(), b.addr.cast::<u64>(), a.count);
+            }
+        }
+        CALLS.fetch_add(1, Ordering::SeqCst); 0
+    }
+    unsafe extern "C" fn message(
+        _ep: EpRawFid, msg: *const libfabric_sys::fi_msg_atomic, compare: *const libfabric_sys::fi_ioc,
+        compare_desc: *mut *mut c_void, compare_count: usize, result: *mut libfabric_sys::fi_ioc,
+        result_desc: *mut *mut c_void, result_count: usize, flags: u64,
+    ) -> isize {
+        // SAFETY: synchronous fake provider receives the live native message and vector storage from this test.
+        unsafe {
+            let msg = &*msg;
+            if msg.iov_count != 1 || compare_count != 1 || result_count != 1 || msg.rma_iov_count != 1
+                || msg.datatype != u64::as_fi_datatype() || msg.op != crate::enums::CompareAtomicOp::Cswap.as_raw()
+                || flags != libfabric_sys::FI_COMPLETION as u64 || msg.context.is_null()
+                || compare_desc.is_null() || result_desc.is_null() { return -22; }
+            let remote = &*msg.rma_iov;
+            if remote.addr != 0x1000 || remote.key != 7 || remote.count != 2 { return -22; }
+            let input = &*msg.msg_iov; let compare = &*compare; let result = &mut *result;
+            if input.count != 2 || compare.count != 2 || result.count != 2 { return -22; }
+            std::ptr::copy_nonoverlapping(compare.addr.cast::<u64>(), result.addr.cast::<u64>(), 2);
+        }
+        CALLS.fetch_add(1, Ordering::SeqCst); -11 // verify native error propagation too
+    }
+    #[test]
+    fn production_vector_and_message_calls_preserve_native_shapes() {
+        CALLS.store(0, Ordering::SeqCst);
+        // SAFETY: nullable function-pointer vtables and raw pointer fields have valid zero representations.
+        let mut atomic: libfabric_sys::fi_ops_atomic = unsafe { std::mem::zeroed() };
+        atomic.size = std::mem::size_of_val(&atomic); atomic.readwritev = Some(vector); atomic.compwritemsg = Some(message);
+        let mut ops: libfabric_sys::fi_ops = unsafe { std::mem::zeroed() }; ops.close = Some(close);
+        let mut endpoint: libfabric_sys::fid_ep = unsafe { std::mem::zeroed() }; endpoint.atomic = &mut atomic; endpoint.fid.ops = &mut ops;
+        let probe = Probe(crate::fid::OwnedTypedFid::from(&mut endpoint as EpRawFid));
+        let input0 = [3u64, 5]; let input1 = [7u64]; let iov = [crate::iovec::Ioc::from_slice(&input0), crate::iovec::Ioc::from_slice(&input1)];
+        let mut out0 = [0u64; 2]; let mut out1 = [0u64];
+        let mut output = [crate::iovec::IocMut::from_slice(&mut out0), crate::iovec::IocMut::from_slice(&mut out1)];
+        let desc = [MemoryRegionDesc::from_raw(0x10usize as *mut c_void); 2];
+        let res_desc = [MemoryRegionDesc::from_raw(0x20usize as *mut c_void); 2];
+        let key = MappedMemoryRegionKey::for_atomic_test(7);
+        let mut context_word = 0u64;
+        // SAFETY: fake provider completes synchronously; vectors, descriptors, endpoint and context remain live.
+        unsafe { probe.fetch_atomicv_impl(&iov, Some(&desc), &mut output, Some(&res_desc), None,
+            RemoteMemoryAddress::<u64>::from_raw(0x1000usize as *const u64), &key,
+            Some((&mut context_word as *mut u64).cast()), FetchAtomicOp::Sum) }.unwrap();
+        assert_eq!(out0, input0); assert_eq!(out1, input1);
+        let mut remote = crate::iovec::RemoteMemAddrAtomicVec::<u64>::new();
+        remote.push_raw(RemoteMemoryAddress::from_raw(0x1000usize as *const u8), 2, &key);
+        let mut context = crate::Context(crate::ContextType::Context1(Box::new(crate::Context1::new(9))));
+        let request_iov = [crate::iovec::Ioc::from_slice(&input0)];
+        let msg = crate::msg::MsgCompareAtomicConnected::from_ioc_slice(
+            &request_iov, Some(&desc[..1]), &remote, crate::enums::CompareAtomicOp::Cswap, None, &mut context,
+        );
+        let compare_values = [13u64, 17]; let compare_iov = [crate::iovec::Ioc::from_slice(&compare_values)];
+        let mut result_values = [0u64; 2]; let mut result_iov = [crate::iovec::IocMut::from_slice(&mut result_values)];
+        let options = AtomicMsgOptions::new().completion();
+        // SAFETY: all message/vector/descriptor/context storage stays live for synchronous fake execution.
+        let error = unsafe { probe.compare_atomicmsg_impl(Either::Right(&msg), &compare_iov, Some(&desc[..1]),
+            &mut result_iov, Some(&res_desc[..1]), options) }.unwrap_err();
+        assert_eq!(error.c_err, 11);
+        assert_eq!(result_values, compare_values);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+        drop(probe);
+    }
+}
+
 pub trait AtomicValidEp: AsTypedFid<EpRawFid> {
+    /// # Safety
+    /// The endpoint must be live and queried under its configured threading/lifetime rules. This query writes
+    /// only its stack-local count and does not extend the lifetime of any posted operation.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn atomicvalid<T: AsFiType>(
         &self,
         op: crate::enums::AtomicOp,
@@ -7035,6 +8243,10 @@ pub trait AtomicValidEp: AsTypedFid<EpRawFid> {
         }
     }
 
+    /// # Safety
+    /// The endpoint must be live and queried under its configured threading/lifetime rules. This query writes
+    /// only its stack-local count and does not extend the lifetime of any posted operation.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn fetch_atomicvalid<T: AsFiType>(
         &self,
         op: crate::enums::FetchAtomicOp,
@@ -7058,6 +8270,10 @@ pub trait AtomicValidEp: AsTypedFid<EpRawFid> {
         }
     }
 
+    /// # Safety
+    /// The endpoint must be live and queried under its configured threading/lifetime rules. This query writes
+    /// only its stack-local count and does not extend the lifetime of any posted operation.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn compare_atomicvalid<T: AsFiType>(
         &self,
         op: crate::enums::CompareAtomicOp,
