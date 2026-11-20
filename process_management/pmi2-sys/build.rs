@@ -26,26 +26,27 @@ fn find_pmi2_normal(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::
     let include_dir = env_inner("PMI2_INCLUDE_DIR").map(PathBuf::from);
 
     if let (Some(lib_dir), Some(include_dir)) = (lib_dir, include_dir) {
-        match std::os::unix::fs::symlink(&lib_dir, out_path.join("lib")) {
-            Ok(_) => {}
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::AlreadyExists {
-                    std::fs::remove_file(out_path.join("lib")).unwrap();
-                    std::os::unix::fs::symlink(&lib_dir, out_path.join("lib")).unwrap();
+        // A previous vendored build owns OUT_DIR/lib and include as real
+        // directories. External selection must not silently keep those files.
+        let external = out_path.join("external-pmi");
+        std::fs::create_dir_all(&external).expect("create external PMI2 selection directory");
+        for (name, target) in [("lib", &lib_dir), ("include", &include_dir)] {
+            let link = external.join(name);
+            match std::fs::symlink_metadata(&link) {
+                Ok(metadata) => {
+                    assert!(metadata.file_type().is_symlink(), "PMI2 selection path is not a symlink: {}", link.display());
+                    if std::fs::read_link(&link).expect("read PMI2 selection link") == *target {
+                        continue;
+                    }
+                    std::fs::remove_file(&link).expect("remove stale PMI2 selection link");
                 }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("inspect PMI2 selection link {}: {error}", link.display()),
             }
+            std::os::unix::fs::symlink(target, &link).expect("link external PMI2 selection");
         }
-        match std::os::unix::fs::symlink(&include_dir, out_path.join("include")) {
-            Ok(_) => {}
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::AlreadyExists {
-                    std::fs::remove_file(out_path.join("include")).unwrap();
-                    std::os::unix::fs::symlink(&include_dir, out_path.join("include")).unwrap();
-                }
-            }
-        }
-        println!("cargo:root={}", out_path.display());
-        return (out_path.join("lib"), out_path.join("include"));
+        println!("cargo:root={}", external.display());
+        return (external.join("lib"), external.join("include"));
     }
     else {
         panic!("PMI2_LIB_DIR and PMI2_INCLUDE_DIR must be set to use a non-vendored PMI implementation");
@@ -56,7 +57,7 @@ fn find_pmi2(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::path::P
     #[cfg(feature = "vendored")]
     {
         if env_inner("PMI2_NO_VENDORED").map_or(true, |v| v == "0") {
-            let artifacts =  pmi_mpich_src::Build::new().build(pmi_mpich_src::Protocol::V1);
+            let artifacts =  pmi_mpich_src::Build::new().build(pmi_mpich_src::Protocol::V2);
             return (
                 artifacts.lib_dir().to_path_buf(),
                 artifacts.include_dir().to_path_buf(),

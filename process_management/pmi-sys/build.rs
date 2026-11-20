@@ -26,26 +26,28 @@ fn find_pmi_normal(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::p
     let include_dir = env_inner("PMI_INCLUDE_DIR").map(PathBuf::from);
 
     if let (Some(lib_dir), Some(include_dir)) = (lib_dir, include_dir) {
-        match std::os::unix::fs::symlink(&lib_dir, out_path.join("lib")) {
-            Ok(_) => {}
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::AlreadyExists {
-                    std::fs::remove_file(out_path.join("lib")).unwrap();
-                    std::os::unix::fs::symlink(&lib_dir, out_path.join("lib")).unwrap();
+        // Do not reuse OUT_DIR/lib or include: a prior vendored build owns real
+        // directories there. Keep external selection separate and refresh only
+        // links that this path created, never the caller's installation.
+        let external = out_path.join("external-pmi");
+        std::fs::create_dir_all(&external).expect("create external PMI selection directory");
+        for (name, target) in [("lib", &lib_dir), ("include", &include_dir)] {
+            let link = external.join(name);
+            match std::fs::symlink_metadata(&link) {
+                Ok(metadata) => {
+                    assert!(metadata.file_type().is_symlink(), "PMI selection path is not a symlink: {}", link.display());
+                    if std::fs::read_link(&link).expect("read PMI selection link") == *target {
+                        continue;
+                    }
+                    std::fs::remove_file(&link).expect("remove stale PMI selection link");
                 }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => panic!("inspect PMI selection link {}: {error}", link.display()),
             }
+            std::os::unix::fs::symlink(target, &link).expect("link external PMI selection");
         }
-        match std::os::unix::fs::symlink(&include_dir, out_path.join("include")) {
-            Ok(_) => {}
-            Err(e) => {
-                if e.kind() != std::io::ErrorKind::AlreadyExists {
-                    std::fs::remove_file(out_path.join("include")).unwrap();
-                    std::os::unix::fs::symlink(&include_dir, out_path.join("include")).unwrap();
-                }
-            }
-        }
-        println!("cargo:root={}", out_path.display());
-        return (out_path.join("lib"), out_path.join("include"));
+        println!("cargo:root={}", external.display());
+        return (external.join("lib"), external.join("include"));
     }
     else {
         panic!("PMI_LIB_DIR and PMI_INCLUDE_DIR must be set to use a non-vendored PMI implementation");

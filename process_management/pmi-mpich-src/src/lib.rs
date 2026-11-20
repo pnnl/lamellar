@@ -156,6 +156,9 @@ impl Build {
 
         let dest = out_dir.join("src");
         let src = source_dir();
+        // This helper runs inside pmi{,2}-sys's build script. Cargo otherwise
+        // only tracks that caller's build.rs and misses edits to vendored C.
+        println!("cargo:rerun-if-changed={}", src.display());
 
         copy_rec(&src, &dest).expect(&format!("Failed to copy {} to {}", src.display(), dest.display()));
         
