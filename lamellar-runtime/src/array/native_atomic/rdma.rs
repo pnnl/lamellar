@@ -1,3 +1,5 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use futures_util::future::join_all;
 use parking_lot::Mutex;
 
@@ -41,6 +43,9 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub fn put(&self, index: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: no caller obligation is needed: the value is passed by value, the sealed implementation maps the
+        // global index through the array's distribution and panics if it is out of bounds, and the element is
+        // accessed with this variant's atomic discipline.
         unsafe { <Self as LamellarRdmaPut<T>>::put(self, index, data, Sealed) }
     }
 
@@ -74,6 +79,9 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub fn put_unmanaged(&self, index: usize, data: T) {
+        // SAFETY: no caller obligation is needed: the value is passed by value, the sealed implementation maps the
+        // global index through the array's distribution and panics if it is out of bounds, and the element is
+        // accessed with this variant's atomic discipline.
         unsafe { <Self as LamellarRdmaPut<T>>::put_unmanaged(self, index, data, Sealed) }
     }
 
@@ -119,6 +127,8 @@ impl<T: Dist> NativeAtomicArray<T> {
         index: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaPut<T>>::put_buffer(self, index, buf.into(), Sealed) }
     }
 
@@ -161,6 +171,8 @@ impl<T: Dist> NativeAtomicArray<T> {
         index: usize,
         buf: U,
     ) {
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe {
             <Self as LamellarRdmaPut<T>>::put_buffer_unmanaged(self, index, buf.into(), Sealed)
         }
@@ -199,6 +211,8 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub fn put_pe(&self, pe: usize, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: no caller obligation is needed: the value is passed by value and the remote handler stores it through
+        // bounds-checked slice indexing of that PE's local data (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, Sealed) }
     }
 
@@ -231,6 +245,8 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T) {
+        // SAFETY: no caller obligation is needed: the value is passed by value and the remote handler stores it through
+        // bounds-checked slice indexing of that PE's local data (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_unmanaged(self, pe, offset, data, Sealed) }
     }
 
@@ -281,6 +297,8 @@ impl<T: Dist> NativeAtomicArray<T> {
         offset: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer(self, pe, offset, buf.into(), Sealed) }
     }
 
@@ -326,6 +344,8 @@ impl<T: Dist> NativeAtomicArray<T> {
         offset: usize,
         buf: U,
     ) {
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe {
             <Self as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
                 self,
@@ -365,6 +385,8 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub fn put_all(&self, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: no caller obligation is needed: the value is passed by value and the remote handler stores it through
+        // bounds-checked slice indexing of that PE's local data (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaPut<T>>::put_all(self, offset, data, Sealed) }
     }
 
@@ -393,6 +415,8 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub fn put_all_unmanaged(&self, offset: usize, data: T) {
+        // SAFETY: no caller obligation is needed: the value is passed by value and the remote handler stores it through
+        // bounds-checked slice indexing of that PE's local data (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_unmanaged(self, offset, data, Sealed) }
     }
 
@@ -436,7 +460,9 @@ impl<T: Dist> NativeAtomicArray<T> {
         offset: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
-        <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -475,7 +501,9 @@ impl<T: Dist> NativeAtomicArray<T> {
         offset: usize,
         buf: U,
     ) {
-        <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -505,6 +533,9 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub fn get(&self, index: usize) -> ArrayRdmaGetHandle<T> {
+        // SAFETY: no caller obligation is needed: the value is passed by value, the sealed implementation maps the
+        // global index through the array's distribution and panics if it is out of bounds, and the element is
+        // accessed with this variant's atomic discipline.
         unsafe { <Self as LamellarRdmaGet<T>>::get(self, index, Sealed) }
     }
 
@@ -535,6 +566,9 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub fn blocking_get(&self, index: usize) -> T {
+        // SAFETY: no caller obligation is needed: the value is passed by value, the sealed implementation maps the
+        // global index through the array's distribution and panics if it is out of bounds, and the element is
+        // accessed with this variant's atomic discipline.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get(self, index, Sealed) }
     }
 
@@ -570,7 +604,9 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub unsafe fn get_buffer(&self, index: usize, num_elems: usize) -> ArrayRdmaGetBufferHandle<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -605,7 +641,9 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub unsafe fn blocking_get_buffer(&self, index: usize, num_elems: usize) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::blocking_get_buffer(self, index, num_elems, Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_buffer(self, index, num_elems, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -652,7 +690,9 @@ impl<T: Dist> NativeAtomicArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -695,7 +735,9 @@ impl<T: Dist> NativeAtomicArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer(self, index, data, Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -738,7 +780,9 @@ impl<T: Dist> NativeAtomicArray<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(self, index, data, Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -769,6 +813,8 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub fn get_pe(&self, pe: usize, offset: usize) -> ArrayRdmaGetHandle<T> {
+        // SAFETY: no caller obligation is needed: the sealed implementation owns the request and reply, and the
+        // remote handler asserts that `offset` is one of that PE's local elements (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }
     }
 
@@ -799,6 +845,8 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// }
     ///```
     pub fn blocking_get_pe(&self, pe: usize, offset: usize) -> T {
+        // SAFETY: no caller obligation is needed: the sealed implementation owns the request and reply, and the
+        // remote handler asserts that `offset` is one of that PE's local elements (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_pe(self, pe, offset, Sealed) }
     }
 
@@ -838,7 +886,9 @@ impl<T: Dist> NativeAtomicArray<T> {
         offset: usize,
         num_elems: usize,
     ) -> ArrayRdmaGetBufferHandle<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -877,7 +927,9 @@ impl<T: Dist> NativeAtomicArray<T> {
         offset: usize,
         num_elems: usize,
     ) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(self, pe, offset, num_elems, Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(self, pe, offset, num_elems, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -922,7 +974,9 @@ impl<T: Dist> NativeAtomicArray<T> {
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -967,7 +1021,9 @@ impl<T: Dist> NativeAtomicArray<T> {
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(self, pe, offset, data, Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(self, pe, offset, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1011,7 +1067,9 @@ impl<T: Dist> NativeAtomicArray<T> {
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(self, pe, offset, data, Sealed)
+        // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
+        // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(self, pe, offset, data, Sealed) }
     }
 }
 impl<T: Dist> LamellarRdmaPut<T> for NativeAtomicArray<T> {
@@ -1061,6 +1119,8 @@ impl<T: Dist> LamellarRdmaPut<T> for NativeAtomicArray<T> {
             NativeAtomicRemotePePutAm {
                 array: self.clone().into(), //inner of the indices we need to place data into
                 start_index: offset,
+                // SAFETY: views the by-value `data: T` (alive for this call) as its `size_of::<T>()` object bytes, copied at once
+                // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
                 data: unsafe {
                     std::slice::from_raw_parts(
                         &data as *const T as *const u8,
@@ -1082,6 +1142,8 @@ impl<T: Dist> LamellarRdmaPut<T> for NativeAtomicArray<T> {
             NativeAtomicRemotePePutAm {
                 array: self.clone().into(), //inner of the indices we need to place data into
                 start_index: offset,
+                // SAFETY: views the by-value `data: T` (alive for this call) as its `size_of::<T>()` object bytes, copied at once
+                // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
                 data: unsafe {
                     std::slice::from_raw_parts(
                         &data as *const T as *const u8,
@@ -1133,6 +1195,8 @@ impl<T: Dist> LamellarRdmaPut<T> for NativeAtomicArray<T> {
         let req = self.exec_am_all_tg(NativeAtomicRemotePePutAm {
             array: self.clone().into(), //inner of the indices we need to place data into
             start_index: offset,
+            // SAFETY: views the by-value `data: T` (alive for this call) as its `size_of::<T>()` object bytes, copied at once
+            // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
             data: unsafe {
                 std::slice::from_raw_parts(&data as *const T as *const u8, std::mem::size_of::<T>())
                     .to_vec()
@@ -1148,6 +1212,8 @@ impl<T: Dist> LamellarRdmaPut<T> for NativeAtomicArray<T> {
         let _ = self.spawn_am_all_tg(NativeAtomicRemotePePutAm {
             array: self.clone().into(), //inner of the indices we need to place data into
             start_index: offset,
+            // SAFETY: views the by-value `data: T` (alive for this call) as its `size_of::<T>()` object bytes, copied at once
+            // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
             data: unsafe {
                 std::slice::from_raw_parts(&data as *const T as *const u8, std::mem::size_of::<T>())
                     .to_vec()
@@ -1205,7 +1271,9 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         }
     }
     unsafe fn blocking_get(&self, index: usize, _: Sealed) -> T {
-        <Self as LamellarRdmaGet<T>>::get(self, index, Sealed).block()
+        // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
+        // the arguments are forwarded unchanged to the sibling sealed operation.
+        unsafe { <Self as LamellarRdmaGet<T>>::get(self, index, Sealed) }.block()
     }
     unsafe fn get_buffer(
         &self,
@@ -1226,7 +1294,9 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
     }
 
     unsafe fn blocking_get_buffer(&self, index: usize, num_elems: usize, _: Sealed) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed).block()
+        // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
+        // the arguments are forwarded unchanged to the sibling sealed operation.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed) }.block()
     }
     unsafe fn get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
@@ -1252,7 +1322,9 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed).block()
+        // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
+        // the arguments are forwarded unchanged to the sibling sealed operation.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }.block()
     }
     unsafe fn get_into_buffer_unmanaged<B: AsLamellarBuffer<T>>(
         &self,
@@ -1260,7 +1332,9 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        let _ = <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed).spawn();
+        // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
+        // the arguments are forwarded unchanged to the sibling sealed operation.
+        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }.spawn();
     }
 
     unsafe fn get_pe(&self, pe: usize, offset: usize, _: Sealed) -> ArrayRdmaGetHandle<T> {
@@ -1278,7 +1352,9 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         }
     }
     unsafe fn blocking_get_pe(&self, pe: usize, offset: usize, _: Sealed) -> T {
-        <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed).block()
+        // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
+        // the arguments are forwarded unchanged to the sibling sealed operation.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }.block()
     }
 
     unsafe fn get_buffer_pe(
@@ -1289,6 +1365,8 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         _: Sealed,
     ) -> ArrayRdmaGetBufferHandle<T> {
         // filled by the remote get-buffer AM before the handle returns it
+        // SAFETY: the region is only read after the remote get AM(s) awaited by the returned handle / below have
+        // written every element of it; it is not exposed before that.
         let buf = unsafe { self.array.team_rt().alloc_one_sided_mem_region_uninit(num_elems) };
         let req = self.exec_am_pe_tg(
             pe,
@@ -1296,6 +1374,8 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
                 array: self.clone().into(),
                 offset,
                 num_elems,
+                // SAFETY: reinterprets the element region as bytes covering exactly the same memory; the remote side only
+                // writes object bytes of `T` elements into it.
                 buf: unsafe { buf.clone().to_base::<u8>() },
             },
         );
@@ -1312,7 +1392,9 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         num_elems: usize,
         _: Sealed,
     ) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed).block()
+        // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
+        // the arguments are forwarded unchanged to the sibling sealed operation.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }.block()
     }
 
     unsafe fn get_into_buffer_pe<B: AsLamellarBuffer<T>>(
@@ -1343,7 +1425,9 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed).block()
+        // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
+        // the arguments are forwarded unchanged to the sibling sealed operation.
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }.block()
     }
     unsafe fn get_into_buffer_unmanaged_pe<B: AsLamellarBuffer<T>>(
         &self,
@@ -1352,7 +1436,9 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) {
-        let _ = <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
+        // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
+        // the arguments are forwarded unchanged to the sibling sealed operation.
+        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
             .spawn();
     }
 }
@@ -1366,12 +1452,17 @@ struct NativeAtomicGetPeAm {
 #[lamellar_impl::rt_am]
 impl LamellarAm for NativeAtomicGetPeAm<T> {
     async fn exec(self) -> Vec<u8> {
-        unsafe {
-            let elem_ptr = self.array.array.ptr_for_local_index(self.local_index);
-            let mut result = vec![0u8; self.array.orig_t.size()];
-            self.array.orig_t.load(elem_ptr, result.as_mut_ptr());
-            result
-        }
+        crate::array::rdma::pe_bounds::assert_local_range(
+            self.local_index,
+            1,
+            self.array.array.inner.num_elems_local(),
+        );
+        // SAFETY: the assert above guarantees `local_index` is one of this PE's local elements, so the pointer
+        // addresses that element inside the local data.
+        let elem_ptr = unsafe { self.array.array.ptr_for_local_index(self.local_index) };
+        let mut result = vec![0u8; self.array.orig_t.size()];
+        self.array.orig_t.load(elem_ptr, result.as_mut_ptr());
+        result
     }
 }
 
@@ -1388,6 +1479,8 @@ impl<T: Dist + 'static> LamellarAm for NativeAtomicInitGetBufferAm<T> {
         let mut reqs = vec![];
         let mut cur_index = 0;
         // every sub-region is filled by a remote get-buffer AM before it is read
+        // SAFETY: the region is only read after the remote get AM(s) awaited by the returned handle / below have
+        // written every element of it; it is not exposed before that.
         let buf = unsafe { lamellar::team.alloc_one_sided_mem_region_uninit::<T>(self.len) };
         let mut bufs = vec![];
         for pe in self
@@ -1407,6 +1500,8 @@ impl<T: Dist + 'static> LamellarAm for NativeAtomicInitGetBufferAm<T> {
                     array: self.array.clone().into(),
                     start_index: self.index,
                     len: self.len,
+                    // SAFETY: reinterprets the element region as bytes covering exactly the same memory; the remote side only
+                    // writes object bytes of `T` elements into it.
                     buf: unsafe { temp_buf.clone().to_base::<u8>() },
                 };
                 bufs.push(temp_buf.clone());
@@ -1414,23 +1509,18 @@ impl<T: Dist + 'static> LamellarAm for NativeAtomicInitGetBufferAm<T> {
                 cur_index += len;
             }
         }
-        let num_pes = reqs.len();
         join_all(reqs).await;
         match self.array.array.inner.distribution {
+            // SAFETY: every remote get AM was awaited above and each wrote its whole sub-region, so all `self.len`
+            // elements are initialized; no other handle to this region is still in use.
             Distribution::Block => unsafe { buf.as_slice().to_vec() },
             Distribution::Cyclic => {
-                let mut data: Vec<T> = unsafe {
-                    let mut v = Vec::with_capacity(self.len);
-                    v.set_len(self.len);
-                    v
-                };
-                for (k, buf) in bufs.iter().enumerate() {
-                    let buf_slice = unsafe { buf.as_slice() };
-                    for (i, val) in buf_slice.iter().enumerate() {
-                        data[i * num_pes + k] = *val;
-                    }
-                }
-                data
+                let shards: Vec<&[T]> = bufs.iter().map(|buf| {
+                    // SAFETY: all get-buffer AMs completed above; these disjoint received shards are initialized
+                    // and kept live by bufs while the safe interleaver copies them into global cyclic order.
+                    unsafe { buf.as_slice() }
+                }).collect();
+                crate::array::rdma::cyclic_get::interleave(&shards, self.len)
             }
         }
     }
@@ -1448,28 +1538,35 @@ impl LamellarAm for NativeAtomicRemoteGetBufferAm {
     //we cant directly do a put from the array in to the data buf
     //because we need to guarantee the put operation is atomic (maybe iput would work?)
     async fn exec(self) {
-        unsafe {
-            let data = if let Some((elems, _indices)) = self
-                .array
-                .array
-                .local_elements_for_range(self.start_index, self.len)
-            {
-                let mut data = elems.to_vec();
-                let src_ptr = elems.as_mut_ptr();
-                let dst_ptr = data.as_mut_ptr();
-                for offset in (0..data.len()).step_by(self.array.orig_t.size()) {
-                    self.array.orig_t.load(
-                        src_ptr.offset(offset as isize),
-                        dst_ptr.offset(offset as isize),
-                    );
-                }
-                data
-            } else {
-                vec![]
-            };
-            if data.len() > 0 {
-                self.buf.put_buffer(0, data).await;
+        // SAFETY: `local_elements_for_range` panics if the requested range is outside the array, so the returned bytes
+        // are this PE's elements of that range. Other tasks may access the same elements concurrently; they are only
+        // read or written below through the array's atomic/lock discipline or as plain bytes of `Copy` data.
+        let data = if let Some((elems, _indices)) = unsafe { self
+            .array
+            .array
+            .local_elements_for_range(self.start_index, self.len) }
+        {
+            let mut data = elems.to_vec();
+            let src_ptr = elems.as_mut_ptr();
+            let dst_ptr = data.as_mut_ptr();
+            for offset in (0..data.len()).step_by(self.array.orig_t.size()) {
+                self.array.orig_t.load(
+                    // SAFETY: `offset` steps by the element size and stays below `data.len()`; `elems` and its copy `data` have
+                    // the same length, so the pointer is inside the allocation it was derived from.
+                    unsafe { src_ptr.offset(offset as isize) },
+                    // SAFETY: same bound as the source pointer above.
+                    unsafe { dst_ptr.offset(offset as isize) },
+                );
             }
+            data
+        } else {
+            vec![]
+        };
+        if data.len() > 0 {
+            // SAFETY: `self.buf` is the requester's one-sided region for this PE's share of the get, kept alive by the
+            // requester until this AM completes; `data` holds exactly the bytes read above. Elements travel as raw object
+            // bytes, like every Block/PE transfer in this layer.
+            unsafe { self.buf.put_buffer(0, data) }.await;
         }
     }
 }
@@ -1485,15 +1582,26 @@ struct NativeAtomicRemoteGetBufferPeAm {
 #[lamellar_impl::rt_am]
 impl LamellarAm for NativeAtomicRemoteGetBufferPeAm {
     async fn exec(self) {
+        crate::array::rdma::pe_bounds::assert_local_range(
+            self.offset,
+            self.num_elems,
+            self.array.array.inner.num_elems_local(),
+        );
+        // SAFETY: the assert above guarantees `offset..offset + num_elems` lies inside this PE's local elements,
+        // so this is a pointer to the first requested element inside the local data.
         let local_ptr = unsafe { self.array.array.ptr_for_local_index(self.offset) };
         let orig_t_size = self.array.orig_t.size();
         let mut data = vec![0u8; self.num_elems * orig_t_size];
         for i in 0..self.num_elems {
+            // SAFETY: `i < num_elems`, and the assert above keeps `offset + num_elems` inside the local elements.
             let elem_ptr = unsafe { local_ptr.add(i * orig_t_size) };
             self.array
                 .orig_t
+                // SAFETY: `data` was allocated with `num_elems * orig_t_size` bytes and `i < num_elems`.
                 .load(elem_ptr, unsafe { data.as_mut_ptr().add(i * orig_t_size) });
         }
+        // SAFETY: `self.buf` is the requester's one-sided region sized for `num_elems` elements and kept alive by the
+        // requester until this AM completes; `data` holds exactly those elements' object bytes.
         unsafe { self.buf.put_buffer(0, data).await };
     }
 }
@@ -1527,42 +1635,46 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
             reqs.push(self.array.spawn_am_pe_tg(pe, remote_am));
         }
 
-        unsafe {
-            match self.array.array.inner.distribution {
-                Distribution::Block => {
-                    let mut cur_index = 0;
+        match self.array.array.inner.distribution {
+            Distribution::Block => {
+                let mut cur_index = 0;
 
-                    let buf_slice = buf.as_mut_slice();
-                    let buf_u8_slice = std::slice::from_raw_parts_mut(
-                        buf_slice.as_mut_ptr() as *mut u8,
-                        buf_slice.len() * std::mem::size_of::<T>(),
-                    );
-                    for req in reqs.drain(..) {
-                        let data = req.await;
-                        buf_u8_slice[cur_index..(cur_index + data.len())].copy_from_slice(&data);
-                        cur_index += data.len();
-                    }
+                let buf_slice = buf.as_mut_slice();
+                // SAFETY: views the caller's exclusively borrowed `[T]` destination as bytes of the same total length; `u8` has
+                // no alignment requirement. The bytes written into it are object bytes of `T` elements read on the remote PE.
+                let buf_u8_slice = unsafe { std::slice::from_raw_parts_mut(
+                    buf_slice.as_mut_ptr() as *mut u8,
+                    buf_slice.len() * std::mem::size_of::<T>(),
+                ) };
+                for req in reqs.drain(..) {
+                    let data = req.await;
+                    buf_u8_slice[cur_index..(cur_index + data.len())].copy_from_slice(&data);
+                    cur_index += data.len();
                 }
-                Distribution::Cyclic => {
-                    let buf_slice = buf.as_mut_slice();
-                    let num_pes = reqs.len();
-                    for (start_index, req) in reqs.drain(..).enumerate() {
-                        let data = req.await;
-                        let data_aligned = data.as_ptr() as usize % std::mem::align_of::<T>() == 0;
-                        if data_aligned {
-                            let data_t_slice = std::slice::from_raw_parts(
-                                data.as_ptr() as *const T,
-                                data.len() / std::mem::size_of::<T>(),
-                            );
-                            for (i, val) in data_t_slice.iter().enumerate() {
-                                buf_slice[start_index + i * num_pes] = *val;
-                            }
-                        } else {
-                            let data_t_ptr = data.as_ptr() as *mut T;
-                            for i in 0..(data.len() / std::mem::size_of::<T>()) {
-                                buf_slice[start_index + i * num_pes] =
-                                    std::ptr::read_unaligned(data_t_ptr.offset(i as isize));
-                            }
+            }
+            Distribution::Cyclic => {
+                let buf_slice = buf.as_mut_slice();
+                let num_pes = reqs.len();
+                for (start_index, req) in reqs.drain(..).enumerate() {
+                    let data = req.await;
+                    let data_aligned = data.as_ptr() as usize % std::mem::align_of::<T>() == 0;
+                    if data_aligned {
+                        // SAFETY: the alignment of `data` for `T` was checked just above, and the length is the number of whole
+                        // elements in the reply, whose bytes are object bytes of `T` elements read on the remote PE.
+                        let data_t_slice = unsafe { std::slice::from_raw_parts(
+                            data.as_ptr() as *const T,
+                            data.len() / std::mem::size_of::<T>(),
+                        ) };
+                        for (i, val) in data_t_slice.iter().enumerate() {
+                            buf_slice[start_index + i * num_pes] = *val;
+                        }
+                    } else {
+                        let data_t_ptr = data.as_ptr() as *mut T;
+                        for i in 0..(data.len() / std::mem::size_of::<T>()) {
+                            buf_slice[start_index + i * num_pes] =
+                                // SAFETY: `i` is below the number of whole `T` elements in `data`, so the unaligned read stays inside the
+                                // reply; the bytes are object bytes of a `T` element read on the remote PE.
+                                unsafe { std::ptr::read_unaligned(data_t_ptr.offset(i as isize)) };
                         }
                     }
                 }
@@ -1584,26 +1696,30 @@ impl LamellarAm for NativeAtomicRemoteGetIntoBufferAm {
     //because we need to guarantee the put operation is atomic (maybe iput would work?)
     async fn exec(self) -> Vec<u8> {
         // println!("in NativeAtomic remotegetam {:?} {:?}",self.start_index,self.len);
-        unsafe {
-            match self
-                .array
-                .array
-                .local_elements_for_range(self.start_index, self.len)
-            {
-                Some((elems, _indices)) => {
-                    let mut data = elems.to_vec();
-                    let src_ptr = elems.as_mut_ptr();
-                    let dst_ptr = data.as_mut_ptr();
-                    for offset in (0..data.len()).step_by(self.array.orig_t.size()) {
-                        self.array.orig_t.load(
-                            src_ptr.offset(offset as isize),
-                            dst_ptr.offset(offset as isize),
-                        );
-                    }
-                    data
+        // SAFETY: `local_elements_for_range` panics if the requested range is outside the array, so the returned bytes
+        // are this PE's elements of that range. Other tasks may access the same elements concurrently; they are only
+        // read or written below through the array's atomic/lock discipline or as plain bytes of `Copy` data.
+        match unsafe { self
+            .array
+            .array
+            .local_elements_for_range(self.start_index, self.len) }
+        {
+            Some((elems, _indices)) => {
+                let mut data = elems.to_vec();
+                let src_ptr = elems.as_mut_ptr();
+                let dst_ptr = data.as_mut_ptr();
+                for offset in (0..data.len()).step_by(self.array.orig_t.size()) {
+                    self.array.orig_t.load(
+                        // SAFETY: `offset` steps by the element size and stays below `data.len()`; `elems` and its copy `data` have
+                        // the same length, so the pointer is inside the allocation it was derived from.
+                        unsafe { src_ptr.offset(offset as isize) },
+                        // SAFETY: same bound as the source pointer above.
+                        unsafe { dst_ptr.offset(offset as isize) },
+                    );
                 }
-                None => vec![],
+                data
             }
+            None => vec![],
         }
     }
 }
@@ -1618,13 +1734,22 @@ struct NativeAtomicRemoteGetIntoBufferPeAm {
 #[lamellar_impl::rt_am]
 impl LamellarAm for NativeAtomicRemoteGetIntoBufferPeAm {
     async fn exec(self) -> Vec<u8> {
+        crate::array::rdma::pe_bounds::assert_local_range(
+            self.offset,
+            self.num_elems,
+            self.array.array.inner.num_elems_local(),
+        );
+        // SAFETY: the assert above guarantees `offset..offset + num_elems` lies inside this PE's local elements,
+        // so this is a pointer to the first requested element inside the local data.
         let local_ptr = unsafe { self.array.array.ptr_for_local_index(self.offset) };
         let orig_t_size = self.array.orig_t.size();
         let mut data = vec![0u8; self.num_elems * orig_t_size];
         for i in 0..self.num_elems {
+            // SAFETY: `i < num_elems`, and the assert above keeps `offset + num_elems` inside the local elements.
             let elem_ptr = unsafe { local_ptr.add(i * orig_t_size) };
             self.array
                 .orig_t
+                // SAFETY: `data` was allocated with `num_elems * orig_t_size` bytes and `i < num_elems`.
                 .load(elem_ptr, unsafe { data.as_mut_ptr().add(i * orig_t_size) });
         }
         data
@@ -1640,93 +1765,91 @@ pub(crate) struct NativeAtomicInitPutBufferAm<T: Dist> {
 #[lamellar_impl::rt_am_local]
 impl<T: Dist + 'static> LamellarAm for NativeAtomicInitPutBufferAm<T> {
     async fn exec(self) {
-        unsafe {
-            // let u8_buf = self.buf.clone().to_base::<u8>();
-            let mut reqs = vec![];
-            match self.array.array.inner.distribution {
-                Distribution::Block => {
-                    let mut cur_index = 0;
-                    for pe in self
-                        .array
-                        .array
-                        .pes_for_range(self.index, self.buf.len())
-                        .into_iter()
-                    {
-                        if let Some(len) = self.array.array.num_elements_on_pe_for_range(
-                            pe,
-                            self.index,
-                            self.buf.len(),
-                        ) {
-                            // let u8_buf_len = len * std::mem::size_of::<T>();
-                            // println!("pe {:?} index: {:?} len {:?} buflen {:?} putting {:?}",pe,self.index,len, self.buf.len(),&u8_buf.as_slice().unwrap()[cur_index..(cur_index+u8_buf_len)]);
-                            let remote_am = NativeAtomicRemotePutAm {
-                                array: self.array.clone().into(), //inner of the indices we need to place data into
-                                start_index: self.index,
-                                len: self.buf.len(),
-                                data: self.buf.sub_region(cur_index..(cur_index + len)).to_bytes(),
-                            };
-                            reqs.push(self.array.spawn_am_pe_tg(pe, remote_am));
-                            cur_index += len;
-                        } else {
-                            panic!("this should not be possible");
-                        }
-                    }
-                }
-                Distribution::Cyclic => {
-                    let num_pes = ArrayExecAm::team_rt(&self.array).num_pes();
-                    let mut pe_u8_vecs: HashMap<usize, Vec<u8>> = HashMap::new();
-                    let mut pe_t_slices: HashMap<usize, &mut [T]> = HashMap::new();
-                    let buf_slice = self.buf.as_slice();
-                    for pe in self
-                        .array
-                        .array
-                        .pes_for_range(self.index, self.buf.len())
-                        .into_iter()
-                    {
-                        if let Some(len) = self.array.array.num_elements_on_pe_for_range(
-                            pe,
-                            self.index,
-                            self.buf.len(),
-                        ) {
-                            // println!("len {:?} buf len {:?} ",len,self.buf.len());
-                            let mut u8_vec = vec![0u8; len * std::mem::size_of::<T>()];
-                            let t_slice =
-                                std::slice::from_raw_parts_mut(u8_vec.as_mut_ptr() as *mut T, len);
-                            pe_u8_vecs.insert(pe, u8_vec);
-                            pe_t_slices.insert(pe, t_slice);
-                        }
-                    }
-                    for (buf_index, index) in
-                        (self.index..(self.index + self.buf.len())).enumerate()
-                    {
-                        let pe = match self.array.array.pe_for_dist_index(index) {
-                            Some(pe) => pe % num_pes,
-                            None => panic!(
-                                "Index: {index} is out of bounds for array of length: {:?}",
-                                self.array.array.inner.size
-                            ),
-                        };
-                        // println!("pe {:?} tslice index {:?} buf_index {:?}",pe,buf_index/num_pes,buf_index);
-                        pe_t_slices.get_mut(&pe).unwrap()[buf_index / num_pes] =
-                            buf_slice[buf_index];
-                    }
-                    for (pe, vec) in pe_u8_vecs.drain() {
-                        // println!("pe {:?} vec {:?}",pe,vec);
+        // let u8_buf = self.buf.clone().to_base::<u8>();
+        let mut reqs = vec![];
+        match self.array.array.inner.distribution {
+            Distribution::Block => {
+                let mut cur_index = 0;
+                for pe in self
+                    .array
+                    .array
+                    .pes_for_range(self.index, self.buf.len())
+                    .into_iter()
+                {
+                    if let Some(len) = self.array.array.num_elements_on_pe_for_range(
+                        pe,
+                        self.index,
+                        self.buf.len(),
+                    ) {
+                        // let u8_buf_len = len * std::mem::size_of::<T>();
+                        // println!("pe {:?} index: {:?} len {:?} buflen {:?} putting {:?}",pe,self.index,len, self.buf.len(),&u8_buf.as_slice().unwrap()[cur_index..(cur_index+u8_buf_len)]);
                         let remote_am = NativeAtomicRemotePutAm {
                             array: self.array.clone().into(), //inner of the indices we need to place data into
                             start_index: self.index,
                             len: self.buf.len(),
-                            data: vec,
+                            data: self.buf.sub_region(cur_index..(cur_index + len)).to_bytes(),
                         };
                         reqs.push(self.array.spawn_am_pe_tg(pe, remote_am));
+                        cur_index += len;
+                    } else {
+                        panic!("this should not be possible");
                     }
                 }
             }
-            for req in reqs.drain(..) {
-                req.await;
+            Distribution::Cyclic => {
+                let num_pes = ArrayExecAm::team_rt(&self.array).num_pes();
+                let mut pe_u8_vecs: HashMap<usize, Vec<u8>> = HashMap::new();
+                let buf_slice = self.buf.as_slice();
+                for pe in self
+                    .array
+                    .array
+                    .pes_for_range(self.index, self.buf.len())
+                    .into_iter()
+                {
+                    if let Some(len) = self.array.array.num_elements_on_pe_for_range(
+                        pe,
+                        self.index,
+                        self.buf.len(),
+                    ) {
+                        // println!("len {:?} buf len {:?} ",len,self.buf.len());
+                        let u8_vec = vec![0u8; len * std::mem::size_of::<T>()];
+                        pe_u8_vecs.insert(pe, u8_vec);
+                    }
+                }
+                for (buf_index, index) in
+                    (self.index..(self.index + self.buf.len())).enumerate()
+                {
+                    let pe = match self.array.array.pe_for_dist_index(index) {
+                        Some(pe) => pe % num_pes,
+                        None => panic!(
+                            "Index: {index} is out of bounds for array of length: {:?}",
+                            self.array.array.inner.size
+                        ),
+                    };
+                    // println!("pe {:?} tslice index {:?} buf_index {:?}",pe,buf_index/num_pes,buf_index);
+                    // the staging buffers are bytes: never form a `T` reference over them
+                    crate::array::rdma::cyclic_put::write_slot(
+                        pe_u8_vecs.get_mut(&pe).unwrap(),
+                        buf_index / num_pes,
+                        buf_slice[buf_index],
+                    );
+                }
+                for (pe, vec) in pe_u8_vecs.drain() {
+                    // println!("pe {:?} vec {:?}",pe,vec);
+                    let remote_am = NativeAtomicRemotePutAm {
+                        array: self.array.clone().into(), //inner of the indices we need to place data into
+                        start_index: self.index,
+                        len: self.buf.len(),
+                        data: vec,
+                    };
+                    reqs.push(self.array.spawn_am_pe_tg(pe, remote_am));
+                }
             }
-            // println!("done local put");
         }
+        for req in reqs.drain(..) {
+            req.await;
+        }
+        // println!("done local put");
     }
 }
 
@@ -1742,24 +1865,28 @@ pub(crate) struct NativeAtomicRemotePutAm {
 #[lamellar_impl::rt_am]
 impl LamellarAm for NativeAtomicRemotePutAm {
     async fn exec(self) {
-        unsafe {
-            match self
-                .array
-                .array
-                .local_elements_for_range(self.start_index, self.len)
-            {
-                Some((elems, _indices)) => {
-                    let src_ptr = self.data.as_ptr();
-                    let dst_ptr = elems.as_mut_ptr();
-                    for offset in (0..elems.len()).step_by(self.array.orig_t.size()) {
-                        self.array.orig_t.store(
-                            src_ptr.offset(offset as isize),
-                            dst_ptr.offset(offset as isize),
-                        );
-                    }
+        // SAFETY: `local_elements_for_range` panics if the requested range is outside the array, so the returned bytes
+        // are this PE's elements of that range. Other tasks may access the same elements concurrently; they are only
+        // read or written below through the array's atomic/lock discipline or as plain bytes of `Copy` data.
+        match unsafe { self
+            .array
+            .array
+            .local_elements_for_range(self.start_index, self.len) }
+        {
+            Some((elems, _indices)) => {
+                let src_ptr = self.data.as_ptr();
+                let dst_ptr = elems.as_mut_ptr();
+                for offset in (0..elems.len()).step_by(self.array.orig_t.size()) {
+                    self.array.orig_t.store(
+                        // SAFETY: `offset` steps by the element size below `elems.len()`. The source bytes come from the requester,
+                        // which stages exactly this PE's share of the range; that length agreement is not re-checked here.
+                        unsafe { src_ptr.offset(offset as isize) },
+                        // SAFETY: same bound as the source pointer above.
+                        unsafe { dst_ptr.offset(offset as isize) },
+                    );
                 }
-                None => {}
             }
+            None => {}
         }
     }
 }
@@ -1781,12 +1908,13 @@ impl LamellarAm for NativeAtomicRemotePePutAm {
         let src_ptr = self.data.as_ptr();
         let dst_ptr = u8_slice.as_mut_ptr();
         for offset in (0..u8_slice.len()).step_by(self.array.orig_t.size()) {
-            unsafe {
-                self.array.orig_t.store(
-                    src_ptr.offset(offset as isize),
-                    dst_ptr.offset(offset as isize),
-                );
-            }
+            self.array.orig_t.store(
+                // SAFETY: `dst` is a bounds-checked sub-slice of the local data with the same length as `self.data`, and
+                // `offset` steps by the element size below that length, so both pointers stay inside their buffers.
+                unsafe { src_ptr.offset(offset as isize) },
+                // SAFETY: same bound as the source pointer above.
+                unsafe { dst_ptr.offset(offset as isize) },
+            );
         }
     }
 }

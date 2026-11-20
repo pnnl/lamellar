@@ -1,3 +1,6 @@
+pub(crate) mod cyclic_get;
+pub(crate) mod cyclic_put;
+pub(crate) mod pe_bounds;
 pub(crate) mod put_handle;
 
 pub use put_handle::ArrayRdmaPutHandle;

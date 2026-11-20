@@ -1519,7 +1519,6 @@ impl<T: Dist + 'static> LamellarAm for InitPutBufferAm<T> {
                 Distribution::Cyclic => {
                     let num_pes = ArrayExecAm::team_rt(&self.array).num_pes();
                     let mut pe_u8_vecs: HashMap<usize, Vec<u8>> = HashMap::new();
-                    let mut pe_t_slices: HashMap<usize, &mut [T]> = HashMap::new();
                     let buf_slice = self.buf.as_slice();
                     for pe in self
                         .array
@@ -1533,11 +1532,8 @@ impl<T: Dist + 'static> LamellarAm for InitPutBufferAm<T> {
                             self.buf.len(),
                         ) {
                             // println!("len {:?} buf len {:?} ",len,self.buf.len());
-                            let mut u8_vec = vec![0u8; len * std::mem::size_of::<T>()];
-                            let t_slice =
-                                std::slice::from_raw_parts_mut(u8_vec.as_mut_ptr() as *mut T, len);
+                            let u8_vec = vec![0u8; len * std::mem::size_of::<T>()];
                             pe_u8_vecs.insert(pe, u8_vec);
-                            pe_t_slices.insert(pe, t_slice);
                         }
                     }
                     for (buf_index, index) in
@@ -1551,8 +1547,12 @@ impl<T: Dist + 'static> LamellarAm for InitPutBufferAm<T> {
                             ),
                         };
                         // println!("pe {:?} tslice index {:?} buf_index {:?}",pe,buf_index/num_pes,buf_index);
-                        pe_t_slices.get_mut(&pe).unwrap()[buf_index / num_pes] =
-                            buf_slice[buf_index];
+                        // the staging buffers are bytes: never form a `T` reference over them
+                        crate::array::rdma::cyclic_put::write_slot(
+                            pe_u8_vecs.get_mut(&pe).unwrap(),
+                            buf_index / num_pes,
+                            buf_slice[buf_index],
+                        );
                     }
                     for (pe, vec) in pe_u8_vecs.drain() {
                         // println!("pe {:?} vec {:?}",pe,vec);

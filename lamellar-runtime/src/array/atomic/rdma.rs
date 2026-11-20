@@ -1,3 +1,5 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
 use crate::array::atomic::*;
 use crate::array::rdma::private::{LamellarRdmaGet, LamellarRdmaPut, Sealed};
 use crate::array::*;
@@ -38,6 +40,8 @@ impl<T: Dist> AtomicArray<T> {
     /// array.barrier();
     ///```
     pub fn put(&self, index: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: sealed atomic implementations own the operation handle/buffers and use element-wise
+        // atomic access; distribution/bounds handling remains in the selected variant. No unsafe caller input is added.
         unsafe { <Self as LamellarRdmaPut<T>>::put(self, index, data, Sealed) }
     }
 
@@ -70,6 +74,8 @@ impl<T: Dist> AtomicArray<T> {
     /// array.barrier();
     ///```
     pub fn put_unmanaged(&self, index: usize, data: T) {
+        // SAFETY: sealed atomic implementations own the operation handle/buffers and use element-wise
+        // atomic access; distribution/bounds handling remains in the selected variant. No unsafe caller input is added.
         unsafe { <Self as LamellarRdmaPut<T>>::put_unmanaged(self, index, data, Sealed) }
     }
 
@@ -107,12 +113,19 @@ impl<T: Dist> AtomicArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_buffer<U: Into<MemregionRdmaInput<T>>>(
         &self,
         index: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
-        <Self as LamellarRdmaPut<T>>::put_buffer(self, index, buf.into(), Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaPut<T>>::put_buffer(self, index, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -148,12 +161,20 @@ impl<T: Dist> AtomicArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(
         &self,
         index: usize,
         buf: U,
     ) {
-        <Self as LamellarRdmaPut<T>>::put_buffer_unmanaged(self, index, buf.into(), Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaPut<T>>::put_buffer_unmanaged(self, index, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -184,6 +205,8 @@ impl<T: Dist> AtomicArray<T> {
     /// array.barrier();
     ///```
     pub fn put_pe(&self, pe: usize, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: sealed atomic implementations own the operation handle/buffers and use element-wise
+        // atomic access; distribution/bounds handling remains in the selected variant. No unsafe caller input is added.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, Sealed) }
     }
 
@@ -213,6 +236,8 @@ impl<T: Dist> AtomicArray<T> {
     /// array.barrier();
     ///```
     pub fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T) {
+        // SAFETY: sealed atomic implementations own the operation handle/buffers and use element-wise
+        // atomic access; distribution/bounds handling remains in the selected variant. No unsafe caller input is added.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_unmanaged(self, pe, offset, data, Sealed) }
     }
 
@@ -248,13 +273,20 @@ impl<T: Dist> AtomicArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_pe_buffer<U: Into<MemregionRdmaInput<T>>>(
         &self,
         pe: usize,
         offset: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
-        <Self as LamellarRdmaPut<T>>::put_pe_buffer(self, pe, offset, buf.into(), Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer(self, pe, offset, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -287,13 +319,21 @@ impl<T: Dist> AtomicArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_pe_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(
         &self,
         pe: usize,
         offset: usize,
         buf: U,
     ) {
-        <Self as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(self, pe, offset, buf.into(), Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(self, pe, offset, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -323,6 +363,8 @@ impl<T: Dist> AtomicArray<T> {
     /// array.barrier();
     ///```
     pub fn put_all(&self, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        // SAFETY: sealed atomic implementations own the operation handle/buffers and use element-wise
+        // atomic access; distribution/bounds handling remains in the selected variant. No unsafe caller input is added.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all(self, offset, data, Sealed) }
     }
 
@@ -349,6 +391,8 @@ impl<T: Dist> AtomicArray<T> {
     /// array.barrier();
     ///```
     pub fn put_all_unmanaged(&self, offset: usize, data: T) {
+        // SAFETY: sealed atomic implementations own the operation handle/buffers and use element-wise
+        // atomic access; distribution/bounds handling remains in the selected variant. No unsafe caller input is added.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_unmanaged(self, offset, data, Sealed) }
     }
 
@@ -383,12 +427,19 @@ impl<T: Dist> AtomicArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_all_buffer<U: Into<MemregionRdmaInput<T>>>(
         &self,
         offset: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
-        <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -421,12 +472,20 @@ impl<T: Dist> AtomicArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_all_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(
         &self,
         offset: usize,
         buf: U,
     ) {
-        <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -455,6 +514,8 @@ impl<T: Dist> AtomicArray<T> {
     /// println!("PE{my_pe} got array[0] = {val}");
     ///```
     pub fn get(&self, index: usize) -> ArrayRdmaGetHandle<T> {
+        // SAFETY: sealed atomic implementations own the operation handle/buffers and use element-wise
+        // atomic access; distribution/bounds handling remains in the selected variant. No unsafe caller input is added.
         unsafe { <Self as LamellarRdmaGet<T>>::get(self, index, Sealed) }
     }
 
@@ -483,6 +544,8 @@ impl<T: Dist> AtomicArray<T> {
     /// println!("PE{my_pe} got array[0] = {val}");
     ///```
     pub fn blocking_get(&self, index: usize) -> T {
+        // SAFETY: sealed atomic implementations own the operation handle/buffers and use element-wise
+        // atomic access; distribution/bounds handling remains in the selected variant. No unsafe caller input is added.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get(self, index, Sealed) }
     }
 
@@ -515,8 +578,15 @@ impl<T: Dist> AtomicArray<T> {
     /// let data = unsafe { array.get_buffer(0, 10).block() };
     /// println!("PE{my_pe} first 10 elements: {:?}", data);
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_buffer(&self, index: usize, num_elems: usize) -> ArrayRdmaGetBufferHandle<T> {
-        <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaGet<T>>::get_buffer(self, index, num_elems, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -548,8 +618,15 @@ impl<T: Dist> AtomicArray<T> {
     /// let data = unsafe { array.blocking_get_buffer(0, 10) };
     /// println!("PE{my_pe} first 10 elements: {:?}", data);
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn blocking_get_buffer(&self, index: usize, num_elems: usize) -> Vec<T> {
-        <Self as LamellarRdmaGet<T>>::blocking_get_buffer(self, index, num_elems, Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_buffer(self, index, num_elems, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -588,12 +665,19 @@ impl<T: Dist> AtomicArray<T> {
     /// let result = buf.try_unwrap().expect("no other references exist");
     /// println!("PE{my_pe} first 10 elements: {:?}", result);
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
         index: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -628,12 +712,19 @@ impl<T: Dist> AtomicArray<T> {
     /// let buf = LamellarBuffer::from_vec(&world, dst);
     /// unsafe { array.blocking_get_into_buffer(0, buf); }
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn blocking_get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer(self, index, data, Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -669,12 +760,20 @@ impl<T: Dist> AtomicArray<T> {
     /// world.wait_all();
     /// world.barrier();
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_into_buffer_unmanaged<B: AsLamellarBuffer<T>>(
         &self,
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(self, index, data, Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(self, index, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -707,8 +806,15 @@ impl<T: Dist> AtomicArray<T> {
     /// let val = unsafe { array.get_pe(0, 0).block() };
     /// println!("PE{my_pe} read PE0[0] = {val}");
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_pe(&self, pe: usize, offset: usize) -> ArrayRdmaGetHandle<T> {
-        <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -739,8 +845,15 @@ impl<T: Dist> AtomicArray<T> {
     /// let val = unsafe { array.blocking_get_pe(0, 0) };
     /// println!("PE{my_pe} read PE0[0] = {val}");
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn blocking_get_pe(&self, pe: usize, offset: usize) -> T {
-        <Self as LamellarRdmaGet<T>>::blocking_get_pe(self, pe, offset, Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_pe(self, pe, offset, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -773,6 +886,8 @@ impl<T: Dist> AtomicArray<T> {
         offset: usize,
         num_elems: usize,
     ) -> ArrayRdmaGetBufferHandle<T> {
+        // SAFETY: sealed atomic implementations own the operation handle/buffers and use element-wise
+        // atomic access; distribution/bounds handling remains in the selected variant. No unsafe caller input is added.
         unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }
     }
 
@@ -799,6 +914,8 @@ impl<T: Dist> AtomicArray<T> {
     /// println!("PE{my_pe} PE0 data[0..5]: {:?}", data);
     ///```
     pub fn blocking_get_buffer_pe(&self, pe: usize, offset: usize, num_elems: usize) -> Vec<T> {
+        // SAFETY: sealed atomic implementations own the operation handle/buffers and use element-wise
+        // atomic access; distribution/bounds handling remains in the selected variant. No unsafe caller input is added.
         unsafe {
             <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
                 self, pe, offset, num_elems, Sealed,
@@ -840,13 +957,20 @@ impl<T: Dist> AtomicArray<T> {
     /// unsafe { array.get_into_buffer_pe(0, 0, buf).block(); }
     /// println!("PE{my_pe} PE0 data[0..5]: {:?}", unsafe { dst.as_slice() });
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_into_buffer_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -882,13 +1006,20 @@ impl<T: Dist> AtomicArray<T> {
     /// unsafe { array.blocking_get_into_buffer_pe(0, 0, buf); }
     /// println!("PE{my_pe} PE0 data[0..5]: {:?}", unsafe { dst.as_slice() });
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn blocking_get_into_buffer_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(self, pe, offset, data, Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(self, pe, offset, data, Sealed) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -925,49 +1056,85 @@ impl<T: Dist> AtomicArray<T> {
     /// world.wait_all();
     /// world.barrier();
     ///```
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_into_buffer_unmanaged_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(self, pe, offset, data, Sealed)
+        // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(self, pe, offset, data, Sealed) }
     }
 }
 
 impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put(&self, index: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put(array, index, data, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put(array, index, data, Sealed) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put(array, index, data, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put(array, index, data, Sealed) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put(array, index, data, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put(array, index, data, Sealed) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_unmanaged(&self, index: usize, data: T, _: Sealed) {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_unmanaged(
                     array, index, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_unmanaged(
                     array, index, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_unmanaged(
                     array, index, data, Sealed,
-                )
+                ) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_buffer<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
         index: usize,
@@ -976,16 +1143,28 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
     ) -> ArrayRdmaPutHandle<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer(array, index, buf, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer(array, index, buf, Sealed) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer(array, index, buf, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer(array, index, buf, Sealed) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer(array, index, buf, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer(array, index, buf, Sealed) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_buffer_unmanaged<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
         index: usize,
@@ -994,60 +1173,94 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
     ) {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer_unmanaged(
                     array, index, buf, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer_unmanaged(
                     array, index, buf, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer_unmanaged(
                     array, index, buf, Sealed,
-                )
+                ) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_pe(&self, pe: usize, offset: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T, _: Sealed) {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_unmanaged(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_unmanaged(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_unmanaged(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_pe_buffer<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
         pe: usize,
@@ -1057,22 +1270,34 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
     ) -> ArrayRdmaPutHandle<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer(
                     array, pe, offset, buf, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer(
                     array, pe, offset, buf, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer(
                     array, pe, offset, buf, Sealed,
-                )
+                ) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_pe_buffer_unmanaged<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
         pe: usize,
@@ -1082,54 +1307,88 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
     ) {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
                     array, pe, offset, buf, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
                     array, pe, offset, buf, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
                     array, pe, offset, buf, Sealed,
-                )
+                ) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_all(&self, offset: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_all(array, offset, data, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_all(array, offset, data, Sealed) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all(array, offset, data, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all(array, offset, data, Sealed) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all(array, offset, data, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all(array, offset, data, Sealed) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_all_unmanaged(&self, offset: usize, data: T, _: Sealed) {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_all_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_all_unmanaged(
                     array, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all_unmanaged(
                     array, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all_unmanaged(
                     array, offset, data, Sealed,
-                )
+                ) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_all_buffer<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
         offset: usize,
@@ -1138,22 +1397,34 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
     ) -> ArrayRdmaPutHandle<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer(
                     array, offset, buf, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer(
                     array, offset, buf, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer(
                     array, offset, buf, Sealed,
-                )
+                ) }
             }
         }
     }
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Buffer inputs must contain initialized values, remain readable and exclude conflicting aliases
+    /// until completion. Wait for unmanaged operations with array/team completion before releasing referenced storage.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn put_all_buffer_unmanaged<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
         offset: usize,
@@ -1162,53 +1433,86 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
     ) {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(
                     array, offset, buf, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(
                     array, offset, buf, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(
                     array, offset, buf, Sealed,
-                )
+                ) }
             }
         }
     }
 }
 
 impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn get(&self, index: usize, _: Sealed) -> ArrayRdmaGetHandle<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get(array, index, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get(array, index, Sealed) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get(array, index, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get(array, index, Sealed) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get(array, index, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get(array, index, Sealed) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn blocking_get(&self, index: usize, _: Sealed) -> T {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get(array, index, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get(array, index, Sealed) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get(array, index, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get(array, index, Sealed) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get(array, index, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get(array, index, Sealed) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn get_buffer(
         &self,
         index: usize,
@@ -1217,43 +1521,65 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
     ) -> ArrayRdmaGetBufferHandle<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer(
                     array, index, num_elems, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer(
                     array, index, num_elems, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer(
                     array, index, num_elems, Sealed,
-                )
+                ) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn blocking_get_buffer(&self, index: usize, num_elems: usize, _: Sealed) -> Vec<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer(
                     array, index, num_elems, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer(
                     array, index, num_elems, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer(
                     array, index, num_elems, Sealed,
-                )
+                ) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
         index: usize,
@@ -1262,23 +1588,34 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer(
                     array, index, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer(
                     array, index, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer(
                     array, index, data, Sealed,
-                )
+                ) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn blocking_get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
         index: usize,
@@ -1287,23 +1624,35 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
     ) {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer(
                     array, index, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer(
                     array, index, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer(
                     array, index, data, Sealed,
-                )
+                ) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn get_into_buffer_unmanaged<B: AsLamellarBuffer<T>>(
         &self,
         index: usize,
@@ -1312,57 +1661,90 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
     ) {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(
                     array, index, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(
                     array, index, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(
                     array, index, data, Sealed,
-                )
+                ) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn get_pe(&self, pe: usize, offset: usize, _: Sealed) -> ArrayRdmaGetHandle<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_pe(array, pe, offset, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_pe(array, pe, offset, Sealed) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_pe(array, pe, offset, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_pe(array, pe, offset, Sealed) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_pe(array, pe, offset, Sealed)
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_pe(array, pe, offset, Sealed) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn blocking_get_pe(&self, pe: usize, offset: usize, _: Sealed) -> T {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_pe(
                     array, pe, offset, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_pe(
                     array, pe, offset, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_pe(
                     array, pe, offset, Sealed,
-                )
+                ) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn get_buffer_pe(
         &self,
         pe: usize,
@@ -1372,23 +1754,34 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
     ) -> ArrayRdmaGetBufferHandle<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer_pe(
                     array, pe, offset, num_elems, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer_pe(
                     array, pe, offset, num_elems, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer_pe(
                     array, pe, offset, num_elems, Sealed,
-                )
+                ) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn blocking_get_buffer_pe(
         &self,
         pe: usize,
@@ -1398,23 +1791,34 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
     ) -> Vec<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
                     array, pe, offset, num_elems, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
                     array, pe, offset, num_elems, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
                     array, pe, offset, num_elems, Sealed,
-                )
+                ) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn get_into_buffer_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
@@ -1424,23 +1828,34 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn blocking_get_into_buffer_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
@@ -1450,23 +1865,35 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
     ) {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
         }
     }
 
+    /// # Safety
+    /// The selected global range or PE-local offset/range must fit the array and any target PE must belong to
+    /// its team. Exclude overlapping non-atomic source mutation. Caller-supplied destinations must be initialized,
+    /// writable and exclusively accessible through completion, including no use through buffer aliases.
+    /// Posting is not completion: keep all referenced buffers valid until the array/team reports completion.
+    #[deny(unsafe_op_in_unsafe_fn)]
     unsafe fn get_into_buffer_unmanaged_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
@@ -1476,19 +1903,25 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
     ) {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NativeAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::GenericAtomicArray(array) => {
-                <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
             AtomicArray::NetworkAtomicArray(array) => {
-                <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
+                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
+                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
+                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
                     array, pe, offset, data, Sealed,
-                )
+                ) }
             }
         }
     }
