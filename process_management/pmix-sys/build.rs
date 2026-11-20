@@ -1,4 +1,5 @@
 extern crate bindgen;
+mod build_support;
 #[cfg(any(feature = "vendored", feature = "openpmix-src"))]
 extern crate openpmix_src;
 
@@ -80,6 +81,22 @@ fn find_pmix_normal(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::
                     std::os::unix::fs::symlink(&include_dir, out_path.join("include")).unwrap();
                 }
             }
+        }
+        // An external static PMIx needs the same transitive dependency metadata
+        // as the vendored path: ROFI's configure link probes consume these roots.
+        // Only propagate explicit/discovered prefixes; do not substitute a new
+        // vendored dependency for an externally supplied PMIx installation.
+        let event_prefix = env_inner("LIBEVENT_DIR")
+            .or_else(|| std::env::var("DEP_EVENT_ROOT").ok())
+            .or_else(|| std::env::var("DEP_EVENT_INCLUDE").ok().map(|include| {
+                PathBuf::from(include).parent().unwrap().display().to_string()
+            }));
+        if let Some(prefix) = event_prefix {
+            println!("cargo:event_root={prefix}");
+        }
+        if let Some(prefix) = env_inner("HWLOC_DIR") {
+            println!("cargo:hwloc_root={prefix}");
+            println!("cargo:hwloc_include={}", PathBuf::from(prefix).join("include").display());
         }
         println!("cargo:root={}", out_path.display());
         return (out_path.join("lib"), out_path.join("include"));
@@ -170,6 +187,7 @@ fn main(){
     let out_path = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     println!("cargo:rerun-if-changed={}", "build.rs");
+    println!("cargo:rerun-if-changed=build_support.rs");
     let artifacts = find_pmix(&out_path);
 
     // Generate the rust bindings
@@ -228,6 +246,30 @@ fn main(){
     // so link it dynamically here rather than vendoring it.
     if pmix_link_kind == "static" {
         println!("cargo:rustc-link-lib=dylib=z");
+        // External static archives do not carry DT_NEEDED dependencies. Honor
+        // explicit dependency prefixes for the final Rust link as well as the
+        // metadata consumed by ROFI/PRRTE. Vendor builds already emit these above.
+        let external = !cfg!(any(feature = "vendored", feature = "openpmix-src"))
+            || env_inner("PMIX_NO_VENDORED").is_some_and(|value| value != "0");
+        if external {
+            let event_prefix = env_inner("LIBEVENT_DIR")
+                .or_else(|| std::env::var("DEP_EVENT_ROOT").ok())
+                .or_else(|| std::env::var("DEP_EVENT_INCLUDE").ok().map(|include| {
+                    std::path::PathBuf::from(include).parent().unwrap().display().to_string()
+                }));
+            for (prefix, libraries) in [
+                (event_prefix, &["event_core", "event_pthreads"][..]),
+                (env_inner("HWLOC_DIR"), &["hwloc"][..]),
+            ] {
+                if let Some(prefix) = prefix {
+                    for library in libraries {
+                        let dependency = build_support::dependency(std::path::Path::new(&prefix), library);
+                        println!("cargo:rustc-link-search=native={}", dependency.library_dir.display());
+                        println!("cargo:rustc-link-lib={}={library}", dependency.kind);
+                    }
+                }
+            }
+        }
     }
 
 
