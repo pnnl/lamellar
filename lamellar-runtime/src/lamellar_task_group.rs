@@ -124,7 +124,13 @@ impl<T: AmDist> TaskGroupAmHandle<T> {
             //     }
             // }
             InternalResult::NewRemote(x, darcs) => {
-                if let Ok(result) = crate::deserialize::<T>(&x, true) {
+                // Match the sender's per-payload credits, including repeated region handles.
+                // Each call decodes one frame; multi-PE results must not share this guard.
+                let decoded = {
+                    let _mrg = crate::memregion::one_sided::MemRegionRecvGuard::new();
+                    crate::deserialize::<T>(&x, true)
+                };
+                if let Ok(result) = decoded {
                     for darc in darcs {
                         match darc {
                             RemotePtr::NetworkDarc(darc) => {
@@ -427,7 +433,13 @@ impl<T: AmDist> TaskGroupMultiAmHandle<T> {
             //     }
             // }
             InternalResult::NewRemote(x, darcs) => {
-                if let Ok(result) = crate::deserialize::<T>(&x, true) {
+                // Match the sender's per-payload credits, including repeated region handles.
+                // Each call decodes one frame; multi-PE results must not share this guard.
+                let decoded = {
+                    let _mrg = crate::memregion::one_sided::MemRegionRecvGuard::new();
+                    crate::deserialize::<T>(&x, true)
+                };
+                if let Ok(result) = decoded {
                     for darc in darcs {
                         match darc {
                             RemotePtr::NetworkDarc(darc) => {
