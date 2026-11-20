@@ -49,6 +49,7 @@ pub mod prelude;
 
 pub(crate) mod collective_manual;
 pub(crate) mod shared;
+mod shared_local_view;
 pub use shared::SharedMemoryRegion;
 
 pub(crate) mod one_sided;

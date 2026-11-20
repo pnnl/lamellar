@@ -1,3 +1,12 @@
+#![deny(unsafe_op_in_unsafe_fn)]
+
+// Reviewed unsafe-operation boundaries cover RDMA/atomic/pointer adapters, constructors,
+// external registration, casts, registered-view/RT traits and collective forwarding.
+// Region ownership is not exclusion of aliases:
+// unsafe callers retain range/type/initialization/atomic-domain and asynchronous access obligations.
+// Raw-byte/padding and existing allocator address-provenance limitations are not solved by this lint.
+// Unmanaged completion behavior and caller-managed lifetime obligations are deliberately unchanged.
+
 use crate::active_messaging::RemotePtr;
 use crate::array::{LamellarRead, LamellarWrite, TeamTryFrom};
 use crate::darc::Darc;
@@ -108,6 +117,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         self.mr.rdma.clone()
     }
 
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub(crate) fn new(
         size: usize,
         team: Darc<LamellarTeamRT>,
@@ -141,6 +151,9 @@ impl<T: Remote> SharedMemoryRegion<T> {
                     );
                 }
 
+                // SAFETY: the successful allocation owns size * size_of::<T>() registered bytes. Rebinding its
+                // ownership to u8 preserves the allocation and never reads elements or constructs typed references;
+                // alignment and byte-length divisibility hold for u8. Typed access still requires initialized T.
                 let mr = unsafe {
                     mr_t.expect("enough memory should have been allocated")
                         .to_base::<u8>()
@@ -162,6 +175,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         }
     }
 
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub(crate) fn try_new(
         size: usize,
         team: Darc<LamellarTeamRT>,
@@ -181,6 +195,8 @@ impl<T: Remote> SharedMemoryRegion<T> {
                     &team.lamellae,
                     alloc,
                 )?;
+                // SAFETY: this successful allocation remains owned through the byte-based Darc. u8 requires no
+                // stronger alignment or length divisibility, and to_base does not read uninitialized T elements.
                 let mr = unsafe { mr_t.to_base::<u8>() };
                 let res: Result<SharedMemoryRegion<T>, anyhow::Error> = Ok(SharedMemoryRegion {
                     mr: Darc::async_try_new_with_drop(
@@ -200,6 +216,14 @@ impl<T: Remote> SharedMemoryRegion<T> {
         }
     }
 
+    /// Collectively register caller-owned storage; the returned lazy handle does not own that storage.
+    ///
+    /// # Safety
+    /// The caller must supply a suitably aligned, mapped, writable range for len T elements on every world PE,
+    /// enter registration in the same collective order, and retain each backing allocation until registration
+    /// completes and every distributed region reference and pending operation has been released. Registration does
+    /// not initialize T or exclude local/remote aliases; typed accesses require valid values and synchronization.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub(crate) unsafe fn try_new_external(
         ptr: *mut T,
         len: usize,
@@ -218,13 +242,20 @@ impl<T: Remote> SharedMemoryRegion<T> {
                     ));
                 }
                 team.async_barrier().await;
-                let mr_t: MemoryRegion<T> = MemoryRegion::try_new_external(
+                // SAFETY: this unsafe constructor's caller keeps the original local allocation mapped and
+                // writable through lazy registration and the distributed region lifetime. The address is only
+                // restored on its originating PE; the existing exposed-address boundary is unchanged. The world
+                // restriction and barrier preserve the underlying registration's collective participation.
+                let mr_t: MemoryRegion<T> = unsafe { MemoryRegion::try_new_external(
                     ptr as *mut T,
                     len,
                     &team.scheduler,
                     team.counters(),
                     &team.lamellae,
-                )?;
+                ) }?;
+                // SAFETY: rebinding the registration owner to u8 preserves its bytes and backing ownership;
+                // it creates no reference or initialized-byte copy. The Darc drop hook releases registration,
+                // not caller storage, whose lifetime remains the external constructor caller's responsibility.
                 let mr = unsafe { mr_t.to_base::<u8>() };
                 Ok(SharedMemoryRegion {
                     mr: Darc::async_try_new_with_drop(
@@ -249,7 +280,9 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// Returns a 0-length slice if the PE does not contain any local data associated with this memory region
     ///
     /// # Safety
-    /// this call is always unsafe as there is no gaurantee that there do not exist mutable references elsewhere in the distributed system.
+    /// The selected local elements must be initialized valid `T` values. For the returned reference's lifetime,
+    /// prevent writes and mutable references to this range, including remote RDMA/atomic operations and access
+    /// through cloned handles. Wait for conflicting asynchronous operations to complete before borrowing it.
     ///
     /// # One-sided Operation
     /// the result is returned only on the calling PE
@@ -263,8 +296,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// let mem_region: SharedMemoryRegion<usize> = world.alloc_shared_mem_region(1000).block();
     /// let slice = unsafe{mem_region.as_slice()};
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn as_slice(&self) -> &[T] {
-        RegisteredMemoryRegion::as_slice(self)
+        // SAFETY: the caller guarantees initialized elements and no conflicting access for this self-borrow;
+        // the region owns its backing and the trait implementation selects only this subregion.
+        unsafe { RegisteredMemoryRegion::as_slice(self) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -273,7 +309,9 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// Returns a 0-length slice if the PE does not contain any local data associated with this memory region
     ///
     /// # Safety
-    /// this call is always unsafe as there is no gaurantee that there do not exist other mutable references elsewhere in the distributed system.
+    /// The selected local elements must be initialized valid `T` values. Ensure exclusive access to this range
+    /// for the returned reference's lifetime, including no overlapping references, cloned-handle accesses or
+    /// remote operations. Complete outstanding conflicting asynchronous operations before borrowing it.
     ///
     /// # One-sided Operation
     /// the result is returned only on the calling PE
@@ -287,8 +325,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// let mem_region: SharedMemoryRegion<usize> = world.alloc_shared_mem_region(1000).block();
     /// let slice =unsafe { mem_region.as_mut_slice()};
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn as_mut_slice(&self) -> &mut [T] {
-        RegisteredMemoryRegion::as_mut_slice(self)
+        // SAFETY: the caller guarantees initialized values and exclusive access for this self-borrow;
+        // the backing implementation creates a mutable view only of the requested subregion.
+        unsafe { RegisteredMemoryRegion::as_mut_slice(self) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -302,7 +343,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// whenever the buffer may be read remotely.
     ///
     /// # Safety
-    /// this call is always unsafe as there is no gaurantee that there do not exist other mutable references elsewhere in the distributed system.
+    /// The selected local elements must already be initialized valid `T` values and the source must have the
+    /// same length. Source and destination must not overlap. Ensure exclusive destination access during the call,
+    /// including no references or remote operations through aliases. The fence does not replace completion of
+    /// outstanding remote operations or later inter-PE synchronization.
     ///
     /// # One-sided Operation
     /// the result is only written on the calling PE
@@ -316,8 +360,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// let mem_region: SharedMemoryRegion<usize> = world.alloc_shared_mem_region(1000).block();
     /// unsafe { mem_region.local_copy_from_slice(&[0usize; 1000]) };
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn local_copy_from_slice(&self, src: &[T]) {
-        self.as_mut_slice().copy_from_slice(src);
+        // SAFETY: the caller guarantees initialized, exclusively accessible destination disjoint from src;
+        // copy_from_slice checks the lengths. The existing backend visibility fences remain unchanged.
+        unsafe { self.as_mut_slice() }.copy_from_slice(src);
         if let crate::lamellae::Lamellae::Shmem(_) = &*self.lamellae() {
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         }
@@ -347,8 +394,14 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// let mem_region: SharedMemoryRegion<usize> = world.alloc_shared_mem_region(1000).block();
     /// let ptr = unsafe { mem_region.as_ptr().expect("PE is part of the world team")};
     ///```
+    ///
+    /// The pointer does not retain ownership. Keep a region handle alive while using it, and before reading through
+    /// it ensure the referenced elements are initialized and no mutable reference or remote write conflicts.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn as_ptr(&self) -> MemResult<*const T> {
-        RegisteredMemoryRegion::as_ptr(self)
+        // SAFETY: forwarding only obtains the region's existing raw address. Dereferencing it remains the
+        // caller's responsibility: keep an owning handle live and honor initialization and aliasing rules.
+        unsafe { RegisteredMemoryRegion::as_ptr(self) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -371,8 +424,14 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// let mem_region: SharedMemoryRegion<usize> = world.alloc_shared_mem_region(1000).block();
     /// let ptr = unsafe { mem_region.as_mut_ptr().expect("PE is part of the world team")};
     ///```
+    ///
+    /// The pointer does not retain ownership. Keep a region handle alive while using it; dereferencing it requires
+    /// valid aligned initialized elements and exclusion of conflicting references and local/remote operations.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn as_mut_ptr(&self) -> MemResult<*mut T> {
-        RegisteredMemoryRegion::as_mut_ptr(self)
+        // SAFETY: forwarding only obtains the existing raw address, without a reference. The caller keeps an
+        // owning handle live and excludes conflicting local/remote accesses before dereferencing for writes.
+        unsafe { RegisteredMemoryRegion::as_mut_ptr(self) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -443,8 +502,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// world.wait_all();
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put(&self, pe: usize, index: usize, data: T) -> RdmaHandle<T> {
-        RTMemoryRegionRDMA::<T>::put(self, pe, index, data)
+        // SAFETY: the unsafe caller supplies a valid target PE/range and excludes conflicting accesses. The existing
+        // trait path applies the subregion offset once; source storage and completion follow the input/handle
+        // contracts without constructing any new reference here.
+        unsafe { RTMemoryRegionRDMA::<T>::put(self, pe, index, data) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -474,8 +537,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_blocking(&self, pe: usize, index: usize, data: T) {
-        RTMemoryRegionRDMA::<T>::put_blocking(self, pe, index, data)
+        // SAFETY: the unsafe caller supplies a valid target PE/range and excludes conflicting accesses. The existing
+        // trait path applies the subregion offset once; source storage and completion follow the input/handle
+        // contracts without constructing any new reference here.
+        unsafe { RTMemoryRegionRDMA::<T>::put_blocking(self, pe, index, data) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -509,8 +576,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// // caller is responsible for ensuring completion
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_unmanaged(&self, pe: usize, index: usize, data: T) {
-        RTMemoryRegionRDMA::<T>::put_unmanaged(self, pe, index, data)
+        // SAFETY: the unsafe caller arranges valid source/destination ranges, exclusion of conflicting accesses and
+        // completion detection/retention. Forwarding preserves the existing unmanaged provider path; no managed
+        // completion or extra ownership guarantee is introduced here.
+        unsafe { RTMemoryRegionRDMA::<T>::put_unmanaged(self, pe, index, data) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -550,13 +621,17 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// world.wait_all();
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_buffer<U: Into<MemregionRdmaInput<T>>>(
         &self,
         pe: usize,
         index: usize,
         data: U,
     ) -> RdmaHandle<T> {
-        RTMemoryRegionRDMA::<T>::put_buffer(self, pe, index, data.into())
+        // SAFETY: the unsafe caller supplies a valid target PE/range and excludes conflicting accesses. The existing
+        // trait path applies the subregion offset once; source storage and completion follow the input/handle
+        // contracts without constructing any new reference here.
+        unsafe { RTMemoryRegionRDMA::<T>::put_buffer(self, pe, index, data.into()) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -596,13 +671,17 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(
         &self,
         pe: usize,
         index: usize,
         data: U,
     ) {
-        RTMemoryRegionRDMA::<T>::put_buffer_unmanaged(self, pe, index, data.into())
+        // SAFETY: the unsafe caller arranges valid source/destination ranges, exclusion of conflicting accesses and
+        // completion detection/retention. Forwarding preserves the existing unmanaged provider path; no managed
+        // completion or extra ownership guarantee is introduced here.
+        unsafe { RTMemoryRegionRDMA::<T>::put_buffer_unmanaged(self, pe, index, data.into()) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -631,8 +710,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// world.wait_all();
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_all(&self, index: usize, data: T) -> RdmaHandle<T> {
-        RTMemoryRegionRDMA::<T>::put_all(self, index, data)
+        // SAFETY: the unsafe caller supplies a valid target PE/range and excludes conflicting accesses. The existing
+        // trait path applies the subregion offset once; source storage and completion follow the input/handle
+        // contracts without constructing any new reference here.
+        unsafe { RTMemoryRegionRDMA::<T>::put_all(self, index, data) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -663,8 +746,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_all_unmanaged(&self, index: usize, data: T) {
-        RTMemoryRegionRDMA::<T>::put_all_unmanaged(self, index, data)
+        // SAFETY: the unsafe caller arranges valid source/destination ranges, exclusion of conflicting accesses and
+        // completion detection/retention. Forwarding preserves the existing unmanaged provider path; no managed
+        // completion or extra ownership guarantee is introduced here.
+        unsafe { RTMemoryRegionRDMA::<T>::put_all_unmanaged(self, index, data) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -701,12 +788,16 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// world.wait_all();
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_all_buffer<U: Into<MemregionRdmaInput<T>>>(
         &self,
         index: usize,
         data: U,
     ) -> RdmaHandle<T> {
-        RTMemoryRegionRDMA::<T>::put_all_buffer(self, index, data.into())
+        // SAFETY: the unsafe caller supplies a valid target PE/range and excludes conflicting accesses. The existing
+        // trait path applies the subregion offset once; source storage and completion follow the input/handle
+        // contracts without constructing any new reference here.
+        unsafe { RTMemoryRegionRDMA::<T>::put_all_buffer(self, index, data.into()) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -745,12 +836,16 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_all_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(
         &self,
         index: usize,
         data: U,
     ) {
-        RTMemoryRegionRDMA::<T>::put_all_buffer_unmanaged(self, index, data.into());
+        // SAFETY: the unsafe caller arranges valid source/destination ranges, exclusion of conflicting accesses and
+        // completion detection/retention. Forwarding preserves the existing unmanaged provider path; no managed
+        // completion or extra ownership guarantee is introduced here.
+        unsafe { RTMemoryRegionRDMA::<T>::put_all_buffer_unmanaged(self, index, data.into()); }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -781,8 +876,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(val, my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get(&self, pe: usize, index: usize) -> RdmaGetHandle<T> {
-        RTMemoryRegionRDMA::<T>::get(self, pe, index)
+        // SAFETY: the unsafe caller supplies initialized source elements, a valid PE/range and nonconflicting
+        // destination access. The trait path applies the existing subregion offset; receive ownership and
+        // completion remain the lower managed handle's responsibility.
+        unsafe { RTMemoryRegionRDMA::<T>::get(self, pe, index) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -815,8 +914,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(data.len(), 10);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_buffer(&self, pe: usize, index: usize, len: usize) -> RdmaGetBufferHandle<T> {
-        RTMemoryRegionRDMA::<T>::get_buffer(self, pe, index, len)
+        // SAFETY: the unsafe caller supplies initialized source elements, a valid PE/range and nonconflicting
+        // destination access. The trait path applies the existing subregion offset; receive ownership and
+        // completion remain the lower managed handle's responsibility.
+        unsafe { RTMemoryRegionRDMA::<T>::get_buffer(self, pe, index, len) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -853,13 +956,17 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     mem_region.get_into_buffer(my_pe, my_pe * 10, buf).block();
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         index: usize,
         data: LamellarBuffer<T, B>,
     ) -> RdmaGetIntoBufferHandle<T, B> {
-        RTMemoryRegionRDMA::<T>::get_into_buffer(self, pe, index, data)
+        // SAFETY: the unsafe caller supplies initialized source elements, a valid PE/range and nonconflicting
+        // destination access. The trait path applies the existing subregion offset; receive ownership and
+        // completion remain the lower managed handle's responsibility.
+        unsafe { RTMemoryRegionRDMA::<T>::get_into_buffer(self, pe, index, data) }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -897,13 +1004,17 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// // caller is responsible for ensuring completion before reading the buffer
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_into_buffer_unmanaged<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        RTMemoryRegionRDMA::<T>::get_into_buffer_unmanaged(self, pe, index, data);
+        // SAFETY: the unsafe caller arranges valid source/destination ranges, exclusion of conflicting accesses and
+        // completion detection/retention. Forwarding preserves the existing unmanaged provider path; no managed
+        // completion or extra ownership guarantee is introduced here.
+        unsafe { RTMemoryRegionRDMA::<T>::get_into_buffer_unmanaged(self, pe, index, data); }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -915,6 +1026,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// This call is unsafe because the caller must ensure `index` is within bounds and that
     /// the surrounding memory access pattern does not violate invariants.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -933,6 +1049,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// world.wait_all();
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_store(&self, pe: usize, index: usize, val: T) -> AtomicOpHandle<T> {
         self.mr.atomic_op(
             pe,
@@ -952,6 +1069,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// This call is unsafe because the caller must ensure `index` is within bounds and there
     /// is no runtime-tracked handle for completion detection.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -969,6 +1091,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     /// world.barrier();
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_store_unmanaged(&self, pe: usize, index: usize, val: T) {
         //we need to do the offsetting here since we are going directly through the inner alloc
 
@@ -987,6 +1110,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
+    /// The all-zero bit pattern must also be a valid `T` for this method's existing placeholder operand.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1005,12 +1134,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(val, my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_load(&self, pe: usize, index: usize) -> AtomicFetchOpHandle<T> {
         // let res = MaybeUninit::uninit().assume_init();
+        // SAFETY: this primitive must have an all-zero valid T representation for the placeholder operand.
+        // Remote alone does not establish that property; the unsafe atomic-call contract requires it.
         self.mr.atomic_fetch_op(
             pe,
             self.sub_region_offset + index,
-            AtomicOp::Read(Box::pin(std::mem::zeroed())),
+            AtomicOp::Read(Box::pin(unsafe { std::mem::zeroed() })),
         )
     }
 
@@ -1023,6 +1155,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1041,6 +1178,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(old, my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_swap(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
         // let res = MaybeUninit::uninit().assume_init();
         self.mr.atomic_fetch_op(
@@ -1058,6 +1196,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1077,6 +1220,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), my_pe + (my_pe + 1));
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_add(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
@@ -1094,6 +1238,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1113,6 +1262,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_bit_and(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
@@ -1130,6 +1280,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1149,6 +1304,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), my_pe | (1 << 8));
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_bit_or(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
@@ -1166,6 +1322,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1185,6 +1346,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), !my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_bit_xor(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
@@ -1201,6 +1363,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1218,6 +1385,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load_blocking(my_pe, my_pe), my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_store_blocking(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_blocking(pe, self.sub_region_offset + index, AtomicOp::Write(Box::pin(val)))
     }
@@ -1230,6 +1398,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
+    /// The all-zero bit pattern must also be a valid `T` for this method's existing placeholder operand.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1247,11 +1421,14 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load_blocking(my_pe, my_pe), my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_load_blocking(&self, pe: usize, index: usize) -> T {
+        // SAFETY: this primitive must have an all-zero valid T representation for the placeholder operand.
+        // Remote alone does not establish that property; the unsafe atomic-call contract requires it.
         self.mr.atomic_fetch_op_blocking(
             pe,
             self.sub_region_offset + index,
-            AtomicOp::Read(Box::pin(std::mem::zeroed())),
+            AtomicOp::Read(Box::pin(unsafe { std::mem::zeroed() })),
         )
     }
 
@@ -1263,6 +1440,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1280,6 +1462,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_swap_blocking(my_pe, my_pe, 0), my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_swap_blocking(&self, pe: usize, index: usize, val: T) -> T {
         self.mr.atomic_fetch_op_blocking(
             pe,
@@ -1296,6 +1479,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1313,6 +1501,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_fetch_add_blocking(my_pe, my_pe, 1), my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_add_blocking(&self, pe: usize, index: usize, val: T) -> T {
         self.mr.atomic_fetch_op_blocking(
             pe,
@@ -1329,6 +1518,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1346,6 +1540,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_fetch_bit_and_blocking(my_pe, my_pe, usize::MAX), my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_bit_and_blocking(&self, pe: usize, index: usize, val: T) -> T {
         self.mr.atomic_fetch_op_blocking(
             pe,
@@ -1362,6 +1557,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1379,6 +1579,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_fetch_bit_or_blocking(my_pe, my_pe, 0), my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_bit_or_blocking(&self, pe: usize, index: usize, val: T) -> T {
         self.mr.atomic_fetch_op_blocking(
             pe,
@@ -1395,6 +1596,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1412,6 +1618,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_fetch_bit_xor_blocking(my_pe, my_pe, 0), my_pe);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_bit_xor_blocking(&self, pe: usize, index: usize, val: T) -> T {
         self.mr.atomic_fetch_op_blocking(
             pe,
@@ -1428,6 +1635,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1446,6 +1658,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), 9);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_add(&self, pe: usize, index: usize, val: T) -> AtomicOpHandle<T> {
         self.mr.atomic_op(
             pe,
@@ -1460,6 +1673,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1478,6 +1696,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load_blocking(my_pe, my_pe), 9);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_add_blocking(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_blocking(
             pe,
@@ -1493,9 +1712,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_add_unmanaged(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_unmanaged(
             pe,
@@ -1512,6 +1737,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1530,6 +1760,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), 3);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_sub(&self, pe: usize, index: usize, val: T) -> AtomicOpHandle<T> {
         self.mr.atomic_op(
             pe,
@@ -1544,6 +1775,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1562,6 +1798,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load_blocking(my_pe, my_pe), 3);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_sub_blocking(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_blocking(
             pe,
@@ -1577,9 +1814,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_sub_unmanaged(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_unmanaged(
             pe,
@@ -1596,6 +1839,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1614,6 +1862,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), 3);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_sub(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
@@ -1628,6 +1877,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1645,6 +1899,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_fetch_sub_blocking(my_pe, my_pe, 3), 6);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_sub_blocking(&self, pe: usize, index: usize, val: T) -> T {
         self.mr.atomic_fetch_op_blocking(
             pe,
@@ -1661,6 +1916,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1679,6 +1939,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), 18);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_mul(&self, pe: usize, index: usize, val: T) -> AtomicOpHandle<T> {
         self.mr.atomic_op(
             pe,
@@ -1693,6 +1954,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1711,6 +1977,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load_blocking(my_pe, my_pe), 18);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_mul_blocking(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_blocking(
             pe,
@@ -1726,9 +1993,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_mul_unmanaged(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_unmanaged(
             pe,
@@ -1745,6 +2018,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1763,6 +2041,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), 18);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_mul(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
@@ -1777,6 +2056,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1794,6 +2078,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_fetch_mul_blocking(my_pe, my_pe, 3), 6);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_fetch_mul_blocking(&self, pe: usize, index: usize, val: T) -> T {
         self.mr.atomic_fetch_op_blocking(
             pe,
@@ -1810,6 +2095,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1828,6 +2118,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), 2);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_bit_and(&self, pe: usize, index: usize, val: T) -> AtomicOpHandle<T> {
         self.mr.atomic_op(
             pe,
@@ -1842,6 +2133,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1860,6 +2156,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load_blocking(my_pe, my_pe), 2);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_bit_and_blocking(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_blocking(
             pe,
@@ -1875,9 +2172,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_bit_and_unmanaged(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_unmanaged(
             pe,
@@ -1894,6 +2197,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1912,6 +2220,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), 7);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_bit_or(&self, pe: usize, index: usize, val: T) -> AtomicOpHandle<T> {
         self.mr.atomic_op(
             pe,
@@ -1926,6 +2235,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1944,6 +2258,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load_blocking(my_pe, my_pe), 7);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_bit_or_blocking(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_blocking(
             pe,
@@ -1959,9 +2274,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_bit_or_unmanaged(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_unmanaged(
             pe,
@@ -1978,6 +2299,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1996,6 +2322,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load(my_pe, my_pe).block(), 5);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_bit_xor(&self, pe: usize, index: usize, val: T) -> AtomicOpHandle<T> {
         self.mr.atomic_op(
             pe,
@@ -2010,6 +2337,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -2028,6 +2360,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_load_blocking(my_pe, my_pe), 5);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_bit_xor_blocking(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_blocking(
             pe,
@@ -2043,9 +2376,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_bit_xor_unmanaged(&self, pe: usize, index: usize, val: T) {
         self.mr.atomic_op_unmanaged(
             pe,
@@ -2058,7 +2397,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2079,13 +2426,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     pub unsafe fn min_all(&self, index: usize, len: usize) -> CollectiveAllReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all(self.sub_region_offset + index, len, ReduceOp::Min)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::Min)
     }
     /// Performs a collective all-reduce maximum over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2106,13 +2464,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     pub unsafe fn max_all(&self, index: usize, len: usize) -> CollectiveAllReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all(self.sub_region_offset + index, len, ReduceOp::Max)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::Max)
     }
     /// Performs a collective all-reduce sum over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2133,13 +2502,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     pub unsafe fn sum_all(&self, index: usize, len: usize) -> CollectiveAllReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all(self.sub_region_offset + index, len, ReduceOp::Sum)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::Sum)
     }
     /// Performs a collective all-reduce product over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2160,13 +2540,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     pub unsafe fn prod_all(&self, index: usize, len: usize) -> CollectiveAllReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all(self.sub_region_offset + index, len, ReduceOp::Prod)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::Prod)
     }
     /// Performs a collective all-reduce bitwise OR over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2187,13 +2578,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     pub unsafe fn bit_or_all(&self, index: usize, len: usize) -> CollectiveAllReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all(self.sub_region_offset + index, len, ReduceOp::BitOr)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::BitOr)
     }
     /// Performs a collective all-reduce bitwise XOR over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2214,13 +2616,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     pub unsafe fn bit_xor_all(&self, index: usize, len: usize) -> CollectiveAllReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all(self.sub_region_offset + index, len, ReduceOp::BitXor)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::BitXor)
     }
     /// Performs a collective all-reduce bitwise AND over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2241,13 +2654,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     pub unsafe fn bit_and_all(&self, index: usize, len: usize) -> CollectiveAllReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all(self.sub_region_offset + index, len, ReduceOp::BitAnd)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::BitAnd)
     }
     /// Performs a collective all-reduce minimum, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2274,13 +2698,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Min, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Min, buffer)
     }
     /// Performs a collective all-reduce maximum, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2307,13 +2742,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Max, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Max, buffer)
     }
     /// Performs a collective all-reduce sum, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2340,13 +2786,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Sum, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Sum, buffer)
     }
     /// Performs a collective all-reduce product, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2373,13 +2830,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Prod, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Prod, buffer)
     }
     /// Performs a collective all-reduce bitwise OR, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2406,13 +2874,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::BitOr, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::BitOr, buffer)
     }
     /// Performs a collective all-reduce bitwise XOR, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2439,13 +2918,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::BitXor, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::BitXor, buffer)
     }
     /// Performs a collective all-reduce bitwise AND, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2472,13 +2962,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::BitAnd, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::BitAnd, buffer)
     }
     /// Performs an in-place collective all-reduce minimum using `src_and_dst` as both source and destination.
     /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2502,13 +3003,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_in_place(src_and_dst, ReduceOp::Min)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::Min)
     }
     /// Performs an in-place collective all-reduce maximum using `src_and_dst` as both source and destination.
     /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2532,13 +3044,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_in_place(src_and_dst, ReduceOp::Max)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::Max)
     }
     /// Performs an in-place collective all-reduce sum using `src_and_dst` as both source and destination.
     /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2562,13 +3085,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_in_place(src_and_dst, ReduceOp::Sum)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::Sum)
     }
     /// Performs an in-place collective all-reduce product using `src_and_dst` as both source and destination.
     /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2592,13 +3126,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_in_place(src_and_dst, ReduceOp::Prod)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::Prod)
     }
     /// Performs an in-place collective all-reduce bitwise OR using `src_and_dst` as both source and destination.
     /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2622,13 +3167,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_in_place(src_and_dst, ReduceOp::BitOr)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::BitOr)
     }
     /// Performs an in-place collective all-reduce bitwise XOR using `src_and_dst` as both source and destination.
     /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2652,13 +3208,24 @@ impl<T: Remote> SharedMemoryRegion<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_in_place(src_and_dst, ReduceOp::BitXor)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::BitXor)
     }
     /// Performs an in-place collective all-reduce bitwise AND using `src_and_dst` as both source and destination.
     /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2682,12 +3249,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         src_and_dst: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_all_in_place(src_and_dst, ReduceOp::BitAnd)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::BitAnd)
     }
     /// Performs a collective reduce minimum to `root_pe`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2713,12 +3291,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         root_pe: usize,
     ) -> CollectiveReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce(ReduceOp::Min, index, len, root_pe)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce(ReduceOp::Min, index, len, root_pe)
     }
     /// Performs a collective reduce maximum to `root_pe`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2744,12 +3333,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         root_pe: usize,
     ) -> CollectiveReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce(ReduceOp::Max, index, len, root_pe)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce(ReduceOp::Max, index, len, root_pe)
     }
     /// Performs a collective reduce sum to `root_pe`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2775,12 +3375,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         root_pe: usize,
     ) -> CollectiveReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce(ReduceOp::Sum, index, len, root_pe)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce(ReduceOp::Sum, index, len, root_pe)
     }
     /// Performs a collective reduce product to `root_pe`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2806,12 +3417,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         root_pe: usize,
     ) -> CollectiveReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce(ReduceOp::Prod, index, len, root_pe)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce(ReduceOp::Prod, index, len, root_pe)
     }
     /// Performs a collective reduce bitwise OR to `root_pe`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2837,12 +3459,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         root_pe: usize,
     ) -> CollectiveReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce(ReduceOp::BitOr, index, len, root_pe)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce(ReduceOp::BitOr, index, len, root_pe)
     }
     /// Performs a collective reduce bitwise XOR to `root_pe`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2868,12 +3501,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         root_pe: usize,
     ) -> CollectiveReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce(ReduceOp::BitXor, index, len, root_pe)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce(ReduceOp::BitXor, index, len, root_pe)
     }
     /// Performs a collective reduce bitwise AND to `root_pe`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2899,12 +3543,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         root_pe: usize,
     ) -> CollectiveReduceOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce(ReduceOp::BitAnd, index, len, root_pe)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce(ReduceOp::BitAnd, index, len, root_pe)
     }
     /// Performs a collective reduce minimum to `root_pe`, storing results into `target`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2935,12 +3590,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_into_buffer(ReduceOp::Min, index, len, target)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_into_buffer(ReduceOp::Min, index, len, target)
     }
     /// Performs a collective reduce maximum to `root_pe`, storing results into `target`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2971,12 +3637,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_into_buffer(ReduceOp::Max, index, len, target)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_into_buffer(ReduceOp::Max, index, len, target)
     }
     /// Performs a collective reduce sum to `root_pe`, storing results into `target`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3007,12 +3684,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_into_buffer(ReduceOp::Sum, index, len, target)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_into_buffer(ReduceOp::Sum, index, len, target)
     }
     /// Performs a collective reduce product to `root_pe`, storing results into `target`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3043,12 +3731,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_into_buffer(ReduceOp::Prod, index, len, target)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_into_buffer(ReduceOp::Prod, index, len, target)
     }
     /// Performs a collective reduce bitwise OR to `root_pe`, storing results into `target`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3079,12 +3778,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_into_buffer(ReduceOp::BitOr, index, len, target)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_into_buffer(ReduceOp::BitOr, index, len, target)
     }
     /// Performs a collective reduce bitwise XOR to `root_pe`, storing results into `target`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3115,12 +3825,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_into_buffer(ReduceOp::BitXor, index, len, target)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_into_buffer(ReduceOp::BitXor, index, len, target)
     }
     /// Performs a collective reduce bitwise AND to `root_pe`, storing results into `target`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3151,7 +3872,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_into_buffer(ReduceOp::BitAnd, index, len, target)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_into_buffer(ReduceOp::BitAnd, index, len, target)
     }
     // pub unsafe fn min_at_pe_in_place(&self, root_pe: usize) -> CollectiveReduceInPlaceOpHandle<T> {
     //     // let slice = self.as_slice();
@@ -3198,7 +3922,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// Performs a collective all-gather.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3220,12 +3952,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     pub unsafe fn gather_all(&self, index: usize, len: usize) -> CollectiveAllGatherOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().gather_all(self.sub_region_offset + index, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.gather_all(self.sub_region_offset + index, len)
     }
     /// Performs a collective all-gather, storing results into `buffer`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3252,12 +3995,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllGatherIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().gather_all_into_buffer(self.sub_region_offset + index, len, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.gather_all_into_buffer(self.sub_region_offset + index, len, buffer)
     }
     /// Performs a collective gather to a single PE.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3288,12 +4042,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         root_pe: usize,
     ) -> CollectiveGatherOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().gather(self.sub_region_offset + index, len, root_pe)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.gather(self.sub_region_offset + index, len, root_pe)
     }
     /// Performs a collective gather to a single PE, storing results into `target`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3324,7 +4089,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         root_or_buffer: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveGatherIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().gather_into_buffer(self.sub_region_offset + index, len, root_or_buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.gather_into_buffer(self.sub_region_offset + index, len, root_or_buffer)
     }
     /// Broadcasts `len` elements starting at `index` from the root PE to all PEs.
     /// Returns a [`CollectiveAllToAllOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -3351,7 +4119,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     pub unsafe fn broadcast_all(&self, index: usize, len: usize) -> CollectiveAllToAllOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().alltoall(self.sub_region_offset + index, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.alltoall(self.sub_region_offset + index, len)
     }
     /// Broadcasts `len` elements starting at `index` from the root PE to all PEs, storing results into `buffer`.
     /// Returns a [`CollectiveAllToAllIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -3384,12 +4155,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllToAllIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().alltoall_into_buffer(self.sub_region_offset + index, len, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.alltoall_into_buffer(self.sub_region_offset + index, len, buffer)
     }
     /// Performs a collective broadcast from a root PE.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3422,12 +4204,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
             BroadcastInput::Root(index) => BroadcastInput::Root(self.sub_region_offset + index),
             BroadcastInput::NotRoot(root_pe) => BroadcastInput::NotRoot(root_pe),
         };
-        self.collective_ops().broadcast(src_or_root_pe, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.broadcast(src_or_root_pe, len)
     }
     /// Performs a collective broadcast from a root PE, storing results into `buffer`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3464,12 +4257,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
                 RootSrcOrLamellarBuffer::NotRoot(buffer, root_pe)
             }
         };
-        self.collective_ops().broadcast_into_buffer(root_or_buffer, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.broadcast_into_buffer(root_or_buffer, len)
     }
     /// Performs a collective scatter from a root PE.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3502,12 +4306,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         len: usize,
     ) -> CollectiveScatterOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().scatter(src_or_root_pe, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.scatter(src_or_root_pe, len)
     }
     /// Performs a collective scatter from a root PE, storing results into `buffer`.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3542,12 +4357,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         len: usize,
     ) -> CollectiveScatterIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().scatter_into_buffer(buffer, src_or_root_pe, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.scatter_into_buffer(buffer, src_or_root_pe, len)
     }
     /// Performs a collective reduce-scatter minimum.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3573,12 +4399,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         len: usize,
     ) -> CollectiveReduceScatterOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter(ReduceOp::Min, index, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter(ReduceOp::Min, index, len)
     }
     /// Performs a collective reduce-scatter maximum.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3604,12 +4441,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         len: usize,
     ) -> CollectiveReduceScatterOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter(ReduceOp::Max, index, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter(ReduceOp::Max, index, len)
     }
     /// Performs a collective reduce-scatter sum.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3635,12 +4483,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         len: usize,
     ) -> CollectiveReduceScatterOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter(ReduceOp::Sum, index, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter(ReduceOp::Sum, index, len)
     }
     /// Performs a collective reduce-scatter product.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3666,12 +4525,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         len: usize,
     ) -> CollectiveReduceScatterOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter(ReduceOp::Prod, index, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter(ReduceOp::Prod, index, len)
     }
     /// Performs a collective reduce-scatter bitwise OR.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3697,12 +4567,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         len: usize,
     ) -> CollectiveReduceScatterOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter(ReduceOp::BitOr, index, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter(ReduceOp::BitOr, index, len)
     }
     /// Performs a collective reduce-scatter bitwise XOR.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3728,12 +4609,23 @@ impl<T: Remote> SharedMemoryRegion<T> {
         len: usize,
     ) -> CollectiveReduceScatterOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter(ReduceOp::BitXor, index, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter(ReduceOp::BitXor, index, len)
     }
     /// Performs a collective reduce-scatter bitwise AND.
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3759,7 +4651,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         len: usize,
     ) -> CollectiveReduceScatterOpHandle<T> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter(ReduceOp::BitAnd, index, len)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter(ReduceOp::BitAnd, index, len)
     }
     /// Performs a collective reduce-scatter minimum, storing results into `buffer`.
     ///
@@ -3768,7 +4663,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// reduction, that its length has to cover).
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3796,7 +4699,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter_into_buffer(ReduceOp::Min, index, len, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::Min, index, len, buffer)
     }
     /// Performs a collective reduce-scatter maximum, storing results into `buffer`.
     ///
@@ -3805,7 +4711,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// reduction, that its length has to cover).
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3833,7 +4747,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter_into_buffer(ReduceOp::Max, index, len, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::Max, index, len, buffer)
     }
     /// Performs a collective reduce-scatter sum, storing results into `buffer`.
     ///
@@ -3842,7 +4759,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// reduction, that its length has to cover).
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3870,7 +4795,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter_into_buffer(ReduceOp::Sum, index, len, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::Sum, index, len, buffer)
     }
     /// Performs a collective reduce-scatter product, storing results into `buffer`.
     ///
@@ -3879,7 +4807,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// reduction, that its length has to cover).
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3907,7 +4843,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter_into_buffer(ReduceOp::Prod, index, len, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::Prod, index, len, buffer)
     }
     /// Performs a collective reduce-scatter bitwise OR, storing results into `buffer`.
     ///
@@ -3916,7 +4855,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// reduction, that its length has to cover).
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3944,7 +4891,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter_into_buffer(ReduceOp::BitOr, index, len, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::BitOr, index, len, buffer)
     }
     /// Performs a collective reduce-scatter bitwise XOR, storing results into `buffer`.
     ///
@@ -3953,7 +4903,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// reduction, that its length has to cover).
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -3981,7 +4939,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter_into_buffer(ReduceOp::BitXor, index, len, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::BitXor, index, len, buffer)
     }
     /// Performs a collective reduce-scatter bitwise AND, storing results into `buffer`.
     ///
@@ -3990,7 +4951,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// reduction, that its length has to cover).
     ///
     /// # Safety
-    /// `index + len` must not exceed the local segment length. Concurrent mutation of the same elements is undefined behavior.
+    /// All participating PEs must launch matching operations, counts and root roles in the same order.
+    /// Every selected input/output range must fit its backing and contain valid, initialized values of a
+    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
+    /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
+    /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
+    /// except for the explicitly in-place form. In-place buffers may use the beginning of this whole region
+    /// as temporary storage and must fit that capacity. Respect this method's existing index/root mapping;
+    /// constructing a whole-backing descriptor does not validate sub-region coordinates.
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -4018,7 +4987,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
         // let slice = self.as_slice();
-        self.collective_ops().reduce_scatter_into_buffer(ReduceOp::BitAnd, index, len, buffer)
+        // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
+        // conflicting accesses and coordinates matching participation through completion. Only the
+        // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::BitAnd, index, len, buffer)
     }
 
     /// Blocks until all outstanding RDMA operations issued by this PE on this memory region
@@ -4088,17 +5060,21 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(back, local);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_ptr_blocking(&self, pe: usize, index: usize, src: *const T, len: usize) {
         if len == 0 {
             return;
         }
         debug_assert!(index + len <= self.sub_region_size);
-        self.mr
+        // SAFETY: the caller supplies a valid stable source for this blocking call, valid pe/window bounds and
+        // synchronized aliases. The raw descriptor borrows rather than owns that source; the parent offset and
+        // existing .block() local source-consumption contract are unchanged, without promising remote visibility.
+        unsafe { self.mr
             .put_buffer(
                 pe,
                 self.sub_region_offset + index,
                 MemregionRdmaInputInner::unregistered_raw(src, len),
-            )
+            ) }
             .block();
     }
 
@@ -4109,16 +5085,20 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///
     /// # Safety
     /// As [`put_ptr_blocking`](Self::put_ptr_blocking), plus the lifetime requirement on `src` above.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn put_ptr_unmanaged(&self, pe: usize, index: usize, src: *const T, len: usize) {
         if len == 0 {
             return;
         }
         debug_assert!(index + len <= self.sub_region_size);
-        self.mr.put_buffer_unmanaged(
+        // SAFETY: the caller supplies valid pe/window bounds, excludes conflicting access and keeps src mapped,
+        // initialized and unmodified until explicitly arranged completion. Neither the borrowed raw descriptor
+        // nor this unmanaged delegation establishes ownership or a new completion guarantee.
+        unsafe { self.mr.put_buffer_unmanaged(
             pe,
             self.sub_region_offset + index,
             MemregionRdmaInputInner::unregistered_raw(src, len),
-        );
+        ) };
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -4134,14 +5114,20 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # One-sided Operation
     /// The calling PE initiates the transfer; `pe` is not notified. See [`put_ptr_blocking`](Self::put_ptr_blocking)
     /// for an example.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_into_ptr_blocking(&self, pe: usize, index: usize, dst: *mut T, len: usize) {
         if len == 0 {
             return;
         }
         debug_assert!(index + len <= self.sub_region_size);
-        let buf = LamellarBuffer::from_unregistered_raw(dst, len, self.mr.rdma.clone());
-        self.mr
-            .blocking_get_into_buffer(pe, self.sub_region_offset + index, buf);
+        // SAFETY: the caller supplies writable, suitably aligned destination storage, valid typed contents where
+        // the buffer's typed access requires them, and no overlapping accesses through completion of this call.
+        // The raw buffer token borrows dst; cloning the runtime does not own or extend caller storage.
+        let buf = unsafe { LamellarBuffer::from_unregistered_raw(dst, len, self.mr.rdma.clone()) };
+        // SAFETY: the caller validates pe and source window bounds and excludes conflicting source writes;
+        // the blocking lower receive finishes before the borrowed destination may be reused.
+        unsafe { self.mr
+            .blocking_get_into_buffer(pe, self.sub_region_offset + index, buf) };
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -4150,14 +5136,19 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///
     /// # Safety
     /// As [`get_into_ptr_blocking`](Self::get_into_ptr_blocking), plus the lifetime requirement on `dst` above.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn get_into_ptr_unmanaged(&self, pe: usize, index: usize, dst: *mut T, len: usize) {
         if len == 0 {
             return;
         }
         debug_assert!(index + len <= self.sub_region_size);
-        let buf = LamellarBuffer::from_unregistered_raw(dst, len, self.mr.rdma.clone());
-        self.mr
-            .get_into_buffer_unmanaged(pe, self.sub_region_offset + index, buf);
+        // SAFETY: the caller retains valid aligned destination storage with appropriate typed initialization
+        // and excludes all other accesses until explicitly arranged completion; this descriptor does not own dst.
+        let buf = unsafe { LamellarBuffer::from_unregistered_raw(dst, len, self.mr.rdma.clone()) };
+        // SAFETY: the caller supplies valid pe/window bounds and stable source data and keeps dst live until
+        // completion. Existing unmanaged provider dispatch/accounting and caller-managed lifetime remain unchanged.
+        unsafe { self.mr
+            .get_into_buffer_unmanaged(pe, self.sub_region_offset + index, buf) };
     }
 }
 
@@ -4204,6 +5195,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///     assert_eq!(words.atomic_load(my_pe, 1).block(), 7);
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn try_cast<U: Remote>(&self) -> Result<SharedMemoryRegion<U>, MemRegionError> {
         let (t_size, u_size) = (std::mem::size_of::<T>(), std::mem::size_of::<U>());
         if u_size == 0 {
@@ -4232,8 +5224,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///
     /// # Safety
     /// See [`try_cast`](Self::try_cast).
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn cast<U: Remote>(&self) -> SharedMemoryRegion<U> {
-        self.try_cast::<U>()
+        // SAFETY: the caller supplies the same target-type validity and aliasing obligations as try_cast;
+        // that helper retains the backing Darc and checks the existing selected-view size/alignment policy.
+        unsafe { self.try_cast::<U>() }
             .expect("memory region is not suitably sized or aligned for the requested type")
     }
 }
@@ -4249,6 +5244,11 @@ impl<T: Remote + PartialEq> SharedMemoryRegion<T> {
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
     ///
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -4267,6 +5267,7 @@ impl<T: Remote + PartialEq> SharedMemoryRegion<T> {
     ///     assert_eq!(mem_region.atomic_compare_exchange(my_pe, my_pe, 5, 7).block(), Err(6));
     /// }
     ///```
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_compare_exchange(
         &self,
         pe: usize,
@@ -4283,6 +5284,12 @@ impl<T: Remote + PartialEq> SharedMemoryRegion<T> {
     ///
     /// # Safety
     /// This call is unsafe because the caller must ensure `index` is within bounds.
+    ///
+    /// The PE and selected element must be valid, aligned and initialized for `T`, and the backend must support
+    /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
+    /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
+    /// ownership live and observe the operation's existing completion contract before conflicting accesses.
+    #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_compare_exchange_blocking(
         &self,
         pe: usize,
@@ -4297,17 +5304,28 @@ impl<T: Remote + PartialEq> SharedMemoryRegion<T> {
 
 //account for subregion stuff
 impl<T: Remote> SharedMemoryRegion<T> {
-    /// The collectives of this region: the backend's native ones when it has them for `T`, otherwise the put/get
-    /// algorithms (see `collective_manual.rs`). The sub-region offset is not applied here: the callers add it to the
-    /// indices they pass, so what runs is a view of the whole allocation.
+    /// The collectives of this region: native when supported for `T`, otherwise the put/get algorithms.
+    /// This descriptor deliberately covers the whole backing. Each forwarder retains its existing offset
+    /// expression; some rooted/scatter forwarders currently do not add the sub-region offset. Constructing
+    /// the descriptor does not validate or normalize those coordinates.
+    ///
+    /// # Safety
+    /// Callers must uphold the selected collective's valid initialized `T` ranges, exclusive access while
+    /// manual algorithms temporarily modify/restore storage, matching team participation/order and root
+    /// roles, and buffer/scratch capacity and lifetime through completion. Unsupported types/backings are
+    /// not made valid by constructing this descriptor; `Remote` alone is not a POD/zero-validity proof.
     pub(crate) unsafe fn collective_ops(&self) -> super::collective_manual::RegionCollective<T> {
         let mut whole = self.clone();
         whole.sub_region_offset = 0;
         whole.sub_region_size = self.mr.alloc.num_bytes() / std::mem::size_of::<T>();
-        super::collective_manual::RegionCollective::new(self.mr.as_base::<T>(), whole)
+        // SAFETY: this is the same backing's existing `T` interpretation; as_base clones allocation,
+        // registration, scheduler, counters and collective scratch ownership without reading elements.
+        // The caller supplies the collective access/initialization contracts stated above.
+        super::collective_manual::RegionCollective::new(unsafe { self.mr.as_base::<T>() }, whole)
     }
 }
 
+#[deny(unsafe_op_in_unsafe_fn)]
 impl<T: Remote> RegisteredMemoryRegion<T> for SharedMemoryRegion<T> {
     fn len(&self) -> usize {
         self.sub_region_size
@@ -4317,24 +5335,47 @@ impl<T: Remote> RegisteredMemoryRegion<T> for SharedMemoryRegion<T> {
         Ok(addr + self.sub_region_offset * std::mem::size_of::<T>())
     }
     unsafe fn as_slice(&self) -> &[T] {
-        self.as_mut_slice()
+        if self.mr.mode == Mode::Remote {
+            return &[];
+        }
+        // SAFETY: the region owns its backing allocation. Obtaining its existing raw pointer creates no memory
+        // references; this inherits the allocator's existing address/provenance boundary.
+        let ptr = unsafe { self.mr.alloc.as_mut_ptr::<T>() };
+        let view = super::shared_local_view::LocalView::new(
+            ptr,
+            self.mr.alloc.num_bytes(),
+            self.sub_region_offset,
+            self.sub_region_size,
+        );
+        // SAFETY: ownership keeps the checked range live for this self-borrow; the unsafe caller guarantees valid
+        // initialized T values and no writes. Only a shared reference to the selected range is constructed.
+        unsafe { view.as_slice() }
     }
     unsafe fn as_mut_slice(&self) -> &mut [T] {
-        let slice = self
-            .mr
-            .as_casted_mut_slice::<T>()
-            .expect("should be aligned");
-        if slice.len() >= self.sub_region_size + self.sub_region_offset {
-            &mut slice[self.sub_region_offset..(self.sub_region_offset + self.sub_region_size)]
-        } else {
-            &mut slice[self.sub_region_offset..]
+        if self.mr.mode == Mode::Remote {
+            return &mut [];
         }
+        // SAFETY: the region owns its allocation; its existing raw-pointer accessor creates no references.
+        let ptr = unsafe { self.mr.alloc.as_mut_ptr::<T>() };
+        let view = super::shared_local_view::LocalView::new(
+            ptr,
+            self.mr.alloc.num_bytes(),
+            self.sub_region_offset,
+            self.sub_region_size,
+        );
+        // SAFETY: ownership bounds the lifetime to self; the caller guarantees initialized T values and exclusive
+        // access to this requested range. No mutable reference to unrelated backing elements is constructed.
+        unsafe { view.as_mut_slice() }
     }
     unsafe fn as_ptr(&self) -> MemResult<*const T> {
-        self.addr().map(|addr| addr.as_ptr())
+        // SAFETY: addr is this live region's existing offset address; conversion creates no reference.
+        // Its pre-existing allocator provenance boundary and the caller's dereference obligations are unchanged.
+        self.addr().map(|addr| unsafe { addr.as_ptr() })
     }
     unsafe fn as_mut_ptr(&self) -> MemResult<*mut T> {
-        self.addr().map(|addr| addr.as_mut_ptr())
+        // SAFETY: this converts the live region's existing offset address without borrowing its backing.
+        // Alignment, initialization, ownership and exclusion of aliases are required before caller writes.
+        self.addr().map(|addr| unsafe { addr.as_mut_ptr() })
     }
 }
 
@@ -4374,14 +5415,19 @@ impl<T: Remote> SubRegion<T> for SharedMemoryRegion<T> {
     }
 }
 
+#[deny(unsafe_op_in_unsafe_fn)]
 impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
     unsafe fn put(&self, pe: usize, index: usize, data: T) -> RdmaHandle<T> {
-        self.mr
-            .put(pe, self.sub_region_offset + index, data)
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
+        // typed operation retains the original arguments and adds the same subregion offset exactly once.
+        unsafe { self.mr
+            .put(pe, self.sub_region_offset + index, data) }
     }
     unsafe fn put_blocking(&self, pe: usize, index: usize, data: T) {
-        self.mr
-            .put_blocking(pe, self.sub_region_offset + index, data)
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
+        // typed operation retains the original arguments and adds the same subregion offset exactly once.
+        unsafe { self.mr
+            .put_blocking(pe, self.sub_region_offset + index, data) }
     }
     unsafe fn put_unmanaged(&self, pe: usize, index: usize, data: T) {
         self.mr
@@ -4395,8 +5441,10 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
         index: usize,
         data: impl Into<MemregionRdmaInputInner<T>>,
     ) -> RdmaHandle<T> {
-        self.mr
-            .put_buffer(pe, self.sub_region_offset + index, data)
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
+        // typed operation retains the original arguments and adds the same subregion offset exactly once.
+        unsafe { self.mr
+            .put_buffer(pe, self.sub_region_offset + index, data) }
     }
     unsafe fn put_buffer_unmanaged(
         &self,
@@ -4410,8 +5458,10 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
             .put_buffer_unmanaged(data, pe, self.sub_region_offset + index);
     }
     unsafe fn put_all(&self, index: usize, data: T) -> RdmaHandle<T> {
-        self.mr
-            .put_all(self.sub_region_offset + index, data)
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
+        // typed operation retains the original arguments and adds the same subregion offset exactly once.
+        unsafe { self.mr
+            .put_all(self.sub_region_offset + index, data) }
     }
     unsafe fn put_all_unmanaged(&self, index: usize, data: T) {
         self.mr
@@ -4424,8 +5474,10 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
         index: usize,
         data: impl Into<MemregionRdmaInputInner<T>>,
     ) -> RdmaHandle<T> {
-        self.mr
-            .put_all_buffer(self.sub_region_offset + index, data)
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
+        // typed operation retains the original arguments and adds the same subregion offset exactly once.
+        unsafe { self.mr
+            .put_all_buffer(self.sub_region_offset + index, data) }
     }
     unsafe fn put_all_buffer_unmanaged(
         &self,
@@ -4439,12 +5491,16 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
     }
 
     unsafe fn get(&self, pe: usize, index: usize) -> RdmaGetHandle<T> {
-        self.mr
-            .get(pe, self.sub_region_offset + index)
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
+        // typed operation retains the original arguments and adds the same subregion offset exactly once.
+        unsafe { self.mr
+            .get(pe, self.sub_region_offset + index) }
     }
     unsafe fn get_buffer(&self, pe: usize, index: usize, len: usize) -> RdmaGetBufferHandle<T> {
-        self.mr
-            .get_buffer(pe, self.sub_region_offset + index, len)
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
+        // typed operation retains the original arguments and adds the same subregion offset exactly once.
+        unsafe { self.mr
+            .get_buffer(pe, self.sub_region_offset + index, len) }
     }
     unsafe fn get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
@@ -4452,8 +5508,10 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) -> RdmaGetIntoBufferHandle<T, B> {
-        self.mr
-            .get_into_buffer(pe, self.sub_region_offset + index, data)
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
+        // typed operation retains the original arguments and adds the same subregion offset exactly once.
+        unsafe { self.mr
+            .get_into_buffer(pe, self.sub_region_offset + index, data) }
     }
     unsafe fn get_into_buffer_unmanaged<B: AsLamellarBuffer<T>>(
         &self,
@@ -4461,8 +5519,10 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
         index: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        self.mr
-            .get_into_buffer_unmanaged(pe, self.sub_region_offset + index, data);
+        // SAFETY: the trait caller arranges range/access validity and unmanaged completion/retention.
+        // This is the original unmanaged route, with the same offset and no new completion guarantee.
+        unsafe { self.mr
+            .get_into_buffer_unmanaged(pe, self.sub_region_offset + index, data); }
     }
     // unsafe fn put_comm_slice(&self, pe: usize, index: usize, data: CommSlice<T>) -> RdmaHandle<T> {
     //     self.mr
