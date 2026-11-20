@@ -30,6 +30,7 @@
 // part of this API (for example `StagingWait` and the `Try` variants other than `Granted` are UCX-only), so some items
 // are unused in a build with only one of the two families.
 #![allow(dead_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
 use parking_lot::Mutex;
 use std::collections::VecDeque;
@@ -401,18 +402,43 @@ impl<B: StagingBacking> Staging<B> {
         &self.pool
     }
 
-    /// The `bytes` requested, viewed as `T`s.
+    /// The `bytes` requested, viewed as `T`s (any trailing partial element is ignored).
+    ///
+    /// # Safety
+    ///
+    /// `T` must have nonzero size, and the block's pointer must be non-null and aligned for `T`, even for an empty
+    /// slice. The returned range must lie in one live allocation, contain initialized, valid `T`s, and be no larger
+    /// than `isize::MAX` bytes. The caller must keep the backing allocation alive and prevent mutation (including
+    /// NIC writes) for the returned slice's lifetime.
     #[allow(dead_code)]
     #[inline]
     pub(crate) unsafe fn as_slice<T>(&self) -> &[T] {
-        std::slice::from_raw_parts(self.ptr() as *const T, self.bytes / std::mem::size_of::<T>())
+        // SAFETY: the caller guarantees a live, aligned range of valid T values and no mutation while it is borrowed.
+        unsafe {
+            std::slice::from_raw_parts(
+                self.ptr() as *const T,
+                self.bytes / std::mem::size_of::<T>(),
+            )
+        }
     }
 
-    /// The `bytes` requested, viewed as mutable `T`s.
+    /// The `bytes` requested, viewed as mutable `T`s (any trailing partial element is ignored).
+    ///
+    /// # Safety
+    ///
+    /// The same validity, alignment, nonzero-size and allocation requirements as `as_slice` apply. The caller must
+    /// additionally ensure exclusive access to the returned range for the slice's lifetime, including no overlapping
+    /// references or in-flight NIC access. Obtaining this slice does not initialize previously uninitialized memory.
     #[allow(dead_code)]
     #[inline]
     pub(crate) unsafe fn as_mut_slice<T>(&self) -> &mut [T] {
-        std::slice::from_raw_parts_mut(self.ptr() as *mut T, self.bytes / std::mem::size_of::<T>())
+        // SAFETY: the caller guarantees a live, aligned range of valid T values and exclusive access for this borrow.
+        unsafe {
+            std::slice::from_raw_parts_mut(
+                self.ptr() as *mut T,
+                self.bytes / std::mem::size_of::<T>(),
+            )
+        }
     }
 
     /// Give up the block without returning it to the pool. For an operation that is dropped while still in flight:
@@ -508,6 +534,50 @@ mod tests {
         drop(a);
         let b = p.acquire(1000).unwrap();
         assert_eq!(b.ptr(), ptr);
+    }
+
+    #[test]
+    fn typed_slices_round_trip_initialized_values() {
+        let p = pool(1024);
+        let staging = p.acquire(512).unwrap();
+        assert!(!staging.ptr().is_null());
+        // SAFETY: this is the exclusively held 512-byte heap block; zero is a valid representation of u64.
+        unsafe { std::ptr::write_bytes(staging.ptr(), 0, 512) };
+        {
+            // SAFETY: the block is 64-byte aligned, initialized, live and not accessed by any other operation.
+            let values = unsafe { staging.as_mut_slice::<u64>() };
+            assert_eq!(values.len(), 64);
+            for (i, value) in values.iter_mut().enumerate() {
+                *value = (i as u64).wrapping_mul(0x0102_0304_0506_0708);
+            }
+        }
+        // SAFETY: the mutable borrow has ended and all elements remain initialized; no NIC accesses this test block.
+        let values = unsafe { staging.as_slice::<u64>() };
+        for (i, &value) in values.iter().enumerate() {
+            assert_eq!(value, (i as u64).wrapping_mul(0x0102_0304_0506_0708));
+        }
+    }
+
+    #[test]
+    fn typed_slices_use_requested_bytes_not_size_class() {
+        let p = pool(1024);
+        let staging = p.acquire(513).unwrap(); // a 1024-byte block with only 513 requested bytes
+        assert!(!staging.ptr().is_null());
+        // SAFETY: the checked-out block contains at least 513 bytes and no other operation accesses it.
+        unsafe { std::ptr::write_bytes(staging.ptr(), 0, 513) };
+        {
+            // SAFETY: all 64 whole u64 elements are aligned, initialized and exclusively held.
+            let values = unsafe { staging.as_mut_slice::<u64>() };
+            assert_eq!(values.len(), 64);
+            values.fill(17);
+        }
+        // SAFETY: the initialized block is still live, with no mutable references or outstanding NIC writes.
+        let values = unsafe { staging.as_slice::<u64>() };
+        assert_eq!(values, &[17; 64]);
+        // SAFETY: u8 permits every initialized byte pattern; these shared borrows do not mutate the block.
+        let bytes = unsafe { staging.as_slice::<u8>() };
+        assert_eq!(bytes.len(), 513);
+        assert_eq!(bytes[512], 0);
     }
 
     #[test]
