@@ -106,13 +106,30 @@ PMI_API_PUBLIC int PMI2_Init(int *spawned, int *size, int *rank, int *appnum)
     }
 
     PMIU_msg_set_query_fullinit(&pmicmd, USE_WIRE_VER, no_static, pmiid);
+    /* Slurm's PMI2 server requires the launch job id and threading flag in
+     * fullinit. Hydra accepts the original rank-only request. Only add the
+     * Slurm launch metadata when PMI_JOBID is supplied by the process manager;
+     * do not invent a job id or change the Hydra/singleton handshake.
+     */
+    const char *launch_jobid = getenv("PMI_JOBID");
+    if (launch_jobid) {
+        /* PMI2 values are semicolon-delimited and have no escaping. Reject an
+         * invalid launch value instead of truncating it or injecting tokens.
+         */
+        PMIU_ERR_CHKANDJUMP(strpbrk(launch_jobid, ";\r\n") != NULL,
+                           pmi_errno, PMI2_ERR_INVALID_VAL, "invalid PMI_JOBID delimiter");
+        PMIU_ERR_CHKANDJUMP(strlen(launch_jobid) >= PMI2_MAX_VALLEN,
+                           pmi_errno, PMI2_ERR_INVALID_VAL_LENGTH, "PMI_JOBID too long");
+        PMIU_cmd_add_str(&pmicmd, "pmijobid", launch_jobid);
+        PMIU_cmd_add_str(&pmicmd, "threaded", "FALSE");
+    }
 
     pmi_errno = PMIU_cmd_get_response(PMI_fd, &pmicmd);
     PMIU_ERR_POP(pmi_errno);
 
     const char *spawner_jobid;
     int verbose;                /* unused */
-    PMIU_msg_get_response_fullinit(&pmicmd, rank, size, appnum, &spawner_jobid, &verbose);
+    pmi_errno = PMIU_msg_get_response_fullinit(&pmicmd, rank, size, appnum, &spawner_jobid, &verbose);
     PMIU_ERR_POP(pmi_errno);
 
     if (spawner_jobid == NULL) {
