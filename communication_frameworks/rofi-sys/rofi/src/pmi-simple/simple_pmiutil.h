@@ -4,6 +4,8 @@
  *      See COPYRIGHT in top-level directory.
  */
 
+#include "rofi_pmi_namespace.h"
+
 /* maximum sizes for arrays */
 #define PMIU_MAXLINE 1024
 #define PMIU_IDSIZE    32

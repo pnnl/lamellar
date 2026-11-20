@@ -7,6 +7,8 @@
 #ifndef PMI_H_INCLUDED
 #define PMI_H_INCLUDED
 
+#include "rofi_pmi_namespace.h"
+
 #ifdef USE_PMI2_API
 #error This header file defines the PMI v1 API, but PMI2 was selected
 #endif

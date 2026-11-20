@@ -148,7 +148,7 @@ LTLIBRARIES = $(lib_LTLIBRARIES)
 am__DEPENDENCIES_1 =
 @WITH_PMIX_TRUE@libpmi_simple_la_DEPENDENCIES = $(am__DEPENDENCIES_1)
 am__libpmi_simple_la_SOURCES_DIST = simple_pmiutil.c simple_pmiutil.h \
-	pmi.h mpl.h pmix_pmi.c simple_pmi.c
+	rofi_pmi_namespace.h pmi.h mpl.h pmix_pmi.c simple_pmi.c
 @WITH_PMIX_TRUE@am__objects_1 = libpmi_simple_la-pmix_pmi.lo
 @WITH_PMIX_FALSE@am__objects_2 = libpmi_simple_la-simple_pmi.lo
 am_libpmi_simple_la_OBJECTS = libpmi_simple_la-simple_pmiutil.lo \
@@ -354,8 +354,9 @@ top_builddir = @top_builddir@
 top_srcdir = @top_srcdir@
 AM_CPPFLAGS = -I$(top_srcdir)/src
 lib_LTLIBRARIES = libpmi_simple.la
-libpmi_simple_la_SOURCES = simple_pmiutil.c simple_pmiutil.h pmi.h \
-	mpl.h $(am__append_1) $(am__append_2)
+libpmi_simple_la_SOURCES = simple_pmiutil.c simple_pmiutil.h \
+	rofi_pmi_namespace.h pmi.h mpl.h $(am__append_1) \
+	$(am__append_2)
 @WITH_PMIX_TRUE@libpmi_simple_la_CPPFLAGS = $(AM_CPPFLAGS) $(PMIX_CPPFLAGS)
 @WITH_PMIX_TRUE@libpmi_simple_la_LDFLAGS = $(PMIX_LDFLAGS)
 @WITH_PMIX_TRUE@libpmi_simple_la_LIBADD = $(PMIX_LIBS)

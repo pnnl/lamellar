@@ -48,6 +48,40 @@ cargo build --features pmix
 
 If `ROFI_DIR` is unset, `rofi-sys` also builds the bundled ROFI source tree and configures `pmi-simple` to use the vendored PMIx backend.
 
+## Private PMI symbols
+
+The bundled wire-PMI1 and PMIx-backed shims export `rofi_pmi_*` and
+`rofi_pmiu_*`, not the application's `PMI_*`/`PMIU_*` ABI. This permits ROFI to
+be linked alongside an independently selected PMI1 or PMI2 client. ROFI's
+public C API is unchanged. The shim's headers are internal and are not installed
+as a general-purpose `pmi.h`; applications should use their selected client's
+headers and initialization/finalization contract.
+
+Rebuild an older prebuilt `ROFI_DIR` installation from the current ROFI source
+to obtain symbol isolation. An existing installation with global PMI symbols
+retains its old ABI and can still interpose another client; choosing such a
+prefix does not retrofit isolation into that binary. Verify both static and
+shared shim artifacts with:
+
+```bash
+python3 -I tools/check-pmi-namespace.py /prefix/lib/libpmi_simple.a
+```
+
+ROFI initializes/finalizes only its private shim. The PMIx-backed shim retains
+PMIx's own reference-counted initialization contract. The wire shim uses the
+PMI connection only when the ROFI backend is actually initialized; merely
+linking another backend must not initialize that shim. Independent wire clients
+must not concurrently initialize and consume the same `PMI_FD`; symbol
+isolation does not multiplex a single process-manager stream. Lamellar's backend
+selection initializes ROFI's private client or the UCX/OFI-selected client, not
+both wire clients together.
+
+`tools/test-pmix-pmi-ownership.c` checks that private shim initialization is
+idempotent and its finalization leaves an independent PMIx reference usable,
+in both parent-first and shim-first initialization orders. Compile it against
+the built private shim and matching PMIx, then launch under PRRTE on compute
+nodes.
+
 ## Provider (fabric) selection
 
 ROFI is compiled for one libfabric provider, `verbs` (default) or `cxi` (HPE Slingshot), chosen when its `configure` runs

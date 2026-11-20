@@ -17,6 +17,7 @@ lib_LTLIBRARIES = libpmi_simple.la
 libpmi_simple_la_SOURCES = \
 	simple_pmiutil.c \
 	simple_pmiutil.h \
+	rofi_pmi_namespace.h \
 	pmi.h \
 	mpl.h
 
