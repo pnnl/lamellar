@@ -173,7 +173,7 @@ impl<T: Dist> AtomicArrayOpsForCollectiveOps<T> for GlobalLockArray<T> {
     }
 
     async fn batch_load(&self, pe: usize, _num_pes: usize, start: usize, count: usize) -> Vec<T> {
-        unsafe { self.array.get_buffer_pe(pe, start, count).await }
+        unsafe { <crate::UnsafeArray<T> as crate::array::rdma::private::LamellarRdmaGet<T>>::get_buffer_pe(&self.array, pe, start, count, crate::array::rdma::private::Sealed).await }
     }
 }
 

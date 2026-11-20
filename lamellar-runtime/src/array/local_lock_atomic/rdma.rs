@@ -174,7 +174,13 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_pe(&self, pe: usize, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_pe");
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, Sealed) }
     }
 
@@ -200,7 +206,13 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T) {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_pe_unmanaged");
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_unmanaged(self, pe, offset, data, Sealed) }
     }
 
@@ -233,12 +245,18 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_pe_buffer<U: Into<MemregionRdmaInput<T>>>(
         &self,
         pe: usize,
         offset: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_pe_buffer");
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer(self, pe, offset, buf.into(), Sealed) }
     }
 
@@ -267,12 +285,18 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_pe_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(
         &self,
         pe: usize,
         offset: usize,
         buf: U,
     ) {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_pe_buffer_unmanaged");
         unsafe {
             <Self as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
                 self,
@@ -310,7 +334,13 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_all(&self, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_all");
         unsafe { <Self as LamellarRdmaPut<T>>::put_all(self, offset, data, Sealed) }
     }
 
@@ -336,7 +366,13 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_all_unmanaged(&self, offset: usize, data: T) {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_all_unmanaged");
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_unmanaged(self, offset, data, Sealed) }
     }
 
@@ -369,11 +405,17 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_all_buffer<U: Into<MemregionRdmaInput<T>>>(
         &self,
         offset: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_all_buffer");
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed) }
     }
 
@@ -402,7 +444,13 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.wait_all();
     /// array.barrier();
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_all_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(&self, offset: usize, buf: U) {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::put_all_buffer_unmanaged");
         unsafe {
             <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed)
         }
@@ -659,7 +707,13 @@ impl<T: Dist> LocalLockArray<T> {
     /// let val = array.get_pe(0, 0).block();
     /// println!("PE{my_pe} read PE0[0] = {val}");
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn get_pe(&self, pe: usize, offset: usize) -> ArrayRdmaGetHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::get_pe");
         unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }
     }
 
@@ -687,7 +741,13 @@ impl<T: Dist> LocalLockArray<T> {
     /// let val = array.blocking_get_pe(0, 0);
     /// println!("PE{my_pe} read PE0[0] = {val}");
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn blocking_get_pe(&self, pe: usize, offset: usize) -> T {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::blocking_get_pe");
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_pe(self, pe, offset, Sealed) }
     }
 
@@ -715,12 +775,18 @@ impl<T: Dist> LocalLockArray<T> {
     /// let data = array.get_buffer_pe(0, 0, 5).block();
     /// println!("PE{my_pe} PE0 data[0..5]: {:?}", data);
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn get_buffer_pe(
         &self,
         pe: usize,
         offset: usize,
         num_elems: usize,
     ) -> ArrayRdmaGetBufferHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::get_buffer_pe");
         unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }
     }
 
@@ -748,7 +814,13 @@ impl<T: Dist> LocalLockArray<T> {
     /// let data = array.blocking_get_buffer_pe(0, 0, 5);
     /// println!("PE{my_pe} PE0 data[0..5]: {:?}", data);
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn blocking_get_buffer_pe(&self, pe: usize, offset: usize, num_elems: usize) -> Vec<T> {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::blocking_get_buffer_pe");
         unsafe {
             <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
                 self, pe, offset, num_elems, Sealed,
@@ -786,12 +858,18 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.get_into_buffer_pe(0, 0, buf).block();
     /// println!("PE{my_pe} PE0 data[0..5]: {:?}", unsafe { dst.as_slice() });
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn get_into_buffer_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::get_into_buffer_pe");
         unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
     }
 
@@ -825,12 +903,18 @@ impl<T: Dist> LocalLockArray<T> {
     /// array.blocking_get_into_buffer_pe(0, 0, buf);
     /// println!("PE{my_pe} PE0 data[0..5]: {:?}", unsafe { dst.as_slice() });
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn blocking_get_into_buffer_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::blocking_get_into_buffer_pe");
         unsafe {
             <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
                 self, pe, offset, data, Sealed,
@@ -866,12 +950,18 @@ impl<T: Dist> LocalLockArray<T> {
     /// world.wait_all();
     /// world.barrier();
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn get_into_buffer_unmanaged_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
+        self.array.reject_per_pe_call_on_sub_array("LocalLockArray::get_into_buffer_unmanaged_pe");
         unsafe {
             <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
                 self, pe, offset, data, Sealed,

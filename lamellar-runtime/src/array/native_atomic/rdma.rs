@@ -210,7 +210,13 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     array.barrier();
     /// }
     ///```
+    ///
+    /// # Panics on sub-arrays
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_pe(&self, pe: usize, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::put_pe");
         // SAFETY: no caller obligation is needed: the value is passed by value and the remote handler stores it through
         // bounds-checked slice indexing of that PE's local data (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, Sealed) }
@@ -244,7 +250,13 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     array.barrier();
     /// }
     ///```
+    ///
+    /// # Panics on sub-arrays
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T) {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::put_pe_unmanaged");
         // SAFETY: no caller obligation is needed: the value is passed by value and the remote handler stores it through
         // bounds-checked slice indexing of that PE's local data (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_unmanaged(self, pe, offset, data, Sealed) }
@@ -291,12 +303,18 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     array.barrier();
     /// }
     ///```
+    ///
+    /// # Panics on sub-arrays
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub unsafe fn put_pe_buffer<U: Into<MemregionRdmaInput<T>>>(
         &self,
         pe: usize,
         offset: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::put_pe_buffer");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer(self, pe, offset, buf.into(), Sealed) }
@@ -338,12 +356,18 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     array.barrier();
     /// }
     ///```
+    ///
+    /// # Panics on sub-arrays
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub unsafe fn put_pe_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(
         &self,
         pe: usize,
         offset: usize,
         buf: U,
     ) {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::put_pe_buffer_unmanaged");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe {
@@ -384,7 +408,13 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     array.barrier();
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_all(&self, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::put_all");
         // SAFETY: no caller obligation is needed: the value is passed by value and the remote handler stores it through
         // bounds-checked slice indexing of that PE's local data (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaPut<T>>::put_all(self, offset, data, Sealed) }
@@ -414,7 +444,13 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     array.barrier();
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn put_all_unmanaged(&self, offset: usize, data: T) {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::put_all_unmanaged");
         // SAFETY: no caller obligation is needed: the value is passed by value and the remote handler stores it through
         // bounds-checked slice indexing of that PE's local data (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_unmanaged(self, offset, data, Sealed) }
@@ -455,11 +491,17 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     array.barrier();
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub unsafe fn put_all_buffer<U: Into<MemregionRdmaInput<T>>>(
         &self,
         offset: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::put_all_buffer");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed) }
@@ -496,11 +538,17 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     array.barrier();
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub unsafe fn put_all_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(
         &self,
         offset: usize,
         buf: U,
     ) {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::put_all_buffer_unmanaged");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed) }
@@ -812,7 +860,13 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     println!("PE{my_pe} read PE0[0] = {val}");
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn get_pe(&self, pe: usize, offset: usize) -> ArrayRdmaGetHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::get_pe");
         // SAFETY: no caller obligation is needed: the sealed implementation owns the request and reply, and the
         // remote handler asserts that `offset` is one of that PE's local elements (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }
@@ -844,7 +898,13 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     println!("PE{my_pe} read PE0[0] = {val}");
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub fn blocking_get_pe(&self, pe: usize, offset: usize) -> T {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::blocking_get_pe");
         // SAFETY: no caller obligation is needed: the sealed implementation owns the request and reply, and the
         // remote handler asserts that `offset` is one of that PE's local elements (an out-of-range offset panics there).
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_pe(self, pe, offset, Sealed) }
@@ -880,12 +940,18 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     println!("PE{my_pe} PE0 data[0..5]: {:?}", data);
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub unsafe fn get_buffer_pe(
         &self,
         pe: usize,
         offset: usize,
         num_elems: usize,
     ) -> ArrayRdmaGetBufferHandle<T> {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::get_buffer_pe");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }
@@ -921,12 +987,18 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     println!("PE{my_pe} PE0 data[0..5]: {:?}", data);
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub unsafe fn blocking_get_buffer_pe(
         &self,
         pe: usize,
         offset: usize,
         num_elems: usize,
     ) -> Vec<T> {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::blocking_get_buffer_pe");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(self, pe, offset, num_elems, Sealed) }
@@ -968,12 +1040,18 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     println!("PE{my_pe} PE0 data[0..5]: {:?}", unsafe { dst.as_slice() });
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub unsafe fn get_into_buffer_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::get_into_buffer_pe");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
@@ -1015,12 +1093,18 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     println!("PE{my_pe} PE0 data[0..5]: {:?}", unsafe { dst.as_slice() });
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub unsafe fn blocking_get_into_buffer_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::blocking_get_into_buffer_pe");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(self, pe, offset, data, Sealed) }
@@ -1061,12 +1145,18 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///     world.barrier();
     /// }
     ///```
+    ///
+    /// # Panics
+    /// Panics if called on a sub-array handle that does not cover the whole array: per-PE offsets are
+    /// not supported on sub-arrays. Call this on the parent array instead.
+    #[track_caller]
     pub unsafe fn get_into_buffer_unmanaged_pe<B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
+        self.array.reject_per_pe_call_on_sub_array("NativeAtomicArray::get_into_buffer_unmanaged_pe");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(self, pe, offset, data, Sealed) }

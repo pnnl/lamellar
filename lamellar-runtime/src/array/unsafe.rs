@@ -40,6 +40,8 @@ pub(crate) struct UnsafeArrayData {
     pub(crate) task_group: Arc<LamellarTaskGroup>,
     pub(crate) my_pe: usize,
     pub(crate) num_pes: usize,
+    /// The length the array was created with (not the padded storage length, and not a sub-array's length).
+    pub(crate) logical_len: usize,
     req_cnt: Arc<AtomicUsize>,
 }
 
@@ -363,6 +365,7 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
                 task_group: Arc::new(task_group),
                 my_pe,
                 num_pes,
+                logical_len: array_size,
                 req_cnt: Arc::new(AtomicUsize::new(0)),
             },
             darc_mode,
@@ -2492,5 +2495,19 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+impl<T: Dist> UnsafeArray<T> {
+    /// Panics at the caller's location if this handle is a sub-array that does not cover the whole array.
+    /// Used by the public per-PE entry points of every array type; see `rdma::sub_array_guard`.
+    #[track_caller]
+    pub(crate) fn reject_per_pe_call_on_sub_array(&self, call: &str) {
+        crate::array::rdma::sub_array_guard::reject_per_pe_call(
+            call,
+            self.inner.offset,
+            self.inner.size,
+            self.inner.data.logical_len,
+        );
     }
 }
