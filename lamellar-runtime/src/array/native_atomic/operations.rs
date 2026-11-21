@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::array::native_atomic::*;
 use crate::array::operations::read_only::LocalReadOnlyOps;
 // use crate::array::native_atomic::rdma::atomic_store;
@@ -76,6 +77,11 @@ impl<T: ElementComparePartialEqOps + 'static> CompareExchangeEpsilonOps<T>
 {
 }
 
+/// # Safety
+///
+/// For every method, `val`, `res`, `current` and `eps` must each point to a valid, properly
+/// aligned value of the matching atomic's integer type (reinterpreted as `T`); `res` must
+/// also be valid for writes.
 trait NativeAtomicOps<T, A> {
     unsafe fn local_load(&self, _val: *const T, res: *mut T);
     unsafe fn local_store(&self, val: *const T, _res: *mut T);
@@ -104,134 +110,164 @@ macro_rules! ImplNativeAtomicOps {
     ($t:ty,$at:ty) => {
         impl<T: Dist  > NativeAtomicOps<T,$at> for $at {
             unsafe fn local_load(&self, _val: *const T, res: *mut T){
-                *res = *(&self.load(Ordering::SeqCst) as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&self.load(Ordering::SeqCst) as *const $t as *const T); }
             }
             unsafe fn local_store(&self, val: *const T,_res: *mut T){
-                self.store(*(val as *const $t), Ordering::SeqCst);
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                self.store(unsafe { *(val as *const $t) }, Ordering::SeqCst);
             }
             unsafe fn local_swap(&self, val: *const T, res: *mut T){
                 let mut old = self.load(Ordering::SeqCst);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 while self.compare_exchange(old, val_t, Ordering::SeqCst, Ordering::SeqCst).is_err(){
                     old = self.load(Ordering::SeqCst);
                 }
-                *res = *(&old as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_fetch_add(&self, val: *const T,res: *mut T){
-                *res = *(&self.fetch_add(*(val as *const $t), Ordering::SeqCst) as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&self.fetch_add(*(val as *const $t), Ordering::SeqCst) as *const $t as *const T); }
             }
             unsafe fn local_fetch_sub(&self, val: *const T,res: *mut T){
-                *res = *(&self.fetch_sub(*(val as *const $t), Ordering::SeqCst) as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&self.fetch_sub(*(val as *const $t), Ordering::SeqCst) as *const $t as *const T); }
             }
             unsafe fn local_fetch_mul(&self, val: *const T,res: *mut T){
                 let mut old = self.load(Ordering::SeqCst);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 let mut new = old * val_t;
                 while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old * val_t;
                 }
-                *res = *(&old as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_fetch_div(&self, val: *const T,res: *mut T){
                 let mut old = self.load(Ordering::SeqCst);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 let mut new = old / val_t;
                 while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old / val_t;
                 }
-                *res = *(&old as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_fetch_rem(&self, val: *const T,res: *mut T){
                 let mut old = self.load(Ordering::SeqCst);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 let mut new = old % val_t;
                 while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old % val_t;
                 }
-                *res = *(&old as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_fetch_bit_and(&self, val: *const T,res: *mut T){
                 let mut old = self.load(Ordering::SeqCst);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 let mut new = old & val_t;
                 while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old & val_t;
                 }
-                *res = *(&old as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_fetch_bit_or(&self, val: *const T,res: *mut T){
                 let mut old = self.load(Ordering::SeqCst);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 let mut new = old | val_t;
                 while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old | val_t;
                 }
-                *res = *(&old as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_fetch_bit_xor(&self, val: *const T,res: *mut T){
                 let mut old = self.load(Ordering::SeqCst);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 let mut new = old ^ val_t;
                 while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old ^ val_t;
                 }
-                *res = *(&old as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_fetch_shl(&self, val: *const T,res: *mut T){
                 let mut old = self.load(Ordering::SeqCst);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 let mut new = old << val_t;
                 while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old << val_t;
                 }
-                *res = *(&old as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_fetch_shr(&self, val: *const T,res: *mut T){
                 let mut old = self.load(Ordering::SeqCst);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 let mut new = old >> val_t;
                 while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old >> val_t;
                 }
-                *res = *(&old as *const $t as *const T);
+                // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_compare_exchange(&self, val: *const T,res: *mut T, current: *const T) -> bool {
-                let current_t = *(current as *const $t);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `current` points to a valid, aligned `$t`.
+                let current_t = unsafe { *(current as *const $t) };
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 match self.compare_exchange(current_t, val_t, Ordering::SeqCst, Ordering::SeqCst){
                     Ok(old) => {
-                        *res = *(&old as *const $t as *const T);
+                        // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                        unsafe { *res = *(&old as *const $t as *const T); }
                         true
                     },
                     Err(new) => {
-                        *res = *(&new as *const $t as *const T);
+                        // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                        unsafe { *res = *(&new as *const $t as *const T); }
                         false
                     }
                 }
             }
             unsafe fn local_compare_exchange_epsilon(&self, val: *const T,res: *mut T, current: *const T, epsilon: *const T) -> bool {
-                let current_t = *(current as *const $t);
-                let epsilon_t = *(epsilon as *const $t);
-                let val_t = *(val as *const $t);
+                // SAFETY: caller guarantees `current` points to a valid, aligned `$t`.
+                let current_t = unsafe { *(current as *const $t) };
+                // SAFETY: caller guarantees `epsilon` points to a valid, aligned `$t`.
+                let epsilon_t = unsafe { *(epsilon as *const $t) };
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
                 match self.compare_exchange(current_t, val_t, Ordering::SeqCst, Ordering::SeqCst){
                     Ok(old) => {
-                        *res = *(&old as *const $t as *const T);
+                        // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                        unsafe { *res = *(&old as *const $t as *const T); }
                         true
                     },
                     Err(new) => {
@@ -249,7 +285,8 @@ macro_rules! ImplNativeAtomicOps {
                                 }
                             }
                         }
-                        *res = *(&cur as *const $t as *const T);
+                        // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                        unsafe { *res = *(&cur as *const $t as *const T); }
                         done
                     }
                 }
@@ -284,6 +321,7 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
             let mut new_res = idx_vals
                 .map(|(i, val)| {
                     let mut res = val;
+                    // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
                     unsafe { op(&data[i], &val as *const T, &mut res as *mut T) }
                     res
                 })
@@ -292,6 +330,7 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
         } else {
             idx_vals.for_each(|(i, val)| {
                 let mut res = val;
+                // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
                 unsafe { op(&data[i], &val as *const T, &mut res as *mut T) }
             });
         }
@@ -308,6 +347,7 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
         idx_vals
             .map(|(i, val)| {
                 let mut res = val;
+                // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
                 match unsafe {
                     op(
                         &data[i],
@@ -335,6 +375,7 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
         idx_vals
             .map(|(i, val)| {
                 let mut res = val;
+                // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
                 match unsafe {
                     op(
                         &data[i],

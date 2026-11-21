@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 mod handle;
 pub(crate) use handle::NetworkAtomicArrayHandle;
 
@@ -255,6 +256,7 @@ macro_rules! compare_exchange_op{
 macro_rules! impl_shift {
     ($self:ident,$op:tt,$val:ident) => {
         // mul, div
+        // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
             match $self.array.orig_t {
                 //deref to the original type
@@ -303,6 +305,7 @@ macro_rules! impl_shift {
 macro_rules! impl_mul_div {
     ($self:ident,$op:tt,$val:ident) => {
         // mul, div
+        // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
             match $self.array.orig_t {
                 //deref to the original type
@@ -351,6 +354,7 @@ macro_rules! impl_mul_div {
 macro_rules! impl_add_sub_and_or_xor {
     ($self:ident,$op:ident,$val:ident) => {
         //add,sub,and,or (returns value)
+        // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
             let slice = $self.array.__local_as_mut_slice();
             match $self.array.orig_t {
@@ -412,6 +416,7 @@ macro_rules! impl_add_sub_and_or_xor {
 macro_rules! impl_store {
     ($self:ident,$val:ident) => {
         //store
+        // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
             let slice = $self.array.__local_as_mut_slice();
             match $self.array.orig_t {
@@ -463,6 +468,7 @@ macro_rules! impl_store {
 macro_rules! impl_load {
     ($self:ident) => {
         //load
+        // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
             let slice = $self.array.__local_as_mut_slice();
             match $self.array.orig_t {
@@ -515,6 +521,7 @@ macro_rules! impl_swap {
     ($self:ident,$val:ident) => {
         //swap
 
+        // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
             match $self.array.orig_t {
                 //deref to the original type
@@ -557,6 +564,7 @@ macro_rules! impl_swap {
 
 macro_rules! impl_compare_exchange {
     ($self:ident,$old:ident,$val:ident) => {
+        // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
             match $self.array.orig_t {
                 //deref to the original type
@@ -607,6 +615,7 @@ macro_rules! impl_compare_exchange {
 
 macro_rules! impl_compare_exchange_eps {
     ($self:ident,$old:ident,$val:ident,$eps:ident) => {
+        // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
             match $self.array.orig_t {
                 //deref to the original type
@@ -1238,6 +1247,9 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
 
     #[doc(hidden)]
     pub fn as_slice<A>(&self) -> Option<&[A]> {
+        // SAFETY: not fully justified (known issue). The local slice is valid for the array's lifetime, but the checks below compare
+        // only alignment (and the subtraction can wrap); `size_of::<A>()` is never compared with the element size, so an `A` with
+        // matching alignment but a different size would reinterpret the slice with the wrong stride.
         unsafe {
             let slice = self.array.__local_as_slice();
             match self.array.orig_t {
@@ -1400,6 +1412,7 @@ impl<T: Dist> NetworkAtomicArray<T> {
         let dummy_val = array.dummy_val();
         UnsafeAtomicOpSupport {
             load: comm
+                // SAFETY: `T: Dist` is plain data for which the all-zero bit pattern is valid.
                 .atomic_op_avail::<T>(AtomicOp::Read(unsafe { Box::pin(std::mem::zeroed()) })),
             store: comm.atomic_op_avail::<T>(AtomicOp::Write(Box::pin(dummy_val))),
             swap: comm.atomic_op_avail::<T>(AtomicOp::Write(Box::pin(dummy_val))),
@@ -1427,6 +1440,7 @@ impl<T: Dist> NetworkAtomicArray<T> {
         self.orig_t
     }
     pub(crate) fn get_element(&self, index: usize) -> Option<NetworkAtomicElement<T>> {
+        // SAFETY: only the slice length is read; no element data is accessed.
         if index < unsafe { self.__local_as_slice().len() } {
             //We are only directly accessing the local slice for its len
             Some(NetworkAtomicElement {
@@ -1439,6 +1453,7 @@ impl<T: Dist> NetworkAtomicArray<T> {
     }
 
     pub(crate) fn get_element_ref(&self, index: usize) -> Option<NetworkAtomicElementRef<'_, T>> {
+        // SAFETY: only the slice length is read; no element data is accessed.
         if index < unsafe { self.__local_as_slice().len() } {
             Some(NetworkAtomicElementRef {
                 array: self,
@@ -1477,12 +1492,22 @@ impl<T: Dist> NetworkAtomicArray<T> {
         }
     }
 
+    /// # Safety
+    ///
+    /// The returned slice aliases the PE-local array memory; the caller must ensure no other
+    /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
     pub unsafe fn __local_as_slice(&self) -> &[T] {
-        self.array.local_as_mut_slice()
+        // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
+        unsafe { self.array.local_as_mut_slice() }
     }
 
+    /// # Safety
+    ///
+    /// The returned slice aliases the PE-local array memory; the caller must ensure no other
+    /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
     pub unsafe fn __local_as_mut_slice(&self) -> &mut [T] {
-        self.array.local_as_mut_slice()
+        // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
+        unsafe { self.array.local_as_mut_slice() }
     }
 
     pub fn into_unsafe(self) -> IntoUnsafeArrayHandle<T> {
@@ -1962,6 +1987,7 @@ impl NetworkAtomicType {
         }
     }
     fn load(&self, src_addr: *mut u8, dst_addr: *mut u8) {
+        // SAFETY: callers pass valid, aligned addresses for the atomic type named by `self`.
         unsafe {
             match self {
                 NetworkAtomicType::I8 => {

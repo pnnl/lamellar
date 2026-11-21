@@ -1,4 +1,5 @@
 //! This module provides the implementation of the `GlobalLockArray` type, which is a distributed array with a global read/write lock mechanism.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub(crate) mod handle;
 use handle::{
@@ -110,11 +111,13 @@ pub struct GlobalLockMutLocalData<T: Dist> {
 impl<T: Dist> Deref for GlobalLockMutLocalData<T> {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
+        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
         unsafe { &self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
     }
 }
 impl<T: Dist> DerefMut for GlobalLockMutLocalData<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
         unsafe { &mut self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
     }
 }
@@ -144,11 +147,13 @@ pub struct GlobalLockCollectiveMutLocalData<T: Dist> {
 impl<T: Dist> Deref for GlobalLockCollectiveMutLocalData<T> {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
+        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
         unsafe { &self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
     }
 }
 impl<T: Dist> DerefMut for GlobalLockCollectiveMutLocalData<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
         unsafe { &mut self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
     }
 }
@@ -190,6 +195,7 @@ impl<T: Dist> Clone for GlobalLockLocalData<T> {
 impl<T: Dist> Deref for GlobalLockLocalData<T> {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
+        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
         unsafe { &self.array.array.local_as_slice()[self.start_index..self.end_index] }
     }
 }
@@ -235,6 +241,7 @@ impl<T: Dist + serde::Serialize> serde::Serialize for GlobalLockLocalData<T> {
     where
         S: serde::Serializer,
     {
+        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
         unsafe { &self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
             .serialize(serializer)
     }
@@ -263,6 +270,7 @@ impl<'a, T: Dist> IntoIterator for &'a GlobalLockLocalData<T> {
     type IntoIter = GlobalLockLocalDataIter<'a, T>;
     fn into_iter(self) -> Self::IntoIter {
         GlobalLockLocalDataIter {
+            // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
             data: unsafe {
                 &self.array.array.local_as_mut_slice()[self.start_index..self.end_index]
             },
@@ -560,8 +568,13 @@ impl<T: Dist> GlobalLockArray<T> {
     }
 
     #[doc(hidden)]
+    /// # Safety
+    ///
+    /// The returned slice aliases the PE-local array memory; the caller must ensure no other
+    /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
     pub unsafe fn __local_as_slice(&self) -> &[T] {
-        self.array.local_as_mut_slice()
+        // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
+        unsafe { self.array.local_as_mut_slice() }
     }
 
     #[doc(alias = "Collective")]

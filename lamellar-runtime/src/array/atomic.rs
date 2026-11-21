@@ -1,4 +1,5 @@
 //! This module provides the implementation of the `AtomicArray` type, which is a distributed array that uses atomic operations for thread-safe access. The array can be backed either by native atomics or mutex based atomics
+#![deny(unsafe_op_in_unsafe_fn)]
 
 pub(crate) mod collective;
 mod iteration;
@@ -987,6 +988,7 @@ impl<T: Dist> AtomicLocalData<T> {
     /// assert_eq!(25,local_data.len());
     ///```
     pub fn len(&self) -> usize {
+        // SAFETY: only the slice length is read; no element data is accessed.
         unsafe { self.array.__local_as_mut_slice().len() }
     }
 
@@ -1226,19 +1228,33 @@ impl<T: Dist> AtomicArray<T> {
     }
 
     #[doc(hidden)]
+    /// # Safety
+    ///
+    /// The returned slice aliases the PE-local array memory; the caller must ensure no other
+    /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
     pub unsafe fn __local_as_slice(&self) -> &[T] {
         match self {
-            AtomicArray::NativeAtomicArray(array) => array.__local_as_slice(),
-            AtomicArray::GenericAtomicArray(array) => array.__local_as_slice(),
-            AtomicArray::NetworkAtomicArray(array) => array.__local_as_slice(),
+            // SAFETY: forwarded from this function's contract.
+            AtomicArray::NativeAtomicArray(array) => unsafe { array.__local_as_slice() },
+            // SAFETY: forwarded from this function's contract.
+            AtomicArray::GenericAtomicArray(array) => unsafe { array.__local_as_slice() },
+            // SAFETY: forwarded from this function's contract.
+            AtomicArray::NetworkAtomicArray(array) => unsafe { array.__local_as_slice() },
         }
     }
     #[doc(hidden)]
+    /// # Safety
+    ///
+    /// The returned slice aliases the PE-local array memory; the caller must ensure no other
+    /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
     pub unsafe fn __local_as_mut_slice(&self) -> &mut [T] {
         match self {
-            AtomicArray::NativeAtomicArray(array) => array.__local_as_mut_slice(),
-            AtomicArray::GenericAtomicArray(array) => array.__local_as_mut_slice(),
-            AtomicArray::NetworkAtomicArray(array) => array.__local_as_mut_slice(),
+            // SAFETY: forwarded from this function's contract.
+            AtomicArray::NativeAtomicArray(array) => unsafe { array.__local_as_mut_slice() },
+            // SAFETY: forwarded from this function's contract.
+            AtomicArray::GenericAtomicArray(array) => unsafe { array.__local_as_mut_slice() },
+            // SAFETY: forwarded from this function's contract.
+            AtomicArray::NetworkAtomicArray(array) => unsafe { array.__local_as_mut_slice() },
         }
     }
 
