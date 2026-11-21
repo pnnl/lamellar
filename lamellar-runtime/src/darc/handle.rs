@@ -716,12 +716,18 @@ impl<T: 'static> OrigDarc<T> {
             OrigDarc::GlobalRw(darc) => darc.darc.src_pe,
         }
     }
+    /// # Safety
+    ///
+    /// The Darc's `item` pointer must have come from `Box::into_raw` of the matching item type, be the only
+    /// remaining owner of that allocation, and not be used again after this call.
     unsafe fn get_item(&self) -> T {
         match self {
-            OrigDarc::Darc(darc) => *Box::from_raw(darc.inner().item as *mut T),
+            // SAFETY: the caller guarantees `item` is the sole remaining owner of a `Box<T>` allocation.
+            OrigDarc::Darc(darc) => *unsafe { Box::from_raw(darc.inner().item as *mut T) },
             OrigDarc::LocalRw(darc) => {
+                // SAFETY: the caller guarantees `item` is the sole remaining owner of a `Box<Arc<RwLock<T>>>`.
                 let mut arc_item =
-                    (*Box::from_raw(darc.inner().item as *mut Arc<RwLock<T>>)).clone();
+                    (*unsafe { Box::from_raw(darc.inner().item as *mut Arc<RwLock<T>>) }).clone();
                 let item: T = loop {
                     arc_item = match Arc::try_unwrap(arc_item) {
                         Ok(item) => break item.into_inner(),
@@ -732,7 +738,8 @@ impl<T: 'static> OrigDarc<T> {
                 item
             }
             OrigDarc::GlobalRw(darc) => {
-                Box::from_raw(darc.inner().item as *mut DistRwLock<T>).into_inner()
+                // SAFETY: the caller guarantees `item` is the sole remaining owner of a `Box<DistRwLock<T>>`.
+                unsafe { Box::from_raw(darc.inner().item as *mut DistRwLock<T>) }.into_inner()
             }
         }
     }
@@ -828,6 +835,8 @@ impl<T: Sync + Send> Future for IntoDarcHandle<T> {
         let mut this = self.project();
         ready!(this.outstanding_future.as_mut().poll(cx));
         let id = this.darc.inc_local_cnt();
+        // SAFETY: the outstanding future has completed, so no other reference to the original darc remains and
+        // this handle is the sole owner of the item allocation, which is consumed exactly once here.
         let item = unsafe { this.darc.get_item() };
         let darc: Darc<T> = Darc {
             inner: this.darc.inner(),
@@ -931,6 +940,8 @@ impl<T: Sync + Send> Future for IntoLocalRwDarcHandle<T> {
         let mut this = self.project();
         ready!(this.outstanding_future.as_mut().poll(cx));
         let id = this.darc.inc_local_cnt();
+        // SAFETY: the outstanding future has completed, so no other reference to the original darc remains and
+        // this handle is the sole owner of the item allocation, which is consumed exactly once here.
         let item = unsafe { this.darc.get_item() };
         let darc: Darc<Arc<RwLock<T>>> = Darc {
             inner: this.darc.inner(),
@@ -1034,6 +1045,8 @@ impl<T: Sync + Send> Future for IntoGlobalRwDarcHandle<T> {
         let mut this = self.project();
         ready!(this.outstanding_future.as_mut().poll(cx));
         let id = this.darc.inc_local_cnt();
+        // SAFETY: the outstanding future has completed, so no other reference to the original darc remains and
+        // this handle is the sole owner of the item allocation, which is consumed exactly once here.
         let item = unsafe { this.darc.get_item() };
         let darc: Darc<DistRwLock<T>> = Darc {
             inner: this.darc.inner(),

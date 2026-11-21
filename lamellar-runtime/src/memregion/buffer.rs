@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 use std::{
     marker::PhantomData,
     ops::Range,
@@ -41,9 +42,11 @@ impl<T: Remote> AsLamellarBuffer<T> for Vec<T> {
 }
 impl<T: Remote> AsLamellarBuffer<T> for LamellarMemoryRegion<T> {
     fn as_slice(&self) -> &[T] {
+        // SAFETY: the caller of this fn upholds the region's `# Safety` contract (no aliasing mutation of the underlying region).
         unsafe { self.as_slice() }
     }
     fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: the caller of this fn upholds the region's `# Safety` contract (no aliasing mutation of the underlying region).
         unsafe { LamellarMemoryRegion::as_mut_slice(self) }
     }
     fn is_registered(&self) -> bool {
@@ -52,9 +55,11 @@ impl<T: Remote> AsLamellarBuffer<T> for LamellarMemoryRegion<T> {
 }
 impl<T: Remote> AsLamellarBuffer<T> for SharedMemoryRegion<T> {
     fn as_slice(&self) -> &[T] {
+        // SAFETY: the caller of this fn upholds the region's `# Safety` contract (no aliasing mutation of the underlying region).
         unsafe { self.as_slice() }
     }
     fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: the caller of this fn upholds the region's `# Safety` contract (no aliasing mutation of the underlying region).
         unsafe { SharedMemoryRegion::as_mut_slice(self) }
     }
     fn is_registered(&self) -> bool {
@@ -63,9 +68,11 @@ impl<T: Remote> AsLamellarBuffer<T> for SharedMemoryRegion<T> {
 }
 impl<T: Remote> AsLamellarBuffer<T> for OneSidedMemoryRegion<T> {
     fn as_slice(&self) -> &[T] {
+        // SAFETY: the caller of this fn upholds the region's `# Safety` contract (no aliasing mutation of the underlying region).
         unsafe { self.as_slice() }
     }
     fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: the caller of this fn upholds the region's `# Safety` contract (no aliasing mutation of the underlying region).
         unsafe { OneSidedMemoryRegion::as_mut_slice(self) }
     }
     fn is_registered(&self) -> bool {
@@ -78,6 +85,7 @@ impl<T: Remote> AsLamellarBuffer<T> for CommSlice<T> {
         self.as_slice()
     }
     fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: the caller of the underlying mutable-slice fn upholds its contract; this buffer is the exclusive handle for its window.
         unsafe { self.as_mut_slice() }
     }
     fn is_registered(&self) -> bool {
@@ -96,6 +104,7 @@ impl<T: Remote> AsLamellarBuffer<T> for UnregisteredSlice<T> {
         self.0.as_slice()
     }
     fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: the buffer creator guaranteed the wrapped slice's memory is not accessed by anything else while it lives.
         unsafe { self.0.as_mut_slice() }
     }
     // is_registered(): the trait default, false
@@ -174,6 +183,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> std::fmt::Debug for LamellarBuffer<T, B>
             f,
             "LamellarBuffer(range={:?}, current cnt={:?})",
             self.range,
+            // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
             unsafe {
                 self.data
                     .as_ref()
@@ -247,6 +257,7 @@ impl<T: Remote> LamellarBuffer<T, SharedMemoryRegion<T>> {
 
 impl<T: Remote> From<SharedMemoryRegion<T>> for LamellarBuffer<T, SharedMemoryRegion<T>> {
     fn from(mem_region: SharedMemoryRegion<T>) -> Self {
+        // SAFETY: the `From` conversion takes ownership of the region and the buffer is its only handle.
         unsafe { LamellarBuffer::from_shared_memory_region(mem_region) }
     }
 }
@@ -294,6 +305,7 @@ impl<T: Remote> LamellarBuffer<T, OneSidedMemoryRegion<T>> {
 
 impl<T: Remote> From<OneSidedMemoryRegion<T>> for LamellarBuffer<T, OneSidedMemoryRegion<T>> {
     fn from(mem_region: OneSidedMemoryRegion<T>) -> Self {
+        // SAFETY: the `From` conversion takes ownership of the region and the buffer is its only handle.
         unsafe { LamellarBuffer::from_one_sided_memory_region(mem_region) }
     }
 }
@@ -450,6 +462,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     /// assert_eq!(right.len(), 3);
     ///```
     pub fn split(self, at: usize) -> (Self, Self) {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe {
             self.data
                 .as_ref()
@@ -489,6 +502,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     /// assert_eq!(tail.len(), 2);
     ///```
     pub fn split_off(&mut self, at: usize) -> Self {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe {
             self.data
                 .as_ref()
@@ -524,6 +538,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     /// }
     ///```
     pub fn try_unwrap(self) -> Result<B, Self> {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         if unsafe {
             self.data
                 .as_ref()
@@ -532,8 +547,10 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
         } == 1
         {
             let mut this = std::mem::ManuallyDrop::new(self);
+            // SAFETY: the count was 1 so this is the last handle; `data` came from `Box::into_raw` and is reclaimed exactly once.
             let data = unsafe { Box::from_raw(this.data.as_ptr()) };
             // drop Arc<Lamellae> that ManuallyDrop suppresses
+            // SAFETY: `this` is ManuallyDrop so `lamellae` is dropped exactly once, here; it is not used afterwards.
             unsafe { std::ptr::drop_in_place(&mut this.lamellae as *mut Arc<Lamellae>) };
             Ok(data.data)
         } else {
@@ -557,6 +574,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     /// }
     ///```
     pub async fn async_unwrap(self) -> B {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         while unsafe {
             self.data
                 .as_ref()
@@ -569,9 +587,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
             async_std::task::yield_now().await;
         }
         let mut this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: the count was 1 so this is the last handle; `data` came from `Box::into_raw` and is reclaimed exactly once.
         let data = unsafe { Box::from_raw(this.data.as_ptr()) };
         trace!(target: "lamellae_debug", "successfully unwrapped LamellarBuffer, lamellae cnt: {:?}", Arc::strong_count(&this.lamellae));
         // drop Arc<Lamellae> that ManuallyDrop suppresses
+        // SAFETY: `this` is ManuallyDrop so `lamellae` is dropped exactly once, here; it is not used afterwards.
         unsafe { std::ptr::drop_in_place(&mut this.lamellae as *mut Arc<Lamellae>) };
         data.data
     }
@@ -591,6 +611,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     /// assert_eq!(buf.try_reset(), false);
     ///```
     pub fn try_reset(&mut self) -> bool {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         if unsafe {
             self.data
                 .as_ref()
@@ -617,6 +638,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     /// assert_eq!(slice.len(), 3);
     ///```
     pub fn as_slice(&self) -> &[T] {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe { &self.data.as_ref().data.as_slice()[self.range.clone()] }
     }
 
@@ -631,6 +653,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     /// slice[0] = 42;
     ///```
     pub fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count. Mutable access is limited to this handle's window.
         unsafe { &mut self.data.as_mut().data.as_mut_slice()[self.range.clone()] }
     }
 
@@ -642,15 +665,18 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
         feature = "enable-ucx-opt"
     ))]
     pub(crate) fn is_registered(&self) -> bool {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe { self.data.as_ref().data.is_registered() }
     }
 
     #[allow(dead_code)]
     pub(crate) unsafe fn orig_as_slice(&self) -> &[T] {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe { self.data.as_ref().data.as_slice() }
     }
     #[allow(dead_code)]
     pub(crate) unsafe fn orig_as_casted_slice<P>(&self) -> &[P] {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe {
             std::slice::from_raw_parts(
                 self.data.as_ref().data.as_slice().as_ptr() as *const P,
@@ -662,16 +688,19 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
 
     #[allow(dead_code)]
     pub(crate) unsafe fn orig_as_ptr(&self) -> *const T {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe { self.data.as_ref().data.as_slice().as_ptr() as *const T }
     }
 
     #[allow(dead_code)]
     pub(crate) unsafe fn orig_as_casted_ptr<P>(&self) -> *const P {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe { self.data.as_ref().data.as_slice().as_ptr() as *const P }
     }
 
     #[allow(dead_code)]
     pub(crate) fn orig_num_bytes(&self) -> usize {
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe { &self.data.as_ref().data.as_slice().len() * std::mem::size_of::<T>() }
     }
 }
@@ -680,6 +709,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Drop for LamellarBuffer<T, B> {
     fn drop(&mut self) {
         trace!(target: "drop", "begin drop LamellarBuffer");
         // println!("LamellarBuffer dropped: {:?}", self);
+        // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         if unsafe {
             self.data
                 .as_ref()
@@ -689,6 +719,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Drop for LamellarBuffer<T, B> {
         {
             // ensure all pending RDMA operations using this buffer are flushed before we drop the backing store
             self.lamellae.comm().flush_all();
+            // SAFETY: the count reached zero so this is the last handle; `data` came from `Box::into_raw` and is reclaimed exactly once.
             unsafe {
                 let _ = Box::from_raw(self.data.as_ptr());
             }

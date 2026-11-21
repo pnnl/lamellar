@@ -5,6 +5,7 @@
 //!
 //! # Warning
 //! This is a low-level module, unless you are very comfortable/confident in low level distributed memory (and even then) it is highly recommended you use the [LamellarArrays][crate::array] and [Active Messaging][crate::active_messaging] interfaces to perform distributed communications and computation.
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::{
     active_messaging::{AMCounters, AmDist, RemotePtr},
     array::{
@@ -171,10 +172,15 @@ impl<T: Remote> LamellarMemoryRegion<T> {
     /// let mem_region: LamellarMemoryRegion<usize> = mem_region.into();
     /// let slice = unsafe { mem_region.as_mut_slice() };
     ///```
+    ///
+    /// # Safety
+    /// The caller must ensure no other reference (local or remote RDMA) reads or writes the region while the returned slice is alive.
     pub unsafe fn as_mut_slice(&self) -> &mut [T] {
         match self {
-            LamellarMemoryRegion::Shared(memregion) => memregion.as_mut_slice(),
-            LamellarMemoryRegion::Local(memregion) => memregion.as_mut_slice(),
+            // SAFETY: the caller upholds the `# Safety` contract of `as_mut_slice` for the wrapped region.
+            LamellarMemoryRegion::Shared(memregion) => unsafe { memregion.as_mut_slice() },
+            // SAFETY: the caller upholds the `# Safety` contract of `as_mut_slice` for the wrapped region.
+            LamellarMemoryRegion::Local(memregion) => unsafe { memregion.as_mut_slice() },
             // LamellarMemoryRegion::Unsafe(memregion) => memregion.as_mut_slice(),
         }
     }
@@ -191,10 +197,15 @@ impl<T: Remote> LamellarMemoryRegion<T> {
     /// let mem_region: LamellarMemoryRegion<usize> = mem_region.into();
     /// let slice = unsafe { mem_region.as_slice() };
     ///```
+    ///
+    /// # Safety
+    /// The caller must ensure no other reference (local or remote RDMA) writes the region while the returned slice is alive.
     pub unsafe fn as_slice(&self) -> &[T] {
         match self {
-            LamellarMemoryRegion::Shared(memregion) => memregion.as_slice(),
-            LamellarMemoryRegion::Local(memregion) => memregion.as_slice(),
+            // SAFETY: the caller upholds the `# Safety` contract of `as_slice` for the wrapped region.
+            LamellarMemoryRegion::Shared(memregion) => unsafe { memregion.as_slice() },
+            // SAFETY: the caller upholds the `# Safety` contract of `as_slice` for the wrapped region.
+            LamellarMemoryRegion::Local(memregion) => unsafe { memregion.as_slice() },
             // LamellarMemoryRegion::Unsafe(memregion) => memregion.as_slice(),
         }
     }
@@ -875,6 +886,7 @@ impl<T: Remote> MemoryRegion<T> {
         if let Ok(memreg) = MemoryRegion::try_new(num_elems, scheduler, counters, lamellae, alloc) {
             memreg
         } else {
+            // SAFETY: intentionally writes through a null pointer to crash the process (pre-existing behavior) before the panic.
             unsafe { std::ptr::null_mut::<i32>().write(1) };
             panic!("out of memory")
         }
@@ -1711,10 +1723,14 @@ impl<T: Remote> MemoryRegion<T> {
 
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn as_slice(&self) -> &[T] {
+        // SAFETY: shared view of the local allocation; callers of this safe wrapper only read through it.
         unsafe { self.as_mut_slice() }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
+    ///
+    /// # Safety
+    /// The caller must ensure no other reference (local or remote RDMA) reads or writes the region while the returned slice is alive.
     pub(crate) unsafe fn as_mut_slice(&self) -> &mut [T] {
         if self.mode == Mode::Remote {
             return &mut [];
@@ -1726,10 +1742,14 @@ impl<T: Remote> MemoryRegion<T> {
         //     self.alloc.num_bytes(),
         //     self.alloc.num_bytes() / std::mem::size_of::<T>()
         // );
-        std::slice::from_raw_parts_mut(
-            self.alloc.as_mut_ptr(),
-            self.alloc.num_bytes() / std::mem::size_of::<T>(),
-        )
+        // SAFETY: a non-remote region's allocation is local, valid for `num_bytes()` bytes and aligned for `T`;
+        // the caller guarantees no other reference aliases it (see the `# Safety` contract of this fn).
+        unsafe {
+            std::slice::from_raw_parts_mut(
+                self.alloc.as_mut_ptr(),
+                self.alloc.num_bytes() / std::mem::size_of::<T>(),
+            )
+        }
     }
 
     // //#[tracing::instrument(skip_all, level = "debug")]
@@ -1742,6 +1762,9 @@ impl<T: Remote> MemoryRegion<T> {
 }
 impl<T: Remote> MemoryRegion<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
+    ///
+    /// # Safety
+    /// The caller must ensure no other reference (local or remote RDMA) reads or writes the region while the returned slice is alive.
     pub(crate) unsafe fn as_casted_mut_slice<R: Remote>(&self) -> MemResult<&mut [R]> {
         if self.mode == Mode::Remote {
             return Ok(&mut []);
@@ -1749,16 +1772,21 @@ impl<T: Remote> MemoryRegion<T> {
         if self.alloc.num_bytes() % std::mem::size_of::<R>() != 0 {
             return Err(MemRegionError::MemNotAlignedError);
         }
-        Ok(std::slice::from_raw_parts_mut(
-            self.alloc.as_mut_ptr(),
-            self.alloc.num_bytes() / std::mem::size_of::<R>(),
-        ))
+        // SAFETY: the allocation is local and valid for `num_bytes()` bytes; the check above ensures the byte length
+        // is a multiple of `size_of::<R>()`; the caller guarantees no aliasing references exist.
+        Ok(unsafe {
+            std::slice::from_raw_parts_mut(
+                self.alloc.as_mut_ptr(),
+                self.alloc.num_bytes() / std::mem::size_of::<R>(),
+            )
+        })
     }
     // //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn as_casted_mut_ptr<R: Remote>(&self) -> MemResult<*mut R> {
         if self.mode == Mode::Remote {
             return Err(MemRegionError::MemNotLocalError);
         }
+        // SAFETY: only produces a raw pointer to the local allocation; dereferencing it is the caller's responsibility.
         unsafe { Ok(self.alloc.as_mut_ptr()) }
     }
 

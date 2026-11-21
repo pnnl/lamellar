@@ -44,6 +44,7 @@
 //!     world.barrier(); //at this point all updates will have been performed
 //!     assert_eq!(darc_counter.load(Ordering::SeqCst),num_pes+my_pe); //NOTE: the value of darc_counter will be different on each PE
 //! }
+#![deny(unsafe_op_in_unsafe_fn)]
 ///```
 use core::marker::PhantomData;
 use futures_util::future::join_all;
@@ -171,6 +172,7 @@ struct FinishedAm {
 impl LamellarAM for FinishedAm {
     async fn exec() {
         trace!(target: "drop", "in finished! {:?}", self);
+        // SAFETY: `inner_addr` is the address of this Darc's live allocation, which starts with a DarcInner header; only type-independent fields are read.
         let inner: &DarcInner<()> = unsafe { &*(self.inner_addr.as_ptr()) }; //we dont actually care about the "type" we wrap here, we just need access to the meta data for the darc
         inner.dist_cnt.fetch_sub(self.cnt, Ordering::SeqCst);
     }
@@ -435,17 +437,20 @@ impl<T> crate::active_messaging::DarcSerde for Darc<T> {
 #[lamellar_prof::prof]
 impl<T: 'static> DarcInner<T> {
     pub(crate) fn darc_rt_team(&self) -> Darc<LamellarTeamRT> {
+        // SAFETY: `self.team` points to the team's live DarcInner for as long as this DarcInner exists.
         unsafe { Darc::cloned_team_from_raw(self.team) }
     }
     pub(crate) fn rt_team(&self) -> &LamellarTeamRT {
         // if self.team.addr() == self.item.addr() {
         //     unsafe { &*self.team as }
         // } else {
+        // SAFETY: `self.team` points to the team's live DarcInner for as long as this DarcInner exists.
         unsafe { &*self.team }.item()
         // }
     }
 
     fn am_counters(&self) -> Arc<AMCounters> {
+        // SAFETY: `self.am_counters` came from `Arc::into_raw` and stays valid; the strong count is incremented before taking a new owned Arc.
         unsafe {
             Arc::increment_strong_count(self.am_counters);
             Arc::from_raw(self.am_counters)
@@ -456,12 +461,14 @@ impl<T: 'static> DarcInner<T> {
     fn inc_pe_ref_count(&self, pe: usize, amt: usize) -> usize {
         trace!("inc_pe_ref_count pe: {} amt: {} {:?}", pe, amt, self);
         let team_pe = pe;
+        // SAFETY: the slice element is within the Darc's registered allocation; the pointer is non-null and AtomicUsize has the same layout as usize.
         let tot_ref_cnt = unsafe {
             (&self.total_ref_cnt_slice[team_pe] as *const _ as *const AtomicUsize)
                 .as_ref()
                 .expect("invalid darc addr")
         };
         tot_ref_cnt.fetch_add(amt, Ordering::SeqCst);
+        // SAFETY: the slice element is within the Darc's registered allocation; the pointer is non-null and AtomicUsize has the same layout as usize.
         let ref_cnt = unsafe {
             (&self.ref_cnt_slice[team_pe] as *const _ as *const AtomicUsize)
                 .as_ref()
@@ -475,6 +482,7 @@ impl<T: 'static> DarcInner<T> {
     }
 
     fn set_dropping(&self) -> DarcMode {
+        // SAFETY: the slice element is within the Darc's registered allocation; the pointer is non-null and AtomicU64 has the same layout as u64.
         let mode = unsafe {
             (&self.mode_slice[self.my_pe] as *const _ as *const AtomicU64)
                 .as_ref()
@@ -491,6 +499,7 @@ impl<T: 'static> DarcInner<T> {
             std::thread::current().id(),
             self
         );
+        // SAFETY: the slice is within the Darc's registered allocation and sized in whole AtomicUsize elements.
         let ref_cnts = unsafe {
             self.ref_cnt_slice
                 .as_casted_slice::<AtomicUsize>()
@@ -651,6 +660,7 @@ impl<T: 'static> DarcInner<T> {
             while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
                 async_std::task::yield_now().await;
             }
+            // SAFETY: the mode slot is within the Darc's registered allocation; DarcMode is repr(u64), so the cast to AtomicU64 is layout-compatible.
             unsafe {
                 (*(((&inner.mode_slice[inner.my_pe]) as *const DarcMode) as *const AtomicU64)) //this should be fine given that DarcMode uses Repr(u64)
                     .store(state as u64, Ordering::SeqCst)
@@ -697,6 +707,7 @@ impl<T: 'static> DarcInner<T> {
             if !Self::wait_on_state(inner.clone(), orig_state, extra_cnt, false).await {
                 panic!("deadlock waiting for original state");
             }
+            // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
             let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
             barrier_fut.await;
             trace!(
@@ -743,6 +754,7 @@ impl<T: 'static> DarcInner<T> {
                     async_std::task::yield_now().await;
                 }
                 join_all(inner.send_finished()).await;
+                // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
                 let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
                 barrier_fut.await;
                 trace!(
@@ -783,6 +795,7 @@ impl<T: 'static> DarcInner<T> {
                     inner.as_ref()
                 );
                 rdma.thread_flush();
+                // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
                 let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
                 barrier_fut.await;
                 trace!(
@@ -804,6 +817,7 @@ impl<T: 'static> DarcInner<T> {
                     barrier_id = 0;
                 }
                 rdma.thread_flush();
+                // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
                 let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
                 barrier_fut.await;
                 trace!(
@@ -835,6 +849,7 @@ impl<T: 'static> DarcInner<T> {
                 //maybe we need to change the above to a get?
                 rdma.thread_flush();
 
+                // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
                 let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
                 barrier_fut.await;
                 trace!(
@@ -849,6 +864,7 @@ impl<T: 'static> DarcInner<T> {
 
                 barrier_id = old_barrier_id + 1;
                 prev_ref_cnts = old_ref_cnts;
+                // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
                 let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
                 barrier_fut.await;
                 trace!(
@@ -865,6 +881,7 @@ impl<T: 'static> DarcInner<T> {
                 inner.as_ref(),
             );
             Self::broadcast_state(inner.clone(), team.clone(), state).await;
+            // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
             let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
             barrier_fut.await;
             trace!(
@@ -889,6 +906,7 @@ impl<T: 'static> DarcInner<T> {
                 return;
             }
 
+            // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
             let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
             barrier_fut.await;
         }
@@ -950,6 +968,7 @@ impl<T: 'static> DarcInner<T> {
 impl<T: 'static> DarcInner<T> {
     #[allow(dead_code)]
     fn item(&self) -> &T {
+        // SAFETY: `self.item` is a valid pointer to the wrapped item while the DarcInner is alive.
         unsafe { &(*self.item) }
     }
 }
@@ -1014,11 +1033,15 @@ impl Darc<LamellarTeamRT> {
     }
 
     //reconstructs a Darc<LamellarTeamRT> from a raw pointer without changing ref counts
+    ///
+    /// # Safety
+    /// `ptr` must point to a live, initialized `DarcInner<LamellarTeamRT>` that was allocated by the lamellae
+    /// (and so is registered with its allocation table), and the caller must own a reference count to recapture.
     pub(crate) unsafe fn team_from_raw(
         ptr: *const DarcInner<LamellarTeamRT>,
     ) -> Darc<LamellarTeamRT> {
-        let alloc = (*ptr)
-            .rt_team()
+        // SAFETY: the caller guarantees `ptr` points to a live, initialized DarcInner<LamellarTeamRT>.
+        let alloc = unsafe { (*ptr).rt_team() }
             .lamellae
             .comm()
             .get_alloc_cloned(CommAllocAddr(ptr as usize))
@@ -1029,20 +1052,25 @@ impl Darc<LamellarTeamRT> {
             _phantom: PhantomData,
         };
 
-        let src_pe = (*ptr).my_pe;
+        // SAFETY: the caller guarantees `ptr` points to a live DarcInner.
+        let src_pe = unsafe { (*ptr).my_pe };
         // no need to increment local_cnt here since we are recapturing it from raw
-        let id = (*ptr).total_local_cnt.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: the caller guarantees `ptr` points to a live DarcInner.
+        let id = unsafe { (*ptr).total_local_cnt.fetch_add(1, Ordering::SeqCst) };
 
         let d = Darc { inner, src_pe, id };
         trace!("reconstructed team darc {:?}", d.inner());
         d
     }
 
+    /// # Safety
+    /// `ptr` must point to a live, initialized `DarcInner<LamellarTeamRT>` that was allocated by the lamellae
+    /// (and so is registered with its allocation table); the local count is incremented for the returned Darc.
     pub(crate) unsafe fn cloned_team_from_raw(
         ptr: *const DarcInner<LamellarTeamRT>,
     ) -> Darc<LamellarTeamRT> {
-        let alloc = (*ptr)
-            .rt_team()
+        // SAFETY: the caller guarantees `ptr` points to a live, initialized DarcInner<LamellarTeamRT>.
+        let alloc = unsafe { (*ptr).rt_team() }
             .lamellae
             .comm()
             .get_alloc_cloned(CommAllocAddr(ptr as usize))
@@ -1052,11 +1080,14 @@ impl Darc<LamellarTeamRT> {
             alloc: alloc.clone(),
             _phantom: PhantomData,
         };
-        let src_pe = (*ptr).my_pe;
+        // SAFETY: the caller guarantees `ptr` points to a live DarcInner.
+        let src_pe = unsafe { (*ptr).my_pe };
 
         // we do need to increment local_cnt here since we are cloning
-        (*ptr).local_cnt.fetch_add(1, Ordering::SeqCst);
-        let id = (*ptr).total_local_cnt.fetch_add(1, Ordering::SeqCst);
+        // SAFETY: the caller guarantees `ptr` points to a live DarcInner.
+        unsafe { (*ptr).local_cnt.fetch_add(1, Ordering::SeqCst) };
+        // SAFETY: as above, `ptr` points to a live DarcInner.
+        let id = unsafe { (*ptr).total_local_cnt.fetch_add(1, Ordering::SeqCst) };
 
         let d = Darc { inner, src_pe, id };
         trace!(
@@ -1124,13 +1155,17 @@ impl<T> Darc<T> {
         .await;
         trace!("into_inner after block on outstanding {:?}", self.id);
         let this = std::mem::ManuallyDrop::new(self);
+        // SAFETY: `item` came from `Box::into_raw` and this consumes the Darc (ManuallyDrop) so ownership is reclaimed exactly once.
         let item = unsafe { Box::from_raw(this.inner().item as *mut T) };
         trace!("into_inner after box from raw");
+        // SAFETY: `am_counters` came from `Arc::into_raw`; this reclaims that single owned reference exactly once.
         let _ = unsafe { Arc::from_raw(this.inner().am_counters) };
         trace!("into_inner after am_counters");
+        // SAFETY: `barrier` came from `Box::into_raw`; ownership is reclaimed exactly once.
         let _ = unsafe { Box::from_raw(this.inner().barrier) };
         trace!("into_inner after barrier");
         let mut darc_comm_ptr = std::mem::MaybeUninit::uninit();
+        // SAFETY: the copies read initialized data from the live allocation into properly sized MaybeUninit storage.
         unsafe {
             std::ptr::copy_nonoverlapping(&this.inner, darc_comm_ptr.as_mut_ptr(), 1);
             let darc_comm_ptr = darc_comm_ptr.assume_init();
@@ -1343,6 +1378,7 @@ impl<T: Send + Sync> Darc<T> {
             let uid = (team_rt.team_hash, seq);
             LIVE_DARCS
                 .write()
+                // SAFETY: the allocation is locally owned; only its address is recorded.
                 .insert(uid, unsafe { a.as_mut_ptr::<u8>() } as usize);
             (a, uid)
         };
@@ -1376,6 +1412,7 @@ impl<T: Send + Sync> Darc<T> {
         // timer = Instant::now();
 
         //When we create CommSlices from DarcAlloc we ensure that the lifetime of the allocation is tied to the lifetime of the Darc (think of CommSlice as an Arc)
+        // SAFETY: `darc_alloc` is a fresh local allocation sized for a DarcInner<T>; it is initialized here before any other access.
         unsafe {
             let darc_temp_ptr = darc_alloc.as_mut_ptr::<DarcInner<T>>();
 
@@ -1728,6 +1765,7 @@ impl<T: 'static> Drop for Darc<T> {
         // trace!(target: "drop", "begin drop Darc");
         let inner = self.inner();
         let cnt = inner.local_cnt.fetch_sub(1, Ordering::SeqCst);
+        // SAFETY: `inner.team` points to the team's live DarcInner.
         trace! {target: "drop", "[{:?}] darc[{:?}][{:?}]  dropped {:?} {:?} {:?}: team: {:?}",std::thread::current().id(),self.inner().id,self.id,self.inner,self.inner().local_cnt.load(Ordering::SeqCst),inner.total_local_cnt.load( Ordering::SeqCst), unsafe{&*inner.team}};
 
         if cnt == 0 {
@@ -1845,15 +1883,19 @@ unsafe impl<T> Sync for DarcCommPtr<T> {}
 // #[lamellar_prof::prof]
 impl<T> DarcCommPtr<T> {
     pub(crate) fn as_ptr(&self) -> *const DarcInner<T> {
+        // SAFETY: the allocation is live while `self` exists; only a raw pointer is produced.
         unsafe { self.alloc.as_ptr() }
     }
     pub(crate) fn as_mut_ptr(&self) -> *mut DarcInner<T> {
+        // SAFETY: the allocation is live while `self` exists; only a raw pointer is produced.
         unsafe { self.alloc.as_mut_ptr() }
     }
     pub(crate) fn as_ref(&self) -> Option<&DarcInner<T>> {
+        // SAFETY: the pointer is derived from the live allocation and is null-checked by `as_ref`.
         unsafe { self.as_ptr().as_ref() }
     }
     pub(crate) fn as_mut(&self) -> Option<&mut DarcInner<T>> {
+        // SAFETY: the pointer is derived from the live allocation and is null-checked by `as_mut`.
         unsafe { self.as_mut_ptr().as_mut() }
     }
 
@@ -1888,11 +1930,13 @@ impl<T> Clone for DarcCommPtr<T> {
 impl<T> std::ops::Deref for DarcCommPtr<T> {
     type Target = DarcInner<T>;
     fn deref(&self) -> &Self::Target {
+        // SAFETY: the allocation is live and initialized with a DarcInner<T>.
         unsafe { self.as_ptr().as_ref().unwrap() }
     }
 }
 impl<T> std::ops::DerefMut for DarcCommPtr<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: the allocation is live and initialized with a DarcInner<T>.
         unsafe { self.as_mut_ptr().as_mut().unwrap() }
     }
 }
@@ -1905,6 +1949,7 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
         // trace!(target: "drop", " begin DroppedWaitAM exec");
         let mut timeout = std::time::Instant::now();
 
+        // SAFETY: `self.inner.team` points to the team's live DarcInner.
         let is_world_team = unsafe { (&*self.inner.team).item.addr() } == self.inner.item.addr();
         trace!(
             target: "drop", "[{:?}] in DroppedWaitAM {:?} {:?} {:?} {:?} {:?} {:?} {:x} {:x} ",
@@ -1915,6 +1960,7 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
             self.inner.id,
             self.inner.local_cnt.load(Ordering::SeqCst),
             self.inner.total_local_cnt.load(Ordering::SeqCst),
+            // SAFETY: `self.inner.team` points to the team's live DarcInner.
             unsafe { (&*self.inner.team).item.addr() },
             self.inner.item.addr(),
         );
@@ -1960,6 +2006,7 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
             }
         }
         trace!("after DarcMode::Dropped");
+        // SAFETY: the Darc's DarcInner is live and this runs while the Darc is being dropped, before the allocation is released.
         unsafe {
             self.inner.valid.store(false, Ordering::SeqCst);
             while self.inner.dist_cnt.load(Ordering::SeqCst) != 0
