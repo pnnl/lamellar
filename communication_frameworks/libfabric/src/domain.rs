@@ -540,14 +540,18 @@ impl DomainAttr {
 
     #[cfg(not(ofi_domain_data_progress_flat))]
     unsafe fn raw_data_progress(value: *const libfabric_sys::fi_domain_attr) -> libfabric_sys::fi_progress {
-        (*value).__bindgen_anon_1.data_progress
+        // SAFETY: `value` is a valid, aligned pointer to an initialized `fi_domain_attr` (the caller's
+        // obligation); `data_progress` is the only member of the anonymous union, so reading it is valid.
+        unsafe { (*value).__bindgen_anon_1.data_progress }
     }
 
     #[allow(dead_code)]
     pub(crate) unsafe fn get(&self) -> libfabric_sys::fi_domain_attr {
         libfabric_sys::fi_domain_attr {
             domain: self.domain_id as *mut libfabric_sys::fid_domain,
-            name: std::mem::transmute::<*const i8, *mut i8>(self._c_name.as_ptr()),
+            // SAFETY: only a const-to-mut pointer cast of identical layout; the pointee (`self._c_name`)
+            // is not mutated through it by this code, and C only reads the name.
+            name: unsafe { std::mem::transmute::<*const i8, *mut i8>(self._c_name.as_ptr()) },
             threading: self.threading.as_raw(),
             control_progress: self.control_progress.as_raw(),
             #[cfg(ofi_domain_data_progress_flat)]
@@ -586,7 +590,9 @@ impl DomainAttr {
             #[cfg(ofi_domain_max_xpu_ctx_cnt)]
             max_xpu_ctx_cnt: 0,
             auth_key: if let Some(auth_key) = &self.auth_key {
-                std::mem::transmute::<*const u8, *mut u8>(auth_key.as_ptr())
+                // SAFETY: only a const-to-mut pointer cast of identical layout; the buffer is owned by
+                // `self.auth_key` and is not mutated through the resulting pointer by this code.
+                unsafe { std::mem::transmute::<*const u8, *mut u8>(auth_key.as_ptr()) }
             } else {
                 std::ptr::null_mut()
             },

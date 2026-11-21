@@ -46,7 +46,9 @@ impl Address {
     /// This function is unsafe since the contents of the pointer are not checked
     pub unsafe fn from_raw_parts(raw: *const u8, len: usize) -> Self {
         let mut address = vec![0u8; len];
-        address.copy_from_slice(std::slice::from_raw_parts(raw, len));
+        // SAFETY: the caller guarantees `raw` is non-null, aligned (u8) and points to `len` readable,
+        // initialized bytes; the slice is only used for this copy.
+        address.copy_from_slice(unsafe { std::slice::from_raw_parts(raw, len) });
         Self { address }
     }
 

@@ -592,11 +592,16 @@ impl<T: Copy> RemoteMemAddressInfo<T> {
         }
     }
 
+    /// # Safety
+    /// `range` must lie within this remote region (`start` and `end` are not bounds-checked), so
+    /// that the offset address stays within the same remote allocation.
     pub unsafe fn slice_unchecked<U: Copy>(&self, range: impl MemoryRange) -> RemoteMemAddrSlice<'_, U> {
         let (start, end) = range.bounds(self.len);
         let len = end - start;
         let start = start * std::mem::size_of::<U>();
-        RemoteMemAddrSlice::new(self.mem_address.add(start), len, self.key.clone())
+        // SAFETY: the caller guarantees the range is within the region, so the byte offset `start` stays
+        // inside the remote allocation.
+        RemoteMemAddrSlice::new(unsafe { self.mem_address.add(start) }, len, self.key.clone())
     }
 
     pub fn slice_mut<U: Copy>(&mut self, range: impl MemoryRange) -> RemoteMemAddrSliceMut<'_, U> {

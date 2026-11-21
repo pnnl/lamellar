@@ -53,7 +53,9 @@ impl OwnedMemoryRegionKey {
         raw: &[u8],
         domain: &crate::domain::DomainBase<EQ>,
     ) -> Self {
-        OwnedMemoryRegionKey::from_bytes_impl(raw, &*domain.inner)
+        // SAFETY: `from_bytes_impl` requires `raw` to hold a valid key encoding for this domain's
+        // mr_mode; that is the same obligation the caller of this unsafe fn accepted.
+        unsafe { OwnedMemoryRegionKey::from_bytes_impl(raw, &*domain.inner) }
     }
 
     /// Convert the memory region key to a byte representation.
@@ -82,7 +84,9 @@ impl OwnedMemoryRegionKey {
     unsafe fn from_bytes_impl(raw: &[u8], domain: &(impl DomainImplT + ?Sized)) -> Self {
         if domain.mr_mode().is_raw() {
             assert!(raw.len() == domain.mr_key_size() + std::mem::size_of::<u64>());
-            let base_addr = *(raw[raw.len() - std::mem::size_of::<u64>()..].as_ptr() as *const u64);
+            // SAFETY: the assert above guarantees `raw` holds at least 8 trailing bytes, so the read is in
+            // bounds; NOTE the cast pointer is not checked for u64 alignment (possible unaligned read).
+            let base_addr = unsafe { *(raw[raw.len() - std::mem::size_of::<u64>()..].as_ptr() as *const u64) };
             Self::RawKey((
                 raw[0..raw.len() - std::mem::size_of::<u64>()].to_vec(),
                 base_addr,
@@ -147,7 +151,9 @@ impl MappedMemoryRegionKey {
         raw: &[u8],
         domain: &crate::domain::DomainBase<EQ>,
     ) -> Result<Self, Error> {
-        OwnedMemoryRegionKey::from_bytes(raw, domain)
+        // SAFETY: `from_bytes` requires `raw` to be a valid key encoding for `domain`; this fn's caller
+        // takes on that obligation.
+        unsafe { OwnedMemoryRegionKey::from_bytes(raw, domain) }
             .into_mapped(domain)
             .map_err(|err| crate::error::Error::from_err_code(err.c_err))
     }

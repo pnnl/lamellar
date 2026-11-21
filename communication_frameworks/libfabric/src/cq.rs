@@ -102,14 +102,34 @@ impl Completion {
         self.len() == 0
     }
 
+    /// Sets the length of the underlying vector.
+    ///
+    /// # Safety
+    /// Same contract as [`Vec::set_len`]: `new_len` must be at most the vector's capacity and
+    /// the first `new_len` elements must be initialized.
     #[allow(dead_code)]
     pub(crate) unsafe fn set_len(&mut self, new_len: usize) {
         match self {
-            Completion::Unspec(v) => v.set_len(new_len),
-            Completion::Ctx(v) => v.set_len(new_len),
-            Completion::Msg(v) => v.set_len(new_len),
-            Completion::Data(v) => v.set_len(new_len),
-            Completion::Tagged(v) => v.set_len(new_len),
+            Completion::Unspec(v) =>
+                // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
+                // first `new_len` entries are initialized (contract of `Vec::set_len`).
+                unsafe { v.set_len(new_len) },
+            Completion::Ctx(v) =>
+                // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
+                // first `new_len` entries are initialized (contract of `Vec::set_len`).
+                unsafe { v.set_len(new_len) },
+            Completion::Msg(v) =>
+                // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
+                // first `new_len` entries are initialized (contract of `Vec::set_len`).
+                unsafe { v.set_len(new_len) },
+            Completion::Data(v) =>
+                // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
+                // first `new_len` entries are initialized (contract of `Vec::set_len`).
+                unsafe { v.set_len(new_len) },
+            Completion::Tagged(v) =>
+                // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
+                // first `new_len` entries are initialized (contract of `Vec::set_len`).
+                unsafe { v.set_len(new_len) },
         }
     }
 
