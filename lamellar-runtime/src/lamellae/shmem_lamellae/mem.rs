@@ -53,9 +53,8 @@ impl CommMem for ShmemComm {
     }
 
     /// Collective registration of caller-owned memory (see `shmem_opt_lamellae/external.rs`: the range is turned into
-    /// shared memory in place and every PE maps every peer's copy). Needs the shmem-opt code in the build and the
-    /// opt-in `LAMELLAR_SHMEM_OPT_EXTERNAL=1`, because it remaps the caller's memory.
-    #[cfg(feature = "enable-shmem-opt")]
+    /// shared memory in place and every PE maps every peer's copy). Needs the opt-in `LAMELLAR_SHMEM_OPT_EXTERNAL=1`,
+    /// because it remaps the caller's memory.
     fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<CommAlloc> {
         let inner_alloc = crate::lamellae::shmem_opt_lamellae::external::register_with(
             &|| unsafe { self.allocator.barrier() },
