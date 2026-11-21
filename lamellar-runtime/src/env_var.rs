@@ -111,6 +111,12 @@ fn default_ucx_spin() -> usize {
     1000
 }
 
+/// `ucx_opt_lamellae`: largest blocking put, in bytes, that is preceded by a `ucp_worker_fence`. 8 covers the
+/// 8-byte flag and acknowledgement writes that a program issues after bulk data and a quiet, and nothing larger.
+fn default_ucx_fence_put_max() -> usize {
+    8
+}
+
 /// `ucx_opt_lamellae` D4: UCX workers (shards) per PE. Unset means `clamp(threads_per_pe, 1, 4)`:
 /// one worker per executor thread, at most 4. A single-threaded PE gets one worker, since extra workers
 /// only add endpoints per peer (every worker connects to every PE at startup): remote atomics were 3.4x
@@ -336,6 +342,15 @@ pub struct Config {
     /// can't take the worker's progress lock, default: 1000
     #[serde(default = "default_ucx_spin")]
     pub ucx_spin: usize,
+
+    /// `ucx_opt_lamellae`: a blocking put of at most this many bytes is preceded by a `ucp_worker_fence`, so UCX
+    /// orders it after the puts issued before it. On InfiniBand with PCIe relaxed ordering (the UCX default on
+    /// many systems), a small flag write that follows bulk data to the same peer can otherwise become visible
+    /// first, even after a flush that returned. 0 turns the fence off. When this is above 0 and `UCX_FENCE_MODE`
+    /// is not set, the fence mode is set to `weak` (the interface-wide fence, which is cheap), because UCX's
+    /// default mode is a whole-worker flush. Default: 8
+    #[serde(default = "default_ucx_fence_put_max")]
+    pub ucx_fence_put_max: usize,
 
     /// `ucx_opt_lamellae` D4: UCX workers per PE. Data-path RDMA/atomic ops use worker
     /// `LAMELLAR_THREAD_ID % n`; barriers and key exchange stay on worker 0. Clamped to

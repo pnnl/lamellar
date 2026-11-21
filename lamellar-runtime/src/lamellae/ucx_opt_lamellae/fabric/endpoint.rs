@@ -672,6 +672,14 @@ impl Endpoint {
         // completion (D2). The epoch is reserved *after* `issue_ticketed` below has
         // returned, so the op is guaranteed already posted to the NIC by the time any flush
         // reads `posted`.
+        //
+        // A small put (a flag or acknowledgement) is fenced first: with PCIe relaxed ordering UCX writes remote
+        // memory through a relaxed-order key, and a flush that returned does not guarantee that earlier bulk
+        // writes to the same peer are visible before this one. `ucp_worker_fence` makes the next put per send
+        // queue use the strict-order key. Bulk puts are not fenced (that costs them 3-4x).
+        if size <= crate::config().ucx_fence_put_max {
+            unsafe { lamellar_ucx_sys::ucp_worker_fence(self.worker.handle) };
+        }
         let local = issue_ticketed(None, |user_data| unsafe {
             ucp_put_nbx(
                 self.handle,
