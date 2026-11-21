@@ -830,7 +830,10 @@ unsafe extern "C" fn oob_collective(
             alloc.put_u8(*pe, 1, &dst_addr, true, false);
             // println!("PE[{}]: Done data Putting  to PE: {}", params.my_pe, pe);
         }
-        // alloc.wait_all();
+        // `put_u8(.., blocking = true, managed = false)` returns once the source buffer is reusable (local completion), not once the data is
+        // visible at the target; at 512 PEs a "done" flag below overtook the data and a peer read the 0xFF fill (an address length of
+        // SIZE_MAX, "failed to allocate -512 bytes for addr storage"). Flush every worker so the data puts are complete before any flag.
+        alloc.wait_rma();
 
         for pe in params.pes.iter().skip(1) {
             // println!("PE[{}]: Putting done to PE: {}", params.my_pe, pe);
