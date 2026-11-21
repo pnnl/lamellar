@@ -1991,52 +1991,52 @@ impl NetworkAtomicType {
             match self {
                 NetworkAtomicType::I8 => {
                     let dst = &mut *(dst_addr as *mut i8);
-                    let src = &*(src_addr as *mut i8 as *mut AtomicI8);
+                    let src = AtomicI8::from_ptr(src_addr as *mut i8);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NetworkAtomicType::I16 => {
                     let dst = &mut *(dst_addr as *mut i16);
-                    let src = &*(src_addr as *mut i16 as *mut AtomicI16);
+                    let src = AtomicI16::from_ptr(src_addr as *mut i16);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NetworkAtomicType::I32 => {
                     let dst = &mut *(dst_addr as *mut i32);
-                    let src = &*(src_addr as *mut i32 as *mut AtomicI32);
+                    let src = AtomicI32::from_ptr(src_addr as *mut i32);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NetworkAtomicType::I64 => {
                     let dst = &mut *(dst_addr as *mut i64);
-                    let src = &*(src_addr as *mut i64 as *mut AtomicI64);
+                    let src = AtomicI64::from_ptr(src_addr as *mut i64);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NetworkAtomicType::Isize => {
                     let dst = &mut *(dst_addr as *mut isize);
-                    let src = &*(src_addr as *mut isize as *mut AtomicIsize);
+                    let src = AtomicIsize::from_ptr(src_addr as *mut isize);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NetworkAtomicType::U8 => {
                     let dst = &mut *(dst_addr as *mut u8);
-                    let src = &*(src_addr as *mut u8 as *mut AtomicU8);
+                    let src = AtomicU8::from_ptr(src_addr as *mut u8);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NetworkAtomicType::U16 => {
                     let dst = &mut *(dst_addr as *mut u16);
-                    let src = &*(src_addr as *mut u16 as *mut AtomicU16);
+                    let src = AtomicU16::from_ptr(src_addr as *mut u16);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NetworkAtomicType::U32 => {
                     let dst = &mut *(dst_addr as *mut u32);
-                    let src = &*(src_addr as *mut u32 as *mut AtomicU32);
+                    let src = AtomicU32::from_ptr(src_addr as *mut u32);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NetworkAtomicType::U64 => {
                     let dst = &mut *(dst_addr as *mut u64);
-                    let src = &*(src_addr as *mut u64 as *mut AtomicU64);
+                    let src = AtomicU64::from_ptr(src_addr as *mut u64);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NetworkAtomicType::Usize => {
                     let dst = &mut *(dst_addr as *mut usize);
-                    let src = &*(src_addr as *mut usize as *mut AtomicUsize);
+                    let src = AtomicUsize::from_ptr(src_addr as *mut usize);
                     *dst = src.load(Ordering::SeqCst);
                 }
             }
