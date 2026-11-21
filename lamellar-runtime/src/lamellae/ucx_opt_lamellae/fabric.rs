@@ -1329,7 +1329,8 @@ impl UcxOptAlloc {
     unsafe fn negate_atomic_value<T>(value: *mut T) {
         let num_bytes = std::mem::size_of::<T>();
         let mut bytes = vec![0u8; num_bytes];
-        std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes);
+        // SAFETY: std::ptr::copy of exactly num_bytes between the live local `bytes` Vec and `value`, which the fn contract requires to be valid for size_of::<T>() bytes.
+        unsafe { std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes) };
         for byte in bytes.iter_mut() {
             *byte = !*byte;
         }
@@ -1354,7 +1355,8 @@ impl UcxOptAlloc {
             }
         }
 
-        std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes);
+        // SAFETY: std::ptr::copy of exactly num_bytes between the live local `bytes` Vec and `value`, which the fn contract requires to be valid for size_of::<T>() bytes.
+        unsafe { std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes) };
     }
 
     fn ucx_atomic_update<T: Copy>(op: &mut AtomicOp<T>) -> (ucp_atomic_op_t, *const T) {
@@ -1756,7 +1758,8 @@ impl UcxOptAlloc {
         blocking: bool,
         managed: bool,
     ) -> Option<UcxOptRequest> {
-        self.put_inner_on(
+        // SAFETY: put_inner_on's contract (src_addr valid until the put completes) is inherited from put_inner's own contract; src_addr is passed through unchanged.
+        unsafe { self.put_inner_on(
             self.shard_idx_sized(pe, src_addr.len() * std::mem::size_of::<T>(), false),
             pe,
             offset,
@@ -1764,7 +1767,7 @@ impl UcxOptAlloc {
             blocking,
             managed,
             false,
-        )
+        ) }
     }
 
     /// Unmanaged put whose source may be registered memory. A put of at least
@@ -1779,7 +1782,8 @@ impl UcxOptAlloc {
     ) -> Option<UcxOptRequest> {
         let bytes = std::mem::size_of_val(src_addr);
         let nowait = registered && bytes >= endpoint::UNMANAGED_NOWAIT_MIN_BYTES;
-        self.put_inner_on(
+        // SAFETY: put_inner_on's contract (src_addr valid until the put completes) is inherited from this fn's contract; src_addr is passed through unchanged.
+        unsafe { self.put_inner_on(
             self.shard_idx_sized(pe, bytes, false),
             pe,
             offset,
@@ -1787,7 +1791,7 @@ impl UcxOptAlloc {
             false,
             false,
             nowait,
-        )
+        ) }
     }
 
     pub(crate) unsafe fn put_inner_on<T: Copy>(
@@ -1814,21 +1818,23 @@ impl UcxOptAlloc {
         assert!(offset + src_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
         trace!(target: "ucx", "put_inner pe {} offset {} src_addr {:p} local addr {:p}", pe, offset, src_addr.as_ptr(), (self.start() + offset) as *mut u8);
         if pe == self.my_pe {
-            std::ptr::copy(
+            // SAFETY: local put: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the destination lies in this PE's allocation; src_addr is a live slice.
+            unsafe { std::ptr::copy(
                 src_addr.as_ptr() as *const u8,
                 (self.start() + offset) as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
-            );
+            ) };
             trace!(target: "ucx", "Completed local put to pe {} at offset {}", pe, offset);
             return None;
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
+            // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 src_addr.as_ptr() as *const u8,
                 addr.as_ptr::<u8>() as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             trace!(target: "ucx", "Completed same-node put to pe {} at offset {}", pe, offset);
             return None;
         }
@@ -1895,20 +1901,22 @@ impl UcxOptAlloc {
         );
         assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
         if pe == self.my_pe {
-            std::ptr::copy(
+            // SAFETY: local get: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the source lies in this PE's allocation; dst_addr is a live exclusive slice.
+            unsafe { std::ptr::copy(
                 (self.start() + offset) as *const u8,
                 dst_addr.as_mut_ptr() as *mut u8,
                 dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            ) };
             return None;
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
+            // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 addr.as_ptr::<u8>(),
                 dst_addr.as_mut_ptr() as *mut u8,
                 dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return None;
         }
         let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
@@ -1926,7 +1934,8 @@ impl UcxOptAlloc {
         blocking: bool,
         dst_addr: &mut [T],
     ) -> Option<UcxOptRequest> {
-        let (shard, remote_addr, rkey) = self.prepare_get(pe, offset, dst_addr)?;
+        // SAFETY: prepare_get's contract is inherited from inner_get's own contract (pe/offset/dst_addr describe a transfer within the allocation); arguments are passed through unchanged.
+        let (shard, remote_addr, rkey) = unsafe { self.prepare_get(pe, offset, dst_addr) }?;
         let req = self.ep(shard, pe).get(
             dst_addr.as_mut_ptr() as _,
             dst_addr.len() * std::mem::size_of::<T>(),
@@ -1962,10 +1971,13 @@ impl UcxOptAlloc {
         let bytes = dst_addr.len() * std::mem::size_of::<T>();
         let pool = self.context.staging();
         if dst_registered || !pool.wants(bytes) {
-            return Some((self.inner_get(pe, offset, blocking, dst_addr), None));
+            // SAFETY: inner_get's contract (dst_addr valid until the get completes) is inherited from this fn's contract; arguments are passed through unchanged.
+            return Some((unsafe { self.inner_get(pe, offset, blocking, dst_addr) }, None));
         }
         // A local or same-node get is a plain copy and needs no staging.
-        let Some((shard, remote_addr, rkey)) = self.prepare_get(pe, offset, dst_addr) else {
+        // SAFETY: prepare_get's contract is inherited from this fn's contract; arguments are passed through unchanged.
+        let prepared = unsafe { self.prepare_get(pe, offset, dst_addr) };
+        let Some((shard, remote_addr, rkey)) = prepared else {
             return Some((None, None));
         };
         let acquired = match wait {
@@ -2012,7 +2024,8 @@ impl UcxOptAlloc {
 
     /// Fire-and-forget get for the unmanaged API: completion is observed only through `wait_all`.
     pub(crate) unsafe fn inner_get_unmanaged<T: Copy>(&self, pe: usize, offset: usize, dst_addr: &mut [T]) {
-        if let Some((shard, remote_addr, rkey)) = self.prepare_get(pe, offset, dst_addr) {
+        // SAFETY: prepare_get's contract is inherited from this fn's contract; arguments are passed through unchanged.
+        if let Some((shard, remote_addr, rkey)) = unsafe { self.prepare_get(pe, offset, dst_addr) } {
             self.ep(shard, pe)
                 .get_untracked(
                     dst_addr.as_mut_ptr() as _,

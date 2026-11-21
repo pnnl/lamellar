@@ -640,7 +640,8 @@ impl RofiCAlloc {
 
     #[allow(dead_code)]
     pub(crate) unsafe fn zeroize_bytes(&self) {
-        let u8_slice = std::slice::from_raw_parts_mut(self.sub_data, self.sub_data_num_bytes);
+        // SAFETY: sub_data points to sub_data_num_bytes bytes owned by this allocation; the fn contract requires no concurrent access to them.
+        let u8_slice = unsafe { std::slice::from_raw_parts_mut(self.sub_data, self.sub_data_num_bytes) };
         u8_slice.fill(0);
     }
 }

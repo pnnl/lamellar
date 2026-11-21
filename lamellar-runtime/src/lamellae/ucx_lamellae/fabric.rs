@@ -1182,7 +1182,8 @@ impl UcxAlloc {
     unsafe fn negate_atomic_value<T>(value: *mut T) {
         let num_bytes = std::mem::size_of::<T>();
         let mut bytes = vec![0u8; num_bytes];
-        std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes);
+        // SAFETY: std::ptr::copy of exactly num_bytes between the live local `bytes` Vec and `value`, which the fn contract requires to be valid for size_of::<T>() bytes.
+        unsafe { std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes) };
         for byte in bytes.iter_mut() {
             *byte = !*byte;
         }
@@ -1207,7 +1208,8 @@ impl UcxAlloc {
             }
         }
 
-        std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes);
+        // SAFETY: std::ptr::copy of exactly num_bytes between the live local `bytes` Vec and `value`, which the fn contract requires to be valid for size_of::<T>() bytes.
+        unsafe { std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes) };
     }
 
     fn ucx_atomic_update<T: Copy>(op: &mut AtomicOp<T>) -> (ucp_atomic_op_t, *const T) {
@@ -1558,21 +1560,23 @@ impl UcxAlloc {
         assert!(offset + src_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
         trace!(target: "ucx", "put_inner pe {} offset {} src_addr {:p} local addr {:p}", pe, offset, src_addr.as_ptr(), (self.start() + offset) as *mut u8);
         if pe == self.my_pe {
-            std::ptr::copy(
+            // SAFETY: local put: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the destination lies in this PE's allocation; src_addr is a live slice (ptr::copy tolerates overlap).
+            unsafe { std::ptr::copy(
                 src_addr.as_ptr() as *const u8,
                 (self.start() + offset) as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
-            );
+            ) };
             trace!(target: "ucx", "Completed local put to pe {} at offset {}", pe, offset);
             return None;
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
+            // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 src_addr.as_ptr() as *const u8,
                 addr.as_ptr::<u8>() as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             trace!(target: "ucx", "Completed same-node put to pe {} at offset {}", pe, offset);
             return None;
         }
@@ -1627,20 +1631,22 @@ impl UcxAlloc {
         );
         assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
         if pe == self.my_pe {
-            std::ptr::copy(
+            // SAFETY: local get: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the source lies in this PE's allocation; dst_addr is a live exclusive slice.
+            unsafe { std::ptr::copy(
                 (self.start() + offset) as *const u8,
                 dst_addr.as_mut_ptr() as *mut u8,
                 dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            ) };
             return None;
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
+            // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 addr.as_ptr::<u8>(),
                 dst_addr.as_mut_ptr() as *mut u8,
                 dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return None;
         }
         let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(&pe) {
@@ -1687,7 +1693,8 @@ impl UcxAlloc {
         #[cfg(feature = "enable-on-node-shmem")]
         let remote = remote && self.same_node_addr(pe, offset * std::mem::size_of::<T>()).is_none();
         if dst_registered || !remote || !pool.wants(bytes) {
-            return Some((self.inner_get(pe, offset, blocking, dst_addr), None));
+            // SAFETY: inner_get's contract (dst_addr valid until the get completes) is inherited from this fn's own contract; dst_addr is passed through unchanged.
+            return Some((unsafe { self.inner_get(pe, offset, blocking, dst_addr) }, None));
         }
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + bytes <= self.num_bytes());
@@ -1722,7 +1729,8 @@ impl UcxAlloc {
                 }
             }
             // No staging block (the pool could not provide one): the caller's buffer, as `inner_get` does.
-            None => Some((self.inner_get(pe, offset / std::mem::size_of::<T>(), blocking, dst_addr), None)),
+            // SAFETY: same as the inner_get call above: dst_addr is passed through unchanged under this fn's contract.
+            None => Some((unsafe { self.inner_get(pe, offset / std::mem::size_of::<T>(), blocking, dst_addr) }, None)),
         }
     }
 

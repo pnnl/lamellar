@@ -858,6 +858,9 @@ impl Drop for UccTeam {
     }
 }
 
+/// # Safety
+/// `allgather_info` must point to a live `UccTeamParams`, and `src_buf`/`recv_buf` must be valid for `size` and
+/// `size * pes.len()` bytes respectively (as UCC guarantees for an OOB allgather callback).
 unsafe extern "C" fn oob_collective(
     src_buf: *mut ::std::os::raw::c_void,
     recv_buf: *mut ::std::os::raw::c_void,
@@ -881,59 +884,70 @@ unsafe extern "C" fn oob_collective(
         let alloc = params.ucx_alloc.as_ref().unwrap();
         for i in 1..params.pes.len() {
             // println!("PE[{}]: Waiting for PE: {}", params.my_pe, i);
-            while alloc.flags_u8()[i] == u8::MAX {
+            // SAFETY: flags_u8 returns the allocation's local bytes; this PE only reads the flag here while polling for root's peers to write it.
+            while unsafe { alloc.flags_u8() }[i] == u8::MAX {
                 alloc.wait();
                 std::thread::yield_now();
             }
             // println!("PE[{}]: Done Waiting for PE: {}", params.my_pe, i);
         }
         // println!("PE[{}]: Putting data to self", params.my_pe);
-        alloc.put_u8(params.my_pe, 1, src_buf, false, false);
+        // SAFETY: src_buf is a live slice of `size` bytes and remains valid for the (non-blocking) put to self at offset 1 within the allocation.
+        unsafe { alloc.put_u8(params.my_pe, 1, src_buf, false, false); }
         // println!("PE[{}]: Done Putting data to self", params.my_pe);
         // alloc.wait_all();
 
         for (i, pe) in params.pes.iter().enumerate() {
             // println!("PE[{}]: Getting from PE: {}", params.my_pe, i);
 
-            alloc.get_u8(*pe, 1, true, &mut dst_addr[i * size..(i + 1) * size]);
+            // SAFETY: the get is blocking and dst is a live, exclusively borrowed `size`-byte subslice of recv_buf, so it is valid for the whole transfer.
+            unsafe { alloc.get_u8(*pe, 1, true, &mut dst_addr[i * size..(i + 1) * size]); }
             // println!("PE[{}]: Done getting from PE: {}", params.my_pe, i);
         }
         // alloc.wait_all();
 
         let one = [1u8];
         for (i, pe) in params.pes.iter().skip(1).enumerate() {
-            alloc.flags_u8()[i + 1] = u8::MAX;
+            // SAFETY: root marks the flag for PE i+1 in its own local bytes; no other reference to the flags is live here.
+            unsafe { alloc.flags_u8()[i + 1] = u8::MAX; }
             // println!("PE[{}]: Putting data to PE: {}", params.my_pe, pe);
             // must complete before the "done" flag put below, else remote may
             // read the flag and consume stale data (races at high PE counts)
-            alloc.put_u8(*pe, 1, &dst_addr, true, false);
+            // SAFETY: the put is blocking and dst_addr is a live slice, so the source stays valid until the put completes.
+            unsafe { alloc.put_u8(*pe, 1, &dst_addr, true, false); }
             // println!("PE[{}]: Done data Putting  to PE: {}", params.my_pe, pe);
         }
         // alloc.wait_all();
 
         for pe in params.pes.iter().skip(1) {
             // println!("PE[{}]: Putting done to PE: {}", params.my_pe, pe);
-            alloc.put_u8(*pe, 0, &one, false, false);
+            // SAFETY: `one` is a live local array; the put is non-blocking and `one` is not dropped until the end of this fn's else/if block (code assumes the put has been consumed by then).
+            unsafe { alloc.put_u8(*pe, 0, &one, false, false); }
             // println!("PE[{}]: Done Putting done to PE: {}", params.my_pe, pe);
         }
         // params.ucx_alloc.wait_all();
     } else {
         let alloc = params.ucx_alloc.as_ref().unwrap();
         // println!("PE[{}]: Putting data to self", params.my_pe);
-        alloc.flags_u8()[1..src_buf.len() + 1].copy_from_slice(src_buf);
+        // SAFETY: this PE writes its own local flag bytes (staging area); no other reference to them is live.
+        unsafe { alloc.flags_u8()[1..src_buf.len() + 1].copy_from_slice(src_buf); }
         // println!("PE[{}]: Done Putting data to self", params.my_pe);
         let one = [1u8];
         // println!("PE[{}]: Putting data to Root", params.my_pe);
-        alloc.put_u8(params.pes[0], my_team_idx, &one, false, false);
+        // SAFETY: `one` is a live local array; the put is non-blocking and the code assumes it completes before `one` goes out of scope.
+        unsafe { alloc.put_u8(params.pes[0], my_team_idx, &one, false, false); }
         // println!("PE[{}]: Done Putting data to Root", params.my_pe);
         // println!("PE[{}]: Waiting data from root", params.my_pe);
-        while alloc.flags_u8()[0] == u8::MAX {
+        // SAFETY: only reads flag byte 0 of this PE's local bytes while polling for root's write.
+        while unsafe { alloc.flags_u8() }[0] == u8::MAX {
             alloc.wait();
             std::thread::yield_now();
         }
         // println!("PE[{}]: Done waiting data from root", params.my_pe);
-        alloc.flags_u8()[0] = u8::MAX;
-        dst_addr.copy_from_slice(&alloc.flags_u8()[1..(1 + size * params.pes.len())]);
+        // SAFETY: resets flag byte 0 in this PE's local bytes; no other reference to them is live.
+        unsafe { alloc.flags_u8()[0] = u8::MAX; }
+        // SAFETY: reads this PE's local bytes (filled by root's put); no other reference to them is live.
+        dst_addr.copy_from_slice(unsafe { &alloc.flags_u8()[1..(1 + size * params.pes.len())] });
     }
     // println!("PE[{}] Completed allgather in oob_collective", params.my_pe);
     // println!("[{}]recv_buf: len:{}, data: {:x?}", params.my_pe, dst_addr.len(), dst_addr);

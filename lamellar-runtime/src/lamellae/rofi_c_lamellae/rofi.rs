@@ -476,12 +476,14 @@ pub(crate) unsafe fn rofi_c_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaResu
     let src_addr = src.as_ptr() as *mut std::ffi::c_void;
     let size = src.len() * std::mem::size_of::<T>();
 
-    let mut ret = rofisys::rofi_put(dst as *mut std::ffi::c_void, src_addr, size, pe as u32, 0);
+    // SAFETY: src_addr/size describe the live `src` slice, which the fn contract requires to stay valid until the put completes; dst is a remote address supplied by the caller.
+    let mut ret = unsafe { rofisys::rofi_put(dst as *mut std::ffi::c_void, src_addr, size, pe as u32, 0) };
     //FI_EAGAIN should this be handled here, at c-rofi_c layer, or application layer?
 
     while ret == -11 {
         std::thread::yield_now();
-        ret = rofisys::rofi_put(dst as *mut std::ffi::c_void, src_addr, size, pe as u32, 0);
+        // SAFETY: same as the initial rofi_put above (retry with identical arguments).
+        ret = unsafe { rofisys::rofi_put(dst as *mut std::ffi::c_void, src_addr, size, pe as u32, 0) };
         // println!("[{:?}] ({:?}:{:?}) rofi_c_put src_addr {:?} dst_addr 0x{:x} {:?}",rofi_c_get_id(),file!(),line!(),src.as_ptr(),dst,ret);
     }
     if ret == 0 {
@@ -518,10 +520,12 @@ pub(crate) unsafe fn rofi_c_get<T>(src: usize, dst: &mut [T], pe: usize) -> Rdma
     let src_addr = src as *mut std::ffi::c_void;
     let dst_addr = dst.as_ptr() as *mut std::ffi::c_void;
     let size = dst.len() * std::mem::size_of::<T>();
-    let mut ret = rofisys::rofi_get(dst_addr, src_addr, size, pe as u32, 0);
+    // SAFETY: dst_addr/size describe the live `dst` slice, which must stay valid until the get completes (fn contract); src is a remote address supplied by the caller.
+    let mut ret = unsafe { rofisys::rofi_get(dst_addr, src_addr, size, pe as u32, 0) };
     while ret == -11 {
         std::thread::yield_now();
-        ret = rofisys::rofi_get(dst_addr, src_addr, size, pe as u32, 0);
+        // SAFETY: same as the initial rofi_get above (retry with identical arguments).
+        ret = unsafe { rofisys::rofi_get(dst_addr, src_addr, size, pe as u32, 0) };
         //println!("[{:?}] ({:?}:{:?}) rofi_c_get src_addr {:?} dst_addr{:?} pe {:?} {:?}",rofi_c_get_id(),file!(),line!(),src_addr, dst_addr,pe, ret);
     }
     if ret == 0 {
@@ -1080,7 +1084,8 @@ pub(crate) unsafe fn rofi_c_collective_post<T: 'static>(
         None => (std::ptr::null(), 0),
     };
     let mut req: *mut std::ffi::c_void = std::ptr::null_mut();
-    let ret = rofisys::rofi_collective_post(
+    // SAFETY: src/dst validity until completion and identical collective ordering on all PEs are the fn's contract; pes/num_pes come from the live `team` slice (or null/0) and req is a live out-pointer.
+    let ret = unsafe { rofisys::rofi_collective_post(
         op,
         pes,
         num_pes,
@@ -1093,7 +1098,7 @@ pub(crate) unsafe fn rofi_c_collective_post<T: 'static>(
             .map(rofi_c_reduce_op)
             .unwrap_or(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_MIN),
         &mut req,
-    );
+    ) };
     if ret != 0 {
         panic!("rofi_c collective (ROFI op {op}) could not be started: error code {ret}");
     }
