@@ -386,8 +386,11 @@ impl ShmemOptAlloc {
         self.pe_base_offset(self.meta.pes[idx])
     }
 
+    /// # Safety
+    /// No other reference to the allocation's `data_num_bytes` bytes may be live during the call.
     pub(crate) unsafe fn zeroize_bytes(&self) {
-        let u8_slice = std::slice::from_raw_parts_mut(self.data, self.data_num_bytes);
+        // SAFETY: `data` points to `data_num_bytes` bytes of mapped shared memory owned by this allocation; the caller of this unsafe fn must ensure no other reference to those bytes is live.
+        let u8_slice = unsafe { std::slice::from_raw_parts_mut(self.data, self.data_num_bytes) };
         u8_slice.fill(0);
     }
 

@@ -232,10 +232,16 @@ impl<H: Send + Sync + 'static> RtStaging<H> {
 
     /// The `bytes` requested, as a slice of `T`.
     pub(crate) unsafe fn as_slice<T>(&self) -> &[T] {
-        std::slice::from_raw_parts(self.start() as *const T, self.bytes / std::mem::size_of::<T>())
+        // SAFETY: `start()` is the address of the `bytes` requested bytes of this buffer; the caller must ensure that region is initialized, aligned for `T` and not mutated while the slice is alive.
+        unsafe {
+            std::slice::from_raw_parts(self.start() as *const T, self.bytes / std::mem::size_of::<T>())
+        }
     }
 
     pub(crate) unsafe fn as_mut_slice<T>(&self) -> &mut [T] {
-        std::slice::from_raw_parts_mut(self.start() as *mut T, self.bytes / std::mem::size_of::<T>())
+        // SAFETY: `start()` is the address of the `bytes` requested bytes of this buffer; the caller must ensure that region is aligned for `T` and that no other reference to it exists while the slice is alive.
+        unsafe {
+            std::slice::from_raw_parts_mut(self.start() as *mut T, self.bytes / std::mem::size_of::<T>())
+        }
     }
 }

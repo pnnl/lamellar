@@ -211,6 +211,8 @@ impl ShmemOptHeap {
         heap
     }
 
+    /// # Safety
+    /// Must be called once per PE during start-up, with the same `num_pes`, `job_id`, `len` and `region_shift` on every PE; `len` must cover a `CtlHeader`.
     unsafe fn attach_ctl(
         num_pes: usize,
         my_pe: usize,
@@ -220,15 +222,18 @@ impl ShmemOptHeap {
     ) -> *mut CtlHeader {
         let name = shm_name(job_id, "ctl");
         let fd = if my_pe == 0 {
-            libc::shm_unlink(name.as_ptr()); // stale segment from a crashed run
-            let fd = libc::shm_open(
+            // SAFETY: `name` is a live NUL-terminated `CString`, so `name.as_ptr()` is a valid C string for the duration of the call; a missing name only yields an ignored error.
+            unsafe { libc::shm_unlink(name.as_ptr()) }; // stale segment from a crashed run
+            // SAFETY: `name` is a live NUL-terminated `CString`, so `name.as_ptr()` is a valid C string for the duration of the call; flags and mode are plain integers and the result is checked by the assert below.
+            let fd = unsafe { libc::shm_open(
                 name.as_ptr(),
                 libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
                 0o600,
-            );
+            ) };
             assert!(fd >= 0, "shm_open({name:?}) failed: {}", errno_str());
+            // SAFETY: `fd` was just returned by a successful `shm_open` (asserted above) and is still open; `ftruncate` takes only the descriptor and a length.
             assert!(
-                libc::ftruncate(fd, len as libc::off_t) == 0,
+                unsafe { libc::ftruncate(fd, len as libc::off_t) } == 0,
                 "ftruncate ctl failed: {}",
                 errno_str()
             );
@@ -236,13 +241,17 @@ impl ShmemOptHeap {
         } else {
             let start = Instant::now();
             loop {
-                let fd = libc::shm_open(name.as_ptr(), libc::O_RDWR, 0o600);
+                // SAFETY: `name` is a live NUL-terminated `CString`, so `name.as_ptr()` is a valid C string for the duration of the call; the result is checked (`fd >= 0`) before use.
+                let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR, 0o600) };
                 if fd >= 0 {
-                    let mut st: libc::stat = std::mem::zeroed();
-                    if libc::fstat(fd, &mut st) == 0 && st.st_size as usize >= len {
+                    // SAFETY: an all-zero bit pattern is a valid value for the plain-data C struct `libc::stat`.
+                    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+                    // SAFETY: `fd` is the open descriptor just returned by `shm_open` and `&mut st` is a valid, exclusively borrowed `stat`.
+                    if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_size as usize >= len {
                         break fd;
                     }
-                    libc::close(fd);
+                    // SAFETY: `fd` is an open descriptor owned here and not used again after this close.
+                    unsafe { libc::close(fd) };
                 }
                 assert!(
                     start.elapsed() < INIT_TIMEOUT,
@@ -251,24 +260,28 @@ impl ShmemOptHeap {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
-        let ptr = libc::mmap(
+        // SAFETY: null hint without MAP_FIXED, so the kernel picks an unused range; `fd` is an open shm file of at least `len` bytes (PE0 truncated it, other PEs waited for `st_size >= len`) and the result is checked against MAP_FAILED below.
+        let ptr = unsafe { libc::mmap(
             std::ptr::null_mut(),
             len,
             libc::PROT_READ | libc::PROT_WRITE,
             libc::MAP_SHARED,
             fd,
             0,
-        );
+        ) };
         assert!(ptr != libc::MAP_FAILED, "mmap ctl failed: {}", errno_str());
-        libc::close(fd);
+        // SAFETY: `fd` is an open descriptor owned here and not used again; the mapping stays valid after the close.
+        unsafe { libc::close(fd) };
         let ctl = ptr as *mut CtlHeader;
-        let hdr = &*ctl;
+        // SAFETY: `ptr` is the successful (asserted) mapping of `len` bytes, page-aligned, which is assumed to be at least `size_of::<CtlHeader>()`; the zero-filled shared memory is a valid initial `CtlHeader` (atomics and plain integers).
+        let hdr = unsafe { &*ctl };
         if my_pe == 0 {
             // ftruncate zero-filled everything
             hdr.num_pes.store(num_pes, Ordering::Relaxed);
             hdr.region_shift
                 .store(region_shift as usize, Ordering::Relaxed);
-            (*ctl).sym.limit = 1usize << region_shift;
+            // SAFETY: same valid mapping as `hdr`; PE0 is the only writer of `sym.limit` here and the other PEs read it only after the Release store to `magic` below (note this writes through the raw pointer while the shared reference `hdr` exists).
+            unsafe { (*ctl).sym.limit = 1usize << region_shift };
             hdr.magic.store(CTL_MAGIC, Ordering::Release);
         } else {
             spin_until(|| hdr.magic.load(Ordering::Acquire) == CTL_MAGIC);
@@ -286,18 +299,23 @@ impl ShmemOptHeap {
         ctl
     }
 
+    /// # Safety
+    /// Must be called once per PE during start-up (before the first barrier); it only issues libc calls on names derived from `job_id`.
     unsafe fn create_region_file(job_id: usize, my_pe: usize, region_len: usize) -> libc::c_int {
         let name = shm_name(job_id, &my_pe.to_string());
-        libc::shm_unlink(name.as_ptr()); // stale segment from a crashed run
-        let fd = libc::shm_open(
+        // SAFETY: `name` is a live NUL-terminated `CString`, so `name.as_ptr()` is a valid C string for the duration of the call; a missing name only yields an ignored error.
+        unsafe { libc::shm_unlink(name.as_ptr()) }; // stale segment from a crashed run
+        // SAFETY: `name` is a live NUL-terminated `CString`, so `name.as_ptr()` is a valid C string for the duration of the call; flags and mode are plain integers and the result is checked by the assert below.
+        let fd = unsafe { libc::shm_open(
             name.as_ptr(),
             libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
             0o600,
-        );
+        ) };
         assert!(fd >= 0, "shm_open({name:?}) failed: {}", errno_str());
         // sparse: only touched pages consume memory
+        // SAFETY: `fd` was just returned by a successful `shm_open` (asserted above) and is still open; `ftruncate` takes only the descriptor and a length.
         assert!(
-            libc::ftruncate(fd, region_len as libc::off_t) == 0,
+            unsafe { libc::ftruncate(fd, region_len as libc::off_t) } == 0,
             "ftruncate region failed: {}",
             errno_str()
         );
@@ -305,17 +323,23 @@ impl ShmemOptHeap {
     }
 
     /// Agree on a window base that is free in every process, and reserve it (PROT_NONE).
+    ///
+    /// # Safety
+    /// `self.ctl` must be a valid mapping from `attach_ctl`, and every PE must call this collectively (it barriers).
     unsafe fn reserve_window(&self) -> usize {
-        let hdr = &*self.ctl;
+        // SAFETY: `self.ctl` is the mapping created by `attach_ctl`, kept mapped for the life of the heap and valid as a `CtlHeader`.
+        let hdr = unsafe { &*self.ctl };
         let mut last_pick = 0usize;
         for attempt in 0..MAX_MAP_ATTEMPTS {
             if self.my_pe == 0 {
-                let pick = self.pick_base(attempt, &mut last_pick);
+                // SAFETY: `pick_base` only probes the address space with anonymous PROT_NONE mappings that it unmaps again; it has no requirements beyond the contract of this unsafe fn.
+                let pick = unsafe { self.pick_base(attempt, &mut last_pick) };
                 hdr.base.store(pick, Ordering::Release);
             }
             self.barrier();
             let base = hdr.base.load(Ordering::Acquire);
-            let ok = base != 0 && Self::reserve_at(base, self.window_len);
+            // SAFETY: `reserve_at` makes an anonymous PROT_NONE MAP_FIXED_NOREPLACE mapping, which cannot replace an existing mapping.
+            let ok = base != 0 && unsafe { Self::reserve_at(base, self.window_len) };
             if !ok {
                 hdr.map_fail[attempt].fetch_add(1, Ordering::AcqRel);
             }
@@ -325,7 +349,8 @@ impl ShmemOptHeap {
                 return base;
             }
             if ok {
-                libc::munmap(base as *mut libc::c_void, self.window_len);
+                // SAFETY: `base..base + window_len` is the PROT_NONE reservation made by `reserve_at` above (`ok`), which has not been unmapped or remapped since.
+                unsafe { libc::munmap(base as *mut libc::c_void, self.window_len) };
             }
         }
         panic!(
@@ -335,22 +360,26 @@ impl ShmemOptHeap {
         );
     }
 
+    /// # Safety
+    /// Only PE 0 calls this during `reserve_window`; it creates and removes anonymous PROT_NONE probe mappings and has no other requirements.
     unsafe fn pick_base(&self, attempt: usize, last_pick: &mut usize) -> usize {
         let len = self.window_len + WINDOW_ALIGN;
         if attempt == 0 {
             // let the kernel choose; usually free everywhere
-            let p = libc::mmap(
+            // SAFETY: null hint, anonymous PROT_NONE mapping without MAP_FIXED, so it cannot affect existing mappings; the result is checked against MAP_FAILED.
+            let p = unsafe { libc::mmap(
                 std::ptr::null_mut(),
                 len,
                 libc::PROT_NONE,
                 libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
                 -1,
                 0,
-            );
+            ) };
             if p == libc::MAP_FAILED {
                 return 0;
             }
-            libc::munmap(p, len);
+            // SAFETY: `p` is the `len`-byte mapping just returned by `mmap` above.
+            unsafe { libc::munmap(p, len) };
             *last_pick = round_up(p as usize, WINDOW_ALIGN);
             return *last_pick;
         }
@@ -365,8 +394,10 @@ impl ShmemOptHeap {
             last_pick.saturating_sub(self.window_len)
         };
         while cand >= VA_BOTTOM {
-            if Self::reserve_at(cand, self.window_len) {
-                libc::munmap(cand as *mut libc::c_void, self.window_len);
+            // SAFETY: `reserve_at` makes an anonymous PROT_NONE MAP_FIXED_NOREPLACE mapping, which cannot replace an existing mapping.
+            if unsafe { Self::reserve_at(cand, self.window_len) } {
+                // SAFETY: `cand..cand + window_len` is the reservation just made by `reserve_at` above and not yet unmapped.
+                unsafe { libc::munmap(cand as *mut libc::c_void, self.window_len) };
                 *last_pick = cand;
                 return cand;
             }
@@ -375,26 +406,33 @@ impl ShmemOptHeap {
         0
     }
 
+    /// # Safety
+    /// On success the caller owns a PROT_NONE mapping of `len` bytes at `base` and must unmap it or use it; it never replaces an existing mapping.
     unsafe fn reserve_at(base: usize, len: usize) -> bool {
-        let p = libc::mmap(
+        // SAFETY: MAP_FIXED_NOREPLACE fails rather than replacing an existing mapping, so `base` can only be mapped if it was free; the result is checked below.
+        let p = unsafe { libc::mmap(
             base as *mut libc::c_void,
             len,
             libc::PROT_NONE,
             libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | MAP_FIXED_NOREPLACE,
             -1,
             0,
-        );
+        ) };
         if p == libc::MAP_FAILED {
             return false;
         }
         if p as usize != base {
-            libc::munmap(p, len);
+            // SAFETY: `p` is the `len`-byte mapping just returned by `mmap` above, at an address other than the requested `base`, which we own and discard.
+            unsafe { libc::munmap(p, len) };
             return false;
         }
         true
     }
 
     /// Map every PE's region file over our own reservation.
+    ///
+    /// # Safety
+    /// `self.base..self.base + window_len` must be this heap's PROT_NONE reservation, and `my_fd` an open region file owned by the caller, which is closed here.
     unsafe fn map_regions(&self, job_id: usize, my_fd: libc::c_int) {
         let region_len = self.region_len();
         for pe in 0..self.num_pes {
@@ -402,33 +440,37 @@ impl ShmemOptHeap {
                 my_fd
             } else {
                 let name = shm_name(job_id, &pe.to_string());
-                let fd = libc::shm_open(name.as_ptr(), libc::O_RDWR, 0o600);
+                // SAFETY: `name` is a live NUL-terminated `CString`, so `name.as_ptr()` is a valid C string for the duration of the call; the result is checked (`fd >= 0`) before use.
+                let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_RDWR, 0o600) };
                 assert!(fd >= 0, "shm_open({name:?}) failed: {}", errno_str());
                 fd
             };
             let addr = self.region_base(pe);
             // MAP_FIXED is safe here: the range is our own PROT_NONE reservation
-            let p = libc::mmap(
+            // SAFETY: MAP_FIXED over `addr`, which lies inside this PE's own PROT_NONE window reservation (`region_base(pe)`, `region_len` bytes), so only our reservation is replaced; `fd` is an open shm file of `region_len` bytes and the result is checked } below.
+            let p = unsafe { libc::mmap(
                 addr as *mut libc::c_void,
                 region_len,
                 libc::PROT_READ | libc::PROT_WRITE,
                 libc::MAP_SHARED | libc::MAP_FIXED | libc::MAP_NORESERVE,
                 fd,
                 0,
-            );
+            ) };
             assert!(
                 p as usize == addr,
                 "mmap region of pe {pe} at {addr:#x} failed: {}",
                 errno_str()
             );
-            libc::close(fd);
+            // SAFETY: `fd` is an open descriptor not used again (the caller's `my_fd` is not used after `map_regions`); the mapping stays valid after the close.
+            unsafe { libc::close(fd) };
         }
         // effective when /sys/kernel/mm/transparent_hugepage/shmem_enabled is advise/always
-        libc::madvise(
+        // SAFETY: the range is this heap's own mapped window (`base`, `window_len`); `madvise` with MADV_HUGEPAGE is only a hint.
+        unsafe { libc::madvise(
             self.base as *mut libc::c_void,
             self.window_len,
             libc::MADV_HUGEPAGE,
-        );
+        ) };
     }
 
     #[inline(always)]

@@ -3926,10 +3926,12 @@ impl CommAlloc {
     }
 
     pub(crate) unsafe fn as_ptr<T>(&self) -> *const T {
-        self.inner_alloc.addr().as_ptr::<T>()
+        // SAFETY: `CommAllocAddr::as_ptr` only casts the address to a pointer and has no requirements of its own; the same contract (the caller must validate use of the returned pointer) is forwarded to our caller.
+        unsafe { self.inner_alloc.addr().as_ptr::<T>() }
     }
     pub(crate) unsafe fn as_mut_ptr<T>(&self) -> *mut T {
-        self.inner_alloc.addr().as_mut_ptr::<T>()
+        // SAFETY: `CommAllocAddr::as_mut_ptr` only casts the address to a pointer and has no requirements of its own; the same contract (the caller must validate use of the returned pointer) is forwarded to our caller.
+        unsafe { self.inner_alloc.addr().as_mut_ptr::<T>() }
     }
     // pub(crate) unsafe fn as_ref<T>(&self) -> Option<&T> {
     //     self.as_ptr::<T>().as_ref()
@@ -4169,7 +4171,8 @@ impl CommAllocAddr {
     }
 
     pub(crate) unsafe fn as_ref<T>(&self) -> Option<&T> {
-        self.as_ptr::<T>().as_ref()
+        // SAFETY: `as_ptr` only casts the address; `as_ref` additionally requires that a non-null address points to a valid, aligned, initialized `T` with no conflicting mutable access, which is the contract of this unsafe fn.
+        unsafe { self.as_ptr::<T>().as_ref() }
     }
 
     // pub(crate) unsafe fn as_mut<T>(&self) -> Option<&mut T> {

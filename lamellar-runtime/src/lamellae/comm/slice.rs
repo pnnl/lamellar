@@ -49,7 +49,8 @@ impl<T> CommSlice<T> {
             return None; // size mismatch
         }
         let ptr = self.as_mut_ptr() as *mut R;
-        Some(std::slice::from_raw_parts_mut(ptr, len))
+        // SAFETY: `ptr` is the start of this slice's allocation and `len` elements of `R` cover exactly the same bytes (checked above); validity, alignment of `R` and aliasing are the caller's obligation per this unsafe fn's contract.
+        Some(unsafe { std::slice::from_raw_parts_mut(ptr, len) })
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]

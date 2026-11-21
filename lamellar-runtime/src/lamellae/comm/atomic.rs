@@ -832,29 +832,39 @@ pub(crate) fn net_atomic_compare_exchange<T: Copy + 'static>(
     }
 }
 
+/// # Safety
+/// `dst` must point to a valid, aligned `A`, `A` must be the integer type matching `T` (same size and layout), and no conflicting non-atomic access to `*dst` may occur during the call.
 unsafe fn typed_atomic_op<A: AsAtomic, T>(op: &AtomicOp<T>, dst: *const A) {
-    let op = std::mem::transmute::<&AtomicOp<T>, &AtomicOp<A>>(op);
+    // SAFETY: `AtomicOp<A>` and `AtomicOp<T>` are only transmuted for `A` being the same-size integer type matching `T` (selected by the TypeId dispatch in the callers), so the layouts agree.
+    let op = unsafe { std::mem::transmute::<&AtomicOp<T>, &AtomicOp<A>>(op) };
     match op {
         AtomicOp::Write(val) => {
-            (&mut *(dst as *mut A)).store(**val);
+            // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+            (unsafe { &mut *(dst as *mut A) }).store(**val);
         }
         AtomicOp::Sum(val) => {
-            (&mut *(dst as *mut A)).fetch_add(**val);
+            // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+            (unsafe { &mut *(dst as *mut A) }).fetch_add(**val);
         }
         AtomicOp::Sub(val) => {
-            (&mut *(dst as *mut A)).fetch_sub(**val);
+            // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+            (unsafe { &mut *(dst as *mut A) }).fetch_sub(**val);
         }
         AtomicOp::Prod(val) => {
-            (&mut *(dst as *mut A)).fetch_mul(**val);
+            // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+            (unsafe { &mut *(dst as *mut A) }).fetch_mul(**val);
         }
         AtomicOp::BitOr(val) => {
-            (&mut *(dst as *mut A)).fetch_or(**val);
+            // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+            (unsafe { &mut *(dst as *mut A) }).fetch_or(**val);
         }
         AtomicOp::BitXor(val) => {
-            (&mut *(dst as *mut A)).fetch_xor(**val);
+            // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+            (unsafe { &mut *(dst as *mut A) }).fetch_xor(**val);
         }
         AtomicOp::BitAnd(val) => {
-            (&mut *(dst as *mut A)).fetch_and(**val);
+            // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+            (unsafe { &mut *(dst as *mut A) }).fetch_and(**val);
         }
         AtomicOp::Read(_) => {
             panic!("Read atomic op not supported in this context");
@@ -878,19 +888,32 @@ unsafe fn typed_atomic_op<A: AsAtomic, T>(op: &AtomicOp<T>, dst: *const A) {
     }
 }
 
+/// # Safety
+/// As for `typed_atomic_op`, and `result` must additionally point to writable, aligned storage for a `T`.
 unsafe fn typed_atomic_fetch_op<A: AsAtomic, T>(op: &AtomicOp<T>, dst: *const A, result: *mut T) {
-    let op = std::mem::transmute::<&AtomicOp<T>, &AtomicOp<A>>(op);
+    // SAFETY: `AtomicOp<A>` and `AtomicOp<T>` are only transmuted for `A` being the same-size integer type matching `T` (selected by the TypeId dispatch in the callers), so the layouts agree.
+    let op = unsafe { std::mem::transmute::<&AtomicOp<T>, &AtomicOp<A>>(op) };
     let res = match op {
-        AtomicOp::FetchMin(val) => (&mut *(dst as *mut A)).fetch_min(**val),
-        AtomicOp::FetchMax(val) => (&mut *(dst as *mut A)).fetch_max(**val),
-        AtomicOp::FetchSum(val) => (&mut *(dst as *mut A)).fetch_add(**val),
-        AtomicOp::FetchSub(val) => (&mut *(dst as *mut A)).fetch_sub(**val),
-        AtomicOp::FetchProd(val) => (&mut *(dst as *mut A)).fetch_mul(**val),
-        AtomicOp::FetchBitOr(val) => (&mut *(dst as *mut A)).fetch_or(**val),
-        AtomicOp::FetchBitXor(val) => (&mut *(dst as *mut A)).fetch_xor(**val),
-        AtomicOp::FetchBitAnd(val) => (&mut *(dst as *mut A)).fetch_and(**val),
-        AtomicOp::Read(_) => (&*dst).load(),
-        AtomicOp::Write(val) => (&mut *(dst as *mut A)).swap(**val),
+        // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+        AtomicOp::FetchMin(val) => (unsafe { &mut *(dst as *mut A) }).fetch_min(**val),
+        // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+        AtomicOp::FetchMax(val) => (unsafe { &mut *(dst as *mut A) }).fetch_max(**val),
+        // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+        AtomicOp::FetchSum(val) => (unsafe { &mut *(dst as *mut A) }).fetch_add(**val),
+        // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+        AtomicOp::FetchSub(val) => (unsafe { &mut *(dst as *mut A) }).fetch_sub(**val),
+        // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+        AtomicOp::FetchProd(val) => (unsafe { &mut *(dst as *mut A) }).fetch_mul(**val),
+        // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+        AtomicOp::FetchBitOr(val) => (unsafe { &mut *(dst as *mut A) }).fetch_or(**val),
+        // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+        AtomicOp::FetchBitXor(val) => (unsafe { &mut *(dst as *mut A) }).fetch_xor(**val),
+        // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+        AtomicOp::FetchBitAnd(val) => (unsafe { &mut *(dst as *mut A) }).fetch_and(**val),
+        // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+        AtomicOp::Read(_) => (unsafe { &*dst }).load(),
+        // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+        AtomicOp::Write(val) => (unsafe { &mut *(dst as *mut A) }).swap(**val),
         AtomicOp::Cas => panic!("Cas atomic op not supported in this context"),
         // Reject non-fetch variants in fetch path
         AtomicOp::Min(_)
@@ -904,19 +927,27 @@ unsafe fn typed_atomic_fetch_op<A: AsAtomic, T>(op: &AtomicOp<T>, dst: *const A,
             panic!("Non-fetch atomic ops must use the non-fetch path");
         }
     };
-    (result as *mut A).write(res);
+    // SAFETY: the caller guarantees `result` points to writable, aligned storage for a `T`, which has the same size and layout as `A` here.
+    unsafe { (result as *mut A).write(res) };
 }
 
+/// # Safety
+/// `dst` must point to a valid, aligned `A`, `A` must be the integer type matching `T` (same size and layout), and no conflicting non-atomic access to `*dst` may occur during the call.
 unsafe fn typed_atomic_compare_exchange<A: AsAtomic, T: Copy>(
     current: T,
     new: T,
     dst: *const A,
 ) -> Result<T, T> {
-    let current = *(&current as *const T as *const A);
-    let new = *(&new as *const T as *const A);
-    match (&mut *(dst as *mut A)).compare_exchange(current, new) {
-        Ok(old) => Ok(*(&old as *const A as *const T)),
-        Err(old) => Err(*(&old as *const A as *const T)),
+    // SAFETY: `A` is the same-size integer type matching `T` (TypeId dispatch in the callers); the reference is to a live local, so reading it as `A` is valid (alignment of `A` is assumed to be satisfied by the local `T`).
+    let current = unsafe { *(&current as *const T as *const A) };
+    // SAFETY: `A` is the same-size integer type matching `T` (TypeId dispatch in the callers); the reference is to a live local, so reading it as `A` is valid (alignment of `A` is assumed to be satisfied by the local `T`).
+    let new = unsafe { *(&new as *const T as *const A) };
+    // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, aligned `A` with no conflicting non-atomic access for the duration of the op.
+    match (unsafe { &mut *(dst as *mut A) }).compare_exchange(current, new) {
+        // SAFETY: `old` is a live local `A` with the same size as `T`; the read reinterprets it back as the original `T`.
+        Ok(old) => Ok(unsafe { *(&old as *const A as *const T) }),
+        // SAFETY: `old` is a live local `A` with the same size as `T`; the read reinterprets it back as the original `T`.
+        Err(old) => Err(unsafe { *(&old as *const A as *const T) }),
     }
 }
 

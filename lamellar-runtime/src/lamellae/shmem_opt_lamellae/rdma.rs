@@ -47,19 +47,25 @@ pub(crate) struct ShmemOptFuture<T: Remote> {
 /// page-aligned heap): the stores then alias the loads in flight and memcpy, memmove and `rep movsb` all fall from ~56 GB/s
 /// to 3.5 GB/s for blocks of 64 KiB and up. Copying 4 KiB chunks from the end backwards avoids that (measured 19 GB/s).
 #[inline]
+///
+/// # Safety
+/// `src` must be valid for reads and `dst` valid for writes of `n` bytes.
 unsafe fn copy_bytes(src: *const u8, dst: *mut u8, n: usize) {
     let (s, d) = (src as usize, dst as usize);
     if s + n > d && d + n > s {
-        std::ptr::copy(src, dst, n);
+        // SAFETY: the caller of this unsafe fn guarantees `src` and `dst` are valid for reads/writes of `n` bytes; `ptr::copy` permits the overlap detected by the condition above.
+        unsafe { std::ptr::copy(src, dst, n) };
     } else if n >= 16 * 1024 && d.wrapping_sub(s) & 4095 < 64 {
         let mut off = n;
         while off > 0 {
             let c = off.min(4096);
             off -= c;
-            std::ptr::copy_nonoverlapping(src.add(off), dst.add(off), c);
+            // SAFETY: the caller of this unsafe fn guarantees `src` and `dst` are valid for reads/writes of `n` bytes; `off + c <= n` so each chunk stays inside both ranges, and chunks are disjoint (the ranges overlap-check above failed).
+            unsafe { std::ptr::copy_nonoverlapping(src.add(off), dst.add(off), c) };
         }
     } else {
-        std::ptr::copy_nonoverlapping(src, dst, n);
+        // SAFETY: the caller of this unsafe fn guarantees `src` and `dst` are valid for reads/writes of `n` bytes; the ranges were just checked not to overlap.
+        unsafe { std::ptr::copy_nonoverlapping(src, dst, n) };
     }
 }
 

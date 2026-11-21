@@ -33,8 +33,14 @@ use std::{
 // Release: nothing here backs the CommandQueue's flag protocol (that goes through put_unmanaged,
 // see rdma.rs), so SeqCst buys nothing. On x86 only Write changes codegen (mov instead of xchg).
 trait ShmAtomic: Copy {
+    /// # Safety
+    /// `dst` must point to a valid, naturally aligned `Self` that is only accessed atomically while shared.
     unsafe fn op(op: &AtomicOp<Self>, dst: *mut Self);
+    /// # Safety
+    /// `dst` must point to a valid, naturally aligned `Self` that is only accessed atomically while shared.
     unsafe fn fetch_op(op: &AtomicOp<Self>, dst: *mut Self) -> Self;
+    /// # Safety
+    /// `dst` must point to a valid, naturally aligned `Self` that is only accessed atomically while shared.
     unsafe fn cas(current: Self, new: Self, dst: *mut Self) -> Result<Self, Self>;
 }
 
@@ -44,7 +50,8 @@ macro_rules! impl_shm_atomic {
             impl ShmAtomic for $t {
                 #[inline(always)]
                 unsafe fn op(op: &AtomicOp<$t>, dst: *mut $t) {
-                    let a = &*(dst as *const $a);
+                    // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid `$t` aligned for `$a` (same size and layout) inside the shared heap, accessed only atomically while shared.
+                    let a = unsafe { &*(dst as *const $a) };
                     match op {
                         AtomicOp::Write(v) => a.store(**v, Ordering::Release),
                         AtomicOp::Sum(v) => { a.fetch_add(**v, Ordering::AcqRel); }
@@ -62,7 +69,8 @@ macro_rules! impl_shm_atomic {
                 }
                 #[inline(always)]
                 unsafe fn fetch_op(op: &AtomicOp<$t>, dst: *mut $t) -> $t {
-                    let a = &*(dst as *const $a);
+                    // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid `$t` aligned for `$a` (same size and layout) inside the shared heap, accessed only atomically while shared.
+                    let a = unsafe { &*(dst as *const $a) };
                     match op {
                         AtomicOp::FetchSum(v) => a.fetch_add(**v, Ordering::AcqRel),
                         AtomicOp::FetchSub(v) => a.fetch_sub(**v, Ordering::AcqRel),
@@ -80,7 +88,8 @@ macro_rules! impl_shm_atomic {
                 }
                 #[inline(always)]
                 unsafe fn cas(current: $t, new: $t, dst: *mut $t) -> Result<$t, $t> {
-                    (&*(dst as *const $a)).compare_exchange(
+                    // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid `$t` aligned for `$a` (same size and layout) inside the shared heap, accessed only atomically while shared.
+                    (unsafe { &*(dst as *const $a) }).compare_exchange(
                         current,
                         new,
                         Ordering::AcqRel,

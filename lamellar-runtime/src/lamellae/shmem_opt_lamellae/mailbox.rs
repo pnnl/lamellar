@@ -182,11 +182,15 @@ impl Geom {
 
 /// Producer side claim on an MPSC ring, returns (position, slot address)
 #[inline(always)]
+///
+/// # Safety
+/// `slots` must be the address of a mapped ring of at least `mask + 1` slots of `stride` bytes, each starting with an aligned `AtomicU64` sequence word.
 unsafe fn try_claim(tail: &AtomicU64, slots: usize, stride: usize, mask: u64) -> Option<(u64, usize)> {
     let mut pos = tail.load(Ordering::Relaxed);
     loop {
         let slot = slots + (pos & mask) as usize * stride;
-        let seq = (*(slot as *const AtomicU64)).load(Ordering::Acquire);
+        // SAFETY: `slot` is the address of a slot header inside the mapped ring (`slots + (pos & mask) * stride`), assumed 8-aligned and live for the life of the ring, and the sequence word is only accessed atomically.
+        let seq = unsafe { (*(slot as *const AtomicU64)).load(Ordering::Acquire) };
         let diff = seq.wrapping_sub(lap(pos, mask)) as i64;
         if diff == 0 {
             match tail.compare_exchange_weak(pos, pos + 1, Ordering::Relaxed, Ordering::Relaxed) {
