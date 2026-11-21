@@ -149,9 +149,6 @@ impl Default for Backend {
                 panic!("unable to set libfabric backend, recompile with 'enable-libfabric' feature")
             }
 
-            "libfabric-async" => {
-                panic!("the libfabric-async backend is deprecated and is no longer built")
-            }
             "ucx" => {
                 #[cfg(feature = "enable-ucx")]
                 return Backend::Ucx;
@@ -389,8 +386,6 @@ pub(crate) enum Lamellae {
     Ucx,
     #[cfg(feature = "enable-ucx-opt")]
     UcxOpt,
-    // #[cfg(feature = "enable-libfabric")]
-    // LibfabricAsync,
     Shmem,
     #[cfg(feature = "enable-shmem-opt")]
     ShmemOpt,
@@ -434,8 +429,6 @@ impl Lamellae {
             Lamellae::Ucx(ucx) => ucx.wait_all_print(),
             #[cfg(feature = "enable-ucx-opt")]
             Lamellae::UcxOpt(ucx_opt) => ucx_opt.wait_all_print(),
-            // #[cfg(feature = "enable-libfabric")]
-            // Lamellae::LibfabricAsync => println!("libfabric async - nothing to print"),
             Lamellae::Shmem(shmem) => shmem.wait_all_print(),
             #[cfg(feature = "enable-shmem-opt")]
             Lamellae::ShmemOpt(shmem_opt) => shmem_opt.wait_all_print(),

@@ -2625,18 +2625,11 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             _ => {
                 panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.reduce_all(scheduler, counters, index, len, op)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
               //     inner_alloc.reduce_all(scheduler, counters, index, len, op)
               // }
 
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
-              //     inner_alloc.reduce_all(scheduler, counters, index, len, op)
-              // }
               // #[cfg(feature = "enable-ucx")]
               // CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
               //     inner_alloc.reduce_all(scheduler, counters, index, len, op)
@@ -2700,18 +2693,11 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             _ => {
                 panic!("memory region collective `reduce_all` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
 
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-ucx")]
               // CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
@@ -2772,23 +2758,12 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             }
             _ => {
                 panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
-            } // #[cfg(feature = "enable-libfabric-mt")]
-              // CommAllocInner::LibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
-              // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
+            }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
 
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-ucx")]
               // CommAllocInner::UcxAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
@@ -2859,15 +2834,8 @@ impl CommAllocCollectiveReduce for CommAllocInner {
             _ => {
                 panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
               // #[cfg(feature = "enable-ucx")]
@@ -2933,18 +2901,11 @@ impl CommAllocCollectiveReduce for CommAllocInner {
             _ => {
                 panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
 
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-ucx")]
               // CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
@@ -2979,23 +2940,7 @@ impl CommAllocCollectiveReduce for CommAllocInner {
     //             panic!("Collective reduce not supported for this CommAlloc type")
     //         }
     //         // #[cfg(feature = "enable-libfabric")]
-    //         // CommAllocInner::LibfabricMtAlloc(inner_alloc) => {
-    //         //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-    //         // }
-    //         // #[cfg(feature = "enable-libfabric")]
-    //         // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-    //         //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-    //         // }
-    //         // #[cfg(feature = "enable-libfabric")]
     //         // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-    //         //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-    //         // }
-    //         // #[cfg(feature = "enable-libfabric-async")]
-    //         // CommAllocInner::LibfabricAsyncAlloc(inner_alloc) => {
-    //         //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-    //         // }
-    //         // #[cfg(feature = "enable-libfabric-async")]
-    //         // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
     //         //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
     //         // }
     //         // #[cfg(feature = "enable-ucx")]
@@ -3066,15 +3011,8 @@ impl CommAllocCollectiveAllGather for CommAllocInner {
             _ => {
                 panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
               // #[cfg(feature = "enable-ucx")]
@@ -3139,15 +3077,8 @@ impl CommAllocCollectiveAllGather for CommAllocInner {
             _ => {
                 panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
               // #[cfg(feature = "enable-ucx")]
@@ -3215,15 +3146,8 @@ impl CommAllocCollectiveGather for CommAllocInner {
             _ => {
                 panic!("memory region collective `gather` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
               // #[cfg(feature = "enable-ucx")]
@@ -3288,18 +3212,11 @@ impl CommAllocCollectiveGather for CommAllocInner {
             _ => {
                 panic!("memory region collective `gather` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
 
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-ucx")]
               // CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
@@ -3364,18 +3281,11 @@ impl CommAllocCollectiveAllToAll for CommAllocInner {
             _ => {
                 panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
 
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-ucx")]
               // CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
@@ -3498,15 +3408,8 @@ impl CommAllocCollectiveBroadcast for CommAllocInner {
             _ => {
                 panic!("memory region collective `broadcast` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
               // #[cfg(feature = "enable-ucx")]
@@ -3570,15 +3473,8 @@ impl CommAllocCollectiveBroadcast for CommAllocInner {
             _ => {
                 panic!("memory region collective `broadcast` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
               // #[cfg(feature = "enable-ucx")]
@@ -3645,18 +3541,11 @@ impl CommAllocCollectiveScatter for CommAllocInner {
             _ => {
                 panic!("memory region collective `scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
 
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-ucx")]
               // CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
@@ -3719,15 +3608,8 @@ impl CommAllocCollectiveScatter for CommAllocInner {
             _ => {
                 panic!("memory region collective `scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
               // #[cfg(feature = "enable-ucx")]
@@ -3795,15 +3677,8 @@ impl CommAllocCollectiveReduceScatter for CommAllocInner {
             _ => {
                 panic!("memory region collective `reduce_scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
               // #[cfg(feature = "enable-ucx")]
@@ -3869,15 +3744,8 @@ impl CommAllocCollectiveReduceScatter for CommAllocInner {
             _ => {
                 panic!("memory region collective `reduce_scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
             } // #[cfg(feature = "enable-libfabric")]
-              // CommAllocInner::OneSidedLibfabricMtAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
               // #[cfg(feature = "enable-libfabric")]
               // CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-              //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-              // }
-              // #[cfg(feature = "enable-libfabric-async")]
-              // CommAllocInner::OneSidedLibfabricAsyncAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
               // #[cfg(feature = "enable-ucx")]

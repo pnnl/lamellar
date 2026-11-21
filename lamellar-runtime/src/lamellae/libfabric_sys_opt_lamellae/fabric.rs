@@ -442,44 +442,7 @@ impl CommGroup {
         }
     }
 
-    // Non-blocking, single-poll check. `cntr` is a bulk completion COUNT shared by every
-    // issuer on this CommGroup, not a per-request handle, so completion order across issuers
-    // is not guaranteed. Must read `cntr` (completions) first, then `pending` (issued count)
-    // second, fresh every call: since `pending` only grows, sampling it strictly after the
-    // cntr read guarantees the target is >= true issued-count at read time, so `completed >=
-    // issued` proves every op issued as of this call (including this poll's own, since it was
-    // issued before this call started) has completed — regardless of completion order. Never
-    // cache/persist `pending` across polls and compare a stale target to a fresh cntr read.
-    #[allow(dead_code)] // only libfabric_lamellae_mt/ calls the counter waits, and no `mod` declares that directory
-    fn poll_wait_for_cntr(
-        &self,
-        pending: &AtomicU64,
-        cntr: *mut libfabric_sys::fid_cntr,
-    ) -> Poll<()> {
-        let completed = match self.try_progress_read_cntr(cntr) {
-            Some(c) => c,
-            None => return Poll::Pending,
-        };
-        let issued = pending.load(Ordering::SeqCst);
-        if completed >= issued {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
-        }
-    }
-
-    #[allow(dead_code)] // only libfabric_lamellae_mt/ calls the counter waits, and no `mod` declares that directory
-    fn poll_wait_for_tx_cntr(&self) -> Poll<()> {
-        self.poll_wait_for_cntr(&self.put_cnt, self.put_cntr)
-    }
-
-    #[allow(dead_code)] // only libfabric_lamellae_mt/ calls the counter waits, and no `mod` declares that directory
-    fn poll_wait_for_rx_cntr(&self) -> Poll<()> {
-        self.poll_wait_for_cntr(&self.get_cnt, self.get_cntr)
-    }
-
-    // Same fresh-read-order requirement as poll_wait_for_cntr: completed-count first,
-    // issued-count second.
+    // Fresh-read order matters here: read the completed count first and the issued count second.
     fn poll_wait_for_collectives(&self) -> Poll<()> {
         if let Some(_lock) = self.lock.try_lock() {
             self.progress();
@@ -2451,16 +2414,6 @@ impl OptOfi {
     pub(crate) fn thread_wait(&self) {
         self.comm_group.wait_all();
         self.release_parked();
-    }
-
-    #[allow(dead_code)] // only libfabric_lamellae_mt/ calls the counter waits, and no `mod` declares that directory
-    pub(crate) fn poll_wait_for_tx_cntr(&self) -> Poll<()> {
-        self.comm_group.poll_wait_for_tx_cntr()
-    }
-
-    #[allow(dead_code)] // only libfabric_lamellae_mt/ calls the counter waits, and no `mod` declares that directory
-    pub(crate) fn poll_wait_for_rx_cntr(&self) -> Poll<()> {
-        self.comm_group.poll_wait_for_rx_cntr()
     }
 
     pub(crate) fn poll_wait_for_collectives(&self) -> Poll<()> {

@@ -192,8 +192,8 @@ impl<H: Send + Sync + 'static> RtStagingPool<H> {
     }
 }
 
-// `slab` and `handle` are read only by `RtStaging::handle`, whose sole caller is libfabric_async_lamellae/, a source
-// directory that no `mod` declares
+// `slab` and `handle` are never read; they hold the runtime-heap allocation (the slab, or the direct allocation's
+// registration handle) alive for as long as the staging buffer exists.
 #[allow(dead_code)]
 enum Kind<H: Send + Sync + 'static> {
     /// A block of a slab; `slab` is the runtime-heap allocation it lies in.
@@ -211,16 +211,6 @@ pub(crate) struct RtStaging<H: Send + Sync + 'static> {
 impl<H: Send + Sync + 'static> RtStaging<H> {
     fn direct(start: usize, handle: H, bytes: usize) -> Self {
         RtStaging { kind: Kind::Direct { start, handle }, bytes }
-    }
-
-    /// The runtime-heap allocation this buffer lies in (its slab, for a pooled block). For backends whose operations
-    /// name the registration of the local buffer (the descriptor of the allocation).
-    #[allow(dead_code)] // only libfabric_async_lamellae/ calls this, and no `mod` declares that directory
-    pub(crate) fn handle(&self) -> &H {
-        match &self.kind {
-            Kind::Pooled { slab, .. } => slab,
-            Kind::Direct { handle, .. } => handle,
-        }
     }
 
     pub(crate) fn start(&self) -> usize {
