@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::array::*;
 
 use super::handle::{ArrayResultBatchOpHandle, ArrayResultOpHandle};
@@ -497,7 +498,8 @@ pub trait UnsafeCompareExchangeOps<T: ElementCompareEqOps>:
     /// # Safety
     /// See [`Self::compare_exchange`] for safety requirements.
     unsafe fn blocking_compare_exchange(&self, index: usize, current: T, new: T) -> Result<T, T> {
-        self.compare_exchange(index, current, new).block()
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::compare_exchange` carries over.
+        unsafe { self.compare_exchange(index, current, new) }.block()
     }
 
     /// This call performs a batched version of the [compare_exchange][CompareExchangeOps::compare_exchange] function,
@@ -682,7 +684,8 @@ pub trait UnsafeCompareExchangeEpsilonOps<T: ElementComparePartialEqOps>:
         new: T,
         eps: T,
     ) -> Result<T, T> {
-        self.compare_exchange_epsilon(index, current, new, eps)
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::compare_exchange_epsilon` carries over.
+        unsafe { self.compare_exchange_epsilon(index, current, new, eps) }
             .block()
     }
 

@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::array::*;
 
 use super::handle::{
@@ -331,7 +332,8 @@ pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// # Safety
     /// See [`Self::store`] for safety requirements.
     unsafe fn blocking_store(&self, index: usize, val: T) {
-        self.store(index, val).block();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::store` carries over.
+        unsafe { self.store(index, val) }.block();
     }
 
     /// Equivalent to calling [`Self::store`] (unsafe) and immediately spawning the returned handle on the work queue.
@@ -342,7 +344,8 @@ pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// # Safety
     /// See [`Self::store`] for safety requirements.
     unsafe fn store_unmanaged(&self, index: usize, val: T) {
-        let _ = self.store(index, val).spawn();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::store` carries over.
+        let _ = unsafe { self.store(index, val) }.spawn();
     }
 
     /// This call performs a batched version of the [store][AccessOps::store] function,
@@ -420,7 +423,8 @@ pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// # Safety
     /// See [`Self::swap`] for safety requirements.
     unsafe fn blocking_swap(&self, index: usize, val: T) -> T {
-        self.swap(index, val).block()
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::swap` carries over.
+        unsafe { self.swap(index, val) }.block()
     }
 
     /// This call performs a batched version of the [swap][AccessOps::swap] function,

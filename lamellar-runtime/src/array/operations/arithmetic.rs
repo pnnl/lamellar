@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::array::*;
 
 use super::handle::{
@@ -1033,7 +1034,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::add`] for safety requirements.
     unsafe fn blocking_add(&self, index: usize, val: T) {
-        self.add(index, val).block();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::add` carries over.
+        unsafe { self.add(index, val) }.block();
     }
 
     /// Equivalent to calling [`Self::add`] (unsafe) and immediately spawning the returned handle on the work queue.
@@ -1044,7 +1046,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::add`] for safety requirements.
     unsafe fn add_unmanaged(&self, index: usize, val: T) {
-        let _ = self.add(index, val).spawn();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::add` carries over.
+        let _ = unsafe { self.add(index, val) }.spawn();
     }
 
     /// This call performs a batched version of the [add][ArithmeticOps::add] function,
@@ -1128,7 +1131,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::fetch_add`] for safety requirements.
     unsafe fn blocking_fetch_add(&self, index: usize, val: T) -> T {
-        self.fetch_add(index, val).block()
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::fetch_add` carries over.
+        unsafe { self.fetch_add(index, val) }.block()
     }
 
     /// This call performs a batched version of the [fetch_add][ArithmeticOps::fetch_add] function,
@@ -1205,7 +1209,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::sub`] for safety requirements.
     unsafe fn blocking_sub(&self, index: usize, val: T) {
-        self.sub(index, val).block();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::sub` carries over.
+        unsafe { self.sub(index, val) }.block();
     }
 
     /// Equivalent to calling [`Self::sub`] (unsafe) and immediately spawning the returned handle on the work queue.
@@ -1216,7 +1221,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::sub`] for safety requirements.
     unsafe fn sub_unmanaged(&self, index: usize, val: T) {
-        let _ = self.sub(index, val).spawn();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::sub` carries over.
+        let _ = unsafe { self.sub(index, val) }.spawn();
     }
 
     /// This call performs a batched version of the [sub][ArithmeticOps::sub] function,
@@ -1300,7 +1306,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::fetch_sub`] for safety requirements.
     unsafe fn blocking_fetch_sub(&self, index: usize, val: T) -> T {
-        self.fetch_sub(index, val).block()
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::fetch_sub` carries over.
+        unsafe { self.fetch_sub(index, val) }.block()
     }
 
     /// This call performs a batched version of the [fetch_sub][ArithmeticOps::fetch_sub] function,
@@ -1377,7 +1384,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::mul`] for safety requirements.
     unsafe fn blocking_mul(&self, index: usize, val: T) {
-        self.mul(index, val).block();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::mul` carries over.
+        unsafe { self.mul(index, val) }.block();
     }
 
     /// Equivalent to calling [`Self::mul`] (unsafe) and immediately spawning the returned handle on the work queue.
@@ -1388,7 +1396,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::mul`] for safety requirements.
     unsafe fn mul_unmanaged(&self, index: usize, val: T) {
-        let _ = self.mul(index, val).spawn();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::mul` carries over.
+        let _ = unsafe { self.mul(index, val) }.spawn();
     }
 
     /// This call performs a batched version of the [mul][ArithmeticOps::mul] function,
@@ -1472,7 +1481,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::fetch_mul`] for safety requirements.
     unsafe fn blocking_fetch_mul(&self, index: usize, val: T) -> T {
-        self.fetch_mul(index, val).block()
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::fetch_mul` carries over.
+        unsafe { self.fetch_mul(index, val) }.block()
     }
 
     /// This call performs a batched version of the [fetch_mul][ArithmeticOps::fetch_mul] function,
@@ -1549,7 +1559,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::div`] for safety requirements.
     unsafe fn blocking_div(&self, index: usize, val: T) {
-        self.div(index, val).block();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::div` carries over.
+        unsafe { self.div(index, val) }.block();
     }
 
     /// Equivalent to calling [`Self::div`] (unsafe) and immediately spawning the returned handle on the work queue.
@@ -1560,7 +1571,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::div`] for safety requirements.
     unsafe fn div_unmanaged(&self, index: usize, val: T) {
-        let _ = self.div(index, val).spawn();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::div` carries over.
+        let _ = unsafe { self.div(index, val) }.spawn();
     }
 
     /// This call performs a batched version of the [div][ArithmeticOps::div] function,
@@ -1644,7 +1656,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::fetch_div`] for safety requirements.
     unsafe fn blocking_fetch_div(&self, index: usize, val: T) -> T {
-        self.fetch_div(index, val).block()
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::fetch_div` carries over.
+        unsafe { self.fetch_div(index, val) }.block()
     }
 
     /// This call performs a batched version of the [fetch_div][ArithmeticOps::fetch_div] function,
@@ -1721,7 +1734,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::rem`] for safety requirements.
     unsafe fn blocking_rem(&self, index: usize, val: T) {
-        self.rem(index, val).block();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::rem` carries over.
+        unsafe { self.rem(index, val) }.block();
     }
 
     /// Equivalent to calling [`Self::rem`] (unsafe) and immediately spawning the returned handle on the work queue.
@@ -1732,7 +1746,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::rem`] for safety requirements.
     unsafe fn rem_unmanaged(&self, index: usize, val: T) {
-        let _ = self.rem(index, val).spawn();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::rem` carries over.
+        let _ = unsafe { self.rem(index, val) }.spawn();
     }
 
     /// This call performs a batched version of the [rem][ArithmeticOps::rem] function,
@@ -1816,7 +1831,8 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// # Safety
     /// See [`Self::fetch_rem`] for safety requirements.
     unsafe fn blocking_fetch_rem(&self, index: usize, val: T) -> T {
-        self.fetch_rem(index, val).block()
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::fetch_rem` carries over.
+        unsafe { self.fetch_rem(index, val) }.block()
     }
 
     /// This call performs a batched version of the [fetch_rem][ArithmeticOps::fetch_rem] function,

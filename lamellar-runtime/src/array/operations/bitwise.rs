@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::array::*;
 
 use super::handle::{
@@ -684,7 +685,8 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// # Safety
     /// See [`Self::bit_and`] for safety requirements.
     unsafe fn blocking_bit_and(&self, index: usize, val: T) {
-        self.bit_and(index, val).block();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::bit_and` carries over.
+        unsafe { self.bit_and(index, val) }.block();
     }
 
     /// Equivalent to calling [`Self::bit_and`] (unsafe) and immediately spawning the returned handle on the work queue.
@@ -695,7 +697,8 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// # Safety
     /// See [`Self::bit_and`] for safety requirements.
     unsafe fn bit_and_unmanaged(&self, index: usize, val: T) {
-        let _ = self.bit_and(index, val).spawn();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::bit_and` carries over.
+        let _ = unsafe { self.bit_and(index, val) }.spawn();
     }
 
     /// This call performs a batched version of the [bit_and][BitWiseOps::bit_and] function,
@@ -779,7 +782,8 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// # Safety
     /// See [`Self::fetch_bit_and`] for safety requirements.
     unsafe fn blocking_fetch_bit_and(&self, index: usize, val: T) -> T {
-        self.fetch_bit_and(index, val).block()
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::fetch_bit_and` carries over.
+        unsafe { self.fetch_bit_and(index, val) }.block()
     }
 
     /// This call performs a batched version of the [fetch_bit_and][BitWiseOps::fetch_bit_and] function,
@@ -856,7 +860,8 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// # Safety
     /// See [`Self::bit_or`] for safety requirements.
     unsafe fn blocking_bit_or(&self, index: usize, val: T) {
-        self.bit_or(index, val).block();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::bit_or` carries over.
+        unsafe { self.bit_or(index, val) }.block();
     }
 
     /// Equivalent to calling [`Self::bit_or`] (unsafe) and immediately spawning the returned handle on the work queue.
@@ -867,7 +872,8 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// # Safety
     /// See [`Self::bit_or`] for safety requirements.
     unsafe fn bit_or_unmanaged(&self, index: usize, val: T) {
-        let _ = self.bit_or(index, val).spawn();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::bit_or` carries over.
+        let _ = unsafe { self.bit_or(index, val) }.spawn();
     }
 
     /// This call performs a batched version of the [bit_or][BitWiseOps::bit_or] function,
@@ -951,7 +957,8 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// # Safety
     /// See [`Self::fetch_bit_or`] for safety requirements.
     unsafe fn blocking_fetch_bit_or(&self, index: usize, val: T) -> T {
-        self.fetch_bit_or(index, val).block()
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::fetch_bit_or` carries over.
+        unsafe { self.fetch_bit_or(index, val) }.block()
     }
 
     /// This call performs a batched version of the [fetch_bit_or][BitWiseOps::fetch_bit_or] function,
@@ -1028,7 +1035,8 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// # Safety
     /// See [`Self::bit_xor`] for safety requirements.
     unsafe fn blocking_bit_xor(&self, index: usize, val: T) {
-        self.bit_xor(index, val).block();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::bit_xor` carries over.
+        unsafe { self.bit_xor(index, val) }.block();
     }
 
     /// Equivalent to calling [`Self::bit_xor`] (unsafe) and immediately spawning the returned handle on the work queue.
@@ -1039,7 +1047,8 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// # Safety
     /// See [`Self::bit_xor`] for safety requirements.
     unsafe fn bit_xor_unmanaged(&self, index: usize, val: T) {
-        let _ = self.bit_xor(index, val).spawn();
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::bit_xor` carries over.
+        let _ = unsafe { self.bit_xor(index, val) }.spawn();
     }
 
     /// This call performs a batched version of the [bit_xor][BitWiseOps::bit_xor] function,
@@ -1123,7 +1132,8 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// # Safety
     /// See [`Self::fetch_bit_xor`] for safety requirements.
     unsafe fn blocking_fetch_bit_xor(&self, index: usize, val: T) -> T {
-        self.fetch_bit_xor(index, val).block()
+        // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::fetch_bit_xor` carries over.
+        unsafe { self.fetch_bit_xor(index, val) }.block()
     }
 
     /// This call performs a batched version of the [fetch_bit_xor][BitWiseOps::fetch_bit_xor] function,

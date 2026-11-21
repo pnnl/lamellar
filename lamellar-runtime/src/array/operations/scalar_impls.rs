@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::array::*;
 use crate::OneSidedMemoryRegion;
 use crate::Remote;
@@ -20,10 +21,13 @@ impl ScalarValBuf {
         }
     }
 
+    /// # Safety
+    /// For the `Rdma` variant the caller must uphold the safety contract of `get_buffer`: the region must not be mutated concurrently.
     pub(crate) async unsafe fn get_bytes(&self) -> Vec<u8> {
         match self {
             Self::Rdma(r) => {
                 let n = r.len();
+                // SAFETY: the caller of `get_bytes` upholds the `get_buffer` contract; `n` is the full length of the region.
                 unsafe { r.get_buffer(0, n).await }
             }
             Self::Inline(v) => v.clone(),
@@ -34,11 +38,16 @@ impl ScalarValBuf {
     /// the existing `to_base::<T>().get_buffer(...)` pattern. For `Inline`,
     /// `read_unaligned` is required per-element since a `Vec<u8>`'s allocation
     /// is only guaranteed byte-aligned.
+    ///
+    /// # Safety
+    /// For the `Rdma` variant the caller must uphold the safety contract of `get_buffer`, and `num_elems` elements of `T` must lie within the region.
     pub(crate) async unsafe fn get_typed<T: Remote>(&self, num_elems: usize) -> Vec<T> {
         match self {
+            // SAFETY: the caller of `get_typed` upholds the `get_buffer` contract; `num_elems` is the caller-supplied element count for this region.
             Self::Rdma(r) => unsafe { r.clone().to_base::<T>().get_buffer(0, num_elems).await },
             Self::Inline(v) => v
                 .chunks_exact(std::mem::size_of::<T>())
+                // SAFETY: `chunks_exact` yields chunks of exactly size_of::<T>() bytes and `read_unaligned` needs no alignment; `T` is plain data.
                 .map(|c| unsafe { std::ptr::read_unaligned(c.as_ptr() as *const T) })
                 .collect(),
         }
@@ -272,6 +281,7 @@ macro_rules! impl_vec_to_bytes {
     () => {
         async fn vec_to_bytes<T: Remote>(&self, result: Vec<T>) -> OneSidedMemoryRegion<u8> {
             // fully written by local_copy_from_slice below
+            // SAFETY: the uninitialised region is fully written by `local_copy_from_slice` below before any read.
             let mut mem_region = unsafe {
                 self.array
                     .team()
@@ -279,6 +289,7 @@ macro_rules! impl_vec_to_bytes {
             };
             while let None = mem_region {
                 async_std::task::yield_now().await;
+                // SAFETY: the uninitialised region is fully written by `local_copy_from_slice` below before any read.
                 mem_region = unsafe {
                     self.array
                         .team()
@@ -286,6 +297,7 @@ macro_rules! impl_vec_to_bytes {
                 };
             }
             let mem_region = mem_region.unwrap();
+            // SAFETY: the region holds `result.len()` elements of `T`, the same length as the slice copied into it; `to_base` only reinterprets it as bytes.
             unsafe {
                 mem_region.local_copy_from_slice(&result);
                 mem_region.to_base::<u8>()
@@ -316,6 +328,7 @@ impl PackedIndicies {
     pub(crate) fn push<T>(&mut self, value: T) {
         let byte_width = self.byte_width;
         let value_bytes =
+            // SAFETY: `value` is a live local `T`. This is sound only while `byte_width <= size_of::<T>()`, which is not checked here: the only caller passes a `usize` index and the width comes from `array_index_size`, capped at 8 bytes. The low bytes are taken, which assumes a little-endian target.
             unsafe { std::slice::from_raw_parts((&value as *const T) as *const u8, byte_width) };
         self.data.extend_from_slice(value_bytes);
     }
@@ -361,10 +374,12 @@ impl PackedIdxVal {
     }
     pub(crate) fn push<T>(&mut self, idx: usize, value: T) {
         let idx_byte_width = self.idx_byte_width;
+        // SAFETY: `idx` is a live local `usize`. This is sound only while `idx_byte_width <= size_of::<usize>()`, which is not checked here: the width comes from `array_index_size`, capped at 8 bytes. The low bytes are taken, which assumes a little-endian target.
         let idx_bytes = unsafe {
             std::slice::from_raw_parts((&idx as *const usize) as *const u8, idx_byte_width)
         };
         self.data.extend_from_slice(idx_bytes);
+        // SAFETY: `value` is a live local `T` and the slice length is exactly size_of::<T>().
         let value_bytes = unsafe {
             std::slice::from_raw_parts((&value as *const T) as *const u8, std::mem::size_of::<T>())
         };
@@ -389,7 +404,9 @@ impl PackedIdxVal {
                 let mut val_data = vec![0; std::mem::size_of::<T>()];
                 idx_data[..idx_byte_width].copy_from_slice(&chunk[..idx_byte_width]);
                 val_data.copy_from_slice(&chunk[idx_byte_width..]);
+                // SAFETY: `idx_data`/`val_data` are freshly allocated with exactly size_of::<usize>()/size_of::<T>() bytes and `read_unaligned` needs no alignment.
                 let idx = unsafe { std::ptr::read_unaligned(idx_data.as_ptr() as *const usize) };
+                // SAFETY: `idx_data`/`val_data` are freshly allocated with exactly size_of::<usize>()/size_of::<T>() bytes and `read_unaligned` needs no alignment.
                 let val = unsafe { std::ptr::read_unaligned(val_data.as_ptr() as *const T) };
                 (idx, val)
             })
@@ -413,6 +430,7 @@ impl ScalarSingleIdxMultiValAm {
     ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T> {
         let vals = bytes
             .chunks_exact(std::mem::size_of::<T>())
+            // SAFETY: `chunks_exact` yields chunks of exactly size_of::<T>() bytes and `read_unaligned` needs no alignment; `T` is plain data.
             .map(|chunk| unsafe { std::ptr::read_unaligned(chunk.as_ptr() as *const T) });
         std::iter::repeat(self.index).zip(vals)
     }
@@ -423,6 +441,7 @@ impl ScalarSingleIdxMultiValAm {
 #[lamellar_impl::rt_am]
 impl LamellarAM for ScalarSingleIdxMultiValAm {
     async fn exec(&self) {
+        // SAFETY: this AM owns its payload region and nothing writes it after the AM was built, satisfying the `get_bytes` contract.
         let bytes = unsafe { self.vals.get_bytes().await };
         let array = self.array.clone();
 
@@ -451,6 +470,7 @@ impl ScalarSingleIdxMultiValAmReturn {
     ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T> {
         let vals = bytes
             .chunks_exact(std::mem::size_of::<T>())
+            // SAFETY: `chunks_exact` yields chunks of exactly size_of::<T>() bytes and `read_unaligned` needs no alignment; `T` is plain data.
             .map(|chunk| unsafe { std::ptr::read_unaligned(chunk.as_ptr() as *const T) });
         std::iter::repeat(self.index).zip(vals)
     }
@@ -462,6 +482,7 @@ impl ScalarSingleIdxMultiValAmReturn {
 #[lamellar_impl::rt_am]
 impl LamellarAM for ScalarSingleIdxMultiValAmReturn {
     async fn exec(&self) -> OneSidedMemoryRegion<u8> {
+        // SAFETY: this AM owns its payload region and nothing writes it after the AM was built, satisfying the `get_bytes` contract.
         let bytes = unsafe { self.vals.get_bytes().await };
         let array = self.array.clone();
 
@@ -489,6 +510,7 @@ impl ScalarMultiIdxSingleValAm {
         &self,
         indices: I,
     ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T, I> {
+        // SAFETY: `self.val` holds one `T` worth of bytes written when the AM was built and `read_unaligned` needs no alignment.
         let val = unsafe { std::ptr::read_unaligned(self.val.as_ptr() as *const T) };
         indices.zip(std::iter::repeat(val))
     }
@@ -504,21 +526,25 @@ impl LamellarAM for ScalarMultiIdxSingleValAm {
 
         let indices: Box<dyn Iterator<Item = usize> + Send + '_> = match self.idx_size {
             1 => Box::new(
+                // SAFETY: the index buffer holds `num_bytes` bytes of packed indices of this width, so the element count matches the region contents; nothing writes it concurrently.
                 unsafe { self.indices.get_typed::<u8>(num_bytes).await }
                     .into_iter()
                     .map(|b| b as usize),
             ),
             2 => Box::new(
+                // SAFETY: the index buffer holds `num_bytes` bytes of packed indices of this width, so the element count matches the region contents; nothing writes it concurrently.
                 unsafe { self.indices.get_typed::<u16>(num_bytes / 2).await }
                     .into_iter()
                     .map(|b| b as usize),
             ),
             4 => Box::new(
+                // SAFETY: the index buffer holds `num_bytes` bytes of packed indices of this width, so the element count matches the region contents; nothing writes it concurrently.
                 unsafe { self.indices.get_typed::<u32>(num_bytes / 4).await }
                     .into_iter()
                     .map(|b| b as usize),
             ),
             _ => Box::new(
+                // SAFETY: the index buffer holds `num_bytes` bytes of packed indices of this width, so the element count matches the region contents; nothing writes it concurrently.
                 unsafe { self.indices.get_typed::<u64>(num_bytes / 8).await }
                     .into_iter()
                     .map(|b| b as usize),
@@ -548,6 +574,7 @@ impl ScalarMultiIdxSingleValAmReturn {
         &self,
         indices: I,
     ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T, I> {
+        // SAFETY: `self.val` holds one `T` worth of bytes written when the AM was built and `read_unaligned` needs no alignment.
         let val = unsafe { std::ptr::read_unaligned(self.val.as_ptr() as *const T) };
         indices.zip(std::iter::repeat(val))
     }
@@ -564,21 +591,25 @@ impl LamellarAM for ScalarMultiIdxSingleValAmReturn {
 
         let indices: Box<dyn Iterator<Item = usize> + Send + '_> = match self.idx_size {
             1 => Box::new(
+                // SAFETY: the index buffer holds `num_bytes` bytes of packed indices of this width, so the element count matches the region contents; nothing writes it concurrently.
                 unsafe { self.indices.get_typed::<u8>(num_bytes).await }
                     .into_iter()
                     .map(|b| b as usize),
             ),
             2 => Box::new(
+                // SAFETY: the index buffer holds `num_bytes` bytes of packed indices of this width, so the element count matches the region contents; nothing writes it concurrently.
                 unsafe { self.indices.get_typed::<u16>(num_bytes / 2).await }
                     .into_iter()
                     .map(|b| b as usize),
             ),
             4 => Box::new(
+                // SAFETY: the index buffer holds `num_bytes` bytes of packed indices of this width, so the element count matches the region contents; nothing writes it concurrently.
                 unsafe { self.indices.get_typed::<u32>(num_bytes / 4).await }
                     .into_iter()
                     .map(|b| b as usize),
             ),
             _ => Box::new(
+                // SAFETY: the index buffer holds `num_bytes` bytes of packed indices of this width, so the element count matches the region contents; nothing writes it concurrently.
                 unsafe { self.indices.get_typed::<u64>(num_bytes / 8).await }
                     .into_iter()
                     .map(|b| b as usize),
@@ -617,6 +648,7 @@ impl ScalarMultiIdxMultiValAm {
 #[lamellar_impl::rt_am]
 impl LamellarAM for ScalarMultiIdxMultiValAm {
     async fn exec(&self) {
+        // SAFETY: this AM owns its payload region and nothing writes it after the AM was built, satisfying the `get_bytes` contract.
         let bytes = unsafe { self.idx_val.get_bytes().await };
         let array = self.array.clone();
 
@@ -654,6 +686,7 @@ impl ScalarMultiIdxMultiValAmReturn {
 #[lamellar_impl::rt_am]
 impl LamellarAM for ScalarMultiIdxMultiValAmReturn {
     async fn exec(&self) -> OneSidedMemoryRegion<u8> {
+        // SAFETY: this AM owns its payload region and nothing writes it after the AM was built, satisfying the `get_bytes` contract.
         let bytes = unsafe { self.idx_val.get_bytes().await };
         let array = self.array.clone();
 
@@ -677,6 +710,7 @@ pub(crate) struct UsizeSingleValMultiIdxAm {
 impl LamellarAM for UsizeSingleValMultiIdxAm {
     async fn exec(&self) {
         let num_bytes = self.indices.len();
+        // SAFETY: the index region holds `num_bytes` bytes of packed u32 indices, so `num_bytes / 4` elements are in bounds; nothing writes it concurrently.
         let indices = unsafe {
             self.indices
                 .clone()
@@ -689,6 +723,7 @@ impl LamellarAM for UsizeSingleValMultiIdxAm {
         // let indices= unsafe {
         //     std::slice::from_raw_parts(bytes.as_ptr() as *const u32, bytes.len() / 4)
         // };
+        // SAFETY: this AM is the operation's executor for these indices, and the issuing call took on the exclusivity requirement for `mut_local_data`.
         let local_data = unsafe { self.array.mut_local_data() };
         indices.iter().for_each(|i| {
             local_data[*i as usize] += self.val;
