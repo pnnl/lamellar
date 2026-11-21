@@ -116,7 +116,8 @@ impl LamellarTeam {
         size: usize,
     ) -> OneSidedMemoryRegion<T> {
         assert!(self.panic.load(Ordering::SeqCst) == 0);
-        self.team.alloc_one_sided_mem_region_uninit(size)
+        // SAFETY: this fn's contract requires the caller to write every element before reading it, which is exactly the callee's requirement.
+        unsafe { self.team.alloc_one_sided_mem_region_uninit(size) }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -792,7 +793,8 @@ impl RemoteMemoryRegion for Arc<LamellarTeam> {
         len: usize,
     ) -> FallibleSharedMemoryRegionHandle<T> {
         assert!(self.panic.load(Ordering::SeqCst) == 0);
-        SharedMemoryRegion::try_new_external(ptr, len, self.team.clone())
+        // SAFETY: this fn's contract (inherited from the trait) is forwarded: ptr/len describe caller-owned storage valid on every PE and registration is entered collectively.
+        unsafe { SharedMemoryRegion::try_new_external(ptr, len, self.team.clone()) }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -2768,14 +2770,16 @@ impl Darc<LamellarTeamRT> {
         &self,
         size: usize,
     ) -> OneSidedMemoryRegion<T> {
-        let mut lmr = OneSidedMemoryRegion::try_new_uninit(size, self);
+        // SAFETY: this fn's contract requires the caller to initialize every element before reading, which is what try_new_uninit requires.
+        let mut lmr = unsafe { OneSidedMemoryRegion::try_new_uninit(size, self) };
         while let Err(_err) = lmr {
             std::thread::yield_now();
             let alloc_fut = self
                 .lamellae
                 .request_new_alloc(size * std::mem::size_of::<T>());
             self.scheduler.block_on(alloc_fut);
-            lmr = OneSidedMemoryRegion::try_new_uninit(size, self);
+            // SAFETY: same as the first try_new_uninit call: this fn's contract forwards the initialize-before-read requirement.
+            lmr = unsafe { OneSidedMemoryRegion::try_new_uninit(size, self) };
         }
         lmr.expect("out of memory")
     }
@@ -2788,7 +2792,8 @@ impl Darc<LamellarTeamRT> {
         &self,
         size: usize,
     ) -> Option<OneSidedMemoryRegion<T>> {
-        OneSidedMemoryRegion::try_new_uninit(size, self).ok()
+        // SAFETY: this fn's contract requires the caller to initialize every element before reading, which is what try_new_uninit requires.
+        unsafe { OneSidedMemoryRegion::try_new_uninit(size, self) }.ok()
     }
 
     // pub(crate) fn print_cnt(self: &Darc<LamellarTeamRT>) {

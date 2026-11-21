@@ -163,7 +163,8 @@ impl RemoteMemoryRegion for LamellarWorld {
         ptr: *mut T,
         len: usize,
     ) -> FallibleSharedMemoryRegionHandle<T> {
-        self.team.try_register_external_shared_mem_region::<T>(ptr, len)
+        // SAFETY: this fn's contract (the trait's try_register_external_shared_mem_region contract) is forwarded unchanged to the team.
+        unsafe { self.team.try_register_external_shared_mem_region::<T>(ptr, len) }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
