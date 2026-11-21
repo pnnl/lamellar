@@ -57,7 +57,7 @@ pub(crate) struct ShmemAlloc {
 impl std::fmt::Debug for ShmemAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
-            (&*(self.base_ptr.add(self.fabric_ref_cnt_offset) as *const AtomicUsize))
+            AtomicUsize::from_ptr(self.base_ptr.add(self.fabric_ref_cnt_offset).cast::<usize>())
                 .load(Ordering::SeqCst)
         };
 
@@ -97,7 +97,7 @@ impl std::fmt::Debug for ShmemAlloc {
         );
         if let AllocTable::Runtime(_, _, _) = &self.alloc_table {
             let rt_ref_count = unsafe {
-                (&*(self.base_ptr.add(self.rt_ref_cnt_offset) as *const AtomicUsize))
+                AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>())
                     .load(Ordering::SeqCst)
             };
             let padding = decode_padding(rt_ref_count);
@@ -185,7 +185,7 @@ impl ShmemAlloc {
             shmem,
         };
         unsafe {
-            (&*(alloc.base_ptr.add(ref_cnt_offset) as *mut AtomicUsize))
+            AtomicUsize::from_ptr(alloc.base_ptr.add(ref_cnt_offset).cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
         debug!(target: "shmem", "Created Shmem allocation: {:?}", alloc);
@@ -302,7 +302,7 @@ impl ShmemAlloc {
             shmem: self.shmem.clone(),
         };
         unsafe {
-            (&*(alloc.base_ptr.add(alloc.rt_ref_cnt_offset) as *mut AtomicUsize))
+            AtomicUsize::from_ptr(alloc.base_ptr.add(alloc.rt_ref_cnt_offset).cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
         debug!(target: "shmem", "Created Shmem rt-allocation: {:?}", alloc);
@@ -319,7 +319,7 @@ impl ShmemAlloc {
         let ref_cnt_offset = ((self.start() - self.base_ptr as usize) + self.num_bytes())
             - std::mem::size_of::<AtomicUsize>();
         let encoded_ref_count = unsafe {
-            (&*(self.base_ptr.add(ref_cnt_offset) as *const AtomicUsize)).load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(self.base_ptr.add(ref_cnt_offset).cast::<usize>()).load(Ordering::SeqCst)
         };
         let padding = decode_padding(encoded_ref_count);
 
@@ -358,24 +358,24 @@ impl ShmemAlloc {
 
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.base_ptr.add(self.fabric_ref_cnt_offset) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.fabric_ref_cnt_offset).cast::<usize>()) };
         increment_ref_count(ref_count)
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.base_ptr.add(self.fabric_ref_cnt_offset) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.fabric_ref_cnt_offset).cast::<usize>()) };
         decrement_ref_count(ref_count)
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.base_ptr.add(self.rt_ref_cnt_offset) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>()) };
         increment_ref_count(ref_count)
     }
     pub(crate) fn decrement_rt_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.base_ptr.add(self.rt_ref_cnt_offset) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>()) };
         decrement_ref_count(ref_count)
     }
 
@@ -417,18 +417,18 @@ impl ShmemAlloc {
     // ShmemAllocator::barrier(), which is a single global barrier shared across
     // all concurrent allocations and would cross-talk between unrelated collectives.
     fn coll_barrier_atomic(&self) -> &AtomicUsize {
-        unsafe { &*(self.shmem.base_ptr().add(self.coll_meta_offset) as *const AtomicUsize) }
+        unsafe { AtomicUsize::from_ptr(self.shmem.base_ptr().add(self.coll_meta_offset).cast::<usize>()) }
     }
 
     // Per-root index register: which offset (in elements) within the root's data
     // the current collective op is targeting.
     fn coll_index_atomic(&self, pe: usize) -> &AtomicUsize {
         unsafe {
-            &*(self.shmem.base_ptr().add(
+            AtomicUsize::from_ptr(self.shmem.base_ptr().add(
                 self.coll_meta_offset
                     + std::mem::size_of::<AtomicUsize>()
                     + pe * std::mem::size_of::<AtomicUsize>(),
-            ) as *const AtomicUsize)
+            ).cast::<usize>())
         }
     }
 

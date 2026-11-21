@@ -31,7 +31,9 @@ const NATIVE_LINE_WORDS: usize = NATIVE_LINE / std::mem::size_of::<usize>();
 
 #[inline(always)]
 fn native_word(base: usize, round: usize) -> &'static AtomicUsize {
-    unsafe { &*((base + round * NATIVE_LINE) as *const AtomicUsize) }
+    // SAFETY: `base` is the address of the native progress-word region, and each round's word is
+    // a properly aligned usize at `base + round * NATIVE_LINE` that lives for the whole run.
+    unsafe { AtomicUsize::from_ptr((base + round * NATIVE_LINE) as *mut usize) }
 }
 
 // Each round a PE hears from n more distances, so after k rounds it knows about (n + 1)^k PEs.

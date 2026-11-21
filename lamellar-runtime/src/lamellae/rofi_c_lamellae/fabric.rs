@@ -247,7 +247,7 @@ pub(crate) struct RofiCAlloc {
 impl std::fmt::Debug for RofiCAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
-            (&*(self.base_data.add(self.fabric_ref_cnt_offset) as *const AtomicUsize))
+            AtomicUsize::from_ptr(self.base_data.add(self.fabric_ref_cnt_offset).cast::<usize>())
                 .load(Ordering::SeqCst)
         };
         let mut temp = f.debug_struct("RofiCAlloc");
@@ -282,7 +282,7 @@ impl std::fmt::Debug for RofiCAlloc {
         );
         if let AllocTable::Runtime(_, _, _) = &self.alloc_table {
             let rt_ref_count = unsafe {
-                (&*(self.base_data.add(self.rt_ref_cnt_offset) as *const AtomicUsize))
+                AtomicUsize::from_ptr(self.base_data.add(self.rt_ref_cnt_offset).cast::<usize>())
                     .load(Ordering::SeqCst)
             };
             let padding = decode_padding(rt_ref_count);
@@ -383,7 +383,7 @@ impl RofiCAlloc {
         // initialize ref count: 1 with padding
         let encoded = encode_ref_count_and_padding(1, padding);
         unsafe {
-            (&*(alloc.base_data.add(alloc.fabric_ref_cnt_offset) as *mut AtomicUsize))
+            AtomicUsize::from_ptr(alloc.base_data.add(alloc.fabric_ref_cnt_offset).cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
 
@@ -508,7 +508,7 @@ impl RofiCAlloc {
             team: self.team.clone(),
         };
         unsafe {
-            (&*(alloc.base_data.add(alloc.rt_ref_cnt_offset) as *mut AtomicUsize))
+            AtomicUsize::from_ptr(alloc.base_data.add(alloc.rt_ref_cnt_offset).cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
         trace!(target: "rofi", "RofiCAlloc::rt_alloc created rt alloc base={:p} sub={:p} sub_bytes={} rt_ref_offset={}", alloc.base_data, alloc.sub_data, alloc.sub_data_num_bytes, alloc.rt_ref_cnt_offset);
@@ -523,7 +523,7 @@ impl RofiCAlloc {
         let ref_cnt_offset = ((self.start() - self.base_data as usize) + self.num_bytes())
             - std::mem::size_of::<AtomicUsize>();
         let encoded_ref_count = unsafe {
-            (&*(self.base_data.add(ref_cnt_offset) as *const AtomicUsize)).load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(self.base_data.add(ref_cnt_offset).cast::<usize>()).load(Ordering::SeqCst)
         };
         let padding = decode_padding(encoded_ref_count);
 
@@ -563,25 +563,25 @@ impl RofiCAlloc {
 
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.base_data.add(self.fabric_ref_cnt_offset) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.base_data.add(self.fabric_ref_cnt_offset).cast::<usize>()) };
         increment_ref_count(ref_count)
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.base_data.add(self.fabric_ref_cnt_offset) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.base_data.add(self.fabric_ref_cnt_offset).cast::<usize>()) };
         decrement_ref_count(ref_count)
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.base_data.add(self.rt_ref_cnt_offset) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.base_data.add(self.rt_ref_cnt_offset).cast::<usize>()) };
         increment_ref_count(ref_count)
     }
 
     pub(crate) fn decrement_rt_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.base_data.add(self.rt_ref_cnt_offset) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.base_data.add(self.rt_ref_cnt_offset).cast::<usize>()) };
         decrement_ref_count(ref_count)
     }
 

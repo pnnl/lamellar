@@ -1125,7 +1125,7 @@ impl From<UcxAlloc> for CommAlloc {
 impl std::fmt::Debug for UcxAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
-            (&*(self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0) as *const AtomicUsize))
+            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .load(Ordering::SeqCst)
         };
 
@@ -1155,7 +1155,7 @@ impl std::fmt::Debug for UcxAlloc {
         );
         if let AllocTable::Runtime(_, _, _, _) = &self.alloc_table {
             let rt_ref_count = unsafe {
-                (&*(self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1) as *const AtomicUsize))
+                AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
                     .load(Ordering::SeqCst)
             };
             let padding = decode_padding(rt_ref_count);
@@ -1283,7 +1283,7 @@ impl UcxAlloc {
         };
 
         unsafe {
-            (&*(alloc.mem.inner.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0) as *mut AtomicUsize))
+            AtomicUsize::from_ptr(alloc.mem.inner.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
         debug!(target: "ucx", "Created UCX allocation: {:?}", alloc);
@@ -1439,7 +1439,7 @@ impl UcxAlloc {
         };
 
         unsafe {
-            (&*(alloc.mem.inner.ref_cnt_ptr(alloc.rt_ref_cnt_offset, 1) as *mut AtomicUsize))
+            AtomicUsize::from_ptr(alloc.mem.inner.ref_cnt_ptr(alloc.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
         debug!(target: "ucx", "Created UCX rt-sub-allocation: {:?}", alloc);
@@ -1463,7 +1463,7 @@ impl UcxAlloc {
             - std::mem::size_of::<AtomicUsize>();
 
         let encoded_ref_count = unsafe {
-            (&*(self.mem.inner.ref_cnt_ptr(ref_cnt_offset, 1) as *const AtomicUsize))
+            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(ref_cnt_offset, 1).cast_mut().cast::<usize>())
                 .load(Ordering::SeqCst)
         };
 
@@ -1513,27 +1513,27 @@ impl UcxAlloc {
 
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
         let ref_count = unsafe {
-            &*(self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0) as *const AtomicUsize)
+            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
         };
         increment_ref_count(ref_count)
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
         let ref_count = unsafe {
-            &*(self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0) as *const AtomicUsize)
+            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
         };
         decrement_ref_count(ref_count)
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {
         let ref_count = unsafe {
-            &*(self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1) as *const AtomicUsize)
+            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
         };
         increment_ref_count(ref_count)
     }
     pub(crate) fn decrement_rt_ref_count(&self) -> usize {
         let ref_count = unsafe {
-            &*(self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1) as *const AtomicUsize)
+            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
         };
         decrement_ref_count(ref_count)
     }

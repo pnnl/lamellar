@@ -190,7 +190,7 @@ unsafe fn try_claim(tail: &AtomicU64, slots: usize, stride: usize, mask: u64) ->
     loop {
         let slot = slots + (pos & mask) as usize * stride;
         // SAFETY: `slot` is the address of a slot header inside the mapped ring (`slots + (pos & mask) * stride`), assumed 8-aligned and live for the life of the ring, and the sequence word is only accessed atomically.
-        let seq = unsafe { (*(slot as *const AtomicU64)).load(Ordering::Acquire) };
+        let seq = unsafe { AtomicU64::from_ptr(slot as *mut u64).load(Ordering::Acquire) };
         let diff = seq.wrapping_sub(lap(pos, mask)) as i64;
         if diff == 0 {
             match tail.compare_exchange_weak(pos, pos + 1, Ordering::Relaxed, Ordering::Relaxed) {
@@ -220,11 +220,11 @@ impl MailboxShared {
     }
     #[inline(always)]
     fn bell(&self, dst: usize, word: usize) -> &AtomicU64 {
-        unsafe { &*((self.bases[dst] + self.geom.off_bells + word * 8) as *const AtomicU64) }
+        unsafe { AtomicU64::from_ptr((self.bases[dst] + self.geom.off_bells + word * 8) as *mut u64) }
     }
     #[inline(always)]
     fn free_tail(&self, owner: usize) -> &AtomicU64 {
-        unsafe { &*((self.bases[owner] + self.geom.off_free) as *const AtomicU64) }
+        unsafe { AtomicU64::from_ptr((self.bases[owner] + self.geom.off_free) as *mut u64) }
     }
     #[inline(always)]
     fn free_slots(&self, owner: usize) -> usize {
@@ -233,8 +233,7 @@ impl MailboxShared {
     #[inline(always)]
     fn ring_tail(&self, dst: usize, src: usize) -> &AtomicU64 {
         unsafe {
-            &*((self.bases[dst] + self.geom.off_rings + src * self.geom.ring_stride)
-                as *const AtomicU64)
+            AtomicU64::from_ptr((self.bases[dst] + self.geom.off_rings + src * self.geom.ring_stride) as *mut u64)
         }
     }
     #[inline(always)]
@@ -433,7 +432,7 @@ impl Mailbox {
         let sh = &self.shared;
         let pos = sh.ring_tail(dst, self.my_pe).load(Ordering::Relaxed);
         let slot = sh.ring_slot(dst, self.my_pe, pos);
-        unsafe { (*(slot as *const AtomicU64)).load(Ordering::Acquire) == lap(pos, sh.geom.mask) }
+        unsafe { AtomicU64::from_ptr(slot as *mut u64).load(Ordering::Acquire) == lap(pos, sh.geom.mask) }
     }
 
     async fn claim(&self, dst: usize) -> (u64, usize) {

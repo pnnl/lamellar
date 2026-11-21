@@ -2819,7 +2819,7 @@ unsafe impl Sync for LibfabricSysOptAlloc {}
 impl std::fmt::Debug for LibfabricSysOptAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
-            (&*(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0) as *const AtomicUsize))
+            AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .load(Ordering::SeqCst)
         };
 
@@ -2849,7 +2849,7 @@ impl std::fmt::Debug for LibfabricSysOptAlloc {
         );
         if let AllocTable::Runtime(_, _, _) = &self.alloc_table {
             let rt_ref_count = unsafe {
-                (&*(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1) as *const AtomicUsize))
+                AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
                     .load(Ordering::SeqCst)
             };
             let padding = decode_padding(rt_ref_count);
@@ -2876,7 +2876,7 @@ impl Clone for LibfabricSysOptAlloc {
             self.increment_rt_ref_count();
         }
         get_ref_count(unsafe {
-            &*(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0) as *const AtomicUsize)
+            AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
         });
         trace!(target: "libfabric-sys", "Cloned LibfabricSysOptAlloc: {:?}", self);
         Self {
@@ -3016,7 +3016,7 @@ impl LibfabricSysOptAlloc {
         };
 
         unsafe {
-            (&*(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0) as *mut AtomicUsize))
+            AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
         debug!(target: "libfabric-sys", "Created LibfabricSysOpt allocation: {:?}", alloc);
@@ -3093,7 +3093,7 @@ impl LibfabricSysOptAlloc {
         };
 
         unsafe {
-            (&*(alloc.mem.ref_cnt_ptr(alloc.rt_ref_cnt_offset, 1) as *mut AtomicUsize))
+            AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
 
@@ -3114,7 +3114,7 @@ impl LibfabricSysOptAlloc {
             - std::mem::size_of::<AtomicUsize>();
 
         let encoded_ref_count = unsafe {
-            (&*(self.mem.ref_cnt_ptr(ref_cnt_offset, 1) as *const AtomicUsize)).load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(ref_cnt_offset, 1).cast_mut().cast::<usize>()).load(Ordering::SeqCst)
         };
         let (_rt_ref_cnt, padding) = decode_ref_count_and_padding(encoded_ref_count);
 
@@ -3137,7 +3137,7 @@ impl LibfabricSysOptAlloc {
             print: true,
         };
         get_ref_count(unsafe {
-            &*(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0) as *const AtomicUsize)
+            AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
         });
         debug!(target: "libfabric-sys", "Converted LibfabricSysOpt alloc to rt-alloc: {:?}", alloc);
         Ok(alloc)
@@ -3196,24 +3196,24 @@ impl LibfabricSysOptAlloc {
 
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>()) };
         increment_ref_count(ref_count)
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>()) };
         decrement_ref_count(ref_count)
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>()) };
         increment_ref_count(ref_count)
     }
     pub(crate) fn decrement_rt_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { &*(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1) as *const AtomicUsize) };
+            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>()) };
         decrement_ref_count(ref_count)
     }
 
