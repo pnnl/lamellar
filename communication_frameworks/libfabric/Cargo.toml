@@ -37,5 +37,5 @@ thread-safe = ["parking_lot"]                               # Not to be set by t
 shared = ["libfabric-sys/shared"]
 
 [lints.rust]
-# Phase 1: preserve existing unsafe function bodies; narrow unsafe blocks in Phase 2.
-unsafe_op_in_unsafe_fn = "allow"
+# Phase 2 is complete: every unsafe operation inside an `unsafe fn` sits in a narrow `unsafe { }` block.
+unsafe_op_in_unsafe_fn = "deny"
