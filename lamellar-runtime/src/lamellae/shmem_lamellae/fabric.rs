@@ -1,14 +1,12 @@
 use std::{
     collections::HashMap,
-    hash::{Hash, Hasher},
     sync::{
-        atomic::{AtomicIsize, AtomicUsize, Ordering},
+        atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering},
         Arc,
     },
 };
 
 use parking_lot::RwLock;
-use shared_memory::*;
 use tracing::{debug, trace};
 
 use crate::{
@@ -20,14 +18,116 @@ use crate::{
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
 
+use crate::lamellae::shmem_utils::{
+    attach_memfd_segment, attach_shmem_segment, attach_xpmem_peer, create_xpmem_segment, set_pes_on_node, use_xpmem,
+    ShmemSegment, NO_TOKEN,
+};
+
+/// Bytes at the start of an xpmem allocation's small shared segment: four `AtomicIsize` counters (three
+/// counter barriers used while the allocation is set up, and the teardown `released` counter), padded to a cache line.
+/// The allocation's collective barrier/index registers follow (`coll_meta_offset`).
+const XP_META_OFF: usize = 64;
+const XP_CTR_RELEASED: usize = 3;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Layout {
+    /// the original layout: one shared segment holds the data of every PE of the allocation
+    Shared,
+    /// every PE owns a shared-memory (posix / memfd) segment of its own, the others attach it by its deterministic name
+    PerPeShm,
+    /// every PE owns anonymous memory exported with xpmem
+    Xpmem,
+}
+
+/// `LAMELLAR_SHMEM_LAYOUT=shared|perpe` (default perpe) and `LAMELLAR_ON_NODE_SHM_BACKING` (`xpmem` selects the xpmem
+/// per-PE backing when usable; anything else, incl. unset, per-PE memfd segments -- never posix, see
+/// `attach_memfd_segment`).
+fn layout() -> Layout {
+    static L: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
+    *L.get_or_init(|| {
+        let l = std::env::var("LAMELLAR_SHMEM_LAYOUT").map(|v| v.to_ascii_lowercase()).ok();
+        if l.as_deref() == Some("shared") {
+            return Layout::Shared;
+        }
+        let b = std::env::var("LAMELLAR_ON_NODE_SHM_BACKING").map(|v| v.to_ascii_lowercase()).ok();
+        if b.as_deref() == Some("xpmem") && use_xpmem() {
+            Layout::Xpmem
+        } else {
+            Layout::PerPeShm
+        }
+    })
+}
+
+/// The per-PE (xpmem or posix/memfd) backing of one allocation: every PE owns (and exports) its own region; the others attach it.
+struct XpmemSet {
+    /// true for xpmem (owner must outlive every attachment: deferred free); false for per-PE posix/memfd segments
+    /// (plain mappings: everything is simply unmapped when the handle drops)
+    deferred: bool,
+    /// base of the region of each PE of the allocation (indexed by the PE's position in the allocation), in THIS
+    /// process' address space: the owned region for this PE, the xpmem attachment for the others
+    pe_bases: Vec<usize>,
+    owner: Option<ShmemSegment>,
+    peers: Vec<Option<ShmemSegment>>,
+    /// number of PEs of the allocation
+    n: usize,
+}
+
 pub(crate) struct ShmemHandle {
+    /// The segment shared by every PE of the allocation: the data of all PEs for a plain shared-segment allocation; for an
+    /// xpmem allocation only a small one holding the counters and the collective registers (which must be genuinely
+    /// shared and coherent between the processes -- xpmem attachments are too, but a separate owner-independent segment
+    /// keeps them valid whatever order the owners go away in).
     base_addr: *mut u8,
-    _shmem: Shmem,
+    shmem: Option<ShmemSegment>,
+    xp: Option<XpmemSet>,
 }
 
 impl ShmemHandle {
     pub(crate) fn base_ptr(&self) -> *mut u8 {
         self.base_addr
+    }
+}
+
+impl Drop for ShmemHandle {
+    fn drop(&mut self) {
+        let Some(mut xp) = self.xp.take() else { return };
+        if !xp.deferred {
+            // per-PE shm segments: peers just unmap; the owner's drop unlinks/closes its own name
+            xp.peers.clear();
+            drop(xp.owner.take());
+            return;
+        }
+        // Teardown, phase one: stop accessing the other PEs' regions (detach + release; the owners' xpmem_remove then has
+        // no attachment to clear) and say so in the shared counter.
+        for p in xp.peers.iter().flatten() {
+            p.release_peer();
+        }
+        xp.peers.clear();
+        let shared = self.shmem.take();
+        let released = unsafe {
+            &*(self.base_addr.add(XP_CTR_RELEASED * std::mem::size_of::<AtomicIsize>()) as *const AtomicIsize)
+        };
+        released.fetch_add(1, Ordering::SeqCst);
+        // Phase two: this PE's region may only go away (xpmem_remove + munmap) once every PE has detached from it, but the
+        // other PEs free their handle at their own pace, so do not block here: a helper thread waits and then frees.  If
+        // the others never release (e.g. they exit first) the helper gives up and leaks the region to process exit.
+        let owner = xp.owner.take();
+        let n = xp.n as isize;
+        let counter = released as *const AtomicIsize as usize;
+        let job = move || {
+            let _keep_shared_counter_mapped = shared;
+            let start = std::time::Instant::now();
+            let counter = unsafe { &*(counter as *const AtomicIsize) };
+            while counter.load(Ordering::SeqCst) < n {
+                if start.elapsed().as_secs() > 300 {
+                    std::mem::forget(owner);
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            drop(owner);
+        };
+        let _ = std::thread::Builder::new().name("shmem-xpmem-free".into()).spawn(job);
     }
 }
 
@@ -381,6 +481,10 @@ impl ShmemAlloc {
 
     pub(crate) fn pe_base_offset(&self, pe: usize) -> usize {
         let offset = unsafe { self.data.offset_from_unsigned(self.base_ptr) };
+        if let Some(xp) = &self.shmem.xp {
+            // xpmem: each PE's region is a separate mapping
+            return xp.pe_bases[self.pe_map[&pe]] + offset;
+        }
         unsafe {
             self.shmem
                 .base_ptr()
@@ -550,7 +654,8 @@ impl From<OneSidedShmemAlloc> for CommAlloc {
     }
 }
 
-//#[tracing::instrument(skip_all, level = "debug")]
+/// One segment shared by all the PEs of the job (`create`: the PE that initialises it; the others wait for it).  The backing
+/// (posix `/dev/shm` segment when it fits, memfd otherwise) is chosen by `shmem_utils::attach_shmem_segment`.
 fn attach_to_shmem(
     _num_pes: usize,
     job_id: usize,
@@ -560,128 +665,17 @@ fn attach_to_shmem(
     header: usize,
     create: bool,
 ) -> ShmemHandle {
-    let padding = std::mem::size_of::<usize>() % align;
-    let shmem_size = std::mem::size_of::<usize>() + padding + size;
-
-    // macOS caps shm_open() names at SHM_NAME_LEN (31 bytes incl. leading '/' and
-    // null), so the id must stay short there; Linux has no such limit but we hash
-    // on all platforms to keep the naming scheme uniform.
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    job_id.hash(&mut hasher);
-    shmem_size.hash(&mut hasher);
-    id.hash(&mut hasher);
-    let shmem_id = format!("lamellar_{:x}", hasher.finish());
-    // let  m = if create {
-    let mut retry = 0;
-    let m = loop {
-        match ShmemConf::new()
-            .size(shmem_size)
-            .os_id(shmem_id.clone())
-            .create()
-        {
-            Ok(m) => {
-                // println!("created {:?}", shmem_id);
-                if create {
-                    // let zeros = vec![0u8; size];
-                    unsafe {
-                        //     std::ptr::copy_nonoverlapping(
-                        //         zeros.as_ptr() as *const u8,
-                        //         m.as_ptr() as *mut u8,
-                        //         size,
-                        //     );
-                        *(m.as_ptr() as *mut _ as *mut usize) = header;
-                    }
-                }
-                break Ok(m);
-            }
-            Err(ShmemError::LinkExists)
-            | Err(ShmemError::MappingIdExists)
-            | Err(ShmemError::MapOpenFailed(_)) => {
-                match ShmemConf::new().os_id(shmem_id.clone()).open() {
-                    Ok(m) => {
-                        // println!("attached {:?}", shmem_id);
-                        if create {
-                            // let zeros = vec![0u8; size];
-                            unsafe {
-                                // std::ptr::copy_nonoverlapping(
-                                //     zeros.as_ptr() as *const u8,
-                                //     m.as_ptr() as *mut u8,
-                                //     size,
-                                // );
-                                *(m.as_ptr() as *mut _ as *mut usize) = header;
-                            }
-                            // unsafe {
-                            //     println!(
-                            //         "updated {:?} {:?}",
-                            //         shmem_id,
-                            //         *(m.as_ptr() as *const _ as *const usize)
-                            //     );
-                            // }
-                        }
-                        break Ok(m);
-                    }
-                    Err(ShmemError::MapOpenFailed(_)) if retry < 5 => {
-                        retry += 1;
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                    }
-                    Err(e) => break Err(e),
-                }
-            }
-            Err(e) => break Err(e),
-        }
-    };
-    let m = match m {
-        Ok(m) => m,
-        Err(e) => panic!("unable to create shared memory {:?} {:?}", shmem_id, e),
-    };
-
-    while (unsafe { *(m.as_ptr() as *const _ as *const usize) } != header) {
-        std::thread::yield_now()
-    }
-    // let cnt = unsafe {
-    //     (m.as_ptr().add(std::mem::size_of::<usize>()) as *mut AtomicUsize)
-    //         .as_ref()
-    //         .unwrap()
-    // };
-    // cnt.fetch_add(1, Ordering::SeqCst);
-    // if create {
-    //     while cnt.load(Ordering::SeqCst) != num_pes {
-    //         std::thread::yield_now()
-    //     }
-    // }
-
-    unsafe {
-        trace!(
-            "shmem inited {:?} {:?}",
-            shmem_id,
-            *(m.as_ptr() as *const _ as *const usize)
-        );
-    }
-
-    // unsafe {
-    //     MyShmem {
-    //         // data: m.as_ptr().add(std::mem::size_of::<usize>()),
-    //         // len: size,
-    //         alloc: CommAlloc {
-    //             info: CommAllocInner::Raw(
-    //                 m.as_ptr().add(std::mem::size_of::<usize>() + padding) as usize,
-    //                 size,
-    //             ),
-    //             alloc_type: CommAllocType::Fabric,
-    //         },
-    //         _shmem: m,
-    //     }
-    // }
-    unsafe {
-        ShmemHandle {
-            base_addr: m.as_ptr().add(std::mem::size_of::<usize>() + padding),
-            _shmem: m,
-        }
-    }
+    let segment = attach_shmem_segment(job_id, size, align, id, header, create);
+    trace!("shmem inited {:?} {:?}", id, segment.base_ptr());
+    ShmemHandle { base_addr: segment.base_ptr(), shmem: Some(segment), xp: None }
 }
 
 pub(crate) struct ShmemAllocator {
     _shmem: ShmemHandle,
+    /// per world PE: the xpmem segid of the region this PE exports for the allocation being set up (`NO_TOKEN`: none)
+    tokens: *mut AtomicU64,
+    /// per world PE: 0 = not yet known, 1 = exported and attached all peers, 2 = a step of the xpmem setup failed
+    status: *mut AtomicU64,
     mutex: *mut AtomicIsize,
     id: *mut AtomicUsize,
     barrier1: *mut usize,
@@ -714,7 +708,9 @@ impl ShmemAllocator {
     pub(crate) fn new(num_pes: usize, pe: usize, job_id: usize) -> Self {
         let size = std::mem::size_of::<AtomicUsize>()
             + std::mem::size_of::<usize>()
-            + std::mem::size_of::<usize>() * num_pes * 2;
+            + std::mem::size_of::<usize>() * num_pes * 4;
+        // all the PEs share each segment: one copy per node
+        set_pes_on_node(1);
         let shmem = attach_to_shmem(
             num_pes,
             job_id,
@@ -749,6 +745,20 @@ impl ShmemAllocator {
                         + std::mem::size_of::<AtomicUsize>()
                         + std::mem::size_of::<usize>() * num_pes,
                 ) as *mut usize
+            },
+            tokens: unsafe {
+                base_ptr.add(
+                    std::mem::size_of::<AtomicIsize>()
+                        + std::mem::size_of::<AtomicUsize>()
+                        + std::mem::size_of::<usize>() * num_pes * 2,
+                ) as *mut AtomicU64
+            },
+            status: unsafe {
+                base_ptr.add(
+                    std::mem::size_of::<AtomicIsize>()
+                        + std::mem::size_of::<AtomicUsize>()
+                        + std::mem::size_of::<usize>() * num_pes * 3,
+                ) as *mut AtomicU64
             },
             // barrier3: unsafe { base_ptr.add(std::mem::size_of::<AtomicUsize>() + std::mem::size_of::<usize>()) as *mut usize + std::mem::size_of::<usize>()*num_pes*2},
             my_pe: pe,
@@ -859,44 +869,65 @@ impl ShmemAllocator {
         }
         let (padding, size, align) = calc_alloc_padding_size_align(data_size, align);
 
-        // extra shmem-local (not shared with other allocations) space for this
-        // allocation's own collective barrier generation counter + one index
+        let n = pes.len();
+        let alloc_id = (*self.id).load(Ordering::SeqCst);
+        // space for this allocation's own collective barrier generation counter + one index
         // register per potential root PE
-        let coll_meta_offset = size * pes.len();
         let coll_meta_size =
-            std::mem::size_of::<AtomicUsize>() + pes.len() * std::mem::size_of::<AtomicUsize>();
+            std::mem::size_of::<AtomicUsize>() + n * std::mem::size_of::<AtomicUsize>();
 
-        // println!("going to attach to shmem {:?} {:?} {:?} {:?} {:?}",size*pes_len,*self.id,self.my_pe, barrier1,barrier2);
-        let shmem = attach_to_shmem(
-            pes.len(),
-            self.job_id,
-            size * pes.len() + coll_meta_size,
-            align,
-            &((*self.id).load(Ordering::SeqCst).to_string()),
-            (*self.id).load(Ordering::SeqCst),
-            sub_alloc_pe_id == 0,
-        );
-        // let base_ptr = shmem.base_ptr();
-        let my_base_ptr = shmem.base_ptr().add(size * sub_alloc_pe_id);
-        barrier2[self.my_pe] = my_base_ptr as usize; //save the start of my segment in my address space
-
-        if sub_alloc_pe_id == 0 {
-            let coll_meta = std::slice::from_raw_parts_mut(
-                shmem.base_ptr().add(coll_meta_offset),
-                coll_meta_size,
+        // xpmem backing (every PE exports its own region): all PEs of the allocation agree through the shared control
+        // state whether it worked; on any failure on any PE they all use the shared segment below instead.
+        let mode = layout();
+        let xp = if n > 1 && mode != Layout::Shared {
+            if mode == Layout::PerPeShm {
+                // every PE of the allocation gets a segment of its own: the fit test is size x PEs
+                set_pes_on_node(n);
+            }
+            let r = self.try_xpmem_alloc(mode, pes, sub_alloc_pe_id, size, align, coll_meta_size, alloc_id);
+            set_pes_on_node(1);
+            r
+        } else {
+            None
+        };
+        let (shmem, my_base_ptr, coll_meta_offset, global_len) = if let Some((shmem, my_base_ptr)) = xp {
+            (shmem, my_base_ptr, XP_META_OFF, XP_META_OFF + coll_meta_size)
+        } else {
+            // extra shmem-local (not shared with other allocations) space for this
+            // allocation's own collective barrier generation counter + one index
+            // register per potential root PE
+            let coll_meta_offset = size * n;
+            let shmem = attach_to_shmem(
+                n,
+                self.job_id,
+                size * n + coll_meta_size,
+                align,
+                &alloc_id.to_string(),
+                alloc_id,
+                sub_alloc_pe_id == 0,
             );
-            coll_meta.fill(0);
-        }
+            let my_base_ptr = shmem.base_ptr().add(size * sub_alloc_pe_id);
+            barrier2[self.my_pe] = my_base_ptr as usize; //save the start of my segment in my address space
 
-        //temporarily use the first element of the shared segment as a counter barrier
-        let cnt = shmem.base_ptr() as *mut AtomicIsize;
-        if sub_alloc_pe_id == 0 {
-            cnt.as_ref()
-                .unwrap()
-                .fetch_add(pes.len() as isize, Ordering::SeqCst);
-        }
-        cnt.as_ref().unwrap().fetch_sub(1, Ordering::SeqCst);
-        while cnt.as_ref().unwrap().load(Ordering::SeqCst) != 0 {}
+            if sub_alloc_pe_id == 0 {
+                let coll_meta = std::slice::from_raw_parts_mut(
+                    shmem.base_ptr().add(coll_meta_offset),
+                    coll_meta_size,
+                );
+                coll_meta.fill(0);
+            }
+
+            //temporarily use the first element of the shared segment as a counter barrier
+            let cnt = shmem.base_ptr() as *mut AtomicIsize;
+            if sub_alloc_pe_id == 0 {
+                cnt.as_ref()
+                    .unwrap()
+                    .fetch_add(pes.len() as isize, Ordering::SeqCst);
+            }
+            cnt.as_ref().unwrap().fetch_sub(1, Ordering::SeqCst);
+            while cnt.as_ref().unwrap().load(Ordering::SeqCst) != 0 {}
+            (shmem, my_base_ptr, coll_meta_offset, size * n)
+        };
         let addrs = barrier2.to_vec();
         trace!(
             "attached {:?} {:?} my offset: {:?}",
@@ -923,7 +954,7 @@ impl ShmemAllocator {
             data_size,
             size,
             shmem.base_ptr(),
-            size * pes.len(),
+            global_len,
             sub_alloc_pe_id,
             pe_map,
             addrs,
@@ -935,6 +966,137 @@ impl ShmemAllocator {
         allocs.push(alloc.clone());
         trace!(target: "shmem","current allocs: {:?}", allocs);
         alloc
+    }
+
+    /// Set up one allocation with per-PE xpmem regions (called by every PE of the allocation, with the control state of
+    /// `alloc` in the "all PEs are in" state).  Returns the handle (a small shared segment with the counters and the
+    /// collective registers, plus the xpmem regions) and this PE's region base, or `None` -- on EVERY PE -- when any PE
+    /// failed to export or any attach failed.  `barrier2[my_pe]` is set to this PE's region base (the address the other
+    /// PEs use to translate addresses in messages).
+    unsafe fn try_xpmem_alloc(
+        &self,
+        mode: Layout,
+        pes: &[usize],
+        my_idx: usize,
+        size: usize,
+        align: usize,
+        coll_meta_size: usize,
+        alloc_id: usize,
+    ) -> Option<(ShmemHandle, *mut u8)> {
+        let n = pes.len();
+        let leader = my_idx == 0;
+        let barrier2 = std::slice::from_raw_parts_mut(self.barrier2, self.num_pes);
+        let tokens = std::slice::from_raw_parts(self.tokens, self.num_pes);
+        let status = std::slice::from_raw_parts(self.status, self.num_pes);
+
+        let mut small = attach_to_shmem(
+            n,
+            self.job_id,
+            XP_META_OFF + coll_meta_size,
+            std::mem::align_of::<usize>(),
+            &format!("{alloc_id}x"),
+            alloc_id,
+            leader,
+        );
+        let sb = small.base_ptr();
+        if leader {
+            std::slice::from_raw_parts_mut(sb.add(XP_META_OFF), coll_meta_size).fill(0);
+        }
+        // counter barrier number `i` of the small segment (each is used exactly once per allocation)
+        let sync = |i: usize| {
+            let c = &*(sb.add(i * std::mem::size_of::<AtomicIsize>()) as *const AtomicIsize);
+            if leader {
+                c.fetch_add(n as isize, Ordering::SeqCst);
+            }
+            c.fetch_sub(1, Ordering::SeqCst);
+            while c.load(Ordering::SeqCst) != 0 {
+                std::thread::yield_now();
+            }
+        };
+
+        let pe_seg_id = |pe: usize| format!("{alloc_id}_pe{pe}");
+        let quiet = |f: &mut dyn FnMut() -> ShmemSegment| -> Option<ShmemSegment> {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f())).ok()
+        };
+        let (owner, token) = if mode == Layout::Xpmem {
+            let (o, t) = create_xpmem_segment(size);
+            (Some(o), t)
+        } else {
+            match quiet(&mut || attach_memfd_segment(self.job_id, size, align, &pe_seg_id(self.my_pe), alloc_id, true)) {
+                Some(o) => (Some(o), 1),
+                None => (None, NO_TOKEN),
+            }
+        };
+        let my_base = owner.as_ref().map_or(std::ptr::null_mut(), |o| o.base_ptr());
+        let mut ok = token != NO_TOKEN;
+        // test hook: LAMELLAR_SHMEM_XPMEM_FAIL_PE=<world pe> makes that PE report a failed setup (exercises the fallback)
+        if std::env::var("LAMELLAR_SHMEM_XPMEM_FAIL_PE").ok().and_then(|v| v.parse::<usize>().ok()) == Some(self.my_pe) {
+            ok = false;
+        }
+        tokens[self.my_pe].store(token, Ordering::SeqCst);
+        status[self.my_pe].store(0, Ordering::SeqCst);
+        barrier2[self.my_pe] = my_base as usize;
+        sync(0); // every PE has exported its region (or failed to)
+        // every PE has mapped the small segment by now: drop its name, so a process that exits before the deferred free of an
+        // xpmem region has run (and so never drops this segment) cannot leave the file in /dev/shm
+        if let Some(sh) = small.shmem.as_ref() {
+            sh.unlink_name();
+        }
+
+        let mut bases = vec![0usize; n];
+        let mut peers: Vec<Option<ShmemSegment>> = Vec::with_capacity(n);
+        for (i, pe) in pes.iter().enumerate() {
+            if i == my_idx {
+                bases[i] = my_base as usize;
+                peers.push(None);
+                continue;
+            }
+            let seg = if ok {
+                if mode == Layout::Xpmem {
+                    attach_xpmem_peer(tokens[*pe].load(Ordering::SeqCst), size, *pe)
+                } else if tokens[*pe].load(Ordering::SeqCst) == NO_TOKEN {
+                    None
+                } else {
+                    quiet(&mut || attach_memfd_segment(self.job_id, size, align, &pe_seg_id(*pe), alloc_id, false))
+                }
+            } else {
+                None
+            };
+            match seg {
+                Some(s) => {
+                    bases[i] = s.base_ptr() as usize;
+                    peers.push(Some(s));
+                }
+                None => {
+                    ok = false;
+                    peers.push(None);
+                }
+            }
+        }
+        status[self.my_pe].store(if ok { 1 } else { 2 }, Ordering::SeqCst);
+        sync(1); // every PE has attached (or failed)
+        let all_ok = pes.iter().all(|pe| status[*pe].load(Ordering::SeqCst) == 1);
+        if !all_ok {
+            if self.my_pe == pes[0] {
+                eprintln!("lamellar: per-PE setup ({mode:?}) of a shmem allocation failed on some PE; using a shared segment for it");
+            }
+            // detach everywhere, wait for all, and only then remove the exports
+            for p in peers.iter().flatten() {
+                p.release_peer();
+            }
+            sync(2);
+            drop(peers);
+            drop(owner);
+            drop(small);
+            return None;
+        }
+        let shmem = small.shmem.take();
+        let handle = ShmemHandle {
+            base_addr: sb,
+            shmem,
+            xp: Some(XpmemSet { deferred: mode == Layout::Xpmem, pe_bases: bases, owner, peers, n }),
+        };
+        Some((handle, my_base))
     }
 
     pub(crate) fn get_alloc_from_start_addr(

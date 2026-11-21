@@ -263,6 +263,7 @@ pub mod darc;
 // //#[doc(hidden)]
 pub use darc::prelude::*;
 mod lamellae;
+pub(crate) mod coarse_timer;
 mod lamellar_alloc;
 mod lamellar_arch;
 pub mod lamellar_env;

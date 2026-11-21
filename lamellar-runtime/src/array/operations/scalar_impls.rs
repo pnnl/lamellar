@@ -9,7 +9,7 @@ use crate::Remote;
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
 pub(crate) enum ScalarValBuf {
     Rdma(OneSidedMemoryRegion<u8>),
-    Inline(Vec<u8>),
+    Inline(#[serde(with = "serde_bytes")] Vec<u8>),
 }
 
 impl ScalarValBuf {
@@ -92,6 +92,20 @@ macro_rules! scalar_op_group {
             $op => $next,
         }
     };
+    (minmax false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+        match $op {
+            ArrayOpCmd::Min => {$array.mut_local_data().await.local_min($iv);},
+            ArrayOpCmd::Max => {$array.mut_local_data().await.local_max($iv);},
+            $op => $next,
+        }
+    };
+    (minmax true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+        match $op {
+            ArrayOpCmd::FetchMin => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_min($iv,true).unwrap()).await},
+            ArrayOpCmd::FetchMax => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_max($iv,true).unwrap()).await},
+            $op => $next,
+        }
+    };
     (shift false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
             ArrayOpCmd::Shl => {$array.mut_local_data().await.local_shl($iv);},
@@ -149,19 +163,21 @@ macro_rules! scalar_op_match {
     (ints $r:tt $ctx:tt) => {
         scalar_op_group!(arith $r, $ctx,
         scalar_op_group!(bitwise $r, $ctx,
+        scalar_op_group!(minmax $r, $ctx,
         scalar_op_group!(shift $r, $ctx,
         scalar_op_group!(read $r, $ctx,
         scalar_op_group!(write $r, $ctx,
         scalar_op_group!(cmpxchg $r, $ctx,
         scalar_op_group!(cmpxchg_eps $r, $ctx,
-        panic!("invalid op cmd"))))))))
+        panic!("invalid op cmd")))))))))
     };
     (floats $r:tt $ctx:tt) => {
         scalar_op_group!(arith $r, $ctx,
+        scalar_op_group!(minmax $r, $ctx,
         scalar_op_group!(read $r, $ctx,
         scalar_op_group!(write $r, $ctx,
         scalar_op_group!(cmpxchg_eps $r, $ctx,
-        panic!("invalid op cmd")))))
+        panic!("invalid op cmd"))))))
     };
     (bools $r:tt $ctx:tt) => {
         scalar_op_group!(bitwise $r, $ctx,
@@ -371,12 +387,12 @@ impl PackedIdxVal {
     ) -> impl Iterator<Item = (usize, T)> + '_ {
         data.chunks_exact(idx_byte_width + std::mem::size_of::<T>())
             .map(move |chunk| {
-                let mut idx_data = vec![0; std::mem::size_of::<usize>()];
-                let mut val_data = vec![0; std::mem::size_of::<T>()];
+                let mut idx_data = [0u8; std::mem::size_of::<usize>()];
                 idx_data[..idx_byte_width].copy_from_slice(&chunk[..idx_byte_width]);
-                val_data.copy_from_slice(&chunk[idx_byte_width..]);
-                let idx = unsafe { std::ptr::read_unaligned(idx_data.as_ptr() as *const usize) };
-                let val = unsafe { std::ptr::read_unaligned(val_data.as_ptr() as *const T) };
+                let idx = usize::from_ne_bytes(idx_data);
+                let val = unsafe {
+                    std::ptr::read_unaligned(chunk[idx_byte_width..].as_ptr() as *const T)
+                };
                 (idx, val)
             })
     }

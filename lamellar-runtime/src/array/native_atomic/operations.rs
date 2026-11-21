@@ -67,6 +67,8 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NativeAtomicArray<T
 
 impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NativeAtomicArray<T> {}
 
+impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NativeAtomicArray<T> {}
+
 impl<T: ElementShiftOps + 'static> ShiftOps<T> for NativeAtomicArray<T> {}
 
 impl<T: ElementCompareEqOps + 'static> CompareExchangeOps<T> for NativeAtomicArray<T> {}
@@ -90,6 +92,8 @@ trait NativeAtomicOps<T, A> {
     unsafe fn local_fetch_bit_xor(&self, val: *const T, res: *mut T);
     unsafe fn local_fetch_shl(&self, val: *const T, res: *mut T);
     unsafe fn local_fetch_shr(&self, val: *const T, res: *mut T);
+    unsafe fn local_fetch_min(&self, val: *const T, res: *mut T);
+    unsafe fn local_fetch_max(&self, val: *const T, res: *mut T);
     unsafe fn local_compare_exchange(&self, val: *const T, res: *mut T, current: *const T) -> bool;
     unsafe fn local_compare_exchange_epsilon(
         &self,
@@ -210,6 +214,12 @@ macro_rules! ImplNativeAtomicOps {
                     new = old >> val_t;
                 }
                 *res = *(&old as *const $t as *const T);
+            }
+            unsafe fn local_fetch_min(&self, val: *const T,res: *mut T){
+                *res = *(&self.fetch_min(*(val as *const $t), Ordering::SeqCst) as *const $t as *const T);
+            }
+            unsafe fn local_fetch_max(&self, val: *const T,res: *mut T){
+                *res = *(&self.fetch_max(*(val as *const $t), Ordering::SeqCst) as *const $t as *const T);
             }
             unsafe fn local_compare_exchange(&self, val: *const T,res: *mut T, current: *const T) -> bool {
                 let current_t = *(current as *const $t);
@@ -465,6 +475,24 @@ impl<T: Dist + ElementBitWiseOps> LocalBitWiseOps<T> for __NativeAtomicLocalData
         fetch: bool,
     ) -> Option<Vec<T>> {
         local_op!(self, idx_vals, fetch, fetch_bit_xor)
+    }
+}
+
+impl<T: Dist + ElementMinMaxOps> LocalMinMaxOps<T> for __NativeAtomicLocalData<T> {
+    fn local_fetch_min(
+        &mut self,
+        idx_vals: impl Iterator<Item = (usize, T)>,
+        fetch: bool,
+    ) -> Option<Vec<T>> {
+        local_op!(self, idx_vals, fetch, fetch_min)
+    }
+
+    fn local_fetch_max(
+        &mut self,
+        idx_vals: impl Iterator<Item = (usize, T)>,
+        fetch: bool,
+    ) -> Option<Vec<T>> {
+        local_op!(self, idx_vals, fetch, fetch_max)
     }
 }
 

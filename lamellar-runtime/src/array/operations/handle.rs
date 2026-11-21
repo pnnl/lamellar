@@ -762,30 +762,35 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
             //     }
             // }
             FetchBatchOpState::OneSidedMemoryRegionLaunched(reqs) => {
+                // Poll EVERY sub-batch, not just the head of the queue: as soon as the AM of any sub-batch has returned its
+                // result region, start the RDMA get for it, and scatter any get that has completed.  (Handling only the head
+                // entry serialises the gets: one in flight per requester, each one waiting for a scheduler wake-up.)
+                let mut pending = VecDeque::with_capacity(reqs.len());
                 while let Some(mut req) = reqs.pop_front() {
                     if let Some(mem_region) = req.0.as_mut() {
-                        if let Poll::Ready(mem_region) = Future::poll(Pin::new(mem_region), cx) {
-                            let num_bytes = mem_region.len();
-                            let data_task = unsafe {
-                                mem_region
-                                    .clone()
-                                    .to_base::<R>()
-                                    .get_buffer(0, num_bytes / std::mem::size_of::<R>())
-                                    .spawn()
-                            };
-                            req.0 = None;
-                            req.1 = Some(data_task);
-                            req.3 = Some(mem_region);
-                            cx.waker().wake_by_ref();
-                        }
-                        reqs.push_front(req);
-                        return Poll::Pending;
-                    } else if let Some(rdma) = req.1.as_mut() {
-                        match Future::poll(Pin::new(rdma), cx) {
-                            Poll::Pending => {
-                                reqs.push_front(req);
-                                return Poll::Pending;
+                        match Future::poll(Pin::new(mem_region), cx) {
+                            Poll::Ready(mem_region) => {
+                                let num_bytes = mem_region.len();
+                                let data_task = unsafe {
+                                    mem_region
+                                        .clone()
+                                        .to_base::<R>()
+                                        .get_buffer(0, num_bytes / std::mem::size_of::<R>())
+                                        .spawn()
+                                };
+                                req.0 = None;
+                                req.1 = Some(data_task);
+                                req.3 = Some(mem_region);
                             }
+                            Poll::Pending => {
+                                pending.push_back(req);
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(rdma) = req.1.as_mut() {
+                        match Future::poll(Pin::new(rdma), cx) {
+                            Poll::Pending => pending.push_back(req),
                             Poll::Ready(data) => {
                                 drop(req.3.take());
                                 for (val, idx) in data.into_iter().zip(req.2.iter()) {
@@ -796,6 +801,10 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
                     } else {
                         panic!("Both OneSidedMemoryRegion and Rdma are None");
                     }
+                }
+                if !pending.is_empty() {
+                    *reqs = pending;
+                    return Poll::Pending;
                 }
             }
         }
@@ -1292,30 +1301,33 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
             //     }
             // }
             BatchResultOpState::OneSidedMemoryRegionLaunched(reqs) => {
+                // Poll EVERY sub-batch, not just the head of the queue (see ArrayFetchBatchOpHandle::poll).
+                let mut pending = VecDeque::with_capacity(reqs.len());
                 while let Some(mut req) = reqs.pop_front() {
                     if let Some(mem_region) = req.0.as_mut() {
-                        if let Poll::Ready(mem_region) = Future::poll(Pin::new(mem_region), cx) {
-                            let num_bytes = mem_region.len();
-                            let data_task = unsafe {
-                                mem_region
-                                    .clone()
-                                    .to_base::<Result<R, R>>()
-                                    .get_buffer(0, num_bytes / std::mem::size_of::<Result<R, R>>())
-                                    .spawn()
-                            };
-                            req.0 = None;
-                            req.1 = Some(data_task);
-                            req.3 = Some(mem_region);
-                            cx.waker().wake_by_ref();
-                        }
-                        reqs.push_front(req);
-                        return Poll::Pending;
-                    } else if let Some(rdma) = req.1.as_mut() {
-                        match Future::poll(Pin::new(rdma), cx) {
-                            Poll::Pending => {
-                                reqs.push_front(req);
-                                return Poll::Pending;
+                        match Future::poll(Pin::new(mem_region), cx) {
+                            Poll::Ready(mem_region) => {
+                                let num_bytes = mem_region.len();
+                                let data_task = unsafe {
+                                    mem_region
+                                        .clone()
+                                        .to_base::<Result<R, R>>()
+                                        .get_buffer(0, num_bytes / std::mem::size_of::<Result<R, R>>())
+                                        .spawn()
+                                };
+                                req.0 = None;
+                                req.1 = Some(data_task);
+                                req.3 = Some(mem_region);
                             }
+                            Poll::Pending => {
+                                pending.push_back(req);
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(rdma) = req.1.as_mut() {
+                        match Future::poll(Pin::new(rdma), cx) {
+                            Poll::Pending => pending.push_back(req),
                             Poll::Ready(data) => {
                                 drop(req.3.take());
                                 for (val, idx) in data.into_iter().zip(req.2.iter()) {
@@ -1326,6 +1338,10 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
                     } else {
                         panic!("Both OneSidedMemoryRegion and Rdma are None");
                     }
+                }
+                if !pending.is_empty() {
+                    *reqs = pending;
+                    return Poll::Pending;
                 }
             }
         }

@@ -136,7 +136,7 @@ impl<T: Remote> UcxOptPutFuture<T> {
                 request.wait().expect("ucx put failed");
             }
         } else if !self.local_op {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         self.spawned = true;
     }
@@ -190,7 +190,7 @@ impl<T: Remote> Future for UcxOptPutFuture<T> {
                 return Poll::Pending;
             }
         } else if !*this.local_op {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -236,7 +236,7 @@ impl<T: Remote> UcxOptGetFuture<T> {
         if let Some(request) = self.request.take() {
             request.wait().expect("ucx get failed");
         } else if !self.local_op {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         *self.result
     }
@@ -280,7 +280,7 @@ impl<T: Remote> Future for UcxOptGetFuture<T> {
                 Poll::Ready(Err(e)) => panic!("ucx get failed: {:?}", e),
             }
         } else if !*this.local_op {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -341,7 +341,7 @@ impl<T: Remote> UcxOptGetBufferFuture<T> {
         if let Some(request) = self.request.take() {
             request.wait().expect("ucx get buffer failed");
         } else if !self.local_op {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         if let Some(staged) = self.staged.take() {
             staged.finish();
@@ -396,7 +396,7 @@ impl<T: Remote> Future for UcxOptGetBufferFuture<T> {
                 Poll::Ready(Err(e)) => panic!("ucx get buffer failed: {:?}", e),
             }
         } else if !*this.local_op {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -463,7 +463,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxOptGetIntoBufferFuture<T, B> {
         if let Some(request) = self.request.take() {
             request.wait().expect("ucx get into buffer failed");
         } else if !self.local_op {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         if let Some(staged) = self.staged.take() {
             staged.finish();
@@ -520,7 +520,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxOptGetIntoBufferFuture<T, 
                 Poll::Ready(Err(e)) => panic!("ucx get into buffer failed: {:?}", e),
             }
         } else if !*this.local_op {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -555,7 +555,7 @@ impl CommAllocRdma for UcxOptAlloc {
             self.start() + offset,
             std::mem::size_of::<T>()
         );
-        let local_op = pe == self.my_pe;
+        let local_op = self.direct_op(pe);
         UcxOptPutFuture {
             alloc: self.clone(),
             offset,
@@ -604,7 +604,7 @@ impl CommAllocRdma for UcxOptAlloc {
     ) -> RdmaHandle<T> {
         //  self.put_amt
         //     .fetch_add(src.len() * std::mem::size_of::<T>(), Ordering::SeqCst);
-        let local_op = pe == self.my_pe;
+        let local_op = self.direct_op(pe);
         UcxOptPutFuture {
             alloc: self.clone(),
             offset,
@@ -718,7 +718,7 @@ impl CommAllocRdma for UcxOptAlloc {
         pe: usize,
         offset: usize,
     ) -> RdmaGetHandle<T> {
-        let local_op = pe == self.my_pe;
+        let local_op = self.direct_op(pe);
         UcxOptGetFuture {
             alloc: self.clone(),
             pe,
@@ -756,7 +756,7 @@ impl CommAllocRdma for UcxOptAlloc {
             len,
             self
         );
-        let local_op = pe == self.my_pe;
+        let local_op = self.direct_op(pe);
         UcxOptGetBufferFuture {
             alloc: self.clone(),
             pe,
@@ -796,7 +796,7 @@ impl CommAllocRdma for UcxOptAlloc {
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) -> RdmaGetIntoBufferHandle<T, B> {
-        let local_op = pe == self.my_pe;
+        let local_op = self.direct_op(pe);
         UcxOptGetIntoBufferFuture {
             alloc: self.clone(),
             pe,

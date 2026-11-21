@@ -105,6 +105,11 @@ impl CommProgress for LibfabricComm {
             panic!("libfabric thread wait error: {}", e);
         }
     }
+    fn quiesce(&self) {
+        if let Err(e) = self.ofi.quiesce() {
+            panic!("libfabric quiesce failed: {e:?}");
+        }
+    }
     //#[tracing::instrument(skip_all, level = "debug")]
     fn barrier(&self) {
         self.ofi.barrier().expect("error in libfabric barrier");
@@ -142,7 +147,7 @@ impl Drop for LibfabricComm {
         trace!(target: "drop", "drop LibfabricComm");
         // the staging slabs still count as allocated: complete the operations in flight and give them back (before
         // `runtime_allocs` is cleared, since they hold references to this backend) ahead of the leak check
-        let _ = self.ofi.wait_all();
+        let _ = self.ofi.quiesce();
         self.ofi.staging_release();
         if self.mem_occupied() > 0 {
             println!(

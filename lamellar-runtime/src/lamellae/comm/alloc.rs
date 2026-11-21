@@ -1,6 +1,4 @@
-#[cfg(feature = "enable-shmem-opt")]
 use crate::lamellae::shmem_opt_lamellae::external::ShmemOptExternAlloc;
-#[cfg(feature = "enable-shmem-opt")]
 use crate::lamellae::shmem_opt_lamellae::fabric::{OneSidedShmemOptAlloc, ShmemOptAlloc};
 use crate::lamellae::collective::{
     BroadcastInput, CollectiveAllGatherIntoBufferOpHandle, CollectiveAllGatherOpHandle,
@@ -138,13 +136,10 @@ pub(crate) enum CommAllocInner {
     Raw(usize, usize), //address, size
     LocalAlloc(Arc<LocalAlloc>),
     ShmemAlloc(ShmemAlloc),
-    #[cfg(feature = "enable-shmem-opt")]
     ShmemOptAlloc(ShmemOptAlloc),
     /// Caller-owned memory (e.g. `.data`/`.bss`) made shared with the other PEs; RMA and atomics only.
-    #[cfg(feature = "enable-shmem-opt")]
     ShmemOptExternAlloc(ShmemOptExternAlloc),
     OneSidedShmemAlloc(OneSidedShmemAlloc),
-    #[cfg(feature = "enable-shmem-opt")]
     OneSidedShmemOptAlloc(OneSidedShmemOptAlloc),
     #[cfg(feature = "enable-libfabric-sys")]
     LibfabricSysAlloc(LibfabricSysAlloc),
@@ -176,28 +171,46 @@ impl CommAllocInner {
     /// Address of world PE `pe`'s copy of local address `addr` of this allocation, for
     /// backends where every alloc PE can load every other's memory directly.
     // `pe` and `addr` are only read by the backends that can load a peer's memory directly
-    #[cfg_attr(not(feature = "enable-shmem-opt"), allow(unused_variables))]
     pub(crate) fn peer_addr(&self, pe: usize, addr: usize) -> Option<usize> {
         match self {
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => inner_alloc.peer_copy_addr(pe, addr),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => inner_alloc.peer_copy_addr(pe, addr),
             _ => None,
         }
     }
 
+    /// Hot-path accessor: a small match over the commonly used variants that the compiler always inlines, falling back to
+    /// the full match (`addr_full`) for the rest.  With every backend compiled in the full match has ~25 arms and is no
+    /// longer inlined, which made this call a measurable cost in the command-queue polling loops (batch ops ~2x slower).
+    #[inline(always)]
+    #[allow(unreachable_patterns)]
     pub(crate) fn addr(&self) -> CommAllocAddr {
+        match self {
+            CommAllocInner::Raw(a, _) => CommAllocAddr(*a),
+            CommAllocInner::LocalAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::ShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::ShmemOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::UcxOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::OneSidedUcxOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            _ => self.addr_full(),
+        }
+    }
+
+    /// Full match over every compiled-in backend; reached only for the less common variants (see `addr`).
+    #[cold]
+    #[inline(never)]
+    fn addr_full(&self) -> CommAllocAddr {
         match self {
             CommAllocInner::Raw(addr, _) => CommAllocAddr(*addr),
             CommAllocInner::LocalAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             CommAllocInner::ShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-libfabric")]
             CommAllocInner::LibfabricAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
@@ -237,14 +250,11 @@ impl CommAllocInner {
             CommAllocInner::Raw(_, _) => None,
             CommAllocInner::LocalAlloc(inner_alloc) => inner_alloc.leak(),
             CommAllocInner::ShmemAlloc(inner_alloc) => inner_alloc.leak(),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => inner_alloc.leak(),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => inner_alloc.leak(),
             CommAllocInner::OneSidedShmemAlloc(_inner_alloc) => {
                 panic!("OneSidedShmemAlloc cannot be leaked")
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(_inner_alloc) => {
                 panic!("OneSidedShmemOptAlloc cannot be leaked")
             }
@@ -286,17 +296,38 @@ impl CommAllocInner {
             }
         }
     }
+    /// Hot-path accessor: a small match over the commonly used variants that the compiler always inlines, falling back to
+    /// the full match (`size_full`) for the rest.  With every backend compiled in the full match has ~25 arms and is no
+    /// longer inlined, which made this call a measurable cost in the command-queue polling loops (batch ops ~2x slower).
+    #[inline(always)]
+    #[allow(unreachable_patterns)]
     pub(crate) fn size(&self) -> usize {
+        match self {
+            CommAllocInner::Raw(_, sz) => *sz,
+            CommAllocInner::LocalAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::ShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::ShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::UcxOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::OneSidedUcxOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            _ => self.size_full(),
+        }
+    }
+
+    /// Full match over every compiled-in backend; reached only for the less common variants (see `size`).
+    #[cold]
+    #[inline(never)]
+    fn size_full(&self) -> usize {
         match self {
             CommAllocInner::Raw(_, size) => *size,
             CommAllocInner::LocalAlloc(inner_alloc) => inner_alloc.num_bytes(),
             CommAllocInner::ShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => inner_alloc.num_bytes(),
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
             #[cfg(feature = "enable-libfabric-sys")]
             CommAllocInner::LibfabricSysAlloc(inner_alloc) => inner_alloc.num_bytes(),
@@ -339,13 +370,11 @@ impl CommAllocInner {
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
             ),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => CommAllocInner::ShmemOptAlloc(
                 inner_alloc
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
             ),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => CommAllocInner::ShmemOptExternAlloc(
                 inner_alloc
                     .sub_alloc(offset, size)
@@ -356,7 +385,6 @@ impl CommAllocInner {
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
             ),
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => CommAllocInner::OneSidedShmemOptAlloc(
                 inner_alloc
                     .sub_alloc(offset, size)
@@ -458,18 +486,15 @@ impl CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
@@ -531,6 +556,40 @@ impl CommAllocInner {
             }
         }
     }
+
+    /// Wait for this PE's outstanding one-sided operations on the allocation, without waiting for collectives.  On the UCX
+    /// backends this is the worker flush; on every other backend it is the same as [`CommAllocInner::wait`].
+    pub(crate) fn wait_rma(&self) {
+        match self {
+            #[cfg(feature = "enable-ucx")]
+            CommAllocInner::UcxAlloc(inner_alloc) => inner_alloc.wait_rma(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::UcxOptAlloc(inner_alloc) => inner_alloc.wait_rma(),
+            #[cfg(feature = "enable-ucx")]
+            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => inner_alloc.alloc.wait_rma(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::OneSidedUcxOptAlloc(inner_alloc) => inner_alloc.alloc.wait_rma(),
+            _ => self.wait(),
+        }
+    }
+
+    /// Wait for outstanding collectives that use the allocation.  Only the UCX backends track these separately (their
+    /// [`CommAllocInner::wait_rma`] leaves them out); on every other backend collectives are covered by `wait` and this is a
+    /// no-op.
+    #[allow(dead_code)]
+    pub(crate) fn wait_collectives(&self) {
+        match self {
+            #[cfg(feature = "enable-ucx")]
+            CommAllocInner::UcxAlloc(inner_alloc) => inner_alloc.wait_collectives(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::UcxOptAlloc(inner_alloc) => inner_alloc.wait_collectives(),
+            #[cfg(feature = "enable-ucx")]
+            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => inner_alloc.alloc.wait_collectives(),
+            #[cfg(feature = "enable-ucx-opt")]
+            CommAllocInner::OneSidedUcxOptAlloc(inner_alloc) => inner_alloc.alloc.wait_collectives(),
+            _ => {}
+        }
+    }
 }
 
 impl CommAllocRdma for CommAllocInner {
@@ -552,18 +611,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
@@ -634,18 +690,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
@@ -711,18 +764,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
@@ -794,18 +844,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
@@ -875,18 +922,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
@@ -957,18 +1001,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
@@ -1033,18 +1074,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
@@ -1115,18 +1153,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
@@ -1195,18 +1230,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
@@ -1278,18 +1310,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
@@ -1355,18 +1384,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
@@ -1439,18 +1465,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
@@ -1521,18 +1544,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
@@ -1604,18 +1624,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
@@ -1686,18 +1703,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
@@ -1767,18 +1781,15 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
@@ -1853,18 +1864,15 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
@@ -1935,18 +1943,15 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
@@ -2011,18 +2016,15 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
@@ -2093,18 +2095,15 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
@@ -2169,18 +2168,15 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
@@ -2252,18 +2248,15 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
@@ -2334,18 +2327,15 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
@@ -2418,18 +2408,15 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
@@ -2501,18 +2488,15 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
@@ -2587,11 +2571,9 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_all(scheduler, counters, index, len, op)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_all(scheduler, counters, index, len, op)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -2662,11 +2644,9 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_into_buffer(scheduler, counters, index, len, op, buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_into_buffer(scheduler, counters, index, len, op, buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -2735,11 +2715,9 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_in_place(scheduler, counters, src_and_dst, op)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_in_place(scheduler, counters, src_and_dst, op)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -2821,11 +2799,9 @@ impl CommAllocCollectiveReduce for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce(scheduler, counters, op, index, len, root_pe)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.reduce(scheduler, counters, op, index, len, root_pe)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -2895,11 +2871,9 @@ impl CommAllocCollectiveReduce for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_into_buffer(scheduler, counters, op, index, len, root_or_buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_into_buffer(scheduler, counters, op, index, len, root_or_buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3028,11 +3002,9 @@ impl CommAllocCollectiveAllGather for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.gather_all(scheduler, counters, index, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.gather_all(scheduler, counters, index, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3101,11 +3073,9 @@ impl CommAllocCollectiveAllGather for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.gather_all_into_buffer(scheduler, counters, index, len, buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.gather_all_into_buffer(scheduler, counters, index, len, buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3177,11 +3147,9 @@ impl CommAllocCollectiveGather for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.gather(scheduler, counters, index, len, root_pe)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.gather(scheduler, counters, index, len, root_pe)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3250,11 +3218,9 @@ impl CommAllocCollectiveGather for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.gather_into_buffer(scheduler, counters, index, len, root_or_buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.gather_into_buffer(scheduler, counters, index, len, root_or_buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3326,11 +3292,9 @@ impl CommAllocCollectiveAllToAll for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.alltoall(scheduler, counters, index, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.alltoall(scheduler, counters, index, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3400,11 +3364,9 @@ impl CommAllocCollectiveAllToAll for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.alltoall_into_buffer(scheduler, counters, index, len, buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.alltoall_into_buffer(scheduler, counters, index, len, buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3460,11 +3422,9 @@ impl CommAllocCollectiveBroadcast for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.broadcast(scheduler, counters, src_or_root_pe, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.broadcast(scheduler, counters, src_or_root_pe, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3532,11 +3492,9 @@ impl CommAllocCollectiveBroadcast for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.broadcast_into_buffer(scheduler, counters, root_or_buffer, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.broadcast_into_buffer(scheduler, counters, root_or_buffer, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3607,11 +3565,9 @@ impl CommAllocCollectiveScatter for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.scatter(scheduler, counters, src_or_root_pe, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.scatter(scheduler, counters, src_or_root_pe, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3681,11 +3637,9 @@ impl CommAllocCollectiveScatter for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.scatter_into_buffer(scheduler, counters, buf, src_or_root_pe, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.scatter_into_buffer(scheduler, counters, buf, src_or_root_pe, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3757,11 +3711,9 @@ impl CommAllocCollectiveReduceScatter for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter(scheduler, counters, op, index, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter(scheduler, counters, op, index, len)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
@@ -3831,11 +3783,9 @@ impl CommAllocCollectiveReduceScatter for CommAllocInner {
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter_into_buffer(scheduler, counters, op, index, len, buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter_into_buffer(scheduler, counters, op, index, len, buffer)
             }
-            #[cfg(feature = "enable-shmem-opt")]
             CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }

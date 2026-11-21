@@ -15,6 +15,13 @@
 //! behind a cross-process lock. The team leader allocates and publishes the offset to each
 //! member through a per-(leader, member) slot.
 //!
+//! Backing (`LAMELLAR_SHMEM_OPT_BACKING` = `tmpfs` (default) | `xpmem`): with `xpmem` each PE's
+//! region is instead ordinary anonymous memory (THP-eligible, not charged to /dev/shm) exported
+//! with `xpmem_make` over the whole region; every other PE `xpmem_get` + `xpmem_attach`es it at
+//! exactly `base + pe * REGION`. Any failure on any PE makes the whole job fall back to tmpfs.
+//! The segids travel through the control segment. See `xpmem_init` and `Drop` for the
+//! kernel-module semantics relied on.
+//!
 //! All shm names are unlinked right after init, so nothing is left in `/dev/shm` even if
 //! a PE is killed.
 
@@ -42,6 +49,14 @@ const WINDOW_ALIGN: usize = 1 << 30; // 1 GiB
 const MAX_WINDOW: usize = 32 << 40; // 32 TiB of the 128 TiB x86-64 user VA (a 64 TiB window is not found at 64 PEs)
 const DEFAULT_REGION: usize = 1 << 40; // 1 TiB
 const INIT_TIMEOUT: Duration = Duration::from_secs(120);
+// bound on the xpmem teardown wait for all peers to detach; on expiry the owner skips xpmem_remove/munmap
+// and leaves the cleanup to process exit rather than risk blocking
+#[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
+const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
+const SEG_NONE: u64 = 0; // segid slot not yet published
+#[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
+const SEG_FAILED: u64 = u64::MAX; // xpmem_make failed
 const SPIN_BEFORE_YIELD: usize = 1 << 10;
 
 pub(crate) const SMALL_GRANULE: usize = 4096;
@@ -100,6 +115,11 @@ struct CtlHeader {
     region_shift: AtomicUsize,
     base: AtomicUsize,
     map_fail: [AtomicUsize; MAX_MAP_ATTEMPTS],
+    // collective backing decision (see `ShmemOptHeap::new`)
+    xp_want: AtomicUsize,
+    xp_unusable: AtomicUsize,
+    xp_attach_fail: AtomicUsize,
+    xp_detached: CachePadded<AtomicUsize>,
     bar_count: CachePadded<AtomicUsize>,
     bar_gen: CachePadded<AtomicUsize>,
     lock: CachePadded<AtomicUsize>,
@@ -119,7 +139,8 @@ struct AllocSlot {
 fn ctl_len(num_pes: usize) -> usize {
     round_up(
         std::mem::size_of::<CtlHeader>()
-            + num_pes * num_pes * std::mem::size_of::<CachePadded<AllocSlot>>(),
+            + num_pes * num_pes * std::mem::size_of::<CachePadded<AllocSlot>>()
+            + num_pes * std::mem::size_of::<AtomicU64>(),
         SMALL_GRANULE,
     )
 }
@@ -148,6 +169,36 @@ fn region_shift_for(num_pes: usize) -> u32 {
     region.trailing_zeros()
 }
 
+fn env_flag(name: &str) -> bool {
+    std::env::var(name).map(|v| v == "1").unwrap_or(false)
+}
+
+/// `LAMELLAR_SHMEM_OPT_BACKING`: true for `xpmem`; anything else (unset, `tmpfs`) is the tmpfs default.
+fn xpmem_requested() -> bool {
+    match std::env::var("LAMELLAR_SHMEM_OPT_BACKING") {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "xpmem" => true,
+            "" | "tmpfs" => false,
+            other => {
+                eprintln!("lamellar shmem-opt: unknown LAMELLAR_SHMEM_OPT_BACKING={other:?}; using tmpfs");
+                false
+            }
+        },
+        Err(_) => false,
+    }
+}
+
+/// This process's xpmem state when the active backing is xpmem.
+#[cfg(feature = "enable-xpmem")]
+struct XpmemState {
+    /// our own exported segment
+    segid: i64,
+    /// (pe, apid) of every peer region we attached (at `region_base(pe)`)
+    peers: Vec<(usize, i64)>,
+}
+#[cfg(not(feature = "enable-xpmem"))]
+struct XpmemState;
+
 pub(crate) struct ShmemOptHeap {
     base: usize,
     region_shift: u32,
@@ -157,6 +208,7 @@ pub(crate) struct ShmemOptHeap {
     ctl: *mut CtlHeader,
     ctl_len: usize,
     shutting_down: AtomicBool,
+    xp: Option<XpmemState>,
 }
 
 unsafe impl Send for ShmemOptHeap {}
@@ -181,7 +233,25 @@ impl ShmemOptHeap {
         let ctl_len = ctl_len(num_pes);
 
         let ctl = unsafe { Self::attach_ctl(num_pes, my_pe, job_id, ctl_len, region_shift) };
-        let my_fd = unsafe { Self::create_region_file(job_id, my_pe, region_len) };
+
+        // Backing decision, collective through the control segment, made before any region is
+        // mapped: xpmem only if EVERY PE asked for it and found it usable. A PE that asked for
+        // xpmem does not create its tmpfs file up front (the default path is unchanged).
+        let want = xpmem_requested();
+        let mut my_reason = String::new();
+        if want {
+            let hdr = unsafe { &*ctl };
+            hdr.xp_want.fetch_add(1, Ordering::AcqRel);
+            if let Err(e) = Self::xpmem_available() {
+                my_reason = e;
+                hdr.xp_unusable.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        let mut my_fd = if want {
+            None
+        } else {
+            Some(unsafe { Self::create_region_file(job_id, my_pe, region_len) })
+        };
 
         let mut heap = ShmemOptHeap {
             base: 0,
@@ -192,23 +262,239 @@ impl ShmemOptHeap {
             ctl,
             ctl_len,
             shutting_down: AtomicBool::new(false),
+            xp: None,
         };
-        // every region file exists after this barrier
+        // every region file exists (tmpfs default) / every vote is in (xpmem requested) after this barrier
         heap.barrier();
 
+        let n_want = heap.hdr().xp_want.load(Ordering::Acquire);
+        let n_unusable = heap.hdr().xp_unusable.load(Ordering::Acquire);
+        let mut backing_xpmem = n_want == num_pes && n_unusable == 0;
+        let verbose = env_flag("LAMELLAR_SHMEM_OPT_VERBOSE");
+
         heap.base = unsafe { heap.reserve_window() };
-        unsafe { heap.map_regions(job_id, my_fd) };
+        if backing_xpmem {
+            backing_xpmem = unsafe { heap.xpmem_init(&mut my_reason) };
+            if !backing_xpmem && my_pe == 0 {
+                eprintln!(
+                    "lamellar shmem-opt: LAMELLAR_SHMEM_OPT_BACKING=xpmem failed ({}); falling back to tmpfs for all PEs",
+                    if my_reason.is_empty() { "an xpmem attach at the exact address failed on some PE" } else { &my_reason }
+                );
+            }
+        } else if n_want > 0 && my_pe == 0 {
+            eprintln!(
+                "lamellar shmem-opt: LAMELLAR_SHMEM_OPT_BACKING=xpmem requested on {n_want}/{num_pes} PEs, \
+                 unusable on {n_unusable} ({}); falling back to tmpfs for all PEs",
+                if my_reason.is_empty() { "see other PEs" } else { &my_reason }
+            );
+        }
+        if !backing_xpmem {
+            if n_want > 0 {
+                // fallback: PEs that asked for xpmem skipped file creation; n_want and the xpmem_init
+                // outcome are job-wide agreed, so every PE takes this branch together
+                if my_fd.is_none() {
+                    my_fd = Some(unsafe { Self::create_region_file(job_id, my_pe, region_len) });
+                }
+                heap.barrier();
+            }
+            unsafe { heap.map_regions(job_id, my_fd.unwrap()) };
+        }
         heap.barrier();
 
         // every PE has mapped every file: names are no longer needed
         unsafe {
-            libc::shm_unlink(shm_name(job_id, &my_pe.to_string()).as_ptr());
+            if !backing_xpmem {
+                libc::shm_unlink(shm_name(job_id, &my_pe.to_string()).as_ptr());
+            }
             if my_pe == 0 {
                 libc::shm_unlink(shm_name(job_id, "ctl").as_ptr());
             }
         }
+        if verbose && my_pe == 0 {
+            eprintln!(
+                "lamellar shmem-opt: heap backing = {} (requested {}), {} PEs, region {:#x}, window {:#x}",
+                if backing_xpmem { "xpmem" } else { "tmpfs" },
+                if n_want > 0 { "xpmem" } else { "tmpfs" },
+                num_pes,
+                region_len,
+                heap.base
+            );
+        }
         debug!(target: "shmem", "shmem-opt heap ready: {:?}", heap);
         heap
+    }
+
+    fn xpmem_available() -> Result<(), String> {
+        #[cfg(feature = "enable-xpmem")]
+        {
+            if let Err(e) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/xpmem") {
+                return Err(format!("cannot open /dev/xpmem: {e}"));
+            }
+            if unsafe { lamellar_xpmem_sys::xpmem_version() } < 0 {
+                return Err("xpmem_version() failed".to_string());
+            }
+            Ok(())
+        }
+        #[cfg(not(feature = "enable-xpmem"))]
+        Err("lamellar was built without the enable-xpmem feature".to_string())
+    }
+
+    #[cfg(not(feature = "enable-xpmem"))]
+    unsafe fn xpmem_init(&mut self, _reason: &mut String) -> bool {
+        unreachable!("xpmem_available() is Err without the enable-xpmem feature")
+    }
+
+    /// Anonymous region + `xpmem_make` + segid exchange + exact-address attach of every peer.
+    /// Collective; returns the same value on every PE. On `false` everything xpmem has been undone
+    /// (peers detached, own segment removed) and the window is a bare reservation again.
+    ///
+    /// Kernel-module semantics relied on (hjelmn/xpmem; the module source is not vendored here, so
+    /// these come from the xpmem design and the feasibility runs in perf/xpmem_va):
+    ///  * `xpmem_attach(apid, off, size, vaddr)` with a free `vaddr` or one inside our PROT_NONE
+    ///    reservation maps there (replacing the reservation); overlapping a live mapping gives EINVAL;
+    ///  * `xpmem_make` does not pin memory, so a sparse 1 TiB region costs nothing; remote faults
+    ///    get_user_pages on the owner's mm;
+    ///  * `xpmem_detach(vaddr)`/munmap of an attachment only touches the attacher's mm.
+    #[cfg(feature = "enable-xpmem")]
+    unsafe fn xpmem_init(&mut self, reason: &mut String) -> bool {
+        use lamellar_xpmem_sys::*;
+        let hdr = &*self.ctl;
+        let region_len = self.region_len();
+        let me = self.my_pe;
+        let rw = libc::PROT_READ | libc::PROT_WRITE;
+        let mut my_fail = false;
+        let mut segid: i64 = -1;
+
+        // 1. own region: anonymous memory over our slot of the reservation
+        let own = self.region_base(me);
+        let p = libc::mmap(
+            own as *mut libc::c_void,
+            region_len,
+            rw,
+            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | libc::MAP_FIXED,
+            -1,
+            0,
+        );
+        if p as usize != own {
+            *reason = format!("anonymous mmap of own region failed: {}", errno_str());
+            my_fail = true;
+        } else {
+            libc::madvise(own as *mut libc::c_void, region_len, libc::MADV_HUGEPAGE);
+            // 2. export it; publish the segid (or the failure) for the peers
+            segid = xpmem_make(own as *mut _, region_len, XPMEM_PERMIT_MODE as i32, 0o600usize as *mut _);
+            if segid == -1 {
+                *reason = format!("xpmem_make failed: {}", errno_str());
+                my_fail = true;
+            }
+        }
+        self.segid_slot(me)
+            .store(if my_fail { SEG_FAILED } else { segid as u64 }, Ordering::Release);
+        if my_fail {
+            hdr.xp_attach_fail.fetch_add(1, Ordering::AcqRel);
+        }
+        self.barrier_or_panic("xpmem segid exchange");
+
+        // 3. attach every peer at exactly its universal address
+        let mut peers: Vec<(usize, i64)> = Vec::new();
+        if !my_fail {
+            for pe in 0..self.num_pes {
+                if pe == me {
+                    continue;
+                }
+                let seg = self.segid_slot(pe).load(Ordering::Acquire);
+                if seg == SEG_NONE || seg == SEG_FAILED {
+                    *reason = format!("PE {pe} has no xpmem segment");
+                    my_fail = true;
+                    break;
+                }
+                let apid = xpmem_get(seg as i64, XPMEM_RDWR as i32, XPMEM_PERMIT_MODE as i32, std::ptr::null_mut());
+                if apid == -1 {
+                    *reason = format!("xpmem_get(PE {pe}): {}", errno_str());
+                    my_fail = true;
+                    break;
+                }
+                let want_addr = self.region_base(pe);
+                let att = xpmem_attach(xpmem_addr { apid, offset: 0 }, region_len, want_addr as *mut _);
+                if att as isize == -1 {
+                    *reason = format!("xpmem_attach(PE {pe}) at {want_addr:#x}: {}", errno_str());
+                    xpmem_release(apid);
+                    my_fail = true;
+                    break;
+                }
+                if att as usize != want_addr {
+                    *reason = format!("xpmem_attach(PE {pe}) returned {:#x}, wanted {want_addr:#x}", att as usize);
+                    xpmem_detach(att);
+                    xpmem_release(apid);
+                    my_fail = true;
+                    break;
+                }
+                peers.push((pe, apid));
+            }
+            if my_fail {
+                hdr.xp_attach_fail.fetch_add(1, Ordering::AcqRel);
+            }
+        }
+        self.barrier_or_panic("xpmem attach");
+
+        if hdr.xp_attach_fail.load(Ordering::Acquire) == 0 {
+            self.xp = Some(XpmemState { segid, peers });
+            return true;
+        }
+
+        // 4. job-wide fallback: detach/release everything, wait until every PE has done so, only then
+        // remove our own segment (never while a peer might still be attached).
+        for &(pe, apid) in &peers {
+            xpmem_detach(self.region_base(pe) as *mut _);
+            xpmem_release(apid);
+        }
+        self.barrier_or_panic("xpmem fallback detach");
+        if segid != -1 {
+            xpmem_remove(segid);
+        }
+        false
+    }
+
+    #[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
+    fn segid_slot(&self, pe: usize) -> &AtomicU64 {
+        unsafe {
+            let p = (self.ctl as *mut u8)
+                .add(std::mem::size_of::<CtlHeader>())
+                .add(self.num_pes * self.num_pes * std::mem::size_of::<CachePadded<AllocSlot>>())
+                as *const AtomicU64;
+            &*p.add(pe)
+        }
+    }
+
+    /// Barrier bounded by `timeout`; false on expiry (the barrier state is then unusable).
+    fn barrier_timeout(&self, timeout: Duration) -> bool {
+        let hdr = self.hdr();
+        let gen = hdr.bar_gen.load(Ordering::Acquire);
+        if hdr.bar_count.fetch_add(1, Ordering::AcqRel) + 1 == self.num_pes {
+            hdr.bar_count.store(0, Ordering::Relaxed);
+            hdr.bar_gen.store(gen.wrapping_add(1), Ordering::Release);
+            return true;
+        }
+        let start = Instant::now();
+        let mut spins = 0usize;
+        while hdr.bar_gen.load(Ordering::Acquire) == gen {
+            if spins < SPIN_BEFORE_YIELD {
+                std::hint::spin_loop();
+                spins += 1;
+            } else {
+                std::thread::yield_now();
+                if start.elapsed() > timeout {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn barrier_or_panic(&self, what: &str) {
+        assert!(
+            self.barrier_timeout(INIT_TIMEOUT),
+            "shmem-opt: timed out in barrier ({what}) waiting for the other PEs"
+        );
     }
 
     unsafe fn attach_ctl(
@@ -568,7 +854,15 @@ impl ShmemOptHeap {
             for &pe in pes {
                 let addr = (self.region_base(pe) + off) as *mut libc::c_void;
                 unsafe {
-                    if libc::madvise(addr, len, libc::MADV_REMOVE) != 0 {
+                    if self.xp.is_some() && pe == self.my_pe {
+                        // anonymous private memory: DONTNEED returns fresh zero pages
+                        if libc::madvise(addr, len, libc::MADV_DONTNEED) != 0 {
+                            std::ptr::write_bytes(addr as *mut u8, 0, len);
+                        }
+                    } else if self.xp.is_some() {
+                        // a peer's anonymous memory through xpmem: only its owner can drop pages
+                        std::ptr::write_bytes(addr as *mut u8, 0, len);
+                    } else if libc::madvise(addr, len, libc::MADV_REMOVE) != 0 {
                         std::ptr::write_bytes(addr as *mut u8, 0, len);
                     }
                 }
@@ -580,6 +874,50 @@ impl ShmemOptHeap {
 
 impl Drop for ShmemOptHeap {
     fn drop(&mut self) {
+        #[cfg(feature = "enable-xpmem")]
+        if let Some(xp) = self.xp.take() {
+            // Teardown ordering (never block forever):
+            //  1. detach + release every peer attachment (touches only our own mm);
+            //  2. announce it in the control segment;
+            //  3. wait, bounded, until every PE has announced; only then `xpmem_remove` our own
+            //     segment, so the owner never removes (or unmaps) memory a peer is still attached to
+            //     or may still be touching;
+            //  4. on timeout (a peer is stuck or died) skip remove/munmap and leave the cleanup to
+            //     process exit, which the module handles (release of the tgid's segs/aps/attaches).
+            unsafe {
+                use lamellar_xpmem_sys::*;
+                for &(pe, apid) in &xp.peers {
+                    xpmem_detach(self.region_base(pe) as *mut _);
+                    xpmem_release(apid);
+                }
+                let hdr = &*self.ctl;
+                hdr.xp_detached.fetch_add(1, Ordering::AcqRel);
+                let start = Instant::now();
+                let mut all = false;
+                while start.elapsed() < TEARDOWN_TIMEOUT {
+                    if hdr.xp_detached.load(Ordering::Acquire) >= self.num_pes {
+                        all = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_micros(200));
+                }
+                if all {
+                    if xp.segid != -1 {
+                        xpmem_remove(xp.segid);
+                    }
+                    if self.base != 0 {
+                        libc::munmap(self.base as *mut libc::c_void, self.window_len);
+                    }
+                } else {
+                    eprintln!(
+                        "lamellar shmem-opt: PE {} timed out waiting for peers to detach xpmem regions; leaving cleanup to process exit",
+                        self.my_pe
+                    );
+                }
+                libc::munmap(self.ctl as *mut libc::c_void, self.ctl_len);
+            }
+            return;
+        }
         unsafe {
             if self.base != 0 {
                 libc::munmap(self.base as *mut libc::c_void, self.window_len);

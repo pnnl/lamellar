@@ -45,7 +45,6 @@ fn active_features() -> Vec<&'static str> {
         "enable-ucx",
         "enable-ucx-opt",
         "enable-libfabric-sys-opt",
-        "enable-shmem-opt",
         "tokio-executor",
         "disable-runtime-warnings",
         "runtime-warnings-panic",
