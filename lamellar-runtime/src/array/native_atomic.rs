@@ -1852,52 +1852,52 @@ impl NativeAtomicType {
             match self {
                 NativeAtomicType::I8 => {
                     let dst = &mut *(dst_addr as *mut i8);
-                    let src = &*(src_addr as *mut i8 as *mut AtomicI8);
+                    let src = AtomicI8::from_ptr(src_addr as *mut i8);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NativeAtomicType::I16 => {
                     let dst = &mut *(dst_addr as *mut i16);
-                    let src = &*(src_addr as *mut i16 as *mut AtomicI16);
+                    let src = AtomicI16::from_ptr(src_addr as *mut i16);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NativeAtomicType::I32 => {
                     let dst = &mut *(dst_addr as *mut i32);
-                    let src = &*(src_addr as *mut i32 as *mut AtomicI32);
+                    let src = AtomicI32::from_ptr(src_addr as *mut i32);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NativeAtomicType::I64 => {
                     let dst = &mut *(dst_addr as *mut i64);
-                    let src = &*(src_addr as *mut i64 as *mut AtomicI64);
+                    let src = AtomicI64::from_ptr(src_addr as *mut i64);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NativeAtomicType::Isize => {
                     let dst = &mut *(dst_addr as *mut isize);
-                    let src = &*(src_addr as *mut isize as *mut AtomicIsize);
+                    let src = AtomicIsize::from_ptr(src_addr as *mut isize);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NativeAtomicType::U8 => {
                     let dst = &mut *(dst_addr as *mut u8);
-                    let src = &*(src_addr as *mut u8 as *mut AtomicU8);
+                    let src = AtomicU8::from_ptr(src_addr as *mut u8);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NativeAtomicType::U16 => {
                     let dst = &mut *(dst_addr as *mut u16);
-                    let src = &*(src_addr as *mut u16 as *mut AtomicU16);
+                    let src = AtomicU16::from_ptr(src_addr as *mut u16);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NativeAtomicType::U32 => {
                     let dst = &mut *(dst_addr as *mut u32);
-                    let src = &*(src_addr as *mut u32 as *mut AtomicU32);
+                    let src = AtomicU32::from_ptr(src_addr as *mut u32);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NativeAtomicType::U64 => {
                     let dst = &mut *(dst_addr as *mut u64);
-                    let src = &*(src_addr as *mut u64 as *mut AtomicU64);
+                    let src = AtomicU64::from_ptr(src_addr as *mut u64);
                     *dst = src.load(Ordering::SeqCst);
                 }
                 NativeAtomicType::Usize => {
                     let dst = &mut *(dst_addr as *mut usize);
-                    let src = &*(src_addr as *mut usize as *mut AtomicUsize);
+                    let src = AtomicUsize::from_ptr(src_addr as *mut usize);
                     *dst = src.load(Ordering::SeqCst);
                 }
             }
@@ -1909,52 +1909,52 @@ impl NativeAtomicType {
         unsafe {
             match self {
                 NativeAtomicType::I8 => {
-                    let dst = &*(dst_addr as *mut i8 as *mut AtomicI8);
+                    let dst = AtomicI8::from_ptr(dst_addr as *mut i8);
                     let src = *(src_addr as *mut i8);
                     dst.store(src, Ordering::SeqCst);
                 }
                 NativeAtomicType::I16 => {
-                    let dst = &*(dst_addr as *mut i16 as *mut AtomicI16);
+                    let dst = AtomicI16::from_ptr(dst_addr as *mut i16);
                     let src = *(src_addr as *mut i16);
                     dst.store(src, Ordering::SeqCst);
                 }
                 NativeAtomicType::I32 => {
-                    let dst = &*(dst_addr as *mut i32 as *mut AtomicI32);
+                    let dst = AtomicI32::from_ptr(dst_addr as *mut i32);
                     let src = *(src_addr as *mut i32);
                     dst.store(src, Ordering::SeqCst);
                 }
                 NativeAtomicType::I64 => {
-                    let dst = &*(dst_addr as *mut i64 as *mut AtomicI64);
+                    let dst = AtomicI64::from_ptr(dst_addr as *mut i64);
                     let src = *(src_addr as *mut i64);
                     dst.store(src, Ordering::SeqCst);
                 }
                 NativeAtomicType::Isize => {
-                    let dst = &*(dst_addr as *mut isize as *mut AtomicIsize);
+                    let dst = AtomicIsize::from_ptr(dst_addr as *mut isize);
                     let src = *(src_addr as *mut isize);
                     dst.store(src, Ordering::SeqCst);
                 }
                 NativeAtomicType::U8 => {
-                    let dst = &*(dst_addr as *mut u8 as *mut AtomicU8);
+                    let dst = AtomicU8::from_ptr(dst_addr as *mut u8);
                     let src = *(src_addr as *mut u8);
                     dst.store(src, Ordering::SeqCst);
                 }
                 NativeAtomicType::U16 => {
-                    let dst = &*(dst_addr as *mut u16 as *mut AtomicU16);
+                    let dst = AtomicU16::from_ptr(dst_addr as *mut u16);
                     let src = *(src_addr as *mut u16);
                     dst.store(src, Ordering::SeqCst);
                 }
                 NativeAtomicType::U32 => {
-                    let dst = &*(dst_addr as *mut u32 as *mut AtomicU32);
+                    let dst = AtomicU32::from_ptr(dst_addr as *mut u32);
                     let src = *(src_addr as *mut u32);
                     dst.store(src, Ordering::SeqCst);
                 }
                 NativeAtomicType::U64 => {
-                    let dst = &*(dst_addr as *mut u64 as *mut AtomicU64);
+                    let dst = AtomicU64::from_ptr(dst_addr as *mut u64);
                     let src = *(src_addr as *mut u64);
                     dst.store(src, Ordering::SeqCst);
                 }
                 NativeAtomicType::Usize => {
-                    let dst = &*(dst_addr as *mut usize as *mut AtomicUsize);
+                    let dst = AtomicUsize::from_ptr(dst_addr as *mut usize);
                     let src = *(src_addr as *mut usize);
                     dst.store(src, Ordering::SeqCst);
                 }

@@ -104,43 +104,43 @@ macro_rules! ptr_nat_load {
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
-                    *(&(&*($self.value as *const AtomicI8)).load(Ordering::SeqCst) as *const i8
+                    *(&(AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>())).load(Ordering::SeqCst) as *const i8
                         as *const T)
                 }
                 NativeAtomicType::I16 => {
-                    *(&(&*($self.value as *const AtomicI16)).load(Ordering::SeqCst) as *const i16
+                    *(&(AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>())).load(Ordering::SeqCst) as *const i16
                         as *const T)
                 }
                 NativeAtomicType::I32 => {
-                    *(&(&*($self.value as *const AtomicI32)).load(Ordering::SeqCst) as *const i32
+                    *(&(AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>())).load(Ordering::SeqCst) as *const i32
                         as *const T)
                 }
                 NativeAtomicType::I64 => {
-                    *(&(&*($self.value as *const AtomicI64)).load(Ordering::SeqCst) as *const i64
+                    *(&(AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>())).load(Ordering::SeqCst) as *const i64
                         as *const T)
                 }
                 NativeAtomicType::Isize => {
-                    *(&(&*($self.value as *const AtomicIsize)).load(Ordering::SeqCst)
+                    *(&(AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>())).load(Ordering::SeqCst)
                         as *const isize as *const T)
                 }
                 NativeAtomicType::U8 => {
-                    *(&(&*($self.value as *const AtomicU8)).load(Ordering::SeqCst) as *const u8
+                    *(&(AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>())).load(Ordering::SeqCst) as *const u8
                         as *const T)
                 }
                 NativeAtomicType::U16 => {
-                    *(&(&*($self.value as *const AtomicU16)).load(Ordering::SeqCst) as *const u16
+                    *(&(AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>())).load(Ordering::SeqCst) as *const u16
                         as *const T)
                 }
                 NativeAtomicType::U32 => {
-                    *(&(&*($self.value as *const AtomicU32)).load(Ordering::SeqCst) as *const u32
+                    *(&(AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>())).load(Ordering::SeqCst) as *const u32
                         as *const T)
                 }
                 NativeAtomicType::U64 => {
-                    *(&(&*($self.value as *const AtomicU64)).load(Ordering::SeqCst) as *const u64
+                    *(&(AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>())).load(Ordering::SeqCst) as *const u64
                         as *const T)
                 }
                 NativeAtomicType::Usize => {
-                    *(&(&*($self.value as *const AtomicUsize)).load(Ordering::SeqCst)
+                    *(&(AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>())).load(Ordering::SeqCst)
                         as *const usize as *const T)
                 }
             }
@@ -152,25 +152,25 @@ macro_rules! ptr_nat_store {
     ($self:ident, $val:ident) => {
         unsafe {
             match $self.orig_t {
-                NativeAtomicType::I8 => (&*($self.value as *const AtomicI8))
+                NativeAtomicType::I8 => (AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>()))
                     .store(*(&$val as *const T as *const i8), Ordering::SeqCst),
-                NativeAtomicType::I16 => (&*($self.value as *const AtomicI16))
+                NativeAtomicType::I16 => (AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>()))
                     .store(*(&$val as *const T as *const i16), Ordering::SeqCst),
-                NativeAtomicType::I32 => (&*($self.value as *const AtomicI32))
+                NativeAtomicType::I32 => (AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>()))
                     .store(*(&$val as *const T as *const i32), Ordering::SeqCst),
-                NativeAtomicType::I64 => (&*($self.value as *const AtomicI64))
+                NativeAtomicType::I64 => (AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>()))
                     .store(*(&$val as *const T as *const i64), Ordering::SeqCst),
-                NativeAtomicType::Isize => (&*($self.value as *const AtomicIsize))
+                NativeAtomicType::Isize => (AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>()))
                     .store(*(&$val as *const T as *const isize), Ordering::SeqCst),
-                NativeAtomicType::U8 => (&*($self.value as *const AtomicU8))
+                NativeAtomicType::U8 => (AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>()))
                     .store(*(&$val as *const T as *const u8), Ordering::SeqCst),
-                NativeAtomicType::U16 => (&*($self.value as *const AtomicU16))
+                NativeAtomicType::U16 => (AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>()))
                     .store(*(&$val as *const T as *const u16), Ordering::SeqCst),
-                NativeAtomicType::U32 => (&*($self.value as *const AtomicU32))
+                NativeAtomicType::U32 => (AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>()))
                     .store(*(&$val as *const T as *const u32), Ordering::SeqCst),
-                NativeAtomicType::U64 => (&*($self.value as *const AtomicU64))
+                NativeAtomicType::U64 => (AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>()))
                     .store(*(&$val as *const T as *const u64), Ordering::SeqCst),
-                NativeAtomicType::Usize => (&*($self.value as *const AtomicUsize))
+                NativeAtomicType::Usize => (AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>()))
                     .store(*(&$val as *const T as *const usize), Ordering::SeqCst),
             }
         }
@@ -183,52 +183,52 @@ macro_rules! ptr_nat_fetch_op {
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
-                    *(&(&*($self.value as *const AtomicI8))
+                    *(&(AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>()))
                         .$op(*(&$val as *const T as *const i8), Ordering::SeqCst)
                         as *const i8 as *const T)
                 }
                 NativeAtomicType::I16 => {
-                    *(&(&*($self.value as *const AtomicI16))
+                    *(&(AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>()))
                         .$op(*(&$val as *const T as *const i16), Ordering::SeqCst)
                         as *const i16 as *const T)
                 }
                 NativeAtomicType::I32 => {
-                    *(&(&*($self.value as *const AtomicI32))
+                    *(&(AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>()))
                         .$op(*(&$val as *const T as *const i32), Ordering::SeqCst)
                         as *const i32 as *const T)
                 }
                 NativeAtomicType::I64 => {
-                    *(&(&*($self.value as *const AtomicI64))
+                    *(&(AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>()))
                         .$op(*(&$val as *const T as *const i64), Ordering::SeqCst)
                         as *const i64 as *const T)
                 }
                 NativeAtomicType::Isize => {
-                    *(&(&*($self.value as *const AtomicIsize))
+                    *(&(AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>()))
                         .$op(*(&$val as *const T as *const isize), Ordering::SeqCst)
                         as *const isize as *const T)
                 }
                 NativeAtomicType::U8 => {
-                    *(&(&*($self.value as *const AtomicU8))
+                    *(&(AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>()))
                         .$op(*(&$val as *const T as *const u8), Ordering::SeqCst)
                         as *const u8 as *const T)
                 }
                 NativeAtomicType::U16 => {
-                    *(&(&*($self.value as *const AtomicU16))
+                    *(&(AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>()))
                         .$op(*(&$val as *const T as *const u16), Ordering::SeqCst)
                         as *const u16 as *const T)
                 }
                 NativeAtomicType::U32 => {
-                    *(&(&*($self.value as *const AtomicU32))
+                    *(&(AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>()))
                         .$op(*(&$val as *const T as *const u32), Ordering::SeqCst)
                         as *const u32 as *const T)
                 }
                 NativeAtomicType::U64 => {
-                    *(&(&*($self.value as *const AtomicU64))
+                    *(&(AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>()))
                         .$op(*(&$val as *const T as *const u64), Ordering::SeqCst)
                         as *const u64 as *const T)
                 }
                 NativeAtomicType::Usize => {
-                    *(&(&*($self.value as *const AtomicUsize))
+                    *(&(AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>()))
                         .$op(*(&$val as *const T as *const usize), Ordering::SeqCst)
                         as *const usize as *const T)
                 }
@@ -243,7 +243,7 @@ macro_rules! ptr_nat_fetch_cas {
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
-                    let a = &*($self.value as *const AtomicI8);
+                    let a = AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>());
                     let v = *(&$val as *const T as *const i8);
                     let mut cur = a.load(Ordering::SeqCst);
                     let mut new = cur $op v;
@@ -255,7 +255,7 @@ macro_rules! ptr_nat_fetch_cas {
                     *(&cur as *const i8 as *const T)
                 }
                 NativeAtomicType::I16 => {
-                    let a = &*($self.value as *const AtomicI16);
+                    let a = AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>());
                     let v = *(&$val as *const T as *const i16);
                     let mut cur = a.load(Ordering::SeqCst);
                     let mut new = cur $op v;
@@ -267,7 +267,7 @@ macro_rules! ptr_nat_fetch_cas {
                     *(&cur as *const i16 as *const T)
                 }
                 NativeAtomicType::I32 => {
-                    let a = &*($self.value as *const AtomicI32);
+                    let a = AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>());
                     let v = *(&$val as *const T as *const i32);
                     let mut cur = a.load(Ordering::SeqCst);
                     let mut new = cur $op v;
@@ -279,7 +279,7 @@ macro_rules! ptr_nat_fetch_cas {
                     *(&cur as *const i32 as *const T)
                 }
                 NativeAtomicType::I64 => {
-                    let a = &*($self.value as *const AtomicI64);
+                    let a = AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>());
                     let v = *(&$val as *const T as *const i64);
                     let mut cur = a.load(Ordering::SeqCst);
                     let mut new = cur $op v;
@@ -291,7 +291,7 @@ macro_rules! ptr_nat_fetch_cas {
                     *(&cur as *const i64 as *const T)
                 }
                 NativeAtomicType::Isize => {
-                    let a = &*($self.value as *const AtomicIsize);
+                    let a = AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>());
                     let v = *(&$val as *const T as *const isize);
                     let mut cur = a.load(Ordering::SeqCst);
                     let mut new = cur $op v;
@@ -303,7 +303,7 @@ macro_rules! ptr_nat_fetch_cas {
                     *(&cur as *const isize as *const T)
                 }
                 NativeAtomicType::U8 => {
-                    let a = &*($self.value as *const AtomicU8);
+                    let a = AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>());
                     let v = *(&$val as *const T as *const u8);
                     let mut cur = a.load(Ordering::SeqCst);
                     let mut new = cur $op v;
@@ -315,7 +315,7 @@ macro_rules! ptr_nat_fetch_cas {
                     *(&cur as *const u8 as *const T)
                 }
                 NativeAtomicType::U16 => {
-                    let a = &*($self.value as *const AtomicU16);
+                    let a = AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>());
                     let v = *(&$val as *const T as *const u16);
                     let mut cur = a.load(Ordering::SeqCst);
                     let mut new = cur $op v;
@@ -327,7 +327,7 @@ macro_rules! ptr_nat_fetch_cas {
                     *(&cur as *const u16 as *const T)
                 }
                 NativeAtomicType::U32 => {
-                    let a = &*($self.value as *const AtomicU32);
+                    let a = AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>());
                     let v = *(&$val as *const T as *const u32);
                     let mut cur = a.load(Ordering::SeqCst);
                     let mut new = cur $op v;
@@ -339,7 +339,7 @@ macro_rules! ptr_nat_fetch_cas {
                     *(&cur as *const u32 as *const T)
                 }
                 NativeAtomicType::U64 => {
-                    let a = &*($self.value as *const AtomicU64);
+                    let a = AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>());
                     let v = *(&$val as *const T as *const u64);
                     let mut cur = a.load(Ordering::SeqCst);
                     let mut new = cur $op v;
@@ -351,7 +351,7 @@ macro_rules! ptr_nat_fetch_cas {
                     *(&cur as *const u64 as *const T)
                 }
                 NativeAtomicType::Usize => {
-                    let a = &*($self.value as *const AtomicUsize);
+                    let a = AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>());
                     let v = *(&$val as *const T as *const usize);
                     let mut cur = a.load(Ordering::SeqCst);
                     let mut new = cur $op v;
@@ -372,7 +372,7 @@ macro_rules! ptr_nat_swap {
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
-                    let a = &*($self.value as *const AtomicI8);
+                    let a = AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>());
                     let new = *(&$val as *const T as *const i8);
                     let mut cur = a.load(Ordering::SeqCst);
                     while a
@@ -385,7 +385,7 @@ macro_rules! ptr_nat_swap {
                     *(&cur as *const i8 as *const T)
                 }
                 NativeAtomicType::I16 => {
-                    let a = &*($self.value as *const AtomicI16);
+                    let a = AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>());
                     let new = *(&$val as *const T as *const i16);
                     let mut cur = a.load(Ordering::SeqCst);
                     while a
@@ -398,7 +398,7 @@ macro_rules! ptr_nat_swap {
                     *(&cur as *const i16 as *const T)
                 }
                 NativeAtomicType::I32 => {
-                    let a = &*($self.value as *const AtomicI32);
+                    let a = AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>());
                     let new = *(&$val as *const T as *const i32);
                     let mut cur = a.load(Ordering::SeqCst);
                     while a
@@ -411,7 +411,7 @@ macro_rules! ptr_nat_swap {
                     *(&cur as *const i32 as *const T)
                 }
                 NativeAtomicType::I64 => {
-                    let a = &*($self.value as *const AtomicI64);
+                    let a = AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>());
                     let new = *(&$val as *const T as *const i64);
                     let mut cur = a.load(Ordering::SeqCst);
                     while a
@@ -424,7 +424,7 @@ macro_rules! ptr_nat_swap {
                     *(&cur as *const i64 as *const T)
                 }
                 NativeAtomicType::Isize => {
-                    let a = &*($self.value as *const AtomicIsize);
+                    let a = AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>());
                     let new = *(&$val as *const T as *const isize);
                     let mut cur = a.load(Ordering::SeqCst);
                     while a
@@ -437,7 +437,7 @@ macro_rules! ptr_nat_swap {
                     *(&cur as *const isize as *const T)
                 }
                 NativeAtomicType::U8 => {
-                    let a = &*($self.value as *const AtomicU8);
+                    let a = AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>());
                     let new = *(&$val as *const T as *const u8);
                     let mut cur = a.load(Ordering::SeqCst);
                     while a
@@ -450,7 +450,7 @@ macro_rules! ptr_nat_swap {
                     *(&cur as *const u8 as *const T)
                 }
                 NativeAtomicType::U16 => {
-                    let a = &*($self.value as *const AtomicU16);
+                    let a = AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>());
                     let new = *(&$val as *const T as *const u16);
                     let mut cur = a.load(Ordering::SeqCst);
                     while a
@@ -463,7 +463,7 @@ macro_rules! ptr_nat_swap {
                     *(&cur as *const u16 as *const T)
                 }
                 NativeAtomicType::U32 => {
-                    let a = &*($self.value as *const AtomicU32);
+                    let a = AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>());
                     let new = *(&$val as *const T as *const u32);
                     let mut cur = a.load(Ordering::SeqCst);
                     while a
@@ -476,7 +476,7 @@ macro_rules! ptr_nat_swap {
                     *(&cur as *const u32 as *const T)
                 }
                 NativeAtomicType::U64 => {
-                    let a = &*($self.value as *const AtomicU64);
+                    let a = AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>());
                     let new = *(&$val as *const T as *const u64);
                     let mut cur = a.load(Ordering::SeqCst);
                     while a
@@ -489,7 +489,7 @@ macro_rules! ptr_nat_swap {
                     *(&cur as *const u64 as *const T)
                 }
                 NativeAtomicType::Usize => {
-                    let a = &*($self.value as *const AtomicUsize);
+                    let a = AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>());
                     let new = *(&$val as *const T as *const usize);
                     let mut cur = a.load(Ordering::SeqCst);
                     while a
@@ -511,7 +511,7 @@ macro_rules! ptr_nat_compare_exchange {
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
-                    *(&(&*($self.value as *const AtomicI8)).compare_exchange(
+                    *(&(AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>())).compare_exchange(
                         *(&$old as *const T as *const i8),
                         *(&$new as *const T as *const i8),
                         Ordering::SeqCst,
@@ -519,7 +519,7 @@ macro_rules! ptr_nat_compare_exchange {
                     ) as *const Result<i8, i8> as *mut Result<T, T>)
                 }
                 NativeAtomicType::I16 => {
-                    *(&(&*($self.value as *const AtomicI16)).compare_exchange(
+                    *(&(AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>())).compare_exchange(
                         *(&$old as *const T as *const i16),
                         *(&$new as *const T as *const i16),
                         Ordering::SeqCst,
@@ -527,7 +527,7 @@ macro_rules! ptr_nat_compare_exchange {
                     ) as *const Result<i16, i16> as *mut Result<T, T>)
                 }
                 NativeAtomicType::I32 => {
-                    *(&(&*($self.value as *const AtomicI32)).compare_exchange(
+                    *(&(AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>())).compare_exchange(
                         *(&$old as *const T as *const i32),
                         *(&$new as *const T as *const i32),
                         Ordering::SeqCst,
@@ -535,7 +535,7 @@ macro_rules! ptr_nat_compare_exchange {
                     ) as *const Result<i32, i32> as *mut Result<T, T>)
                 }
                 NativeAtomicType::I64 => {
-                    *(&(&*($self.value as *const AtomicI64)).compare_exchange(
+                    *(&(AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>())).compare_exchange(
                         *(&$old as *const T as *const i64),
                         *(&$new as *const T as *const i64),
                         Ordering::SeqCst,
@@ -543,7 +543,7 @@ macro_rules! ptr_nat_compare_exchange {
                     ) as *const Result<i64, i64> as *mut Result<T, T>)
                 }
                 NativeAtomicType::Isize => {
-                    *(&(&*($self.value as *const AtomicIsize)).compare_exchange(
+                    *(&(AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>())).compare_exchange(
                         *(&$old as *const T as *const isize),
                         *(&$new as *const T as *const isize),
                         Ordering::SeqCst,
@@ -551,7 +551,7 @@ macro_rules! ptr_nat_compare_exchange {
                     ) as *const Result<isize, isize> as *mut Result<T, T>)
                 }
                 NativeAtomicType::U8 => {
-                    *(&(&*($self.value as *const AtomicU8)).compare_exchange(
+                    *(&(AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>())).compare_exchange(
                         *(&$old as *const T as *const u8),
                         *(&$new as *const T as *const u8),
                         Ordering::SeqCst,
@@ -559,7 +559,7 @@ macro_rules! ptr_nat_compare_exchange {
                     ) as *const Result<u8, u8> as *mut Result<T, T>)
                 }
                 NativeAtomicType::U16 => {
-                    *(&(&*($self.value as *const AtomicU16)).compare_exchange(
+                    *(&(AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>())).compare_exchange(
                         *(&$old as *const T as *const u16),
                         *(&$new as *const T as *const u16),
                         Ordering::SeqCst,
@@ -567,7 +567,7 @@ macro_rules! ptr_nat_compare_exchange {
                     ) as *const Result<u16, u16> as *mut Result<T, T>)
                 }
                 NativeAtomicType::U32 => {
-                    *(&(&*($self.value as *const AtomicU32)).compare_exchange(
+                    *(&(AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>())).compare_exchange(
                         *(&$old as *const T as *const u32),
                         *(&$new as *const T as *const u32),
                         Ordering::SeqCst,
@@ -575,7 +575,7 @@ macro_rules! ptr_nat_compare_exchange {
                     ) as *const Result<u32, u32> as *mut Result<T, T>)
                 }
                 NativeAtomicType::U64 => {
-                    *(&(&*($self.value as *const AtomicU64)).compare_exchange(
+                    *(&(AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>())).compare_exchange(
                         *(&$old as *const T as *const u64),
                         *(&$new as *const T as *const u64),
                         Ordering::SeqCst,
@@ -583,7 +583,7 @@ macro_rules! ptr_nat_compare_exchange {
                     ) as *const Result<u64, u64> as *mut Result<T, T>)
                 }
                 NativeAtomicType::Usize => {
-                    *(&(&*($self.value as *const AtomicUsize)).compare_exchange(
+                    *(&(AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>())).compare_exchange(
                         *(&$old as *const T as *const usize),
                         *(&$new as *const T as *const usize),
                         Ordering::SeqCst,
@@ -600,7 +600,7 @@ macro_rules! ptr_nat_compare_exchange_eps {
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
-                    let a = &*($self.value as *const AtomicI8);
+                    let a = AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>());
                     let old_a = *(&$old as *const T as *const i8);
                     let val_a = *(&$val as *const T as *const i8);
                     let eps_a = *(&$eps as *const T as *const i8);
@@ -627,7 +627,7 @@ macro_rules! ptr_nat_compare_exchange_eps {
                         as *mut Result<T, T>)
                 }
                 NativeAtomicType::I16 => {
-                    let a = &*($self.value as *const AtomicI16);
+                    let a = AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>());
                     let old_a = *(&$old as *const T as *const i16);
                     let val_a = *(&$val as *const T as *const i16);
                     let eps_a = *(&$eps as *const T as *const i16);
@@ -654,7 +654,7 @@ macro_rules! ptr_nat_compare_exchange_eps {
                         as *mut Result<T, T>)
                 }
                 NativeAtomicType::I32 => {
-                    let a = &*($self.value as *const AtomicI32);
+                    let a = AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>());
                     let old_a = *(&$old as *const T as *const i32);
                     let val_a = *(&$val as *const T as *const i32);
                     let eps_a = *(&$eps as *const T as *const i32);
@@ -681,7 +681,7 @@ macro_rules! ptr_nat_compare_exchange_eps {
                         as *mut Result<T, T>)
                 }
                 NativeAtomicType::I64 => {
-                    let a = &*($self.value as *const AtomicI64);
+                    let a = AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>());
                     let old_a = *(&$old as *const T as *const i64);
                     let val_a = *(&$val as *const T as *const i64);
                     let eps_a = *(&$eps as *const T as *const i64);
@@ -708,7 +708,7 @@ macro_rules! ptr_nat_compare_exchange_eps {
                         as *mut Result<T, T>)
                 }
                 NativeAtomicType::Isize => {
-                    let a = &*($self.value as *const AtomicIsize);
+                    let a = AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>());
                     let old_a = *(&$old as *const T as *const isize);
                     let val_a = *(&$val as *const T as *const isize);
                     let eps_a = *(&$eps as *const T as *const isize);
@@ -735,7 +735,7 @@ macro_rules! ptr_nat_compare_exchange_eps {
                         as *mut Result<T, T>)
                 }
                 NativeAtomicType::U8 => {
-                    let a = &*($self.value as *const AtomicU8);
+                    let a = AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>());
                     let old_a = *(&$old as *const T as *const u8);
                     let val_a = *(&$val as *const T as *const u8);
                     let eps_a = *(&$eps as *const T as *const u8);
@@ -762,7 +762,7 @@ macro_rules! ptr_nat_compare_exchange_eps {
                         as *mut Result<T, T>)
                 }
                 NativeAtomicType::U16 => {
-                    let a = &*($self.value as *const AtomicU16);
+                    let a = AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>());
                     let old_a = *(&$old as *const T as *const u16);
                     let val_a = *(&$val as *const T as *const u16);
                     let eps_a = *(&$eps as *const T as *const u16);
@@ -789,7 +789,7 @@ macro_rules! ptr_nat_compare_exchange_eps {
                         as *mut Result<T, T>)
                 }
                 NativeAtomicType::U32 => {
-                    let a = &*($self.value as *const AtomicU32);
+                    let a = AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>());
                     let old_a = *(&$old as *const T as *const u32);
                     let val_a = *(&$val as *const T as *const u32);
                     let eps_a = *(&$eps as *const T as *const u32);
@@ -816,7 +816,7 @@ macro_rules! ptr_nat_compare_exchange_eps {
                         as *mut Result<T, T>)
                 }
                 NativeAtomicType::U64 => {
-                    let a = &*($self.value as *const AtomicU64);
+                    let a = AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>());
                     let old_a = *(&$old as *const T as *const u64);
                     let val_a = *(&$val as *const T as *const u64);
                     let eps_a = *(&$eps as *const T as *const u64);
@@ -843,7 +843,7 @@ macro_rules! ptr_nat_compare_exchange_eps {
                         as *mut Result<T, T>)
                 }
                 NativeAtomicType::Usize => {
-                    let a = &*($self.value as *const AtomicUsize);
+                    let a = AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>());
                     let old_a = *(&$old as *const T as *const usize);
                     let val_a = *(&$val as *const T as *const usize);
                     let eps_a = *(&$eps as *const T as *const usize);
