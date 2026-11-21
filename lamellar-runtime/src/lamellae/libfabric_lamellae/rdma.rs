@@ -537,6 +537,10 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricGetIntoBufferFuture<
 /// latter into its own buffers). A larger heap source is staged through
 /// registered memory and completed synchronously, since nothing could
 /// otherwise keep the staging block alive until the DMA finishes.
+///
+/// # Safety
+/// `src` must stay valid until the put completes: registered sources and sources below the inject size are fine as is,
+/// a larger unregistered `src` is staged and completed here; `offset` must lie within `alloc` (checked by `inner_put`).
 unsafe fn put_buffer_unmanaged_impl<T: Remote>(
     alloc: &LibfabricAlloc,
     pes: impl Iterator<Item = usize>,
@@ -547,7 +551,10 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
     let slice = src.as_slice();
     if src.is_registered() || std::mem::size_of_val(slice) < alloc.ofi.inject_size() {
         for pe in pes {
-            LibfabricAlloc::inner_put(alloc, pe, offset, slice, false).expect(what);
+            // SAFETY: `slice` is `src`'s live slice and is either registered or below the inject size (the provider copies it at post time); the `None` staging fallback keeps the original fire-and-forget behaviour and relies on this fn's contract that `src` outlives the put; `inner_put` bounds-checks `offset` against the allocation.
+            unsafe {
+                LibfabricAlloc::inner_put(alloc, pe, offset, slice, false).expect(what);
+            }
         }
         return;
     }
@@ -556,16 +563,26 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
         .staging_alloc(std::mem::size_of_val(slice), std::mem::align_of::<T>())
     {
         Some(staging) => {
-            staging.as_mut_slice::<T>().copy_from_slice(slice);
-            let staged = staging.as_slice::<T>();
+            // SAFETY: `staging` is exclusively owned here and sized/aligned for `[T]`; its bytes are not yet initialized and are only overwritten by `copy_from_slice`, which assumes `T: Remote` is plain data.
+            unsafe {
+                staging.as_mut_slice::<T>().copy_from_slice(slice);
+            }
+            // SAFETY: the staging region was just fully written by `copy_from_slice` above, is aligned for `T`, and nothing mutates it while the slice is alive.
+            let staged = unsafe { staging.as_slice::<T>() };
             for pe in pes {
-                LibfabricAlloc::inner_put(alloc, pe, offset, staged, false).expect(what);
+                // SAFETY: `staged` is the registered staging block, which stays alive until `wait_all` below completes the puts; `inner_put` bounds-checks `offset` against the allocation.
+                unsafe {
+                    LibfabricAlloc::inner_put(alloc, pe, offset, staged, false).expect(what);
+                }
             }
             alloc.ofi.wait_all().expect(what);
         }
         None => {
             for pe in pes {
-                LibfabricAlloc::inner_put(alloc, pe, offset, slice, false).expect(what);
+                // SAFETY: `slice` is `src`'s live slice and is either registered or below the inject size (the provider copies it at post time); the `None` staging fallback keeps the original fire-and-forget behaviour and relies on this fn's contract that `src` outlives the put; `inner_put` bounds-checks `offset` against the allocation.
+                unsafe {
+                    LibfabricAlloc::inner_put(alloc, pe, offset, slice, false).expect(what);
+                }
             }
         }
     }
@@ -573,6 +590,10 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
 
 /// Blocking GET into `dst`, routed through registered staging memory when
 /// available so the provider never registers `dst` on the fly.
+///
+/// # Safety
+/// `dst` must stay valid and exclusively accessible until the get completes (immediately for a blocking get);
+/// `offset` must lie within `alloc` (checked by the inner get).
 unsafe fn blocking_get_staged<T: Remote>(
     alloc: &LibfabricAlloc,
     pe: usize,
@@ -585,17 +606,25 @@ unsafe fn blocking_get_staged<T: Remote>(
         .ofi
         .staging_alloc(std::mem::size_of_val(dst), std::mem::align_of::<T>());
     let target: &mut [T] = match &staging {
-        Some(staging) => staging.as_mut_slice::<T>(),
+        // SAFETY: `staging` is exclusively owned here and sized/aligned for `[T]`; its bytes are uninitialized until the get below fills them, and the code assumes `T: Remote` is plain data.
+        Some(staging) => unsafe { staging.as_mut_slice::<T>() },
         None => dst,
     };
     let res = if small {
-        LibfabricAlloc::inner_get_small(alloc, pe, offset, target, true)
+        // SAFETY: `target` is the exclusively borrowed `dst` or the staging block; `blocking` is true so the get completes before this returns, and the inner call bounds-checks `offset` against the allocation.
+        unsafe {
+            LibfabricAlloc::inner_get_small(alloc, pe, offset, target, true)
+        }
     } else {
-        LibfabricAlloc::inner_get(alloc, pe, offset, target, true)
+        // SAFETY: `target` is the exclusively borrowed `dst` or the staging block; `blocking` is true so the get completes before this returns, and the inner call bounds-checks `offset` against the allocation.
+        unsafe {
+            LibfabricAlloc::inner_get(alloc, pe, offset, target, true)
+        }
     };
     res.expect(what);
     if let Some(staging) = staging {
-        dst.copy_from_slice(staging.as_slice::<T>());
+        // SAFETY: the blocking get above completed and filled the whole staging region, which is aligned for `T` and not mutated while the slice is alive.
+        dst.copy_from_slice(unsafe { staging.as_slice::<T>() });
     }
 }
 
@@ -603,6 +632,10 @@ unsafe fn blocking_get_staged<T: Remote>(
 /// backing store (memregions, `CommSlice`) keeps the original fire-and-forget
 /// semantics; a heap backing store is staged and completed synchronously,
 /// since nothing could otherwise copy the result out later.
+///
+/// # Safety
+/// `dst` must stay valid and exclusively accessible until the get completes (immediately for a blocking get);
+/// `offset` must lie within `alloc` (checked by the inner get).
 unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
     alloc: &LibfabricAlloc,
     pe: usize,
@@ -610,17 +643,23 @@ unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
     dst: &mut LamellarBuffer<T, B>,
 ) {
     if dst.is_registered() {
-        LibfabricAlloc::inner_get(alloc, pe, offset, dst.as_mut_slice(), false)
-            .expect("error in get_into_buffer_unmanaged");
+        // SAFETY: `dst` is a registered backing store; `blocking` is false, so per this fn's contract the caller keeps `dst` alive until the get completes, and `inner_get` bounds-checks `offset` against the allocation.
+        unsafe {
+            LibfabricAlloc::inner_get(alloc, pe, offset, dst.as_mut_slice(), false)
+                .expect("error in get_into_buffer_unmanaged");
+        }
     } else {
-        blocking_get_staged(
-            alloc,
-            pe,
-            offset,
-            dst.as_mut_slice(),
-            false,
-            "error in get_into_buffer_unmanaged",
-        );
+        // SAFETY: `blocking_get_staged` has the same contract as this fn, which the caller upholds; it completes the get before returning.
+        unsafe {
+            blocking_get_staged(
+                alloc,
+                pe,
+                offset,
+                dst.as_mut_slice(),
+                false,
+                "error in get_into_buffer_unmanaged",
+            );
+        }
     }
 }
 

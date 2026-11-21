@@ -537,6 +537,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricSysOptGetIntoBufferF
 /// staging memory, which is parked on the `OptOfi` until the next `wait_all`
 /// (the point the caller's `quiet` contract already requires the source to be
 /// stable until), so the put stays asynchronous.
+///
+/// # Safety
+/// `alloc` must be live and `pes` valid PEs of its group; `src` must stay valid for the duration of the call.
 unsafe fn put_buffer_unmanaged_impl<T: Remote>(
     alloc: &LibfabricSysOptAlloc,
     pes: impl Iterator<Item = usize>,
@@ -546,7 +549,8 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
     let slice = src.as_slice();
     if src.is_registered() || std::mem::size_of_val(slice) < alloc.ofi.inject_size() {
         for pe in pes {
-            LibfabricSysOptAlloc::inner_put(alloc, pe, offset, slice, false);
+            // SAFETY: `alloc` is live and `pe` is a PE of its group (fn contract); `slice` is the live source slice borrowed from `src`.
+            unsafe { LibfabricSysOptAlloc::inner_put(alloc, pe, offset, slice, false) };
         }
         return;
     }
@@ -555,16 +559,20 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
         .staging_alloc(std::mem::size_of_val(slice), std::mem::align_of::<T>())
     {
         Some(staging) => {
-            staging.as_mut_slice::<T>().copy_from_slice(slice);
-            let staged = staging.as_slice::<T>();
+            // SAFETY: `staging` was allocated with `size_of_val(slice)` bytes aligned for `T` and is exclusively held here until parked, so the unique `&mut [T]` does not alias.
+            unsafe { staging.as_mut_slice::<T>() }.copy_from_slice(slice);
+            // SAFETY: same staging block as above, now fully initialized by `copy_from_slice`; the earlier `&mut` slice is no longer used.
+            let staged = unsafe { staging.as_slice::<T>() };
             for pe in pes {
-                LibfabricSysOptAlloc::inner_put(alloc, pe, offset, staged, false);
+                // SAFETY: `alloc` is live and `pe` is a PE of its group (fn contract); `staged` is the initialized staging block, kept alive until `park_staging` below.
+                unsafe { LibfabricSysOptAlloc::inner_put(alloc, pe, offset, staged, false) };
             }
             alloc.ofi.park_staging(staging, None);
         }
         None => {
             for pe in pes {
-                LibfabricSysOptAlloc::inner_put(alloc, pe, offset, slice, false);
+                // SAFETY: `alloc` is live and `pe` is a PE of its group (fn contract); `slice` is the live source slice borrowed from `src`.
+                unsafe { LibfabricSysOptAlloc::inner_put(alloc, pe, offset, slice, false) };
             }
         }
     }
@@ -583,16 +591,20 @@ unsafe fn blocking_get_staged<T: Remote>(
         .ofi
         .staging_alloc(std::mem::size_of_val(dst), std::mem::align_of::<T>());
     let target: &mut [T] = match &staging {
-        Some(staging) => staging.as_mut_slice::<T>(),
+        // SAFETY: `staging` was allocated with `size_of_val(dst)` bytes aligned for `T` and is exclusively held here, so the unique `&mut [T]` does not alias.
+        Some(staging) => unsafe { staging.as_mut_slice::<T>() },
         None => dst,
     };
     if small {
-        LibfabricSysOptAlloc::inner_get_small(alloc, pe, offset, target, true);
+        // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `target` is a live, exclusively borrowed slice and the call blocks until completion.
+        unsafe { LibfabricSysOptAlloc::inner_get_small(alloc, pe, offset, target, true) };
     } else {
-        LibfabricSysOptAlloc::inner_get(alloc, pe, offset, target, true);
+        // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `target` is a live, exclusively borrowed slice and the call blocks until completion.
+        unsafe { LibfabricSysOptAlloc::inner_get(alloc, pe, offset, target, true) };
     }
     if let Some(staging) = staging {
-        dst.copy_from_slice(staging.as_slice::<T>());
+        // SAFETY: the blocking get above has completed and filled the staging block; the earlier `&mut` slice is no longer used.
+        dst.copy_from_slice(unsafe { staging.as_slice::<T>() });
     }
 }
 
@@ -609,7 +621,8 @@ unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
     mut dst: LamellarBuffer<T, B>,
 ) {
     if dst.is_registered() {
-        LibfabricSysOptAlloc::inner_get(alloc, pe, offset, dst.as_mut_slice(), false);
+        // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `dst` is registered and kept alive by the caller-owned buffer until the get completes.
+        unsafe { LibfabricSysOptAlloc::inner_get(alloc, pe, offset, dst.as_mut_slice(), false) };
         return;
     }
     match alloc
@@ -617,7 +630,8 @@ unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
         .staging_alloc(std::mem::size_of_val(dst.as_slice()), std::mem::align_of::<T>())
     {
         Some(staging) => {
-            LibfabricSysOptAlloc::inner_get(alloc, pe, offset, staging.as_mut_slice::<T>(), false);
+            // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `staging` is exclusively held, sized and aligned for `dst`, and parked below until the transfer completes.
+            unsafe { LibfabricSysOptAlloc::inner_get(alloc, pe, offset, staging.as_mut_slice::<T>(), false) };
             alloc.ofi.park_staging(
                 staging,
                 Some(Box::new(move |staging: &Staging| {
@@ -625,7 +639,8 @@ unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
                 })),
             );
         }
-        None => blocking_get_staged(alloc, pe, offset, dst.as_mut_slice(), false),
+        // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `dst` is a live exclusively borrowed slice.
+        None => unsafe { blocking_get_staged(alloc, pe, offset, dst.as_mut_slice(), false) },
     }
 }
 

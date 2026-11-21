@@ -34,11 +34,14 @@ use crate::{
 #[cfg(feature = "enable-on-node-shmem")]
 use crate::lamellae::shmem_utils::{attach_shmem_segment, ShmemSegment};
 
+/// # Safety
+/// `fid` must be null or point to a live libfabric object that is not used after this call.
 unsafe fn close_fid(name: &str, fid: *mut libfabric_sys::fid) {
     if fid.is_null() {
         return;
     }
-    let ret = libfabric_sys::inlined_fi_close(fid);
+    // SAFETY: `fid` is non-null (checked above) and, per this fn's contract, a live libfabric fid that is not used again after closing.
+    let ret = unsafe { libfabric_sys::inlined_fi_close(fid) };
     if ret != 0 {
         eprintln!("Error closing libfabric-sys {name}: {ret}");
     }
@@ -175,9 +178,11 @@ impl TicketCtx {
     /// Reverses [`Self::leak`]: reclaims the `Box<TicketCtx>` and the `Arc<Ticket>` it carried.
     /// `ctx` must be a pointer produced by `leak` and not already reclaimed.
     unsafe fn reclaim(ctx: *mut std::ffi::c_void) -> Arc<Ticket> {
-        let boxed = Box::from_raw(ctx as *mut TicketCtx);
+        // SAFETY: `ctx` was produced by `leak` via `Box::into_raw` of a `TicketCtx` and has not been reclaimed yet (contract of `reclaim`).
+        let boxed = unsafe { Box::from_raw(ctx as *mut TicketCtx) };
         crate::lamellae::comm::TRACKED_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
-        Arc::from_raw(boxed.ticket)
+        // SAFETY: `boxed.ticket` came from `Arc::into_raw` in `leak` and this is the single reclamation of that strong count.
+        unsafe { Arc::from_raw(boxed.ticket) }
     }
 }
 
@@ -1999,24 +2004,32 @@ impl OptOfi {
     /// Binds and enables a newly registered MR when the negotiated domain
     /// requires endpoint-bound memory regions (`FI_MR_ENDPOINT`). No-op for
     /// providers that don't require it (everything reachable today).
+    ///
+    /// # Safety
+    /// `mr` must be a live, registered libfabric memory region and `self.comm_group` must have a valid endpoint and `info_entry`.
     unsafe fn bind_and_enable_mr_if_required(
         &self,
         mr: *mut libfabric_sys::fid_mr,
     ) -> AllocResult<()> {
-        let mr_mode = (*(*self.comm_group.info_entry).domain_attr).mr_mode as u32;
+        // SAFETY: `info_entry` and its `domain_attr` are valid for the lifetime of the comm group (set up by libfabric at start-up).
+        let mr_mode = unsafe { (*(*self.comm_group.info_entry).domain_attr).mr_mode } as u32;
         if mr_mode & libfabric_sys::FI_MR_ENDPOINT == 0 {
             return Ok(());
         }
-        let ret = libfabric_sys::inlined_fi_mr_bind(mr, &mut (*self.comm_group.ep).fid, 0);
+        // SAFETY: `mr` is a live MR (fn contract) and `comm_group.ep` is the valid endpoint owned by the comm group; both derefs and the FFI call use those live objects.
+        let ret = unsafe { libfabric_sys::inlined_fi_mr_bind(mr, &mut (*self.comm_group.ep).fid, 0) };
         if ret != 0 {
             eprintln!("Error binding memory region to endpoint: {}", ret);
-            close_fid("memory region", &mut (*mr).fid);
+            // SAFETY: `mr` is a live MR (fn contract); the bind failed so the MR is closed here and not used afterwards (error is returned).
+            unsafe { close_fid("memory region", &mut (*mr).fid) };
             Err(AllocError::FabricAllocationError(-ret as i32))?;
         }
-        let ret = libfabric_sys::inlined_fi_mr_enable(mr);
+        // SAFETY: `mr` is a live MR (fn contract), bound to the endpoint above.
+        let ret = unsafe { libfabric_sys::inlined_fi_mr_enable(mr) };
         if ret != 0 {
             eprintln!("Error enabling memory region: {}", ret);
-            close_fid("memory region", &mut (*mr).fid);
+            // SAFETY: `mr` is a live MR (fn contract); enabling failed so it is closed here and not used afterwards (error is returned).
+            unsafe { close_fid("memory region", &mut (*mr).fid) };
             Err(AllocError::FabricAllocationError(-ret as i32))?;
         }
         Ok(())
@@ -2973,10 +2986,13 @@ fn build_same_node_segments(
 }
 
 impl LibfabricSysOptAlloc {
+    /// # Safety
+    /// `value` must be valid for reads and writes of `size_of::<OFI>()` bytes.
     unsafe fn negate_atomic_value<OFI>(value: *mut OFI) {
         let num_bytes = std::mem::size_of::<OFI>();
         let mut bytes = vec![0u8; num_bytes];
-        std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes);
+        // SAFETY: `value` is readable for `size_of::<OFI>()` bytes (fn contract) and `bytes` is a fresh local Vec of exactly `num_bytes`.
+        unsafe { std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes) };
         for byte in bytes.iter_mut() {
             *byte = !*byte;
         }
@@ -3002,7 +3018,8 @@ impl LibfabricSysOptAlloc {
         }
 
         // let mut result = std::mem::MaybeUninit::<OFI>::uninit();
-        std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes);
+        // SAFETY: `value` is writable for `size_of::<OFI>()` bytes (fn contract) and `bytes` holds exactly `num_bytes` initialized bytes.
+        unsafe { std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes) };
     }
 
     fn new(
@@ -3344,6 +3361,9 @@ impl LibfabricSysOptAlloc {
         self.mr.clone()
     }
 
+    /// # Safety
+    /// `pe` must be a PE of this allocation's group, and the allocation's local memory, its registered remote
+    /// mappings and the communication group's libfabric objects must be live; `src_addr` must stay valid for the transfer.
     pub(crate) unsafe fn inner_put<T: Copy>(
         &self,
         pe: usize,
@@ -3354,20 +3374,22 @@ impl LibfabricSysOptAlloc {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
         assert!(offset + src_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
-            std::ptr::copy(
+            // SAFETY: `src_addr` is readable for `len * size_of::<T>()` bytes and the destination `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`); `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 src_addr.as_ptr() as *const u8,
                 (self.start() + offset) as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return;
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
+            // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 src_addr.as_ptr() as *const u8,
                 addr.as_ptr::<u8>() as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return;
         }
         let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
@@ -3375,7 +3397,8 @@ impl LibfabricSysOptAlloc {
             pe
         ));
 
-        let mut remote_dst_addr = remote_alloc_info.mem_address().add(offset);
+        // SAFETY: `remote_dst`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
+        let mut remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
         debug!(
             "Inner Put: Remote destination address for PE {}: base_addr {:?} offset<T> {} size_of<T> {} len {} {:?}-{:?} {} bytes",
             pe,
@@ -3384,13 +3407,15 @@ impl LibfabricSysOptAlloc {
             std::mem::size_of::<T>(),
             src_addr.len(),
             remote_dst_addr,
-            remote_dst_addr.add(std::mem::size_of_val(src_addr)),
+            // SAFETY: `remote_dst`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
+            unsafe { remote_dst_addr.add(std::mem::size_of_val(src_addr)) },
             std::mem::size_of_val(src_addr)
         );
         let remote_key = remote_alloc_info.key();
         let cg = &self.ofi.comm_group;
         if std::mem::size_of_val(src_addr)
-            < (*(*self.ofi.comm_group.info_entry).tx_attr).inject_size
+            // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
+            < unsafe { (*(*self.ofi.comm_group.info_entry).tx_attr).inject_size }
         {
             trace!(
                 target: "libfabric-sys",
@@ -3413,7 +3438,8 @@ impl LibfabricSysOptAlloc {
             while curr_idx < src_addr.len() {
                 let msg_len = std::cmp::min(
                     src_addr.len() - curr_idx,
-                    (*(*self.ofi.comm_group.info_entry).ep_attr).max_msg_size
+                    // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
+                    unsafe { (*(*self.ofi.comm_group.info_entry).ep_attr).max_msg_size }
                         / std::mem::size_of::<T>(),
                 );
 
@@ -3440,12 +3466,15 @@ impl LibfabricSysOptAlloc {
                     )
                 });
 
-                remote_dst_addr = remote_dst_addr.add(msg_len * std::mem::size_of::<T>());
+                // SAFETY: `remote_dst`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
+                remote_dst_addr = unsafe { remote_dst_addr.add(msg_len * std::mem::size_of::<T>()) };
                 curr_idx += msg_len;
             }
         }
     }
 
+    /// # Safety
+    /// Same requirements as [`Self::inner_put`], with `dst_addr` valid for writes for the duration of the transfer.
     pub(crate) unsafe fn inner_get<T: Copy>(
         &self,
         pe: usize,
@@ -3456,20 +3485,22 @@ impl LibfabricSysOptAlloc {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
         assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
-            std::ptr::copy(
+            // SAFETY: the source `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`) and `dst_addr` is writable for `len * size_of::<T>()` bytes; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 (self.start() + offset) as *const u8,
                 dst_addr.as_mut_ptr() as *mut u8,
                 dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return;
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
+            // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 addr.as_ptr::<u8>(),
                 dst_addr.as_mut_ptr() as *mut u8,
                 dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return;
         }
         let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
@@ -3477,7 +3508,8 @@ impl LibfabricSysOptAlloc {
             pe
         ));
 
-        let mut remote_src_addr = remote_alloc_info.mem_address.add(offset);
+        // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
+        let mut remote_src_addr = unsafe { remote_alloc_info.mem_address.add(offset) };
         let remote_key = remote_alloc_info.key;
         // trace!(
         //     "Inner Get: Remote destination address for PE {}: base_addr {:?} offset<T> {} size_of<T> {} len {} {:?}-{:?} {} bytes",
@@ -3492,7 +3524,8 @@ impl LibfabricSysOptAlloc {
         // );
         let cg = &self.ofi.comm_group;
         if dst_addr.len()
-            < (*(*self.ofi.comm_group.info_entry).ep_attr).max_msg_size / std::mem::size_of::<T>()
+            // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
+            < unsafe { (*(*self.ofi.comm_group.info_entry).ep_attr).max_msg_size } / std::mem::size_of::<T>()
         {
             // trace!(
             //     target: "libfabric-sys",
@@ -3524,7 +3557,8 @@ impl LibfabricSysOptAlloc {
             while curr_idx < dst_addr.len() {
                 let msg_len = std::cmp::min(
                     dst_addr.len() - curr_idx,
-                    (*(*self.ofi.comm_group.info_entry).ep_attr).max_msg_size
+                    // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
+                    unsafe { (*(*self.ofi.comm_group.info_entry).ep_attr).max_msg_size }
                         / std::mem::size_of::<T>(),
                 );
                 let local_desc = self.ofi.local_desc_for(
@@ -3551,7 +3585,8 @@ impl LibfabricSysOptAlloc {
                         std::ptr::null_mut(),
                     )
                 });
-                remote_src_addr = remote_src_addr.add(msg_len * std::mem::size_of::<T>());
+                // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
+                remote_src_addr = unsafe { remote_src_addr.add(msg_len * std::mem::size_of::<T>()) };
                 curr_idx += msg_len;
             }
         }
@@ -3568,20 +3603,22 @@ impl LibfabricSysOptAlloc {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
         assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
-            std::ptr::copy(
+            // SAFETY: the source `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`) and `dst_addr` is writable for `len * size_of::<T>()` bytes; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 (self.start() + offset) as *const u8,
                 dst_addr.as_mut_ptr() as *mut u8,
                 dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return;
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
+            // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 addr.as_ptr::<u8>(),
                 dst_addr.as_mut_ptr() as *mut u8,
                 dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return;
         }
         let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
@@ -3589,7 +3626,8 @@ impl LibfabricSysOptAlloc {
             pe
         ));
 
-        let remote_src_addr = remote_alloc_info.mem_address.add(offset);
+        // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
+        let remote_src_addr = unsafe { remote_alloc_info.mem_address.add(offset) };
         let remote_key = remote_alloc_info.key;
         let cg = &self.ofi.comm_group;
         let local_desc = self
@@ -3622,6 +3660,9 @@ impl LibfabricSysOptAlloc {
     /// back to the Stage-2 one-segment-per-message shape automatically when the provider reports
     /// `rma_iov_limit <= 1` (verbs often does). Returns one `Ticket` per batch (empty for the
     /// local-copy/same-node-shmem fast paths, already satisfied synchronously).
+    ///
+    /// # Safety
+    /// Same requirements as [`Self::inner_put`]; the returned tickets must be awaited before `src_addr` is invalidated.
     pub(crate) unsafe fn inner_put_ticketed<T: Copy>(
         &self,
         pe: usize,
@@ -3631,33 +3672,38 @@ impl LibfabricSysOptAlloc {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + src_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
         if pe == self.ofi.my_pe {
-            std::ptr::copy(
+            // SAFETY: `src_addr` is readable for `len * size_of::<T>()` bytes and the destination `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`); `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 src_addr.as_ptr() as *const u8,
                 (self.start() + offset) as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return Vec::new();
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
+            // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 src_addr.as_ptr() as *const u8,
                 addr.as_ptr::<u8>() as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return Vec::new();
         }
         let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_base = remote_alloc_info.mem_address().add(offset);
+        // SAFETY: `remote_dst`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
+        let remote_dst_base = unsafe { remote_alloc_info.mem_address().add(offset) };
         let remote_key = remote_alloc_info.key();
         let cg = &self.ofi.comm_group;
 
         let elem_size = std::mem::size_of::<T>();
-        let max_msg_elems = std::cmp::max(1, (*(*cg.info_entry).ep_attr).max_msg_size / elem_size);
-        let rma_iov_limit = std::cmp::max(1, (*(*cg.info_entry).tx_attr).rma_iov_limit as usize);
+        // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
+        let max_msg_elems = std::cmp::max(1, unsafe { (*(*cg.info_entry).ep_attr).max_msg_size } / elem_size);
+        // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
+        let rma_iov_limit = std::cmp::max(1, unsafe { (*(*cg.info_entry).tx_attr).rma_iov_limit } as usize);
 
         // Whole src_addr is one contiguous buffer (staged as a single pool block when
         // staged), so one lookup covers every segment in every batch below.
@@ -3676,11 +3722,13 @@ impl LibfabricSysOptAlloc {
                 let seg_len = std::cmp::min(max_msg_elems, src_addr.len() - seg_start);
                 let byte_len = seg_len * elem_size;
                 iovs.push(libfabric_sys::iovec {
-                    iov_base: src_addr.as_ptr().add(seg_start) as *mut std::ffi::c_void,
+                    // SAFETY: `seg_start < src_addr.len()` (loop condition), so the offset stays within the `src_addr` slice.
+                    iov_base: unsafe { src_addr.as_ptr().add(seg_start) } as *mut std::ffi::c_void,
                     iov_len: byte_len,
                 });
                 rma_iovs.push(libfabric_sys::fi_rma_iov {
-                    addr: remote_dst_base.add(seg_start * elem_size) as u64,
+                    // SAFETY: `remote_dst`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
+                    addr: unsafe { remote_dst_base.add(seg_start * elem_size) } as u64,
                     len: byte_len,
                     key: remote_key,
                 });
@@ -3725,6 +3773,9 @@ impl LibfabricSysOptAlloc {
     /// inject variant to begin with, but this keeps both sides symmetric: always `fi_readmsg`),
     /// and for the Stage 4 iov-batching shape (one `Ticket`/message per batch of up to
     /// `rma_iov_limit` `max_msg_size` segments, not one per segment).
+    ///
+    /// # Safety
+    /// Same requirements as [`Self::inner_get`]; the returned tickets must be awaited before `dst_addr` is invalidated.
     pub(crate) unsafe fn inner_get_ticketed<T: Copy>(
         &self,
         pe: usize,
@@ -3734,33 +3785,38 @@ impl LibfabricSysOptAlloc {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
         if pe == self.ofi.my_pe {
-            std::ptr::copy(
+            // SAFETY: the source `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`) and `dst_addr` is writable for `len * size_of::<T>()` bytes; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 (self.start() + offset) as *const u8,
                 dst_addr.as_mut_ptr() as *mut u8,
                 dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return Vec::new();
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
+            // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
+            unsafe { std::ptr::copy(
                 addr.as_ptr::<u8>(),
                 dst_addr.as_mut_ptr() as *mut u8,
                 dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            ); }
             return Vec::new();
         }
         let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_src_base = remote_alloc_info.mem_address.add(offset);
+        // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
+        let remote_src_base = unsafe { remote_alloc_info.mem_address.add(offset) };
         let remote_key = remote_alloc_info.key;
         let cg = &self.ofi.comm_group;
 
         let elem_size = std::mem::size_of::<T>();
-        let max_msg_elems = std::cmp::max(1, (*(*cg.info_entry).ep_attr).max_msg_size / elem_size);
-        let rma_iov_limit = std::cmp::max(1, (*(*cg.info_entry).tx_attr).rma_iov_limit as usize);
+        // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
+        let max_msg_elems = std::cmp::max(1, unsafe { (*(*cg.info_entry).ep_attr).max_msg_size } / elem_size);
+        // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
+        let rma_iov_limit = std::cmp::max(1, unsafe { (*(*cg.info_entry).tx_attr).rma_iov_limit } as usize);
 
         let dst_ptr = dst_addr.as_mut_ptr();
         // Whole dst_addr is one contiguous buffer (staged as a single pool block when
@@ -3777,11 +3833,13 @@ impl LibfabricSysOptAlloc {
                 let seg_len = std::cmp::min(max_msg_elems, dst_addr.len() - seg_start);
                 let byte_len = seg_len * elem_size;
                 iovs.push(libfabric_sys::iovec {
-                    iov_base: dst_ptr.add(seg_start) as *mut std::ffi::c_void,
+                    // SAFETY: `seg_start < dst_addr.len()` (loop condition), so the offset stays within the `dst_addr` slice.
+                    iov_base: unsafe { dst_ptr.add(seg_start) } as *mut std::ffi::c_void,
                     iov_len: byte_len,
                 });
                 rma_iovs.push(libfabric_sys::fi_rma_iov {
-                    addr: remote_src_base.add(seg_start * elem_size) as u64,
+                    // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
+                    addr: unsafe { remote_src_base.add(seg_start * elem_size) } as u64,
                     len: byte_len,
                     key: remote_key,
                 });

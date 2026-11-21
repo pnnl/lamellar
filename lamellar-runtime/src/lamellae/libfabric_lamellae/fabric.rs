@@ -2118,10 +2118,15 @@ fn build_same_node_segments(
     (bases, segments)
 }
 impl LibfabricAlloc {
+    /// # Safety
+    /// `value` must be valid for reads and writes of `size_of::<OFI>()` bytes.
     unsafe fn negate_atomic_value<OFI>(value: *mut OFI) {
         let num_bytes = std::mem::size_of::<OFI>();
         let mut bytes = vec![0u8; num_bytes];
-        std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes);
+        // SAFETY: `value` is valid for reads of `size_of::<OFI>()` bytes (fn contract) and `bytes` is a freshly allocated, distinct buffer of that length.
+        unsafe {
+            std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes);
+        }
         for byte in bytes.iter_mut() {
             *byte = !*byte;
         }
@@ -2147,7 +2152,10 @@ impl LibfabricAlloc {
         }
 
         // let mut result = std::mem::MaybeUninit::<OFI>::uninit();
-        std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes);
+        // SAFETY: `value` is valid for writes of `size_of::<OFI>()` bytes (fn contract) and `bytes` holds that many initialized bytes in a distinct local buffer.
+        unsafe {
+            std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes);
+        }
     }
 
     pub(crate) fn new(
@@ -2480,6 +2488,10 @@ impl LibfabricAlloc {
     //     self.mr.clone()
     // }
 
+    /// # Safety
+    /// `src_addr` must stay valid and unmodified until the put completes (immediately if `blocking`, otherwise
+    /// until the caller waits for completion); the destination range `offset..offset+len` (in `T` units) must be
+    /// memory this allocation owns, free of conflicting concurrent access. The code assumes `T` is plain data.
     pub(crate) unsafe fn inner_put<T: Copy>(
         &self,
         pe: usize,
@@ -2490,20 +2502,26 @@ impl LibfabricAlloc {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
         assert!(offset + src_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
-            std::ptr::copy(
-                src_addr.as_ptr() as *const u8,
-                (self.start() + offset) as *mut u8,
-                src_addr.len() * std::mem::size_of::<T>(),
-            );
+            // SAFETY: the assert above keeps `offset + len * size_of::<T>()` within `num_bytes()`, so the destination lies inside this PE's own allocation; the source slice is valid for its full byte length.
+            unsafe {
+                std::ptr::copy(
+                    src_addr.as_ptr() as *const u8,
+                    (self.start() + offset) as *mut u8,
+                    src_addr.len() * std::mem::size_of::<T>(),
+                );
+            }
             return Ok(());
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
-                src_addr.as_ptr() as *const u8,
-                addr.as_ptr::<u8>() as *mut u8,
-                src_addr.len() * std::mem::size_of::<T>(),
-            );
+            // SAFETY: `same_node_addr` is this PE's mapping of the remote PE's shmem segment for this allocation, and the assert above keeps the range within `num_bytes()`; the source slice is valid for its full byte length.
+            unsafe {
+                std::ptr::copy(
+                    src_addr.as_ptr() as *const u8,
+                    addr.as_ptr::<u8>() as *mut u8,
+                    src_addr.len() * std::mem::size_of::<T>(),
+                );
+            }
             return Ok(());
         }
         let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
@@ -2511,7 +2529,8 @@ impl LibfabricAlloc {
             pe
         ));
 
-        let mut remote_dst_addr = remote_alloc_info.mem_address().add(offset);
+        // SAFETY: the assert above bounds `offset + len * size_of::<T>()` by `num_bytes()`, so the address stays inside the remote allocation's registered range.
+        let mut remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
         debug!(
             "Inner Put: Remote destination address for PE {}: base_addr {:?} offset<T> {} size_of<T> {} len {} {:?}-{:?} {} bytes",
             pe,
@@ -2520,7 +2539,8 @@ impl LibfabricAlloc {
             std::mem::size_of::<T>(),
             src_addr.len(),
             remote_dst_addr,
-            remote_dst_addr.add(std::mem::size_of_val(src_addr)),
+            // SAFETY: this is at most one past the end of the remote range checked by the assert above, and it is only formatted for logging, never dereferenced.
+            unsafe { remote_dst_addr.add(std::mem::size_of_val(src_addr)) },
             std::mem::size_of_val(src_addr)
         );
         let remote_key = remote_alloc_info.key();
@@ -2565,7 +2585,8 @@ impl LibfabricAlloc {
                 })
                 .expect("Error posting put");
 
-                remote_dst_addr = remote_dst_addr.add(msg_len * std::mem::size_of::<T>());
+                // SAFETY: the chunks advance by at most `src_addr.len() * size_of::<T>()` bytes in total, which the assert above bounds by `num_bytes()`, so the address stays within (at most one past the end of) the remote allocation.
+                remote_dst_addr = unsafe { remote_dst_addr.add(msg_len * std::mem::size_of::<T>()) };
                 curr_idx += msg_len;
             }
         }
@@ -2573,6 +2594,10 @@ impl LibfabricAlloc {
         Ok(())
     }
 
+    /// # Safety
+    /// `dst_addr` must stay valid and exclusively accessible until the get completes (immediately if `blocking`,
+    /// otherwise until the caller waits for completion); the source range `offset..offset+len` (in `T` units) must be
+    /// memory this allocation owns. The code assumes `T` is plain data and `dst_addr` is covered by `self.mr`'s descriptor.
     pub(crate) unsafe fn inner_get<T: Copy>(
         &self,
         pe: usize,
@@ -2583,20 +2608,26 @@ impl LibfabricAlloc {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
         assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
-            std::ptr::copy(
-                (self.start() + offset) as *const u8,
-                dst_addr.as_mut_ptr() as *mut u8,
-                dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            // SAFETY: the assert above keeps `offset + len * size_of::<T>()` within `num_bytes()`, so the source lies inside this PE's own allocation; `dst_addr` is a live exclusive slice valid for its full byte length.
+            unsafe {
+                std::ptr::copy(
+                    (self.start() + offset) as *const u8,
+                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.len() * std::mem::size_of::<T>(),
+                );
+            }
             return Ok(());
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
-                addr.as_ptr::<u8>(),
-                dst_addr.as_mut_ptr() as *mut u8,
-                dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            // SAFETY: `same_node_addr` is this PE's mapping of the remote PE's shmem segment for this allocation, and the assert above keeps the range within `num_bytes()`; `dst_addr` is a live exclusive slice valid for its full byte length.
+            unsafe {
+                std::ptr::copy(
+                    addr.as_ptr::<u8>(),
+                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.len() * std::mem::size_of::<T>(),
+                );
+            }
             return Ok(());
         }
         let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
@@ -2604,7 +2635,8 @@ impl LibfabricAlloc {
             pe
         ));
 
-        let mut remote_src_addr = remote_alloc_info.mem_address().add(offset);
+        // SAFETY: the assert above bounds `offset + len * size_of::<T>()` by `num_bytes()`, so the address stays inside the remote allocation's registered range.
+        let mut remote_src_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
         let remote_key = remote_alloc_info.key();
         // trace!(
         //     "Inner Get: Remote destination address for PE {}: base_addr {:?} offset<T> {} size_of<T> {} len {} {:?}-{:?} {} bytes",
@@ -2664,7 +2696,8 @@ impl LibfabricAlloc {
                     )
                 })
                 .expect("Error posting get");
-                remote_src_addr = remote_src_addr.add(msg_len * std::mem::size_of::<T>());
+                // SAFETY: the chunks advance by at most `dst_addr.len() * size_of::<T>()` bytes in total, which the assert above bounds by `num_bytes()`, so the address stays within (at most one past the end of) the remote allocation.
+                remote_src_addr = unsafe { remote_src_addr.add(msg_len * std::mem::size_of::<T>()) };
                 curr_idx += msg_len;
             }
         }
@@ -2673,6 +2706,8 @@ impl LibfabricAlloc {
     }
 
     #[inline(never)]
+    /// # Safety
+    /// Same contract as `inner_get`: `dst_addr` must stay valid and exclusively accessible until the get completes.
     pub(crate) unsafe fn inner_get_small<T: Copy>(
         &self,
         pe: usize,
@@ -2683,20 +2718,26 @@ impl LibfabricAlloc {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
         assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
-            std::ptr::copy(
-                (self.start() + offset) as *const u8,
-                dst_addr.as_mut_ptr() as *mut u8,
-                dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            // SAFETY: the assert above keeps `offset + len * size_of::<T>()` within `num_bytes()`, so the source lies inside this PE's own allocation; `dst_addr` is a live exclusive slice valid for its full byte length.
+            unsafe {
+                std::ptr::copy(
+                    (self.start() + offset) as *const u8,
+                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.len() * std::mem::size_of::<T>(),
+                );
+            }
             return Ok(());
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
-            std::ptr::copy(
-                addr.as_ptr::<u8>(),
-                dst_addr.as_mut_ptr() as *mut u8,
-                dst_addr.len() * std::mem::size_of::<T>(),
-            );
+            // SAFETY: `same_node_addr` is this PE's mapping of the remote PE's shmem segment for this allocation, and the assert above keeps the range within `num_bytes()`; `dst_addr` is a live exclusive slice valid for its full byte length.
+            unsafe {
+                std::ptr::copy(
+                    addr.as_ptr::<u8>(),
+                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.len() * std::mem::size_of::<T>(),
+                );
+            }
             return Ok(());
         }
         let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
@@ -2704,7 +2745,8 @@ impl LibfabricAlloc {
             pe
         ));
 
-        let remote_src_addr = remote_alloc_info.mem_address().add(offset);
+        // SAFETY: the assert above bounds `offset + len * size_of::<T>()` by `num_bytes()`, so the address stays inside the remote allocation's registered range.
+        let remote_src_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
         let remote_key = remote_alloc_info.key();
         let cg = &self.ofi.comm_group;
         cg.post_get(blocking, || unsafe {
@@ -2754,6 +2796,9 @@ impl LibfabricAlloc {
         }
     }
 
+    /// # Safety
+    /// `OFI` must be the libfabric type with the same size and layout as `T` (the caller dispatches on `TypeId`), `op` must hold a valid
+    /// source value, and `offset` (in `T` units) must address an element inside this allocation.
     unsafe fn typed_atomic_op<T, OFI: AsFiType>(
         &self,
         pe: usize,
@@ -2772,7 +2817,8 @@ impl LibfabricAlloc {
 
         match op {
             LamellarAtomicOp::Sub(src) => {
-                Self::negate_atomic_value(src.as_mut().get_unchecked_mut())
+                // SAFETY: `src` is the op's own pinned operand, valid for reads and writes of one `T` (the same size as `OFI`); it is negated in place and never moved out of the pin.
+                unsafe { Self::negate_atomic_value(src.as_mut().get_unchecked_mut()) }
             }
             LamellarAtomicOp::FetchMin(_)
             | LamellarAtomicOp::FetchMax(_)
@@ -2790,16 +2836,20 @@ impl LibfabricAlloc {
             _ => {}
         };
         let src = op.src() as *const OFI;
-        let buf = std::slice::from_raw_parts(src, 1);
+        // SAFETY: `op.src()` points at the op's single operand, a valid `T` with the same size and layout as `OFI` (fn contract), so a one-element `OFI` slice is in bounds.
+        let buf = unsafe { std::slice::from_raw_parts(src, 1) };
         let cg = &self.ofi.comm_group;
         cg.post_put(blocking, || {
-            cg.ep.atomic_inject_to(
-                buf,
-                &cg.mapped_addresses[pe],
-                remote_dst_addr,
-                &remote_key,
-                op.into(),
-            )
+            // SAFETY: inject-size atomic: `buf` is copied by the provider at post time, `remote_dst_addr`/`remote_key` come from this allocation's remote info with `offset` bounds-checked by the assert above, and `OFI` matches the operation's datatype.
+            unsafe {
+                cg.ep.atomic_inject_to(
+                    buf,
+                    &cg.mapped_addresses[pe],
+                    remote_dst_addr,
+                    &remote_key,
+                    op.into(),
+                )
+            }
         })?;
         Ok(())
     }
@@ -2847,6 +2897,9 @@ impl LibfabricAlloc {
         }
     }
 
+    /// # Safety
+    /// `OFI` must be the libfabric type with the same size and layout as `T`, `op` must hold a valid source value,
+    /// `result` must be valid and exclusively accessible until the fetch completes, and `offset` (in `T` units) must address an element inside this allocation.
     unsafe fn typed_atomic_fetch_op<T, OFI: AsFiType>(
         &self,
         pe: usize,
@@ -2865,12 +2918,14 @@ impl LibfabricAlloc {
         let remote_key = remote_alloc_info.key();
 
         // let res = std::mem::transmute::<&mut [T], &mut [OFI]>(result);
-        let res = &mut *(result as *mut [T] as *mut [OFI]);
+        // SAFETY: `T` and `OFI` have the same size and layout (fn contract), so reinterpreting the `result` slice as `[OFI]` keeps the same length and bounds; the exclusive borrow of `result` is carried over.
+        let res = unsafe { &mut *(result as *mut [T] as *mut [OFI]) };
         let cg = &self.ofi.comm_group;
 
         match op {
             LamellarAtomicOp::FetchSub(src) => {
-                Self::negate_atomic_value(src.as_mut().get_unchecked_mut())
+                // SAFETY: `src` is the op's own pinned operand, valid for reads and writes of one `T` (the same size as `OFI`); it is negated in place and never moved out of the pin.
+                unsafe { Self::negate_atomic_value(src.as_mut().get_unchecked_mut()) }
             }
             LamellarAtomicOp::Min(_)
             | LamellarAtomicOp::Max(_)
@@ -2888,18 +2943,22 @@ impl LibfabricAlloc {
             _ => {}
         };
         let src = op.src() as *const OFI;
-        let buf = std::slice::from_raw_parts(src, 1);
+        // SAFETY: `op.src()` points at the op's single operand, a valid `T` with the same size and layout as `OFI` (fn contract), so a one-element `OFI` slice is in bounds.
+        let buf = unsafe { std::slice::from_raw_parts(src, 1) };
         cg.post_get(blocking, || {
-            cg.ep.fetch_atomic_from(
-                buf,
-                None,
-                res,
-                None,
-                &cg.mapped_addresses[pe],
-                remote_dst_addr,
-                &remote_key,
-                op.into(),
-            )
+            // SAFETY: `buf` is a valid operand, `res` is exclusive result storage of matching type, and `remote_dst_addr`/`remote_key` come from this allocation's remote info with `offset` bounds-checked by the assert above; the caller keeps `result` alive until the fetch completes.
+            unsafe {
+                cg.ep.fetch_atomic_from(
+                    buf,
+                    None,
+                    res,
+                    None,
+                    &cg.mapped_addresses[pe],
+                    remote_dst_addr,
+                    &remote_key,
+                    op.into(),
+                )
+            }
         })?;
 
         Ok(())
@@ -2977,6 +3036,9 @@ impl LibfabricAlloc {
         }
     }
 
+    /// # Safety
+    /// `OFI` must be the libfabric type with the same size and layout as `T`, `current` and `new` must point to valid `T` values,
+    /// `result` must be valid and exclusively accessible until the operation completes, and `offset` (in `T` units) must address an element inside this allocation.
     unsafe fn typed_atomic_compare_exchange_op<T, OFI: AsFiType>(
         &self,
         pe: usize,
@@ -2992,25 +3054,32 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = remote_alloc_info.mem_address().add(offset);
+        // SAFETY: the assert above bounds `offset + size_of::<T>()` by `num_bytes()`, so the address stays inside the remote allocation's registered range.
+        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
         let remote_key = remote_alloc_info.key();
 
-        let new_slice = std::slice::from_raw_parts(new as *const OFI, 1);
-        let current_slice = std::slice::from_raw_parts(current as *const OFI, 1);
-        let res = &mut *(result as *mut [T] as *mut [OFI]);
+        // SAFETY: `new` and `current` point to valid values of `T`, which has the same size and layout as `OFI` (fn contract), so one-element `OFI` slices are in bounds.
+        let new_slice = unsafe { std::slice::from_raw_parts(new as *const OFI, 1) };
+        // SAFETY: see `new_slice` above: `current` points to a valid `T`, which has the same size and layout as `OFI`.
+        let current_slice = unsafe { std::slice::from_raw_parts(current as *const OFI, 1) };
+        // SAFETY: `T` and `OFI` have the same size and layout (fn contract), so reinterpreting the `result` slice as `[OFI]` keeps the same length and bounds; the exclusive borrow of `result` is carried over.
+        let res = unsafe { &mut *(result as *mut [T] as *mut [OFI]) };
         let cg = &self.ofi.comm_group;
         cg.post_get(blocking, || {
-            cg.ep.compare_atomic_swap_to(
-                new_slice,
-                None,
-                current_slice,
-                None,
-                res,
-                None,
-                &cg.mapped_addresses[pe],
-                remote_dst_addr,
-                &remote_key,
-            )
+            // SAFETY: `new_slice`, `current_slice` and `res` are valid, correctly typed single-element buffers, and `remote_dst_addr`/`remote_key` come from this allocation's remote info with `offset` bounds-checked by the assert above; the caller keeps `result` alive until completion.
+            unsafe {
+                cg.ep.compare_atomic_swap_to(
+                    new_slice,
+                    None,
+                    current_slice,
+                    None,
+                    res,
+                    None,
+                    &cg.mapped_addresses[pe],
+                    remote_dst_addr,
+                    &remote_key,
+                )
+            }
         })?;
 
         Ok(())
