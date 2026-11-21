@@ -180,8 +180,8 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
         let byte_len = self.len() * std::mem::size_of::<T>();
         let mut bytes = Vec::with_capacity(byte_len);
         unsafe {
-            bytes.set_len(byte_len);
             std::ptr::copy_nonoverlapping(self.as_ptr() as *const u8, bytes.as_mut_ptr(), byte_len);
+            bytes.set_len(byte_len);
         }
         bytes
     }

@@ -11,6 +11,7 @@ use crate::{
 
 use std::{
     collections::VecDeque,
+    mem::MaybeUninit,
     pin::Pin,
     task::{Context, Poll},
 };
@@ -18,6 +19,18 @@ use std::{
 use futures_util::{ready, Future};
 
 use pin_project::{pin_project, pinned_drop};
+
+/// Turns a vector whose every element has been written into a `Vec<T>`.
+///
+/// # Safety
+///
+/// Every element of `v` must be initialized.
+unsafe fn assume_init_vec<T>(v: Vec<MaybeUninit<T>>) -> Vec<T> {
+    let mut v = std::mem::ManuallyDrop::new(v);
+    // SAFETY: `MaybeUninit<T>` has the same size and alignment as `T`, the pointer, length and capacity come from a
+    // live `Vec` that is no longer used or dropped, and the caller guarantees every element is initialized.
+    unsafe { Vec::from_raw_parts(v.as_mut_ptr().cast::<T>(), v.len(), v.capacity()) }
+}
 
 /// a task handle for a single array operation that doesnt return any values
 #[must_use = "Array operation handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called. Ignoring the resulting value with 'let _ = ...' will cause the operation to NOT BE executed."]
@@ -449,7 +462,9 @@ pub struct ArrayFetchBatchOpHandle<R: AmDist + Dist> {
     pub(crate) array: LamellarByteArray, //prevents prematurely performing a local drop
     // pub(crate) reqs: VecDeque<(AmHandle<Vec<R>>, Vec<usize>)>,
     pub(crate) state: FetchBatchOpState<R>,
-    results: Vec<R>,
+    results: Vec<MaybeUninit<R>>,
+    /// How many entries of `results` have been written; `results` is converted to `Vec<R>` only once all are.
+    filled: usize,
 }
 
 pub(crate) enum FetchBatchOpState<R: AmDist + Dist> {
@@ -666,13 +681,12 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
         max_index: usize,
     ) -> Self {
         let mut results = Vec::with_capacity(max_index);
-        unsafe {
-            results.set_len(max_index);
-        }
+        results.resize_with(max_index, MaybeUninit::uninit);
         Self {
             array,
             state: FetchBatchOpState::OneSidedMemoryRegionReqs(reqs),
             results,
+            filled: 0,
         }
     }
 
@@ -739,7 +753,8 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
                         }
                         Poll::Ready(mut res) => {
                             for (val, idx) in res.drain(..).zip(req.1.iter()) {
-                                this.results[*idx] = val;
+                                this.results[*idx].write(val);
+                                *this.filled += 1;
                             }
                         }
                     }
@@ -789,7 +804,8 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
                             Poll::Ready(data) => {
                                 drop(req.3.take());
                                 for (val, idx) in data.into_iter().zip(req.2.iter()) {
-                                    this.results[*idx] = val;
+                                    this.results[*idx].write(val);
+                                    *this.filled += 1;
                                 }
                             }
                         }
@@ -799,7 +815,13 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
                 }
             }
         }
-        Poll::Ready(std::mem::take(&mut this.results))
+        assert_eq!(
+            *this.filled,
+            this.results.len(),
+            "a batched array operation completed without producing a result for every index"
+        );
+        // SAFETY: the assertion above shows that every one of the `results.len()` entries was written exactly once.
+        Poll::Ready(unsafe { assume_init_vec(std::mem::take(&mut this.results)) })
     }
 }
 
@@ -978,7 +1000,9 @@ impl<R: Dist + PartialEq> Future for ArrayResultOpHandle<R> {
 pub struct ArrayResultBatchOpHandle<R: AmDist> {
     pub(crate) array: LamellarByteArray, //prevents prematurely performing a local drop
     pub(crate) state: BatchResultOpState<R>, //reqs: ,
-    results: Vec<Result<R, R>>,
+    results: Vec<MaybeUninit<Result<R, R>>>,
+    /// How many entries of `results` have been written; `results` is converted to `Vec<Result<R, R>>` only once all are.
+    filled: usize,
 }
 
 pub(crate) enum BatchResultOpState<R> {
@@ -1196,13 +1220,12 @@ impl<R: AmDist> ArrayResultBatchOpHandle<R> {
         max_index: usize,
     ) -> Self {
         let mut results = Vec::with_capacity(max_index);
-        unsafe {
-            results.set_len(max_index);
-        }
+        results.resize_with(max_index, MaybeUninit::uninit);
         Self {
             array,
             state: BatchResultOpState::OneSidedMemoryRegionReqs(reqs),
             results,
+            filled: 0,
         }
     }
 
@@ -1269,7 +1292,8 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
                         }
                         Poll::Ready(mut res) => {
                             for (val, idx) in res.drain(..).zip(req.1.iter()) {
-                                this.results[*idx] = val;
+                                this.results[*idx].write(val);
+                                *this.filled += 1;
                             }
                         }
                     }
@@ -1319,7 +1343,8 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
                             Poll::Ready(data) => {
                                 drop(req.3.take());
                                 for (val, idx) in data.into_iter().zip(req.2.iter()) {
-                                    this.results[*idx] = val;
+                                    this.results[*idx].write(val);
+                                    *this.filled += 1;
                                 }
                             }
                         }
@@ -1329,6 +1354,12 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
                 }
             }
         }
-        Poll::Ready(std::mem::take(&mut this.results))
+        assert_eq!(
+            *this.filled,
+            this.results.len(),
+            "a batched array operation completed without producing a result for every index"
+        );
+        // SAFETY: the assertion above shows that every one of the `results.len()` entries was written exactly once.
+        Poll::Ready(unsafe { assume_init_vec(std::mem::take(&mut this.results)) })
     }
 }
