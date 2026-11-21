@@ -19,7 +19,6 @@ lamellar = { version = "0.8.0", features = [
     "enable-rofi-c-pmix",
     "enable-libfabric-sys",
     "enable-libfabric-sys-opt",
-    "enable-shmem-opt",
     "with-salloc",
     "runtime-warnings-panic",
 ] } #lamellar = { path = "../lamellar-runtime-junction", features = [

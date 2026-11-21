@@ -542,6 +542,55 @@ impl<T: Dist + std::fmt::Debug> std::fmt::Debug for AtomicElement<T> {
     }
 }
 
+impl<T: ElementMinMaxOps + 'static> AtomicElement<T> {
+    /// Atomically sets the element to `val` if `val` is smaller than the current value, returning the previous value
+    ///
+    /// For floating point types the stored value is replaced iff `val < stored` (a stored `NaN` is never replaced and a `NaN` `val` never replaces).
+    ///
+    /// Note: for native atomic types, [SeqCst][std::sync::atomic::Ordering::SeqCst] ordering is used
+    ///
+    /// # Examples
+    ///```
+    /// use lamellar::array::prelude::*;
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array: AtomicArray<usize> = AtomicArray::new(&world,100,Distribution::Cyclic).block();
+    ///
+    /// let local_data = array.local_data();
+    /// let old_val = local_data.at(10).fetch_min(3);
+    ///```
+    pub fn fetch_min(&self, val: T) -> T {
+        match self {
+            AtomicElement::NativeAtomicElement(array) => array.fetch_min(val),
+            AtomicElement::GenericAtomicElement(array) => array.fetch_min(val),
+            AtomicElement::LocalGenericAtomicElement(array) => array.fetch_min(val),
+            AtomicElement::NetworkAtomicElement(array) => array.fetch_min(val),
+        }
+    }
+    /// Atomically sets the element to `val` if `val` is larger than the current value, returning the previous value
+    ///
+    /// For floating point types the stored value is replaced iff `val > stored` (a stored `NaN` is never replaced and a `NaN` `val` never replaces).
+    ///
+    /// Note: for native atomic types, [SeqCst][std::sync::atomic::Ordering::SeqCst] ordering is used
+    ///
+    /// # Examples
+    ///```
+    /// use lamellar::array::prelude::*;
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array: AtomicArray<usize> = AtomicArray::new(&world,100,Distribution::Cyclic).block();
+    ///
+    /// let local_data = array.local_data();
+    /// let old_val = local_data.at(10).fetch_max(3);
+    ///```
+    pub fn fetch_max(&self, val: T) -> T {
+        match self {
+            AtomicElement::NativeAtomicElement(array) => array.fetch_max(val),
+            AtomicElement::GenericAtomicElement(array) => array.fetch_max(val),
+            AtomicElement::LocalGenericAtomicElement(array) => array.fetch_max(val),
+            AtomicElement::NetworkAtomicElement(array) => array.fetch_max(val),
+        }
+    }
+}
+
 /// Borrowed reference to a single local element of an [AtomicArray].
 /// Zero Darc clone/drop cost per element — holds a plain reference to the underlying concrete array.
 pub enum AtomicElementRef<'a, T: Dist> {
@@ -650,6 +699,51 @@ impl<'a, T: ElementArithmeticOps> AtomicElementRef<'a, T> {
             AtomicElementRef::NativeAtomicElementRef(e) => e.fetch_sub(val),
             AtomicElementRef::GenericAtomicElementRef(e) => e.fetch_sub(val),
             AtomicElementRef::NetworkAtomicElementRef(e) => e.fetch_sub(val),
+        }
+    }
+}
+
+impl<'a, T: ElementMinMaxOps + 'static> AtomicElementRef<'a, T> {
+    /// Atomically sets the element to `val` if `val` is smaller than the current value, returning the previous value.
+    ///
+    /// For floating point types the stored value is replaced iff `val < stored`.
+    ///
+    /// # Examples
+    ///```no_run
+    /// use lamellar::array::prelude::*;
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
+    /// let local_data = array.local_data();
+    /// for elem in local_data.iter() {
+    ///     let old = elem.fetch_min(1);
+    /// }
+    ///```
+    pub fn fetch_min(&self, val: T) -> T {
+        match self {
+            AtomicElementRef::NativeAtomicElementRef(e) => e.fetch_min(val),
+            AtomicElementRef::GenericAtomicElementRef(e) => e.fetch_min(val),
+            AtomicElementRef::NetworkAtomicElementRef(e) => e.fetch_min(val),
+        }
+    }
+    /// Atomically sets the element to `val` if `val` is larger than the current value, returning the previous value.
+    ///
+    /// For floating point types the stored value is replaced iff `val > stored`.
+    ///
+    /// # Examples
+    ///```no_run
+    /// use lamellar::array::prelude::*;
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
+    /// let local_data = array.local_data();
+    /// for elem in local_data.iter() {
+    ///     let old = elem.fetch_max(1);
+    /// }
+    ///```
+    pub fn fetch_max(&self, val: T) -> T {
+        match self {
+            AtomicElementRef::NativeAtomicElementRef(e) => e.fetch_max(val),
+            AtomicElementRef::GenericAtomicElementRef(e) => e.fetch_max(val),
+            AtomicElementRef::NetworkAtomicElementRef(e) => e.fetch_max(val),
         }
     }
 }
@@ -915,7 +1009,14 @@ impl crate::active_messaging::DarcSerde for __AtomicByteArray {
 /// It may be useful (albeit incorrect) to think of this as a slice of the PEs local data.
 pub struct AtomicLocalData<T: Dist> {
     pub(crate) array: AtomicArray<T>,
+    /// pointer and length of this PE's local slice, computed once when the handle is created (network-atomic arrays
+    /// only), so that `at_ref` does not have to recompute them for every element
+    pub(crate) cache: Option<(*mut T, usize)>,
 }
+
+// SAFETY: `cache` points into the local memory of `array`, which this handle keeps alive, and all access through it is atomic.
+unsafe impl<T: Dist> Send for AtomicLocalData<T> {}
+unsafe impl<T: Dist> Sync for AtomicLocalData<T> {}
 
 /// An iterator over the elements in an [AtomicLocalData].
 /// Holds a reference to the array — no Darc operations occur per element.
@@ -1039,6 +1140,43 @@ impl<'a, T: Dist + 'static> Iterator for AtomicLocalDataIter<'a, T> {
     }
 }
 
+impl<T: Dist + 'static> AtomicLocalData<T> {
+    /// Returns a borrowed reference to the element at local `index`.
+    ///
+    /// Unlike [`at`](AtomicLocalData::at), which returns an owned [AtomicElement] and so clones the array handle
+    /// (reference counts shared by every thread touching the array) for every element, this performs no reference
+    /// counting. Prefer it in loops that touch many elements, e.g. an active message that applies a batch of updates.
+    ///
+    /// # Panics
+    /// Panics if `index` is out of bounds
+    ///```
+    /// use lamellar::array::prelude::*;
+    ///
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array: AtomicArray<usize> = AtomicArray::new(&world,100,Distribution::Cyclic).block();
+    /// let local_data = array.local_data();
+    /// local_data.at_ref(0).fetch_add(1);
+    ///```
+    pub fn at_ref(&self, index: usize) -> AtomicElementRef<'_, T> {
+        if let (Some((ptr, len)), AtomicArray::NetworkAtomicArray(array)) = (self.cache, &self.array) {
+            assert!(index < len, "AtomicLocalData index {index} out of bounds");
+            return AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref_cached(index, ptr, len));
+        }
+        let Some(val) = self.array.get_element_ref(index) else {
+            panic!("AtomicLocalData index {index} out of bounds");
+        };
+        val
+    }
+
+    /// Like [`at_ref`](AtomicLocalData::at_ref), but returns `None` if `index` is out of bounds.
+    pub fn get_ref(&self, index: usize) -> Option<AtomicElementRef<'_, T>> {
+        if let (Some((ptr, len)), AtomicArray::NetworkAtomicArray(array)) = (self.cache, &self.array) {
+            return (index < len).then(|| AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref_cached(index, ptr, len)));
+        }
+        self.array.get_element_ref(index)
+    }
+}
+
 impl<T: Dist + ArrayOps + std::default::Default + 'static> AtomicArray<T> {
     /// Prints a summary of which atomic operations on this array are backed by NIC hardware atomics
     /// vs. software (CPU atomic or Active Message) fallbacks.
@@ -1065,7 +1203,7 @@ impl<T: Dist + ArrayOps + std::default::Default + 'static> AtomicArray<T> {
                 let n_s = "[Comm: NIC RDMA, Op: NIC Atomic]";
                 let s = "[Comm: AM, Op: CPU atomic]";
                 println!(
-                    "[LAMELLAR ATOMIC] AtomicArray<{}> [CPU + NIC HW atomic support]:\n load={}\n store={}\n swap={}\n compare_exchange={}\n add={}\n sub={}\n fetch_add={}\n fetch_sub={}\n prod={}\n fetch_prod={}\n bit_or={}\n fetch_bit_or={}\n bit_xor={}\n fetch_bit_xor={}\n bit_and={}\n fetch_bit_and={}",
+                    "[LAMELLAR ATOMIC] AtomicArray<{}> [CPU + NIC HW atomic support]:\n load={}\n store={}\n swap={}\n compare_exchange={}\n add={}\n sub={}\n fetch_add={}\n fetch_sub={}\n prod={}\n fetch_prod={}\n bit_or={}\n fetch_bit_or={}\n bit_xor={}\n fetch_bit_xor={}\n bit_and={}\n fetch_bit_and={}\n min={}\n fetch_min={}\n max={}\n fetch_max={}",
                     type_name::<T>(),
                     if ops.load { n_s } else { s },
                     if ops.store { n_s } else { s },
@@ -1083,19 +1221,23 @@ impl<T: Dist + ArrayOps + std::default::Default + 'static> AtomicArray<T> {
                     if ops.fetch_bit_xor { n_s } else { s },
                     if ops.bit_and { n_s } else { s },
                     if ops.fetch_bit_and { n_s } else { s },
+                    if ops.min { n_s } else { s },
+                    if ops.fetch_min { n_s } else { s },
+                    if ops.max { n_s } else { s },
+                    if ops.fetch_max { n_s } else { s },
                 );
             }
             AtomicArray::NativeAtomicArray(_) => {
                 let s = "[Comm: AM, Op: CPU atomic]";
                 println!(
-                    "[LAMELLAR ATOMIC] AtomicArray<{}> [CPU atomic support]:\n load={s}\n store={s}\n swap={s}\n compare_exchange={s}\n add={s}\n sub={s}\n fetch_add={s}\n fetch_sub={s}\n prod={s}\n fetch_prod={s}\n bit_or={s}\n fetch_bit_or={s}\n bit_xor={s}\n fetch_bit_xor={s}\n bit_and={s}\n fetch_bit_and={s}",
+                    "[LAMELLAR ATOMIC] AtomicArray<{}> [CPU atomic support]:\n load={s}\n store={s}\n swap={s}\n compare_exchange={s}\n add={s}\n sub={s}\n fetch_add={s}\n fetch_sub={s}\n prod={s}\n fetch_prod={s}\n bit_or={s}\n fetch_bit_or={s}\n bit_xor={s}\n fetch_bit_xor={s}\n bit_and={s}\n fetch_bit_and={s}\n min={s}\n fetch_min={s}\n max={s}\n fetch_max={s}",
                     type_name::<T>(),
                 );
             }
             AtomicArray::GenericAtomicArray(_) => {
                 let s = "[Comm: AM, OP: Mutex]";
                 println!(
-                    "[LAMELLAR ATOMIC] AtomicArray<{}> [No HW atomic support]:\n load={s}\n store={s}\n swap={s}\n compare_exchange={s}\n add={s}\n sub={s}\n fetch_add={s}\n fetch_sub={s}\n prod={s}\n fetch_prod={s}\n bit_or={s}\n fetch_bit_or={s}\n bit_xor={s}\n fetch_bit_xor={s}\n bit_and={s}\n fetch_bit_and={s}",
+                    "[LAMELLAR ATOMIC] AtomicArray<{}> [No HW atomic support]:\n load={s}\n store={s}\n swap={s}\n compare_exchange={s}\n add={s}\n sub={s}\n fetch_add={s}\n fetch_sub={s}\n prod={s}\n fetch_prod={s}\n bit_or={s}\n fetch_bit_or={s}\n bit_xor={s}\n fetch_bit_xor={s}\n bit_and={s}\n fetch_bit_and={s}\n min={s}\n fetch_min={s}\n max={s}\n fetch_max={s}",
                     type_name::<T>(),
                 );
             }
@@ -1136,6 +1278,17 @@ impl<T: Dist + 'static> AtomicArray<T> {
             AtomicArray::NativeAtomicArray(array) => Some(array.get_element(index)?.into()),
             AtomicArray::GenericAtomicArray(array) => Some(array.get_element(index)?.into()),
             AtomicArray::NetworkAtomicArray(array) => Some(array.get_element(index)?.into()),
+        }
+    }
+
+    /// Pointer and length of this PE's local slice, for the network-atomic variant (see `AtomicLocalData::cache`).
+    pub(crate) fn local_slice_cache(&self) -> Option<(*mut T, usize)> {
+        match self {
+            AtomicArray::NetworkAtomicArray(array) => {
+                let slice = unsafe { array.__local_as_mut_slice() };
+                Some((slice.as_mut_ptr(), slice.len()))
+            }
+            _ => None,
         }
     }
 
@@ -1198,6 +1351,7 @@ impl<T: Dist> AtomicArray<T> {
     pub fn local_data(&self) -> AtomicLocalData<T> {
         AtomicLocalData {
             array: self.clone(),
+            cache: self.local_slice_cache(),
         }
     }
 
@@ -1222,6 +1376,7 @@ impl<T: Dist> AtomicArray<T> {
     pub fn mut_local_data(&self) -> AtomicLocalData<T> {
         AtomicLocalData {
             array: self.clone(),
+            cache: self.local_slice_cache(),
         }
     }
 

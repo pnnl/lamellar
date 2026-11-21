@@ -46,7 +46,9 @@ use crate::{
 };
 
 #[cfg(feature = "enable-on-node-shmem")]
-use crate::lamellae::shmem_utils::{attach_shmem_segment, ShmemSegment};
+use crate::lamellae::shmem_utils::{
+    attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem, ShmemSegment,
+};
 
 unsafe fn close_fid(name: &str, fid: *mut libfabric_sys::fid) {
     if fid.is_null() {
@@ -217,6 +219,14 @@ impl CommGroup {
         )
     }
 
+    /// Only this PE's puts and gets (the tx and rx counters), not collectives.
+    pub(crate) fn wait_rma(&self) {
+        self.wait_for_tx_cntr();
+        trace!("wait_rma put done");
+        self.wait_for_rx_cntr();
+        trace!("wait_rma get done");
+    }
+
     pub(crate) fn wait_all(&self) {
         trace!("wait_all");
         self.wait_for_tx_cntr();
@@ -259,6 +269,7 @@ impl CommGroup {
                     let _lock = self.lock.lock();
                     self.progress();
                 }
+                crate::lamellae::comm::blocking_progress();
                 std::thread::yield_now();
             }
 
@@ -573,6 +584,15 @@ impl Ofi {
             env::set_var("FI_UNIVERSE", num_pes.to_string());
         }
 
+        // ofi_rxm without a shared receive queue keeps a private receive queue per connection
+        // (FI_OFI_RXM_MSG_RX_SIZE x FI_OFI_RXM_BUFFER_SIZE, 2 MiB by default), and every PE opens a connection to each PE it
+        // talks to: about 2 MiB of anonymous memory per remote PE per PE, which grows with the total number of PEs
+        // (9 GB per node for every node added at 64 PEs per node). A shared receive queue removes that growth and
+        // measured no performance difference. Set FI_OFI_RXM_USE_SRX=0 to get the previous behaviour.
+        if env::var_os("FI_OFI_RXM_USE_SRX").is_none() {
+            env::set_var("FI_OFI_RXM_USE_SRX", "1");
+        }
+
         if env::var_os("FI_MR_CACHE_MAX_SIZE").is_none() {
             if let Some(total_bytes) = node_total_memory_bytes() {
                 env::set_var("FI_MR_CACHE_MAX_SIZE", total_bytes.to_string());
@@ -599,6 +619,8 @@ impl Ofi {
                 }
             }
         }
+        #[cfg(feature = "enable-on-node-shmem")]
+        crate::lamellae::shmem_utils::set_pes_on_node(same_node_pes.iter().filter(|b| **b).count());
         #[cfg(feature = "enable-on-node-shmem")]
         let job_id = my_pmi.job_id();
 
@@ -1351,7 +1373,9 @@ impl Ofi {
         })
     }
 
-    fn build_local_mr_info_bytes(&self, mem: &[u8], mr: *mut libfabric_sys::fid_mr) -> Vec<u8> {
+    /// `token`: what the on-node backing hands to same-node peers through this exchange (the xpmem segid; 0 = nothing).
+    /// It is appended to the slot at compile time under `enable-on-node-shmem`, so every PE uses the same slot size.
+    fn build_local_mr_info_bytes(&self, mem: &[u8], mr: *mut libfabric_sys::fid_mr, token: u64) -> Vec<u8> {
         let addr = if unsafe { (*(*self.comm_group.info_entry).domain_attr).mr_mode }
             & (libfabric_sys::FI_MR_VIRT_ADDR | libfabric_sys::compat::FI_MR_BASIC) as i32
             != 0
@@ -1415,7 +1439,22 @@ impl Ofi {
             )
         });
 
+        #[cfg(feature = "enable-on-node-shmem")]
+        key_bytes.extend_from_slice(&token.to_ne_bytes());
+        #[cfg(not(feature = "enable-on-node-shmem"))]
+        let _ = token;
         key_bytes
+    }
+
+    /// Splits the token off a received slot (see `build_local_mr_info_bytes`).
+    fn split_mr_token(chunk: &[u8]) -> (&[u8], u64) {
+        #[cfg(feature = "enable-on-node-shmem")]
+        {
+            let (info, tok) = chunk.split_at(chunk.len() - 8);
+            (info, u64::from_ne_bytes(tok.try_into().unwrap()))
+        }
+        #[cfg(not(feature = "enable-on-node-shmem"))]
+        (chunk, 0)
     }
 
     fn decode_remote_mem_info(&self, chunk: &[u8]) -> RemoteMemAddressInfo {
@@ -1473,11 +1512,12 @@ impl Ofi {
         pes: &[usize],
         mem: &[u8],
         mr: *mut libfabric_sys::fid_mr,
-    ) -> HashMap<usize, RemoteMemAddressInfo> {
+        token: u64,
+    ) -> (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>) {
         let mcast_group = self.cached_mc_group(pes);
         let cg = &self.comm_group;
 
-        let key_bytes = self.build_local_mr_info_bytes(mem, mr);
+        let key_bytes = self.build_local_mr_info_bytes(mem, mr, token);
 
         let mut all_mem_info_bytes = vec![0u8; key_bytes.len() * pes.len()];
         cg.post_collective(true, || unsafe {
@@ -1495,11 +1535,17 @@ impl Ofi {
             )
         });
 
-        all_mem_info_bytes
+        let mut tokens = HashMap::new();
+        let infos = all_mem_info_bytes
             .chunks_exact(key_bytes.len())
             .enumerate()
-            .map(|(pe, chunk)| (pes[pe], self.decode_remote_mem_info(chunk)))
-            .collect()
+            .map(|(pe, chunk)| {
+                let (info, tok) = Self::split_mr_token(chunk);
+                tokens.insert(pes[pe], tok);
+                (pes[pe], self.decode_remote_mem_info(info))
+            })
+            .collect();
+        (infos, tokens)
     }
 
     /// PMI-based fallback for exchanging MR info when the provider doesn't
@@ -1526,8 +1572,9 @@ impl Ofi {
         mem: &[u8],
         mr: *mut libfabric_sys::fid_mr,
         mr_key_id: u64,
-    ) -> HashMap<usize, RemoteMemAddressInfo> {
-        let local_bytes = self.build_local_mr_info_bytes(mem, mr);
+        token: u64,
+    ) -> (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>) {
+        let local_bytes = self.build_local_mr_info_bytes(mem, mr, token);
         let key = format!("mr_info_{}", mr_key_id);
 
         self._my_pmi
@@ -1537,28 +1584,35 @@ impl Ofi {
             .barrier(false)
             .expect("PMI barrier failed during manual MR-info exchange");
 
-        pes.iter()
+        let mut tokens = HashMap::new();
+        let infos = pes
+            .iter()
             .map(|&pe| {
                 let bytes = self
                     ._my_pmi
                     .get(&key, &pe)
                     .expect("PMI get failed during manual MR-info exchange");
-                (pe, self.decode_remote_mem_info(&bytes))
+                let (info, tok) = Self::split_mr_token(&bytes);
+                tokens.insert(pe, tok);
+                (pe, self.decode_remote_mem_info(info))
             })
-            .collect()
+            .collect();
+        (infos, tokens)
     }
 
+    /// Returns the remote MR info and the tokens the PEs published (all 0 unless the owner exports its memory).
     fn exchange_mr_info(
         &self,
         pes: &[usize],
         mem: &[u8],
         mr: *mut libfabric_sys::fid_mr,
         mr_key_id: u64,
-    ) -> HashMap<usize, RemoteMemAddressInfo> {
+        token: u64,
+    ) -> (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>) {
         if self.mr_exchange_via_collective {
-            self.collective_exchange_mr_info(pes, mem, mr)
+            self.collective_exchange_mr_info(pes, mem, mr, token)
         } else {
-            self.manual_exchange_mr_info(pes, mem, mr, mr_key_id)
+            self.manual_exchange_mr_info(pes, mem, mr, mr_key_id, token)
         }
     }
 
@@ -1776,7 +1830,7 @@ impl Ofi {
         };
 
         #[cfg(feature = "enable-on-node-shmem")]
-        let (mem, mem_base_ptr, same_node_bases, same_node_segments) = if self.disable_on_node_shmem
+        let (mem, mem_base_ptr, mut same_node_bases, mut same_node_segments, token) = if self.disable_on_node_shmem
         {
             let mmap = memmap::MmapOptions::new()
                 .len(aligned_size)
@@ -1789,6 +1843,24 @@ impl Ofi {
                 mem_base_ptr,
                 vec![None; self.num_pes],
                 vec![None; self.num_pes],
+                0u64,
+            )
+        } else if use_xpmem() {
+            // owner: anonymous 2 MiB aligned memory exported with xpmem_make BEFORE the MR exchange (the segid rides in
+            // it); same-node peers attach after the exchange
+            let (segment, token) = create_xpmem_segment(aligned_size);
+            let local_segment = Arc::new(segment);
+            let mem_base_ptr = local_segment.base_ptr();
+            let mut same_node_bases = vec![None; self.num_pes];
+            let mut same_node_segments = vec![None; self.num_pes];
+            same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
+            same_node_segments[self.my_pe] = Some(local_segment.clone());
+            (
+                LibfabricSysMem::Shmem(local_segment),
+                mem_base_ptr,
+                same_node_bases,
+                same_node_segments,
+                token,
             )
         } else {
             let alloc_id = LIBFABRIC_SYS_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
@@ -1821,8 +1893,11 @@ impl Ofi {
                 mem_base_ptr,
                 same_node_bases,
                 same_node_segments,
+                0u64,
             )
         };
+        #[cfg(not(feature = "enable-on-node-shmem"))]
+        let token = 0u64;
         let mem_slice = unsafe { std::slice::from_raw_parts_mut(mem_base_ptr, aligned_size) };
 
         let mr_key = self.alloc_manager.next_key() as u64;
@@ -1851,12 +1926,20 @@ impl Ofi {
 
         unsafe { self.bind_and_enable_mr_if_required(mr)? };
 
-        let remote_alloc_infos = self.exchange_mr_info(
+        let (remote_alloc_infos, tokens) = self.exchange_mr_info(
             &(0..self.num_pes).collect::<Vec<_>>(),
             mem_slice,
             mr,
             mr_key,
+            token,
         );
+        #[cfg(feature = "enable-on-node-shmem")]
+        if !self.disable_on_node_shmem && use_xpmem() {
+            let tokens: Vec<u64> = (0..self.num_pes).map(|pe| tokens.get(&pe).copied().unwrap_or(0)).collect();
+            attach_xpmem_peers(&mut same_node_bases, &mut same_node_segments, &self.same_node_pes, &tokens, aligned_size, self.my_pe);
+        }
+        #[cfg(not(feature = "enable-on-node-shmem"))]
+        let _ = tokens;
 
         let mcast_group = self.cached_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
 
@@ -1953,7 +2036,7 @@ impl Ofi {
 
         unsafe { self.bind_and_enable_mr_if_required(mr)? };
 
-        let remote_alloc_infos = self.exchange_mr_info(pes, mem_slice, mr, mr_key);
+        let (remote_alloc_infos, _) = self.exchange_mr_info(pes, mem_slice, mr, mr_key, 0);
 
         let mcast_group = self.cached_mc_group(pes);
 
@@ -2094,11 +2177,17 @@ impl Ofi {
             .expect(&format!("Remote address not found for PE {}", pe))
     }
 
+    /// One-sided operations only (see [`CommGroup::wait_rma`]); does not wait for collectives.
     pub(crate) fn wait_all(&self) {
-        self.comm_group.wait_all()
+        self.comm_group.wait_rma()
     }
 
     pub(crate) fn thread_wait(&self) {
+        self.comm_group.wait_rma()
+    }
+
+    /// Everything outstanding: one-sided operations and collectives.
+    pub(crate) fn quiesce(&self) {
         self.comm_group.wait_all()
     }
 

@@ -4,7 +4,7 @@ use tracing_subscriber::fmt;
 #[lamellar::AmData(
     Default,
     Debug,
-    ArrayOps(Arithmetic, CompExEps, Shift),
+    ArrayOps(Arithmetic, CompExEps, Shift, MinMax),
     PartialEq,
     PartialOrd
 )]
@@ -354,6 +354,92 @@ fn test_xor<T: std::fmt::Debug + ElementBitWiseOps + 'static>(
     }
     array.barrier();
     array.print();
+    array.barrier();
+}
+
+fn test_min<T: std::fmt::Debug + ElementMinMaxOps + 'static>(
+    array: AtomicArray<T>,
+    init_val: T,
+    min_val: T,
+) {
+    array
+        .dist_iter_mut()
+        .for_each(move |elem| elem.store(init_val))
+        .block();
+
+    array.barrier();
+    array.print();
+    array.barrier();
+    for i in 0..array.len() {
+        let _ = array.min(i, min_val).spawn();
+    }
+    array.wait_all();
+    array.barrier();
+    array.print();
+    array.barrier();
+    array
+        .dist_iter_mut()
+        .for_each(move |elem| elem.store(init_val))
+        .block();
+
+    array.barrier();
+    let mut reqs = vec![];
+    for i in 0..array.len() {
+        reqs.push(array.fetch_min(i, min_val).spawn());
+    }
+    for (i, req) in reqs.drain(0..).enumerate() {
+        println!("i: {:?} {:?}", i, req.block());
+    }
+    array.barrier();
+    array.print();
+    array.barrier();
+    // batch form: one value applied to many indices
+    let indices: Vec<usize> = (0..array.len()).collect();
+    let old_vals = array.batch_fetch_min(indices, min_val).block();
+    println!("batch_fetch_min old values: {:?}", old_vals);
+    array.barrier();
+}
+
+fn test_max<T: std::fmt::Debug + ElementMinMaxOps + 'static>(
+    array: AtomicArray<T>,
+    init_val: T,
+    max_val: T,
+) {
+    array
+        .dist_iter_mut()
+        .for_each(move |elem| elem.store(init_val))
+        .block();
+
+    array.barrier();
+    array.print();
+    array.barrier();
+    for i in 0..array.len() {
+        let _ = array.max(i, max_val).spawn();
+    }
+    array.wait_all();
+    array.barrier();
+    array.print();
+    array.barrier();
+    array
+        .dist_iter_mut()
+        .for_each(move |elem| elem.store(init_val))
+        .block();
+
+    array.barrier();
+    let mut reqs = vec![];
+    for i in 0..array.len() {
+        reqs.push(array.fetch_max(i, max_val).spawn());
+    }
+    for (i, req) in reqs.drain(0..).enumerate() {
+        println!("i: {:?} {:?}", i, req.block());
+    }
+    array.barrier();
+    array.print();
+    array.barrier();
+    // batch form: one value applied to many indices
+    let indices: Vec<usize> = (0..array.len()).collect();
+    let old_vals = array.batch_fetch_max(indices, max_val).block();
+    println!("batch_fetch_max old values: {:?}", old_vals);
     array.barrier();
 }
 
@@ -711,6 +797,38 @@ fn main() {
     array_i128.print();
     array_i128.barrier();
 
+    println!("====================================================================");
+
+    println!("MIN-----------------------");
+    // elements are replaced only if the new value is smaller; for floats NaN never replaces and a stored NaN is never replaced
+    test_min(array_f64.clone(), f64::MAX, -(my_pe as f64) - 0.5);
+    test_min(array_u8.clone(), u8::MAX, my_pe as u8);
+    test_min(array_i128.clone(), i128::MAX, -(my_pe as i128));
+    test_min(
+        array_custom.clone(),
+        Custom {
+            int: usize::MAX,
+            float: f32::MAX,
+        },
+        Custom {
+            int: my_pe,
+            float: my_pe as f32,
+        },
+    );
+    println!("====================================================================");
+
+    println!("MAX-----------------------");
+    test_max(array_f64.clone(), f64::MIN, my_pe as f64 - 0.5);
+    test_max(array_u8.clone(), 0, my_pe as u8);
+    test_max(array_i128.clone(), i128::MIN, my_pe as i128);
+    test_max(
+        array_custom.clone(),
+        Custom { int: 0, float: 0.0 },
+        Custom {
+            int: my_pe,
+            float: my_pe as f32,
+        },
+    );
     println!("====================================================================");
 
     println!("STORE LOAD-----------------------");

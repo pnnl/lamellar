@@ -8,6 +8,8 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for GlobalLockArray<T> 
 
 impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for GlobalLockArray<T> {}
 
+impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for GlobalLockArray<T> {}
+
 impl<T: ElementShiftOps + 'static> ShiftOps<T> for GlobalLockArray<T> {}
 
 impl<T: ElementCompareEqOps + 'static> CompareExchangeOps<T> for GlobalLockArray<T> {}

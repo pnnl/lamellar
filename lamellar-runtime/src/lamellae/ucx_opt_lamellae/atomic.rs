@@ -61,7 +61,7 @@ impl<T: Remote + Send + 'static> UcxOptAtomicFuture<T> {
         if let Some(request) = self.request.take() {
             request.wait().expect("Failed to wait for UcxOptRequest");
         } else {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         self.spawned = true;
     }
@@ -105,7 +105,7 @@ impl<T: Remote + Send + 'static> Future for UcxOptAtomicFuture<T> {
                 Poll::Ready(Err(e)) => panic!("ucx atomic op failed: {:?}", e),
             }
         } else {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -154,7 +154,7 @@ impl<T: Remote + Send + 'static> UcxOptAtomicFetchFuture<T> {
         if let Some(request) = self.request.take() {
             request.wait().expect("Failed to wait for UcxOptRequest");
         } else {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         *self.result
     }
@@ -198,7 +198,7 @@ impl<T: Remote + Send + 'static> Future for UcxOptAtomicFetchFuture<T> {
                 Poll::Ready(Err(e)) => panic!("ucx atomic fetch op failed: {:?}", e),
             }
         } else {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -246,7 +246,7 @@ impl<T: Remote + Send + PartialEq + 'static> UcxOptAtomicCompareExchangeFuture<T
         if let Some(request) = self.request.take() {
             request.wait().expect("Failed to wait for UcxOptRequest");
         } else {
-            self.alloc.wait_all();
+            self.alloc.wait_rma();
         }
         compare_exchange_result(*self.result, *self.current)
     }
@@ -290,7 +290,7 @@ impl<T: Remote + Send + PartialEq + 'static> Future for UcxOptAtomicCompareExcha
                 Poll::Ready(Err(e)) => panic!("ucx atomic compare exchange failed: {:?}", e),
             }
         } else {
-            match this.alloc.poll_wait_all(this.flush_state) {
+            match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;

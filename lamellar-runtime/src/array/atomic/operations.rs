@@ -384,6 +384,88 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
     }
 }
 
+impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
+    fn min(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.min(index, val),
+            AtomicArray::GenericAtomicArray(array) => array.min(index, val),
+            AtomicArray::NetworkAtomicArray(array) => array.min(index, val),
+        }
+    }
+
+    fn blocking_min(&self, index: usize, val: T) {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.blocking_min(index, val),
+            AtomicArray::GenericAtomicArray(array) => array.blocking_min(index, val),
+            AtomicArray::NetworkAtomicArray(array) => array.blocking_min(index, val),
+        }
+    }
+
+    fn min_unmanaged(&self, index: usize, val: T) {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.min_unmanaged(index, val),
+            AtomicArray::GenericAtomicArray(array) => array.min_unmanaged(index, val),
+            AtomicArray::NetworkAtomicArray(array) => array.min_unmanaged(index, val),
+        }
+    }
+
+    fn fetch_min(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.fetch_min(index, val),
+            AtomicArray::GenericAtomicArray(array) => array.fetch_min(index, val),
+            AtomicArray::NetworkAtomicArray(array) => array.fetch_min(index, val),
+        }
+    }
+
+    fn blocking_fetch_min(&self, index: usize, val: T) -> T {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_min(index, val),
+            AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_min(index, val),
+            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_min(index, val),
+        }
+    }
+
+    fn max(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.max(index, val),
+            AtomicArray::GenericAtomicArray(array) => array.max(index, val),
+            AtomicArray::NetworkAtomicArray(array) => array.max(index, val),
+        }
+    }
+
+    fn blocking_max(&self, index: usize, val: T) {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.blocking_max(index, val),
+            AtomicArray::GenericAtomicArray(array) => array.blocking_max(index, val),
+            AtomicArray::NetworkAtomicArray(array) => array.blocking_max(index, val),
+        }
+    }
+
+    fn max_unmanaged(&self, index: usize, val: T) {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.max_unmanaged(index, val),
+            AtomicArray::GenericAtomicArray(array) => array.max_unmanaged(index, val),
+            AtomicArray::NetworkAtomicArray(array) => array.max_unmanaged(index, val),
+        }
+    }
+
+    fn fetch_max(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.fetch_max(index, val),
+            AtomicArray::GenericAtomicArray(array) => array.fetch_max(index, val),
+            AtomicArray::NetworkAtomicArray(array) => array.fetch_max(index, val),
+        }
+    }
+
+    fn blocking_fetch_max(&self, index: usize, val: T) -> T {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_max(index, val),
+            AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_max(index, val),
+            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_max(index, val),
+        }
+    }
+}
+
 impl<T: ElementShiftOps + 'static> ShiftOps<T> for AtomicArray<T> {}
 
 impl<T: ElementCompareEqOps + 'static> CompareExchangeOps<T> for AtomicArray<T> {

@@ -42,7 +42,6 @@ fn high_water(backend: crate::lamellae::Backend) -> usize {
     }
     match backend {
         Backend::Shmem | Backend::Local => 256 * 1024,
-        #[cfg(feature = "enable-shmem-opt")]
         Backend::ShmemOpt => 1024 * 1024,
         #[allow(unreachable_patterns)]
         _ => 4 * 1024 * 1024,

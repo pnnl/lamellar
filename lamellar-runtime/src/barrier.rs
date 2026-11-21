@@ -349,7 +349,7 @@ impl Barrier {
                         // for req in reqs.into_iter() {
                         //     req.block();
                         // }
-                        self.barrier_buf[0].wait();
+                        self.barrier_buf[0].wait_rma(); // puts only; see do_send_round
                         for i in 1..=self.n {
                             let team_recv_pe = ((my_index as isize
                                 - (i as isize * (self.n as isize + 1).pow(round as u32) as isize))
@@ -550,7 +550,9 @@ impl BarrierHandle {
         //     req.block();
         // }
         trace!("waiting on sends to complete for round {:?}", round);
-        self.barrier_buf[0].wait();
+        // the barrier only needs its own puts to complete: `wait()` would also wait for every outstanding collective, which
+        // deadlocks when this barrier runs (as a Darc drop's cleanup) from inside a task that a collective wait is serving
+        self.barrier_buf[0].wait_rma();
     }
 
     fn do_recv_round(&self, round: usize, recv_pe_index: usize) -> Option<usize> {

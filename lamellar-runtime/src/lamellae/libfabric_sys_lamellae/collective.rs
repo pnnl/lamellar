@@ -73,7 +73,7 @@ impl<T: Remote> LibfabricSysCollectiveAllReduceFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.wait_all();
+            self.alloc.ofi.quiesce();
             let mut res = Vec::new();
             std::mem::swap(&mut self.result, &mut res);
             res
@@ -164,7 +164,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSysCollectiveAllReduceIntoBuffe
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.wait_all())
+        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -254,7 +254,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSysCollectiveAllReduceInPlaceFu
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.wait_all())
+        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -343,7 +343,7 @@ impl<T: Remote> LibfabricSysCollectiveReduceFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.wait_all();
+            self.alloc.ofi.quiesce();
             match &mut self.target {
                 RootOrBuffer::Root(res) => {
                     let mut res_vec = Vec::new();
@@ -439,7 +439,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSysCollectiveReduceIntoBufferFu
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.wait_all())
+        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -528,7 +528,7 @@ pub(crate) struct LibfabricSysCollectiveReduceInPlaceFuture<T> {
 //     }
 //     pub(crate) fn block(self) {
 //         self.exec_op();
-//         self.alloc.ofi.wait_all();
+//         self.alloc.ofi.quiesce();
 //     }
 
 //     pub(crate) fn spawn(self) -> LamellarTask<()> {
@@ -739,7 +739,7 @@ impl<T: Remote> LibfabricSysCollectiveAllGatherFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.wait_all();
+            self.alloc.ofi.quiesce();
             let mut res = Vec::new();
             std::mem::swap(&mut self.result, &mut res);
             res
@@ -822,7 +822,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSysCollectiveAllGatherIntoBuffe
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.wait_all())
+        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -905,7 +905,7 @@ impl<T: Remote> LibfabricSysCollectiveGatherFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.wait_all();
+            self.alloc.ofi.quiesce();
             match &mut self.target {
                 RootOrBuffer::Root(res) => {
                     let mut res_vec = Vec::new();
@@ -994,7 +994,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSysCollectiveGatherIntoBufferFu
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.wait_all())
+        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -1079,7 +1079,7 @@ impl<T: Remote> LibfabricSysCollectiveAllToAllFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.wait_all();
+            self.alloc.ofi.quiesce();
             let mut res = Vec::new();
             std::mem::swap(&mut self.result, &mut res);
             res
@@ -1161,7 +1161,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSysCollectiveAllToAllIntoBuffer
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.wait_all())
+        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -1250,7 +1250,7 @@ impl<T: Remote> LibfabricSysCollectiveBroadcastFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.wait_all();
+            self.alloc.ofi.quiesce();
             match &mut self.target {
                 RootSrcOrBuffer::Root(_) => None,
                 RootSrcOrBuffer::NotRoot(items, _) => {
@@ -1345,7 +1345,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSysCollectiveBroadcastIntoBuffe
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.wait_all())
+        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -1436,7 +1436,7 @@ impl<T: Remote> LibfabricSysCollectiveScatterFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.wait_all();
+            self.alloc.ofi.quiesce();
             let mut res = Vec::new();
             std::mem::swap(&mut self.result, &mut res);
             res
@@ -1523,7 +1523,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSysCollectiveScatterIntoBufferF
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.wait_all())
+        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -1619,7 +1619,7 @@ impl<T: Remote> LibfabricSysCollectiveReduceScatterFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.wait_all();
+            self.alloc.ofi.quiesce();
             let mut res = Vec::new();
             std::mem::swap(&mut self.result, &mut res);
             res
@@ -1715,7 +1715,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSysCollectiveReduceScatterIntoB
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.wait_all())
+        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {

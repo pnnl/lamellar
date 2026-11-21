@@ -153,12 +153,12 @@ impl Batcher for SimpleBatcher {
             stats!(IO_TASK_SPAWN[0].fetch_add(1, Ordering::Relaxed));
             self.executor.submit_io_task(async move {
                 stats!(IO_TASK_START[0].fetch_add(1, Ordering::Relaxed));
-                let mut timer = std::time::Instant::now();
+                let mut timer = crate::coarse_timer::CoarseTimer::new();
                 while stall_mark != cur_stall_mark.load(Ordering::Acquire)
                     && batch.size.load(Ordering::SeqCst) < MAX_BATCH_SIZE
                     && batch_id == batch.batch_id.load(Ordering::SeqCst)
                 {
-                    if timer.elapsed().as_secs_f32() > 10.0 {
+                    if timer.exceeded(10.0) {
                         debug!(
                             "[{:?}] remote_am waiting to send batch_id {} stall_mark {} cur_stall_mark {} size {}",
                             std::thread::current().id(),
@@ -167,7 +167,6 @@ impl Batcher for SimpleBatcher {
                             cur_stall_mark.load(Ordering::Relaxed),
                             batch.size.load(Ordering::SeqCst)
                         );
-                        timer = std::time::Instant::now();
                     }
                     stall_mark = cur_stall_mark.load(Ordering::Relaxed);
                     async_std::task::yield_now().await;
@@ -263,12 +262,12 @@ impl Batcher for SimpleBatcher {
             stats!(IO_TASK_SPAWN[1].fetch_add(1, Ordering::Relaxed));
             self.executor.submit_io_task(async move {
                 stats!(IO_TASK_START[1].fetch_add(1, Ordering::Relaxed));
-                let mut timer = std::time::Instant::now();
+                let mut timer = crate::coarse_timer::CoarseTimer::new();
                 while stall_mark != cur_stall_mark.load(Ordering::Acquire)
                     && batch.size.load(Ordering::SeqCst) < MAX_BATCH_SIZE
                     && batch_id == batch.batch_id.load(Ordering::SeqCst)
                 {
-                    if timer.elapsed().as_secs_f32() > 10.0 {
+                    if timer.exceeded(10.0) {
                         debug!(
                             "[{:?}] return am waiting to send batch_id {} stall_mark {} cur_stall_mark {} size {}",
                             std::thread::current().id(),
@@ -277,7 +276,6 @@ impl Batcher for SimpleBatcher {
                             cur_stall_mark.load(Ordering::Relaxed),
                             batch.size.load(Ordering::SeqCst)
                         );
-                        timer = std::time::Instant::now();
                     }
                     stall_mark = cur_stall_mark.load(Ordering::Relaxed);
                     async_std::task::yield_now().await;
@@ -373,12 +371,12 @@ impl Batcher for SimpleBatcher {
 
             self.executor.submit_io_task(async move {
                     stats!(IO_TASK_START[2].fetch_add(1, Ordering::Relaxed));
-                let mut timer = std::time::Instant::now();
+                let mut timer = crate::coarse_timer::CoarseTimer::new();
                 while stall_mark != cur_stall_mark.load(Ordering::Acquire)
                     && batch.size.load(Ordering::SeqCst) < MAX_BATCH_SIZE
                     && batch_id == batch.batch_id.load(Ordering::SeqCst)
                 {
-                    if timer.elapsed().as_secs_f32() > 10.0 {
+                    if timer.exceeded(10.0) {
                         debug!(
                             "[{:?}] data am waiting to send batch_id {} stall_mark {} cur_stall_mark {} size {}",
                             std::thread::current().id(),
@@ -387,7 +385,6 @@ impl Batcher for SimpleBatcher {
                             cur_stall_mark.load(Ordering::Relaxed),
                             batch.size.load(Ordering::SeqCst)
                         );
-                        timer = std::time::Instant::now();
                     }
                     stall_mark = cur_stall_mark.load(Ordering::Relaxed);
                     async_std::task::yield_now().await;
@@ -468,12 +465,12 @@ impl Batcher for SimpleBatcher {
             stats!(IO_TASK_SPAWN[3].fetch_add(1, Ordering::Relaxed));
             self.executor.submit_io_task(async move {
                 stats!(IO_TASK_START[3].fetch_add(1, Ordering::Relaxed));
-                let mut timer = std::time::Instant::now();
+                let mut timer = crate::coarse_timer::CoarseTimer::new();
                 while stall_mark != cur_stall_mark.load(Ordering::Acquire)
                     && batch.size.load(Ordering::SeqCst) < MAX_BATCH_SIZE
                     && batch_id == batch.batch_id.load(Ordering::SeqCst)
                 {
-                    if timer.elapsed().as_secs_f32() > 10.0 {
+                    if timer.exceeded(10.0) {
                         debug!(
                             "[{:?}] unit am waiting to send batch_id {} stall_mark {} cur_stall_mark {} size {}",
                             std::thread::current().id(),
@@ -482,7 +479,6 @@ impl Batcher for SimpleBatcher {
                             cur_stall_mark.load(Ordering::Relaxed),
                             batch.size.load(Ordering::SeqCst)
                         );
-                        timer = std::time::Instant::now();
                     }
                     stall_mark = cur_stall_mark.load(Ordering::Relaxed);
                     async_std::task::yield_now().await;
