@@ -1247,77 +1247,76 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
 
     #[doc(hidden)]
     pub fn as_slice<A>(&self) -> Option<&[A]> {
-        // SAFETY: not fully justified (known issue). The local slice is valid for the array's lifetime, but the checks below compare
-        // only alignment (and the subtraction can wrap); `size_of::<A>()` is never compared with the element size, so an `A` with
-        // matching alignment but a different size would reinterpret the slice with the wrong stride.
+        // SAFETY: the local slice is valid for the array's lifetime and is reinterpreted only when `A` has exactly the element's
+        // size and alignment (checked per arm by `layout_matches`).
         unsafe {
             let slice = self.array.__local_as_slice();
             match self.array.orig_t {
                 NetworkAtomicType::U8 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<u8>() != 0 {
+                    if !super::native_atomic::layout_matches::<A, u8>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NetworkAtomicType::U16 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<u16>() != 0 {
+                    if !super::native_atomic::layout_matches::<A, u16>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NetworkAtomicType::U32 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<u32>() != 0 {
+                    if !super::native_atomic::layout_matches::<A, u32>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NetworkAtomicType::U64 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<u64>() != 0 {
+                    if !super::native_atomic::layout_matches::<A, u64>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NetworkAtomicType::Usize => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<usize>() != 0 {
+                    if !super::native_atomic::layout_matches::<A, usize>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NetworkAtomicType::I8 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<i8>() != 0 {
+                    if !super::native_atomic::layout_matches::<A, i8>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NetworkAtomicType::I16 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<i16>() != 0 {
+                    if !super::native_atomic::layout_matches::<A, i16>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NetworkAtomicType::I32 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<i32>() != 0 {
+                    if !super::native_atomic::layout_matches::<A, i32>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NetworkAtomicType::I64 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<i64>() != 0 {
+                    if !super::native_atomic::layout_matches::<A, i64>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NetworkAtomicType::Isize => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<isize>() != 0 {
+                    if !super::native_atomic::layout_matches::<A, isize>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;

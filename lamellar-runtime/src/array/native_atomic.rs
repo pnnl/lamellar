@@ -1149,77 +1149,76 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
 
     #[doc(hidden)]
     pub fn as_slice<A>(&self) -> Option<&[A]> {
-        // SAFETY: not fully justified (known issue). The local slice is valid for the array's lifetime, but the checks below compare
-        // only alignment (and the subtraction can wrap); `size_of::<A>()` is never compared with the element size, so an `A` with
-        // matching alignment but a different size would reinterpret the slice with the wrong stride.
+        // SAFETY: the local slice is valid for the array's lifetime and is reinterpreted only when `A` has exactly the element's
+        // size and alignment (checked per arm by `layout_matches`).
         unsafe {
             let slice = self.array.__local_as_slice();
             match self.array.orig_t {
                 NativeAtomicType::U8 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<u8>() != 0 {
+                    if !layout_matches::<A, u8>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NativeAtomicType::U16 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<u16>() != 0 {
+                    if !layout_matches::<A, u16>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NativeAtomicType::U32 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<u32>() != 0 {
+                    if !layout_matches::<A, u32>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NativeAtomicType::U64 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<u64>() != 0 {
+                    if !layout_matches::<A, u64>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NativeAtomicType::Usize => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<usize>() != 0 {
+                    if !layout_matches::<A, usize>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NativeAtomicType::I8 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<i8>() != 0 {
+                    if !layout_matches::<A, i8>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NativeAtomicType::I16 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<i16>() != 0 {
+                    if !layout_matches::<A, i16>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NativeAtomicType::I32 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<i32>() != 0 {
+                    if !layout_matches::<A, i32>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NativeAtomicType::I64 => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<i64>() != 0 {
+                    if !layout_matches::<A, i64>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
                     Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
                 }
                 NativeAtomicType::Isize => {
-                    if std::mem::align_of::<A>() - std::mem::align_of::<isize>() != 0 {
+                    if !layout_matches::<A, isize>() {
                         return None;
                     }
                     let slice_ptr = slice.as_ptr() as *mut A;
@@ -1961,5 +1960,41 @@ impl NativeAtomicType {
                 }
             }
         }
+    }
+}
+
+/// Whether `[A]` can be a view of a native atomic array's elements of type `E`: the layout must match exactly.
+///
+/// Both alignment and size are compared. Comparing only alignment would accept an `A` of the same alignment but a
+/// different size, and the view would then use the wrong stride.
+pub(crate) fn layout_matches<A, E>() -> bool {
+    std::mem::align_of::<A>() == std::mem::align_of::<E>()
+        && std::mem::size_of::<A>() == std::mem::size_of::<E>()
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::layout_matches;
+
+    #[test]
+    fn identical_layout_matches() {
+        assert!(layout_matches::<u64, u64>());
+        assert!(layout_matches::<f32, u32>());
+        assert!(layout_matches::<i8, u8>());
+    }
+
+    #[test]
+    fn smaller_alignment_is_rejected_without_underflow() {
+        // The old check computed `align_of::<A>() - align_of::<E>()` on `usize`, which panics under overflow checks.
+        assert!(!layout_matches::<u8, u64>());
+        assert!(!layout_matches::<u16, usize>());
+    }
+
+    #[test]
+    fn same_alignment_different_size_is_rejected() {
+        // Same alignment as `u64` but twice the size: the old alignment-only check accepted this.
+        assert_eq!(std::mem::align_of::<(u64, u64)>(), std::mem::align_of::<u64>());
+        assert!(!layout_matches::<(u64, u64), u64>());
+        assert!(!layout_matches::<[u32; 2], u64>());
     }
 }
