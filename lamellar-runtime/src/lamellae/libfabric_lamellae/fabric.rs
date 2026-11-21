@@ -700,6 +700,15 @@ impl Ofi {
             env::set_var("FI_UNIVERSE", num_pes.to_string());
         }
 
+        // ofi_rxm without a shared receive queue keeps a private receive queue per connection
+        // (FI_OFI_RXM_MSG_RX_SIZE x FI_OFI_RXM_BUFFER_SIZE, 2 MiB by default), and every PE opens a connection to each PE it
+        // talks to: about 2 MiB of anonymous memory per remote PE per PE, which grows with the total number of PEs
+        // (9 GB per node for every node added at 64 PEs per node). A shared receive queue removes that growth and
+        // measured no performance difference. Set FI_OFI_RXM_USE_SRX=0 to get the previous behaviour.
+        if env::var_os("FI_OFI_RXM_USE_SRX").is_none() {
+            env::set_var("FI_OFI_RXM_USE_SRX", "1");
+        }
+
         if env::var_os("FI_MR_CACHE_MAX_SIZE").is_none() {
             if let Some(total_bytes) = node_total_memory_bytes() {
                 env::set_var("FI_MR_CACHE_MAX_SIZE", total_bytes.to_string());
