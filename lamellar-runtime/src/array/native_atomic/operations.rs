@@ -274,7 +274,7 @@ macro_rules! ImplNativeAtomicOps {
                         let mut done = false;
                         let mut cur = new;
                         while cur.abs_diff(current_t) as $t < epsilon_t && !done{
-                            cur = match self.compare_exchange(new, val_t, Ordering::SeqCst, Ordering::SeqCst){
+                            cur = match self.compare_exchange(cur, val_t, Ordering::SeqCst, Ordering::SeqCst){
                                 Ok(cur) => {
                                     done = true;
                                     cur
@@ -682,5 +682,87 @@ impl<T: Dist + ElementComparePartialEqOps> LocalCompareExchangeOpsEpsilon<T>
         } else {
             panic!("invalid native atomic type!");
         }
+    }
+}
+
+#[cfg(test)]
+mod epsilon_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn epsilon_cas(a: &AtomicU32, val: u32, current: u32, eps: u32) -> (bool, u32) {
+        let mut res = 0u32;
+        // SAFETY: `val`, `current` and `eps` are live, aligned `u32` locals and `res` is a live `u32` local; `T` is `u32`.
+        let ok = unsafe {
+            <AtomicU32 as NativeAtomicOps<u32, AtomicU32>>::local_compare_exchange_epsilon(
+                a, &val, &mut res, &current, &eps,
+            )
+        };
+        (ok, res)
+    }
+
+    #[test]
+    fn exact_match_swaps() {
+        let a = AtomicU32::new(100);
+        assert_eq!(epsilon_cas(&a, 200, 100, 10), (true, 100));
+        assert_eq!(a.load(Ordering::SeqCst), 200);
+    }
+
+    #[test]
+    fn value_within_epsilon_swaps() {
+        let a = AtomicU32::new(103);
+        assert_eq!(epsilon_cas(&a, 200, 100, 10), (true, 103));
+        assert_eq!(a.load(Ordering::SeqCst), 200);
+    }
+
+    #[test]
+    fn value_outside_epsilon_does_not_swap() {
+        let a = AtomicU32::new(150);
+        assert_eq!(epsilon_cas(&a, 200, 100, 10), (false, 150));
+        assert_eq!(a.load(Ordering::SeqCst), 150);
+    }
+
+    /// The value changes (but stays within epsilon) between the first failed attempt and the retry. The retry must
+    /// compare against the value it just observed; comparing against the first observed value spins until the value
+    /// happens to return to it, which here is never.
+    #[test]
+    fn retry_uses_the_latest_observed_value() {
+        let a = Arc::new(AtomicU32::new(103));
+        let go = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let toggler = {
+            let (a, go, stop) = (a.clone(), go.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    if go.swap(false, Ordering::SeqCst) {
+                        a.store(104, Ordering::SeqCst);
+                    } else {
+                        std::hint::spin_loop();
+                    }
+                }
+            })
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        {
+            let (a, go) = (a.clone(), go.clone());
+            std::thread::spawn(move || {
+                for _ in 0..200_000 {
+                    a.store(103, Ordering::SeqCst);
+                    go.store(true, Ordering::SeqCst);
+                    let (ok, _) = epsilon_cas(&a, 200, 100, 10);
+                    if !ok {
+                        tx.send(false).ok();
+                        return;
+                    }
+                }
+                tx.send(true).ok();
+            });
+        }
+        let result = rx.recv_timeout(Duration::from_secs(120));
+        stop.store(true, Ordering::SeqCst);
+        toggler.join().unwrap();
+        assert_eq!(result, Ok(true), "epsilon compare-exchange failed or livelocked");
     }
 }

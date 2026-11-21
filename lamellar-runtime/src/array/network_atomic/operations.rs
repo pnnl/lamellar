@@ -1018,7 +1018,7 @@ macro_rules! ImplNetworkAtomicOps {
                         let mut done = false;
                         let mut cur = new;
                         while cur.abs_diff(current_t) as $t < epsilon_t && !done{
-                            cur = match self.compare_exchange(new, val_t, Ordering::SeqCst, Ordering::SeqCst){
+                            cur = match self.compare_exchange(cur, val_t, Ordering::SeqCst, Ordering::SeqCst){
                                 Ok(cur) => {
                                     done = true;
                                     cur
