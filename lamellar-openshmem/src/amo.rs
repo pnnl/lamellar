@@ -79,7 +79,16 @@ unsafe fn amo(pe: usize, target: *mut u8, size: u8, op: u8, a: u64, b: u64) -> u
     // mixing the two loses updates (seen as broken locks / lost compare-and-swaps). SHMEM_LOCAL_AMO=net
     // sends the owner's AMOs through the same network path as everyone else's.
     if pe == s.my_pe && !local_amo_via_net() {
-        return apply(target, size, op, a, b);
+        let r = apply(target, size, op, a, b);
+        // An atomic that returns the PE's own word can be how a program polls a flag or counter that peers update.
+        // Peers' atomics may need this PE to progress the runtime (libfabric rxm runs them on the target CPU), and the
+        // executor only runs when called into, so a poll loop that never enters it would starve them. Every wait in
+        // the shim progresses the runtime; so does this one. (add/and/or/xor share an op code with their non-fetching
+        // forms and are not covered.)
+        if matches!(op, OP_FETCH | OP_SWAP | OP_CSWAP) {
+            progress();
+        }
+        return r;
     }
     let rop = match op {
         OP_FETCH => AtomicKind::Fetch,
