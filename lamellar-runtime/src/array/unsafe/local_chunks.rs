@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::array::{
     iterator::{
         local_iterator::{IndexedLocalIterator, LocalIterator},
@@ -91,6 +92,7 @@ impl<T: Dist + 'static> LocalIterator for UnsafeLocalChunks<T> {
             //     "start_i {} end_i {} self.index {} self.end_index {}",
             //     start_i, end_i, self.index, self.end_index
             // );
+            // SAFETY: the slice covers `[start_i, end_i)` within the local data (`end_i <= end_index`); the caller of `local_chunks_mut` accepted the aliasing contract.
             Some(unsafe {
                 std::slice::from_raw_parts_mut(
                     self.array.local_as_mut_ptr().offset(start_i as isize),
@@ -154,6 +156,7 @@ impl<T: Dist + 'static> LocalIterator for UnsafeLocalChunksMut<T> {
             //     "start_i {} end_i {} self.index {} self.end_index {}",
             //     start_i, end_i, self.index, self.end_index
             // );
+            // SAFETY: the slice covers `[start_i, end_i)` within the local data (`end_i <= end_index`); the caller of `local_chunks` accepted the aliasing contract.
             Some(unsafe {
                 std::slice::from_raw_parts_mut(
                     self.array.local_as_mut_ptr().offset(start_i as isize),

@@ -1,4 +1,5 @@
 //! This module provides an unsafe abstraction of a distributed array in Lamellar.
+#![deny(unsafe_op_in_unsafe_fn)]
 
 mod collective;
 pub(crate) mod handle;
@@ -127,6 +128,7 @@ impl<T: Remote> Clone for UnsafeArray<T> {
     fn clone(&self) -> Self {
         UnsafeArray {
             inner: self.inner.clone(),
+            // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
             mem_region: unsafe { self.mem_region.as_base::<T>() },
             atomic_support: self.atomic_support,
             collective_support: self.collective_support,
@@ -173,6 +175,7 @@ impl<'de, T: Dist + 'static> serde::Deserialize<'de> for UnsafeArray<T> {
     {
         let array: __UnsafeArraySerde<T> = __UnsafeArraySerde::deserialize(deserializer)?;
         let inner = array.array;
+        // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { inner.data.mem_region.as_base::<T>() };
         let sample = mem_region.as_slice()[0];
         let atomic_support =
@@ -209,6 +212,7 @@ pub struct __UnsafeByteArray {
 impl __UnsafeByteArray {
     #[doc(hidden)]
     pub fn mut_local_data<T: Dist>(&self) -> &mut [T] {
+        // SAFETY: `local_as_mut_slice` requires the exclusive-access contract of UnsafeArray, which this hidden internal accessor relies on; the length is truncated to whole `T`s.
         unsafe {
             let u8_slice = self.inner.local_as_mut_slice();
             // println!("u8 slice {:?} u8_len {:?} len {:?}",u8_slice,u8_slice.len(),u8_slice.len()/std::mem::size_of::<T>());
@@ -335,6 +339,7 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
             )
         };
 
+        // SAFETY: zero-filling/default-filling the freshly allocated, exclusively owned local region; no other PE accesses it before the barrier.
         unsafe {
             if std::mem::needs_drop::<T>() {
                 // If `T` needs to be dropped then we have to do this one item at a time, in
@@ -354,6 +359,7 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
                 rmr_t.as_mut_slice().fill(T::default());
             }
         }
+        // SAFETY: `to_base::<u8>` reinterprets the same allocation as bytes, which is always valid.
         let rmr = unsafe { rmr_t.to_base::<u8>() };
 
         let data = Darc::async_try_new_with_drop(
@@ -373,6 +379,7 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
         )
         .await
         .expect("trying to create array on non team member");
+        // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { data.mem_region.as_base::<T>() };
         let array = UnsafeArray {
             inner: UnsafeArrayInner {
@@ -407,6 +414,7 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     ) -> UnsafeAtomicOpSupport {
         UnsafeAtomicOpSupport {
             load: comm
+                // SAFETY: an all-zero `T: Dist` is a valid value used only as a probe for atomic-op availability.
                 .atomic_op_avail::<T>(AtomicOp::Read(unsafe { Box::pin(std::mem::zeroed()) })),
             store: comm.atomic_op_avail::<T>(AtomicOp::Write(Box::pin(sample))),
             swap: comm.atomic_op_avail::<T>(AtomicOp::Write(Box::pin(sample))),
@@ -504,7 +512,8 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// }
     ///```
     pub unsafe fn local_as_slice(&self) -> &[T] {
-        self.local_as_mut_slice()
+        // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
+        unsafe { self.local_as_mut_slice() }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -532,11 +541,16 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// }
     ///```
     pub unsafe fn local_as_mut_slice(&self) -> &mut [T] {
-        let u8_slice = self.inner.local_as_mut_slice();
-        std::slice::from_raw_parts_mut(
-            u8_slice.as_mut_ptr() as *mut T,
-            u8_slice.len() / std::mem::size_of::<T>(),
-        )
+        // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
+        let u8_slice = unsafe { self.inner.local_as_mut_slice() };
+        // SAFETY: `u8_slice` is this PE's local region of `T: Dist` elements, so the pointer is valid for
+        // `len / size_of::<T>()` whole `T`s; the caller accepts the aliasing contract.
+        unsafe {
+            std::slice::from_raw_parts_mut(
+                u8_slice.as_mut_ptr() as *mut T,
+                u8_slice.len() / std::mem::size_of::<T>(),
+            )
+        }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -561,7 +575,8 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// }
     ///```
     pub unsafe fn local_data(&self) -> &[T] {
-        self.local_as_mut_slice()
+        // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
+        unsafe { self.local_as_mut_slice() }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -589,10 +604,12 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// }
     ///```
     pub unsafe fn mut_local_data(&self) -> &mut [T] {
-        self.local_as_mut_slice()
+        // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
+        unsafe { self.local_as_mut_slice() }
     }
 
     pub(crate) fn local_as_mut_ptr(&self) -> *mut T {
+        // SAFETY: `local_as_mut_ptr` only requires the UnsafeArray access contract; this wrapper returns a raw pointer and dereferences nothing.
         let u8_ptr = unsafe { self.inner.local_as_mut_ptr() };
         u8_ptr as *mut T
     }
@@ -630,7 +647,9 @@ impl<T: Dist + 'static> UnsafeArray<T> {
         use crate::memregion::collective_manual::{ArrayRegionSource, RegionCollective};
         let data = &self.inner.data;
         RegionCollective::for_array(
+            // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
             unsafe { data.mem_region.as_base::<T>() },
+            // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
             ArrayRegionSource::new(unsafe { data.mem_region.as_base::<T>() }, data.team.clone()),
         )
     }
@@ -989,6 +1008,7 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Uns
             crate::darc::DarcMode::UnsafeArray,
         )
         .await;
+        // SAFETY: the freshly created `local_sizes` array is only accessed by this PE until the following barrier.
         unsafe {
             local_sizes.local_as_mut_slice()[0] = local_vals.len();
         }
@@ -996,6 +1016,7 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Uns
         let mut size = 0;
         let mut my_start = 0;
         let my_pe = team.team_pe.expect("pe not part of team");
+        // SAFETY: the one-sided iteration runs after the barrier, when no PE is mutating `local_sizes`.
         unsafe {
             local_sizes
                 .buffered_onesided_iter(team.num_pes)
@@ -1018,6 +1039,7 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Uns
         )
         .await;
         if local_vals.len() > 0 {
+            // SAFETY: `my_start` plus `local_vals.len()` lies within the new array's size (sum of all PE contributions).
             unsafe { array.put_buffer(my_start, local_vals).await };
         }
         team.async_barrier().await;
@@ -1031,6 +1053,7 @@ impl<T: Dist + ArrayOps + Default> TeamFrom<(&Vec<T>, Distribution)> for UnsafeA
         let team = team.team.clone();
         let local_sizes =
             UnsafeArray::<usize>::new(team.clone(), team.num_pes, Distribution::Block).block();
+        // SAFETY: the freshly created `local_sizes` array is only accessed by this PE until the following barrier.
         unsafe {
             local_sizes.local_as_mut_slice()[0] = local_vals.len();
         }
@@ -1038,6 +1061,7 @@ impl<T: Dist + ArrayOps + Default> TeamFrom<(&Vec<T>, Distribution)> for UnsafeA
         let mut size = 0;
         let mut my_start = 0;
         let my_pe = team.team_pe.expect("pe not part of team");
+        // SAFETY: the one-sided iteration runs after the barrier, when no PE is mutating `local_sizes`.
         unsafe {
             local_sizes
                 .buffered_onesided_iter(team.num_pes)
@@ -1052,6 +1076,7 @@ impl<T: Dist + ArrayOps + Default> TeamFrom<(&Vec<T>, Distribution)> for UnsafeA
         }
         let array = UnsafeArray::<T>::new(team.clone(), size, distribution).block();
         if local_vals.len() > 0 {
+            // SAFETY: `my_start` plus `local_vals.len()` lies within the new array's size (sum of all PE contributions).
             array.block_on(unsafe { array.put_buffer(my_start, local_vals) });
         }
         array.barrier();
@@ -1139,6 +1164,7 @@ impl<T: Dist> AsyncFrom<NetworkAtomicArray<T>> for UnsafeArray<T> {
 impl<T: Dist + 'static> From<__UnsafeByteArray> for UnsafeArray<T> {
     fn from(array: __UnsafeByteArray) -> Self {
         let inner = array.inner;
+        // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { inner.data.mem_region.as_base::<T>() };
         let sample = mem_region.as_slice()[0];
         let atomic_support =
@@ -1158,6 +1184,7 @@ impl<T: Dist + 'static> From<__UnsafeByteArray> for UnsafeArray<T> {
 
 impl<T: Dist + 'static> From<&__UnsafeByteArray> for UnsafeArray<T> {
     fn from(array: &__UnsafeByteArray) -> Self {
+        // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { array.inner.data.mem_region.as_base::<T>() };
         let sample = mem_region.as_slice()[0];
         let atomic_support =
@@ -1478,6 +1505,7 @@ impl<T: Dist> SubArray<T> for UnsafeArray<T> {
         inner.offset += start;
         inner.size = end - start;
         inner.sub = true;
+        // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { inner.data.mem_region.as_base::<T>() };
         UnsafeArray {
             inner: inner,
@@ -1530,6 +1558,7 @@ impl<T: Dist + std::fmt::Debug> ArrayPrint<T> for UnsafeArray<T> {
         for pe in 0..self.inner.data.num_pes {
             self.inner.data.team.tasking_barrier();
             if self.inner.data.my_pe == pe {
+                // SAFETY: debug printing; callers of `print` accept the UnsafeArray aliasing contract.
                 println!("[pe {:?} data] {:?}", pe, unsafe { self.local_as_slice() });
             }
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -2370,10 +2399,10 @@ impl UnsafeArrayInner {
 
     // //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) unsafe fn local_as_mut_slice(&self) -> &mut [u8] {
-        let slice =
-            self.data.mem_region.as_casted_mut_slice::<u8>().expect(
-                "memory doesnt exist on this pe (this should not happen for arrays currently)",
-            );
+        // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
+        let slice = unsafe { self.data.mem_region.as_casted_mut_slice::<u8>() }.expect(
+            "memory doesnt exist on this pe (this should not happen for arrays currently)",
+        );
         // let len = self.size;
         let my_pe = self.data.my_pe;
         let num_pes = self.data.num_pes;
@@ -2410,6 +2439,9 @@ impl UnsafeArrayInner {
     }
 
     // //#[tracing::instrument(skip_all, level = "debug")]
+    /// # Safety
+    /// The returned pointer aliases this PE's local data, which remote PEs may access concurrently;
+    /// the caller must ensure any access through it respects that.
     pub(crate) unsafe fn local_as_mut_ptr(&self) -> *mut u8 {
         let ptr =
             self.data.mem_region.as_casted_mut_ptr::<u8>().expect(
@@ -2431,7 +2463,8 @@ impl UnsafeArrayInner {
                 } else {
                     0
                 };
-                ptr.offset((start_index * self.elem_size) as isize)
+                // SAFETY: `start_index * elem_size` is within this PE's local allocation of the region.
+                unsafe { ptr.offset((start_index * self.elem_size) as isize) }
             }
             Distribution::Cyclic => {
                 let global_index = self.offset;
@@ -2441,7 +2474,8 @@ impl UnsafeArrayInner {
                     } else {
                         1
                     };
-                ptr.offset((start_index * self.elem_size) as isize)
+                // SAFETY: `start_index * elem_size` is within this PE's local allocation of the region.
+                unsafe { ptr.offset((start_index * self.elem_size) as isize) }
             }
         }
     }

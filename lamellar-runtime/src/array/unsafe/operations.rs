@@ -1,3 +1,4 @@
+#![deny(unsafe_op_in_unsafe_fn)]
 use crate::AmHandle;
 use crate::active_messaging::LamellarArcAm;
 use crate::array::operations::handle::*;
@@ -562,6 +563,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         let results = Arc::new(Mutex::new(VecDeque::new()));
         let mut start_i = 0;
 
+        // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
         let val_bytes_slice = unsafe {
             std::slice::from_raw_parts(&val as *const T as *const u8, std::mem::size_of::<T>())
         };
@@ -941,17 +943,21 @@ impl SingleValMultiIndex {
         let (indices_mr, indices_u8) = if scalar_type.is_some() {
             if indices.len() < config().scalar_inline_threshold {
                 let inline =
+                    // SAFETY: `indices` is a live Vec, so `as_ptr()`/`len()` describe `len` initialized elements; `to_vec` copies them.
                     unsafe { std::slice::from_raw_parts(indices.as_ptr(), indices.len()).to_vec() };
                 (Some(ScalarValBuf::Inline(inline)), None)
             } else {
+                // SAFETY: the uninitialized region is fully written (copy_nonoverlapping below) before it is read or sent.
                 let mut mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit(indices.len()) };
                 while let None = mem_region {
                     // println!("Failed to allocate mem region, retrying...");
                     // async_std::task::sleep(std::time::Duration::from_millis(10)).await;
                     async_std::task::yield_now().await;
+                    // SAFETY: the uninitialized region is fully written (copy_nonoverlapping below) before it is read or sent.
                     mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit(indices.len()) };
                 }
                 let mem_region = mem_region.unwrap();
+                // SAFETY: source holds `indices.len()` elements and the destination region was allocated for that many; they are distinct allocations.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         indices.as_ptr(),
@@ -963,6 +969,7 @@ impl SingleValMultiIndex {
             }
         } else {
             let indices_u8 =
+                // SAFETY: `indices` is a live Vec, so `as_ptr()`/`len()` describe `len` initialized elements; `to_vec` copies them.
                 unsafe { std::slice::from_raw_parts(indices.as_ptr(), indices.len()).to_vec() };
             (None, Some(indices_u8))
         };
@@ -1039,19 +1046,23 @@ impl MultiValSingleIndex {
         let payload_bytes = val.len() * std::mem::size_of::<T>();
         let (vals, val_u8) = if scalar_type.is_some() {
             if payload_bytes < config().scalar_inline_threshold {
+                // SAFETY: `val` holds `val.len()` elements, so `payload_bytes` (len * size_of::<T>()) bytes are readable and initialized.
                 let inline = unsafe {
                     std::slice::from_raw_parts(val.as_ptr() as *const u8, payload_bytes).to_vec()
                 };
                 (Some(ScalarValBuf::Inline(inline)), None)
             } else {
+                // SAFETY: the uninitialized region is fully written (copy_from_slice below) before it is read or sent.
                 let mut mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit::<T>(val.len()) };
                 while let None = mem_region {
                     // println!("Failed to allocate mem region, retrying...");
                     // async_std::task::sleep(std::time::Duration::from_millis(10)).await;
                     async_std::task::yield_now().await;
+                    // SAFETY: the uninitialized region is fully written (copy_from_slice below) before it is read or sent.
                     mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit::<T>(val.len()) };
                 }
                 let mem_region = mem_region.unwrap();
+                // SAFETY: the region has `val.len()` elements and is written in full before `to_base::<u8>` reinterprets the same allocation as bytes.
                 let mem_region = unsafe {
                     mem_region.as_mut_slice().copy_from_slice(&val);
                     mem_region.to_base::<u8>()
@@ -1059,6 +1070,7 @@ impl MultiValSingleIndex {
                 (Some(ScalarValBuf::Rdma(mem_region)), None)
             }
         } else {
+            // SAFETY: `val` holds `val.len()` elements, so `payload_bytes` (len * size_of::<T>()) bytes are readable and initialized.
             let val_u8 = unsafe {
                 std::slice::from_raw_parts(val.as_ptr() as *const u8, payload_bytes).to_vec()
             };
@@ -1127,19 +1139,23 @@ impl MultiValMultiIndex {
         let scalar_type = ScalarType::get_type::<T>();
         let (idx_vals_mr, idx_vals_u8) = if let Some(_) = &scalar_type {
             if idxs_vals.len() < config().scalar_inline_threshold {
+                // SAFETY: `idxs_vals` is a live Vec, so `as_ptr()`/`len()` describe `len` initialized elements; `to_vec` copies them.
                 let inline = unsafe {
                     std::slice::from_raw_parts(idxs_vals.as_ptr(), idxs_vals.len()).to_vec()
                 };
                 (Some(ScalarValBuf::Inline(inline)), None)
             } else {
+                // SAFETY: the uninitialized region is fully written (copy_nonoverlapping below) before it is read or sent.
                 let mut mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit(idxs_vals.len()) };
                 while let None = mem_region {
                     // println!("Failed to allocate mem region, retrying...");
                     // async_std::task::sleep(std::time::Duration::from_millis(10)).await;
                     async_std::task::yield_now().await;
+                    // SAFETY: the uninitialized region is fully written (copy_nonoverlapping below) before it is read or sent.
                     mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit(idxs_vals.len()) };
                 }
                 let mem_region = mem_region.unwrap();
+                // SAFETY: source holds `idxs_vals.len()` elements and the destination region was allocated for that many; they are distinct allocations.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         idxs_vals.as_ptr(),
@@ -1151,6 +1167,7 @@ impl MultiValMultiIndex {
             }
         } else {
             let idx_vals_u8 =
+                // SAFETY: `idxs_vals` is a live Vec, so `as_ptr()`/`len()` describe `len` initialized elements; `to_vec` copies them.
                 unsafe { std::slice::from_raw_parts(idxs_vals.as_ptr(), idxs_vals.len()).to_vec() };
             (None, Some(idx_vals_u8))
         };
@@ -1206,6 +1223,7 @@ impl<T: ElementOps + 'static> UnsafeReadOnlyOps<T> for UnsafeArray<T> {
     unsafe fn load<'a>(&self, index: usize) -> ArrayFetchOpHandle<T> {
         // println!("in Network atomic store");
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            // SAFETY: `(pe, offset)` comes from the array's own index translation so it is in bounds; the caller upholds this fn's contract about concurrent access.
             unsafe {
                 let handle = self.mem_region.get(self.world_pe(pe), offset);
                 ArrayFetchOpHandle {
@@ -1228,6 +1246,7 @@ impl<T: ElementOps + 'static> UnsafeAccessOps<T> for UnsafeArray<T> {
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
             // let mut buf: OneSidedMemoryRegion<T> =
             //     self.array.team_rt().alloc_one_sided_mem_region(1);
+            // SAFETY: `(pe, offset)` comes from the array's own index translation so it is in bounds; the caller upholds this fn's contract about concurrent access.
             unsafe {
                 // buf.as_mut_slice()[0] = val;
                 let handle = self.mem_region.put(self.world_pe(pe), offset, val);
@@ -1247,6 +1266,7 @@ impl<T: ElementOps + 'static> UnsafeAccessOps<T> for UnsafeArray<T> {
     unsafe fn blocking_store(&self, index: usize, val: T) {
         // println!("in Network atomic blocking store");
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            // SAFETY: `(pe, offset)` comes from the array's own index translation so it is in bounds; the caller upholds this fn's contract about concurrent access.
             unsafe {
                 self.mem_region.put_blocking(self.world_pe(pe), offset, val);
             }
@@ -1260,6 +1280,7 @@ impl<T: ElementOps + 'static> UnsafeAccessOps<T> for UnsafeArray<T> {
 
     unsafe fn store_unmanaged(&self, index: usize, val: T) {
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
+            // SAFETY: `(pe, offset)` comes from the array's own index translation so it is in bounds; the caller upholds this fn's contract about concurrent access.
             unsafe {
                 self.mem_region.put_unmanaged(self.world_pe(pe), offset, val);
             }
