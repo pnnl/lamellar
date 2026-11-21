@@ -207,10 +207,8 @@ rofi-c = []
 enable-rofi-c = ["dep:rofisys", "dep:libc", "libfabric"]
 enable-rofi-c-pmix = ["enable-rofi-c", "rofisys/pmix"]
 enable-rofi-c-shared = [
-    "dep:rofisys",
+    "enable-rofi-c",
     "rofisys/shared",
-    "dep:libc",
-    "libfabric",
     "libfabric-sys/shared",
 ]
 enable-rofi-c-shared-pmix = ["enable-rofi-c-shared", "rofisys/pmix"]
