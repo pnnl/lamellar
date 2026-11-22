@@ -984,7 +984,7 @@ impl EventQueueAttr {
         self
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_eq_attr {
         &self.c_attr
     }
@@ -1028,12 +1028,12 @@ impl EventError {
         Self { c_err }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_eq_err_entry {
         &self.c_err
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get_mut(&mut self) -> *mut libfabric_sys::fi_eq_err_entry {
         &mut self.c_err
     }

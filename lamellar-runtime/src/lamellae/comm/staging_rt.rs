@@ -194,7 +194,7 @@ impl<H: Send + Sync + 'static> RtStagingPool<H> {
 
 // `slab` and `handle` are never read; they hold the runtime-heap allocation (the slab, or the direct allocation's
 // registration handle) alive for as long as the staging buffer exists.
-#[allow(dead_code)]
+#[expect(dead_code)]
 enum Kind<H: Send + Sync + 'static> {
     /// A block of a slab; `slab` is the runtime-heap allocation it lies in.
     Pooled { block: Staging<RtSlabBacking<H>>, slab: Arc<H> },

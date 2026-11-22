@@ -443,7 +443,7 @@ impl CounterAttr {
         self
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn get(&self) -> *const libfabric_sys::fi_cntr_attr {
         &self.c_attr
     }

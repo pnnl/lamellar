@@ -669,12 +669,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
         unsafe { self.data.as_ref().data.is_registered() }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) unsafe fn orig_as_slice(&self) -> &[T] {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe { self.data.as_ref().data.as_slice() }
     }
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) unsafe fn orig_as_casted_slice<P>(&self) -> &[P] {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe {
@@ -686,19 +686,19 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) unsafe fn orig_as_ptr(&self) -> *const T {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe { self.data.as_ref().data.as_slice().as_ptr() as *const T }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) unsafe fn orig_as_casted_ptr<P>(&self) -> *const P {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe { self.data.as_ref().data.as_slice().as_ptr() as *const P }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn orig_num_bytes(&self) -> usize {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe { &self.data.as_ref().data.as_slice().len() * std::mem::size_of::<T>() }

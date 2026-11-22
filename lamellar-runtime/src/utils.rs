@@ -1,7 +1,6 @@
 use std::any;
 
 #[doc(hidden)]
-#[allow(dead_code)]
 pub fn print_type_of<T>(_: &T) {
     println!("{}", any::type_name::<T>());
 }

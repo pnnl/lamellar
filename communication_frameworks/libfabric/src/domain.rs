@@ -29,7 +29,7 @@ impl<EQ: ?Sized + SyncSend> SyncSend for DomainImplBase<EQ> {}
 
 pub(crate) trait DomainImplT: AsTypedFid<DomainRawFid> + SyncSend {
     fn unmap_key(&self, key: u64) -> Result<(), crate::error::Error>;
-    #[allow(unused)]
+    #[expect(unused)]
     fn fabric_impl(&self) -> MyRc<FabricImpl>;
     fn mr_mode(&self) -> MrMode;
     fn mr_key_size(&self) -> usize;
@@ -363,7 +363,7 @@ impl<EQ: ?Sized> DomainBase<EQ> {
         self.inner.map_raw(mr_key, flags)
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn unmap_key(&self, key: u64) -> Result<(), crate::error::Error> {
         self.inner.unmap_key(key)
     }
@@ -545,7 +545,7 @@ impl DomainAttr {
         unsafe { (*value).__bindgen_anon_1.data_progress }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) unsafe fn get(&self) -> libfabric_sys::fi_domain_attr {
         libfabric_sys::fi_domain_attr {
             domain: self.domain_id as *mut libfabric_sys::fid_domain,

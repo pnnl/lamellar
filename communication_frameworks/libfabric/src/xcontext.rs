@@ -460,7 +460,7 @@ impl TxAttr {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn set_caps(&mut self, caps: TxCaps) -> &mut Self {
         self.caps = caps;
         self
@@ -911,7 +911,7 @@ impl RxAttr {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn set_caps(&mut self, caps: RxCaps) -> &mut Self {
         self.caps = caps;
         self

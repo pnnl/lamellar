@@ -202,7 +202,6 @@ impl LamellarArchRT {
             single: false,
         })
     }
-    #[allow(dead_code)]
     pub(crate) fn single_iter(&self, pe: usize) -> Box<dyn Iterator<Item = usize>> {
         //a single element iterator returning the global id of pe
         Box::new(LamellarArchRTiter {

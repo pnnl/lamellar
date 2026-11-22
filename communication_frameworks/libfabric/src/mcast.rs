@@ -15,7 +15,7 @@ use crate::{
 pub(crate) enum MulticastAddressSource {
     MulticastGroup(MyRc<MulticastGroupImpl>),
     AVSet(MyRc<AddressVectorSetImpl>),
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     RawAddress(RawMappedAddress),
 }
 
@@ -334,7 +334,7 @@ impl MulticastGroupImpl {
 }
 
 impl MultiCastGroup {
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn from_impl(mc_impl: &MyRc<MulticastGroupImpl>) -> Self {
         Self {
             inner: mc_impl.clone(),

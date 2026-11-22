@@ -1034,7 +1034,6 @@ impl<T: Remote> MemoryRegion<T> {
         mem_region
     }
 
-    #[allow(dead_code)]
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) unsafe fn to_base<B: Dist>(self) -> MemoryRegion<B> {
         //this is allowed as we consume the old object..

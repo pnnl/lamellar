@@ -184,12 +184,12 @@ impl LibfabricMem {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn as_slice(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.as_ptr(), self.len()) }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn as_mut_slice(&self) -> &mut [u8] {
         unsafe { std::slice::from_raw_parts_mut(self.as_ptr(), self.len()) }
     }
@@ -973,7 +973,7 @@ impl Ofi {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn allocate_context(&self) -> CachedContext {
         self.comm_group.allocate_context()
     }

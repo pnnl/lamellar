@@ -179,7 +179,6 @@ pub(crate) enum CollectiveAllReduceOpFuture<T: Remote> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
     Local(#[pin] LocalCollectiveAllReduceFuture<T>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<T>),
 }
 
@@ -291,7 +290,6 @@ pub(crate) enum CollectiveAllReduceIntoBufferOpFuture<T: Remote, B: AsLamellarBu
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveAllReduceIntoBufferFuture<T, B>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<(T, B)>),
 }
 
@@ -403,7 +401,6 @@ pub(crate) enum CollectiveAllReduceInPlaceOpFuture<T: Remote, B: AsLamellarBuffe
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveAllReduceInPlaceFuture<T, B>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<(T, B)>),
 }
 
@@ -515,7 +512,6 @@ pub(crate) enum CollectiveReduceOpFuture<T: Remote> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Option<Vec<T>>>),
     Local(#[pin] LocalCollectiveReduceFuture<T>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<T>),
 }
 
@@ -627,7 +623,6 @@ pub(crate) enum CollectiveReduceIntoBufferOpFuture<T: Remote, B: AsLamellarBuffe
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveReduceIntoBufferFuture<T, B>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<(T, B)>),
 }
 
@@ -739,7 +734,6 @@ pub(crate) enum CollectiveAllGatherOpFuture<T: Remote> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
     Local(#[pin] LocalCollectiveAllGatherFuture<T>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<T>),
 }
 
@@ -851,7 +845,6 @@ pub(crate) enum CollectiveAllGatherIntoBufferOpFuture<T: Remote, B: AsLamellarBu
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveAllGatherIntoBufferFuture<T, B>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<(T, B)>),
 }
 
@@ -963,7 +956,6 @@ pub(crate) enum CollectiveGatherOpFuture<T: Remote> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Option<Vec<T>>>),
     Local(#[pin] LocalCollectiveGatherFuture<T>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<T>),
 }
 
@@ -1075,7 +1067,6 @@ pub(crate) enum CollectiveGatherIntoBufferOpFuture<T: Remote, B: AsLamellarBuffe
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveGatherIntoBufferFuture<T, B>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<(T, B)>),
 }
 
@@ -1187,7 +1178,6 @@ pub(crate) enum CollectiveAllToAllOpFuture<T: Remote> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
     Local(#[pin] LocalCollectiveAllToAllFuture<T>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<T>),
 }
 
@@ -1299,7 +1289,6 @@ pub(crate) enum CollectiveAllToAllIntoBufferOpFuture<T: Remote, B: AsLamellarBuf
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveAllToAllIntoBufferFuture<T, B>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<(T, B)>),
 }
 
@@ -1411,7 +1400,6 @@ pub(crate) enum CollectiveBroadcastOpFuture<T: Remote> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Option<Vec<T>>>),
     Local(#[pin] LocalCollectiveBroadcastFuture<T>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<T>),
 }
 
@@ -1523,7 +1511,6 @@ pub(crate) enum CollectiveBroadcastIntoBufferOpFuture<T: Remote, B: AsLamellarBu
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveBroadcastIntoBufferFuture<T, B>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<(T, B)>),
 }
 
@@ -1635,7 +1622,6 @@ pub(crate) enum CollectiveScatterOpFuture<T: Remote> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
     Local(#[pin] LocalCollectiveScatterFuture<T>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<T>),
 }
 
@@ -1747,7 +1733,6 @@ pub(crate) enum CollectiveScatterIntoBufferOpFuture<T: Remote, B: AsLamellarBuff
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveScatterIntoBufferFuture<T, B>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<(T, B)>),
 }
 
@@ -1859,7 +1844,6 @@ pub(crate) enum CollectiveReduceScatterOpFuture<T: Remote> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
     Local(#[pin] LocalCollectiveReduceScatterFuture<T>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<T>),
 }
 
@@ -1971,7 +1955,6 @@ pub(crate) enum CollectiveReduceScatterIntoBufferOpFuture<T: Remote, B: AsLamell
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveReduceScatterIntoBufferFuture<T, B>),
-    #[allow(dead_code)]
     _Phantom(std::marker::PhantomData<(T, B)>),
 }
 
@@ -2283,7 +2266,7 @@ pub enum BroadcastInput {
     NotRoot(usize),
 }
 
-#[allow(dead_code)] // WIP: broadcast inner representation not yet consumed
+#[expect(dead_code)] // WIP: broadcast inner representation not yet consumed
 pub(crate) enum BroadcastInputInner {
     Root(usize),
     NotRoot(usize),

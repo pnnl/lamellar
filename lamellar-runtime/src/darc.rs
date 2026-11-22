@@ -960,7 +960,6 @@ impl<T: 'static> DarcInner<T> {
 }
 
 impl<T: 'static> DarcInner<T> {
-    #[allow(dead_code)]
     fn item(&self) -> &T {
         // SAFETY: `self.item` is a valid pointer to the wrapped item while the DarcInner is alive.
         unsafe { &(*self.item) }

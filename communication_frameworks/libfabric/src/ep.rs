@@ -1967,7 +1967,7 @@ impl EndpointAttr {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> libfabric_sys::fi_ep_attr {
         let (auth_key, auth_key_size) = if let Some(auth_key) = &self.auth_key {
             (auth_key.as_ptr(), auth_key.len())

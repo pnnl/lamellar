@@ -299,7 +299,7 @@ pub(crate) enum MailboxRelease {
         addr: u64,
     },
     /// inline message copied out of its slot (slot already handed back)
-    #[allow(dead_code)] // never read: keeps the Vec alive, which the received-message view points into
+    #[expect(dead_code)] // never read: keeps the Vec alive, which the received-message view points into
     Owned(Vec<u8>),
 }
 

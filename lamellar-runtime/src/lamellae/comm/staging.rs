@@ -29,7 +29,7 @@
 // This pool is shared by the UCX pool (`ucx_staging`) and the libfabric one (`staging_rt`), and each uses a different
 // part of this API (for example `StagingWait` and the `Try` variants other than `Granted` are UCX-only), so some items
 // are unused in a build with only one of the two families.
-#![allow(dead_code)]
+#![expect(dead_code)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use parking_lot::Mutex;
@@ -47,7 +47,7 @@ pub(crate) const BLOCK_ALIGN: usize = 64;
 
 /// A block of registered memory handed out by a [`StagingBacking`].
 #[derive(Clone, Copy, Debug)]
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub(crate) struct RawBlock {
     pub(crate) ptr: *mut u8,
     pub(crate) len: usize,
@@ -396,7 +396,7 @@ impl<B: StagingBacking> Staging<B> {
     }
 
     /// The pool this block came from (for its backing).
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     #[inline]
     pub(crate) fn pool(&self) -> &Arc<StagingPool<B>> {
         &self.pool
@@ -410,7 +410,7 @@ impl<B: StagingBacking> Staging<B> {
     /// slice. The returned range must lie in one live allocation, contain initialized, valid `T`s, and be no larger
     /// than `isize::MAX` bytes. The caller must keep the backing allocation alive and prevent mutation (including
     /// NIC writes) for the returned slice's lifetime.
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     #[inline]
     pub(crate) unsafe fn as_slice<T>(&self) -> &[T] {
         // SAFETY: the caller guarantees a live, aligned range of valid T values and no mutation while it is borrowed.
@@ -429,7 +429,7 @@ impl<B: StagingBacking> Staging<B> {
     /// The same validity, alignment, nonzero-size and allocation requirements as `as_slice` apply. The caller must
     /// additionally ensure exclusive access to the returned range for the slice's lifetime, including no overlapping
     /// references or in-flight NIC access. Obtaining this slice does not initialize previously uninitialized memory.
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     #[inline]
     pub(crate) unsafe fn as_mut_slice<T>(&self) -> &mut [T] {
         // SAFETY: the caller guarantees a live, aligned range of valid T values and exclusive access for this borrow.

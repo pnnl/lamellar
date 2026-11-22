@@ -365,7 +365,7 @@ crate::inventory::collect!(ReduceKey);
 /// Runtime tag for the 14 primitive scalar types that support array ops.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types)]
 pub(crate) enum ScalarType {
     u8,
     u16,

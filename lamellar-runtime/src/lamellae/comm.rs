@@ -241,6 +241,7 @@ pub(crate) trait CommInfo {
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool;
 
+    // `expect` is not honoured on a required trait method (the lint fires before expectations are tracked), so this stays an `allow`.
     #[allow(non_snake_case)]
     fn MB_sent(&self) -> f64;
 }

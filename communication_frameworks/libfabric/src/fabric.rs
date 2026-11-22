@@ -2,7 +2,7 @@ use std::ffi::{CStr, CString};
 
 use crate::fid::{AsTypedFid, BorrowedTypedFid};
 //================== Fabric (fi_fabric) ==================//
-#[allow(unused_imports)]
+#[expect(unused_imports)]
 // use crate::fid::AsFid;
 use crate::{
     fid::{AsRawFid, AsRawTypedFid, FabricRawFid, OwnedFabricFid, RawFid},
@@ -13,7 +13,7 @@ use crate::{
 
 pub(crate) struct FabricImpl {
     pub(crate) c_fabric: OwnedFabricFid,
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) using_context2: bool,
 }
 

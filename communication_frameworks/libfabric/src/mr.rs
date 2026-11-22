@@ -1,6 +1,6 @@
 use std::marker::PhantomData;
 
-#[allow(unused_imports)]
+#[expect(unused_imports)]
 // use crate::fid::AsFid;
 use crate::{
     cntr::ReadCntr,
@@ -247,7 +247,7 @@ fn raw_key(
 }
 
 impl MemoryRegionImpl {
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn from_buffer<T, EQ: 'static + SyncSend>(
         domain: &MyRc<crate::domain::DomainImplBase<EQ>>,
         buf: &[T],
@@ -329,7 +329,7 @@ impl MemoryRegionImpl {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn from_iovec<EQ: 'static + SyncSend>(
         domain: &MyRc<crate::domain::DomainImplBase<EQ>>,
         iov: &[crate::iovec::IoVec],
@@ -492,7 +492,7 @@ impl MemoryRegionImpl {
 
 impl MemoryRegion {
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn from_buffer<T, EQ: 'static + SyncSend>(
         domain: &crate::domain::DomainBase<EQ>,
         buf: &[T],
@@ -533,7 +533,7 @@ impl MemoryRegion {
         })
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn from_iovec<EQ: 'static + SyncSend>(
         domain: &crate::domain::DomainBase<EQ>,
         iov: &[crate::iovec::IoVec],
@@ -764,7 +764,7 @@ impl MemoryRegionDesc<'_> {
         self.c_desc
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn from_raw(c_desc: *mut std::ffi::c_void) -> Self {
         MemoryRegionDesc { c_desc, phantom: PhantomData }
     }
@@ -783,7 +783,7 @@ unsafe impl Send for MemoryRegionDesc<'_> {}
 unsafe impl Sync for MemoryRegionDesc<'_> {}
 
 impl OwnedMemoryRegionDesc {
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn from_raw(c_desc: *mut std::ffi::c_void) -> Self {
         Self { c_desc }
     }
@@ -946,7 +946,7 @@ impl MemoryRegionAttr {
         &self.c_attr
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get_mut(&mut self) -> *mut libfabric_sys::fi_mr_attr {
         &mut self.c_attr
     }

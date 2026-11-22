@@ -5,7 +5,7 @@ use crate::eq::{AVCompleteEvent, EventQueueBase};
 use crate::fid::AsTypedFid;
 use crate::utils::check_error;
 
-#[allow(unused_imports)]
+#[expect(unused_imports)]
 // use crate::fid::AsFid;
 use crate::{
     domain::{DomainBase, DomainImplT},
@@ -85,7 +85,7 @@ pub struct AddressVectorBase<MODE, EQ: ?Sized + ReadEq> {
 }
 
 impl<Mode: AVSyncMode, EQ: ReadEq + ?Sized + 'static> AddressVectorBase<Mode, EQ> {
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn from_impl(av_impl: &MyRc<AddressVectorImplBase<EQ>>) -> Self {
         Self {
             inner: av_impl.clone(),
@@ -1071,7 +1071,7 @@ impl AddressVectorAttr {
         self
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_av_attr {
         &self.c_attr
     }

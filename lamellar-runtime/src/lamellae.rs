@@ -446,7 +446,6 @@ impl Lamellae {
         match self {
             #[cfg(feature = "enable-shmem-opt")]
             Lamellae::ShmemOpt(shmem_opt) => shmem_opt.stream_write(dst, len, fill),
-            #[allow(unreachable_patterns)]
             _ => {
                 let _ = (dst, len);
                 Err(fill)

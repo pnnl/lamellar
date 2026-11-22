@@ -994,7 +994,7 @@ pub(crate) enum Error {
 }
 
 impl Error {
-    #[allow(non_upper_case_globals)]
+    #[expect(non_upper_case_globals)]
     pub(crate) fn from_error(status: ucc_status_t) -> Self {
         debug_assert_ne!(status, ucc_status_t_UCC_OK);
         match status {

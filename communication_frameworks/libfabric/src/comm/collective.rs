@@ -1187,7 +1187,7 @@ impl<T: AsFiType> CollectiveAttr<T> {
         self
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_collective_attr {
         &self.c_attr
     }

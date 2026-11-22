@@ -528,7 +528,7 @@ impl AddressVectorSetAttr {
         self
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_av_set_attr {
         &self.c_attr
     }

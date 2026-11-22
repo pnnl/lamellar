@@ -2401,7 +2401,7 @@ impl<
         RREAD,
     >
 {
-    #[allow(deprecated)]
+    #[expect(deprecated)]
     pub fn inner() -> InfoCapsImpl {
         InfoCapsImpl::new()
             .msg_if(MSG)

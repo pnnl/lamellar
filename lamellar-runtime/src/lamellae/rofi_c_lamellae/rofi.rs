@@ -493,7 +493,7 @@ pub(crate) unsafe fn rofi_c_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaResu
     }
 }
 
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub(crate) fn rofi_c_blocking_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaResult {
     let src_addr = src.as_ptr() as *mut std::ffi::c_void;
     let size = src.len() * std::mem::size_of::<T>();
@@ -535,7 +535,7 @@ pub(crate) unsafe fn rofi_c_get<T>(src: usize, dst: &mut [T], pe: usize) -> Rdma
     }
 }
 
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub(crate) fn rofi_c_blocking_get<T>(src: usize, dst: &mut [T], pe: usize) -> RdmaResult {
     let src_addr = src as *mut std::ffi::c_void;
     let dst_addr = dst.as_ptr() as *mut std::ffi::c_void;

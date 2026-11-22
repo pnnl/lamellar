@@ -22,7 +22,7 @@ impl<'a, 'b> TriggeredContext1<'a, 'b> {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_triggered_context {
         &self.c_val
     }
@@ -60,7 +60,7 @@ impl<'a, 'b> TriggeredContext2<'a, 'b> {
         &mut self.c_val
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_triggered_context2 {
         &self.c_val
     }
@@ -84,7 +84,7 @@ impl TriggeredContext<'_, '_> {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn inner(&self) -> *const std::ffi::c_void {
         match &self.0 {
             TriggeredContextType::TriggeredContext1(ctx) => ctx.get() as *const std::ffi::c_void,

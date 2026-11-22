@@ -110,7 +110,7 @@ impl RofiC {
         }
         Err(AllocError::LocalNotFound(addr))
     }
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn clear_allocs(&self) -> Result<(), ()> {
         let mut allocs = self.mem_regions.lock().unwrap();
         // RofiCAlloc's Drop impl will handle freeing
@@ -192,7 +192,7 @@ impl RofiC {
         Ok(())
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn thread_wait(&self) -> Result<(), ()> {
         let my_cnt = self.wait_cnt_cur.fetch_add(1, Ordering::SeqCst);
         while let Err(_) =
@@ -214,7 +214,7 @@ impl RofiC {
         Ok(())
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn thread_progress(&self) -> Result<(), ()> {
         let _ = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_flush();
         Ok(())
@@ -638,7 +638,7 @@ impl RofiCAlloc {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) unsafe fn zeroize_bytes(&self) {
         // SAFETY: sub_data points to sub_data_num_bytes bytes owned by this allocation; the fn contract requires no concurrent access to them.
         let u8_slice = unsafe { std::slice::from_raw_parts_mut(self.sub_data, self.sub_data_num_bytes) };
@@ -734,11 +734,11 @@ impl OneSidedRofiCAlloc {
             .ok()
             .map(|a| OneSidedRofiCAlloc { alloc: a })
     }
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn wait(&self) {
         self.alloc.wait().expect("rofi-c wait failed");
     }
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn try_wait(&self, my_cnt: &mut Option<usize>) {
         self.alloc.try_wait(my_cnt);
     }

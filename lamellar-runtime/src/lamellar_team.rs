@@ -181,7 +181,6 @@ impl LamellarTeam {
     ///     assert_eq!(a,*b);
     /// }
     ///```
-    #[allow(dead_code)]
     //#[tracing::instrument(skip_all, level = "debug")]
     pub fn get_pes(&self) -> Vec<usize> {
         assert!(self.panic.load(Ordering::SeqCst) == 0);
@@ -981,7 +980,6 @@ pub(crate) fn sub_team_darc_addr(key: usize) -> Option<usize> {
 /// this is typically used by proc macros (hence why it is public)
 /// end users should never use this directly and should instead use the [LamellarTeam] and/or [LamellarWorld] struct
 pub(crate) struct LamellarTeamRT {
-    #[allow(dead_code)]
     pub(crate) world: Option<Darc<LamellarTeamRT>>,
     parent: Option<Darc<LamellarTeamRT>>,
     // teams: Arc<RwLock<HashMap<u64, Weak<LamellarTeamRT>>>>,
@@ -1019,7 +1017,7 @@ impl Darc<LamellarTeamRT> {
     pub(crate) fn num_pes(&self) -> usize {
         self.num_pes
     }
-    #[allow(dead_code)] // no caller today; here so a future `team.my_pe()` does not hit the `Darc` one
+    #[expect(dead_code)] // no caller today; here so a future `team.my_pe()` does not hit the `Darc` one
     pub(crate) fn my_pe(&self) -> usize {
         self.team_pe.expect("pe not part of team")
     }
@@ -1324,7 +1322,6 @@ impl LamellarTeamRT {
                         task_finished_to_string(),);
         trace!(target: "lamellae_debug", "team destroyed lamellae cnt: {:?}", Arc::strong_count(&self.lamellae));
     }
-    #[allow(dead_code)]
     pub(crate) fn get_pes(&self) -> Vec<usize> {
         self.arch.team_iter().collect::<Vec<usize>>()
     }
@@ -2163,7 +2160,7 @@ impl Darc<LamellarTeamRT> {
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn exec_am_pe<F>(&self, pe: usize, am: F) -> AmHandle<F::Output>
     where
         F: RemoteActiveMessage + LamellarAM + AmDist,
@@ -2525,7 +2522,7 @@ impl Darc<LamellarTeamRT> {
         .into()
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) async fn exec_arc_am_pe_immediately<F>(
         &self,

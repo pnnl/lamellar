@@ -270,7 +270,7 @@ impl WaitSetAttr {
         self
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_wait_attr {
         &self.c_attr
     }
@@ -578,7 +578,7 @@ impl PollSetAttr {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_poll_attr {
         &self.c_attr
     }

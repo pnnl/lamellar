@@ -403,7 +403,7 @@ impl Scheduler {
         self.executor.submit_task_thread(am_future, tid);
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn submit_am_immediate(&self, am: Am) {
         let num_ams = self.num_ams.clone();
         let am_stall_mark = self.increment_stall_mark();
@@ -428,7 +428,7 @@ impl Scheduler {
         self.executor.submit_immediate_task(am_future);
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) async fn exec_am(&self, am: Am) {
         let am_stall_mark = self.increment_stall_mark();
         let ame = self.active_message_engine.clone();
@@ -667,7 +667,7 @@ impl Scheduler {
         res
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get_executor(&self) -> Arc<Executor> {
         self.executor.clone()
     }

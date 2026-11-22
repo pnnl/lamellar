@@ -674,12 +674,12 @@ impl LibfabricSysOptMem {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn as_slice(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.as_ptr(), self.len()) }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn as_mut_slice(&self) -> &mut [u8] {
         unsafe { std::slice::from_raw_parts_mut(self.as_ptr(), self.len()) }
     }
@@ -752,7 +752,7 @@ pub(crate) struct OptOfi {
     /// Vestigial: was a contention signal for an earlier `Ticket::block()` design (now
     /// self-driven unconditionally, see `Ticket::block()`). Declared/initialized but no
     /// longer read anywhere.
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     blocked_count: AtomicUsize,
 }
 
@@ -3304,12 +3304,12 @@ impl LibfabricSysOptAlloc {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn remote_info(&self, remote_pe: &usize) -> Option<RemoteMemAddressInfo> {
         self.remote_allocs.get(remote_pe).cloned()
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn mr(&self) -> *mut libfabric_sys::fid_mr {
         self.mr.clone()
     }

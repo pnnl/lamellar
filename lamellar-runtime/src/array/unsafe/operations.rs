@@ -257,7 +257,7 @@ pub(crate) static MULTI_VAL_SINGLE_IDX_OPS: LazyLock<
 
 type IdGen = fn(BatchReturnType) -> (TypeId, TypeId, BatchReturnType);
 #[doc(hidden)]
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types)]
 pub struct multi_val_multi_idx_ops {
     pub id: IdGen,
     pub batch_type: BatchReturnType,
@@ -265,7 +265,7 @@ pub struct multi_val_multi_idx_ops {
 }
 
 #[doc(hidden)]
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types)]
 pub struct single_val_multi_idx_ops {
     pub id: IdGen,
     pub batch_type: BatchReturnType,
@@ -273,7 +273,7 @@ pub struct single_val_multi_idx_ops {
 }
 
 #[doc(hidden)]
-#[allow(non_camel_case_types)]
+#[expect(non_camel_case_types)]
 pub struct multi_val_single_idx_ops {
     pub id: IdGen,
     pub batch_type: BatchReturnType,

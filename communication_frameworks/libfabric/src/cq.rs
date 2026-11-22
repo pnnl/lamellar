@@ -86,7 +86,7 @@ pub enum Completion {
 }
 
 impl Completion {
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn len(&self) -> usize {
         match self {
             Completion::Unspec(v) => v.len(),
@@ -97,7 +97,7 @@ impl Completion {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -107,7 +107,7 @@ impl Completion {
     /// # Safety
     /// Same contract as [`Vec::set_len`]: `new_len` must be at most the vector's capacity and
     /// the first `new_len` elements must be initialized.
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) unsafe fn set_len(&mut self, new_len: usize) {
         match self {
             Completion::Unspec(v) =>
@@ -133,7 +133,7 @@ impl Completion {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn pop(&mut self) -> Option<SingleCompletion> {
         match self {
             Completion::Unspec(v) => v.pop().map(SingleCompletion::Unspec),
@@ -1099,7 +1099,7 @@ impl CompletionQueueAttr {
         self
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_cq_attr {
         &self.c_attr
     }
@@ -1361,7 +1361,7 @@ impl CompletionError {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> *const libfabric_sys::fi_cq_err_entry {
         &self.c_err
     }

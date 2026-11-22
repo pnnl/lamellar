@@ -195,7 +195,6 @@ impl ShmemAlloc {
         self.pe_map.len()
     }
 
-    #[allow(dead_code)]
     pub(crate) unsafe fn as_mut_slice<T: Copy>(&self) -> &mut [T] {
         unsafe {
             std::slice::from_raw_parts_mut(
@@ -205,7 +204,7 @@ impl ShmemAlloc {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) unsafe fn as_slice<T: Copy>(&self) -> &[T] {
         unsafe {
             std::slice::from_raw_parts(

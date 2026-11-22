@@ -455,9 +455,9 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
 #[derive(Clone)]
 pub(crate) enum AtomicOp<T> {
     // Non-fetch operations
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     Min(Pin<Box<T>>),
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     Max(Pin<Box<T>>),
     Sum(Pin<Box<T>>),
     Sub(Pin<Box<T>>), // backends only expose a sum/add op, we expose subtraction via negating the value and using sum/add
@@ -467,9 +467,7 @@ pub(crate) enum AtomicOp<T> {
     BitAnd(Pin<Box<T>>),
     Write(Pin<Box<T>>),
     // Fetch operations (return the old value)
-    #[allow(dead_code)]
     FetchMin(Pin<Box<T>>),
-    #[allow(dead_code)]
     FetchMax(Pin<Box<T>>),
     FetchSum(Pin<Box<T>>),
     FetchSub(Pin<Box<T>>),

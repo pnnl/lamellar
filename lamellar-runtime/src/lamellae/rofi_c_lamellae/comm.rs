@@ -25,10 +25,10 @@ pub(crate) struct RofiCComm {
     pub(crate) num_pes: usize,
     pub(crate) my_pe: usize,
     pub(crate) put_amt: Arc<AtomicUsize>,
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) put_cnt: Arc<AtomicUsize>,
     pub(crate) get_amt: Arc<AtomicUsize>,
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) get_cnt: Arc<AtomicUsize>,
 }
 
@@ -73,7 +73,7 @@ impl RofiCComm {
         rofi_c_comm
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn heap_size() -> usize {
         HEAP_SIZE.load(Ordering::SeqCst)
     }

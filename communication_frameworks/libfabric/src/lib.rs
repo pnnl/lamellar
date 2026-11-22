@@ -673,7 +673,7 @@ impl RawMappedAddress {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)] // We only keep these Rcs to prevent the AddressVector from being deallocated while the respective address is still in use.
+#[expect(dead_code)] // We only keep these Rcs to prevent the AddressVector from being deallocated while the respective address is still in use.
 pub(crate) enum AddressSource {
     Av(MyRc<dyn AddressVectorImplT>),
     AvSet(MyRc<AddressVectorSetImpl>),
@@ -859,9 +859,9 @@ unsafe impl Send for Context {}
 unsafe impl Sync for Context {}
 
 pub(crate) enum ContextState {
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     Cq(Result<SingleCompletion, crate::error::Error>),
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     Eq(Result<Event, crate::error::Error>),
 }
 
@@ -988,7 +988,7 @@ impl ContextType {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn id(&self) -> usize {
         match self {
             ContextType::Context1(ctx) => ctx.id,
@@ -1020,7 +1020,7 @@ impl ContextType {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn ready(&self) -> bool {
         match self {
             ContextType::Context1(ctx) => ctx.ready.load(atomic::Ordering::Relaxed),
@@ -1028,7 +1028,7 @@ impl ContextType {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn reset(&mut self) {
         match self {
             ContextType::Context1(ctx) => {
@@ -1042,7 +1042,7 @@ impl ContextType {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn state(&mut self) -> &mut MyOnceCell<ContextState> {
         match self {
             ContextType::Context1(ctx) => &mut ctx.state,
@@ -1060,12 +1060,12 @@ impl Context {
         self.0.inner()
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn state(&mut self) -> &mut MyOnceCell<ContextState> {
         self.0.state()
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn set_completion_done(
         &mut self,
         comp: Result<SingleCompletion, crate::error::Error>,
@@ -1073,17 +1073,17 @@ impl Context {
         self.0.set_completion_done(comp)
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn set_event_done(&mut self, comp: Result<Event, crate::error::Error>) {
         self.0.set_event_done(comp)
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn reset(&mut self) {
         self.0.reset()
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn ready(&self) -> bool {
         self.0.ready()
     }

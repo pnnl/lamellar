@@ -45,7 +45,7 @@ impl<'a> IoVec<'a> {
         self.c_iovec.iov_len
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> &libfabric_sys::iovec {
         &self.c_iovec
     }
@@ -90,7 +90,7 @@ impl<'a> IoVecMut<'a> {
         self.c_iovec.iov_len
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get_mut(&mut self) -> &mut libfabric_sys::iovec {
         &mut self.c_iovec
     }
@@ -131,7 +131,7 @@ impl<'a, T> Ioc<'a, T> {
         self.c_ioc.count * std::mem::size_of::<T>()
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> &libfabric_sys::fi_ioc {
         &self.c_ioc
     }
@@ -168,7 +168,7 @@ impl<'a, T> IocMut<'a, T> {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get_mut(&mut self) -> &mut libfabric_sys::fi_ioc {
         &mut self.c_ioc
     }
@@ -377,7 +377,7 @@ impl<'a, T: Copy> RemoteMemAddrAtomicVecMut<'a, T> {
         self.c_rma_iocs.len()
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn get(&self) -> &[libfabric_sys::fi_rma_ioc] {
         &self.c_rma_iocs
     }

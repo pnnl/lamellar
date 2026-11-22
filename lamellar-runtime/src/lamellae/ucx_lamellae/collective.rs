@@ -405,12 +405,12 @@ pub(crate) struct UcxCollectiveReduceInPlaceFuture<T> {
 }
 
 impl<T: Remote> UcxCollectiveReduceInPlaceFuture<T> {
-    #[allow(dead_code)] // WIP: reduce-in-place not yet wired up in ucx
+    #[expect(dead_code)] // WIP: reduce-in-place not yet wired up in ucx
     pub(crate) fn block(mut self) {
         self.spawned = true;
     }
 
-    #[allow(dead_code)] // WIP: reduce-in-place not yet wired up in ucx
+    #[expect(dead_code)] // WIP: reduce-in-place not yet wired up in ucx
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         self.spawned = true;
         let counters = self.counters.clone();

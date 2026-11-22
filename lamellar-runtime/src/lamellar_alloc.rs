@@ -11,13 +11,13 @@ use tracing::trace;
 pub(crate) trait LamellarAlloc {
     fn new(id: String) -> Self;
     fn init(&mut self, start_addr: usize, size: usize); //size in bytes
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     fn malloc(&self, size: usize, align: usize) -> usize;
     fn try_malloc(&self, size: usize, align: usize) -> Option<usize>;
     fn fake_malloc(&self, size: usize, align: usize) -> bool;
     fn free(&self, addr: usize) -> Result<(), usize>;
     fn find(&self, addr: usize) -> Option<usize>;
-    #[allow(dead_code)] // Used by allocator implementations outside the default BTreeAlloc path.
+    #[expect(dead_code)] // Used by allocator implementations outside the default BTreeAlloc path.
     fn space_avail(&self) -> usize;
     fn occupied(&self) -> usize;
 }
@@ -374,7 +374,7 @@ impl LamellarAlloc for BTreeAlloc {
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
+#[expect(dead_code)]
 pub(crate) struct ObjAlloc<T: Copy> {
     free_entries: Arc<(Mutex<Vec<usize>>, Condvar)>,
     start_addr: usize,

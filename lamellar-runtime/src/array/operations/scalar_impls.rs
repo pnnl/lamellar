@@ -221,7 +221,7 @@ macro_rules! impl_ops_scalar_type_match {
     };
     (@generate $bytes:ident, $bytes_type:ty, $bytes_expr:expr, $result:tt, $idx_args:tt,
      ints: [$($int:ident),*], floats: [$($float:ident),*], bools: [$($bool:ident),*]) => {
-        #[allow(unused_variables, unused_mut, unreachable_patterns)] // fallback arms / `_` arm may be dead depending on the type class
+        #[expect(unused_variables, unused_mut, unreachable_patterns)] // fallback arms / `_` arm may be dead depending on the type class
         async fn bare_type(&self, mut $bytes: $bytes_type, mut array: LamellarByteArray) -> scalar_op_ret!($result) {
             match self.scalar_type {
                 $( ScalarType::$int => {
@@ -258,7 +258,7 @@ macro_rules! impl_ops_option_scalar_type_match {
     };
     (@generate $bytes:ident, $bytes_type:ty, $bytes_expr:expr, $result:tt, $idx_args:tt,
      ints: [$($int:ident),*], floats: [$($float:ident),*]) => {
-        #[allow(unused_variables, unused_mut, unreachable_patterns)]
+        #[expect(unused_variables, unused_mut, unreachable_patterns)]
         async fn option_type(&self, mut $bytes: $bytes_type, mut array: LamellarByteArray) -> scalar_op_ret!($result) {
             match self.scalar_type {
                 $( ScalarType::$int => {

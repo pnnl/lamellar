@@ -156,7 +156,7 @@ pub(crate) type FabricResult<T> = Result<T, FabricError>;
 pub(crate) enum RdmaError {
     FabricPutError(i32),
     FabricGetError(i32),
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     FabricWaitError(i32),
 }
 

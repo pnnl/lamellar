@@ -339,7 +339,7 @@ impl HmemIface {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn from_raw(
         value: libfabric_sys::fi_hmem_iface,
         id: i32,
@@ -607,7 +607,7 @@ impl MrRegOpt {
         Self { c_flags: 0 }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn from_raw(value: u64) -> Self {
         Self { c_flags: value }
     }
@@ -647,7 +647,7 @@ impl MrAccess {
         Self { c_flags: 0 }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn from_raw(value: u32) -> Self {
         Self { c_flags: value }
     }
@@ -1228,7 +1228,7 @@ impl AVSetOptions {
         Self { c_flags: 0 }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn as_raw(&self) -> u64 {
         self.c_flags
     }

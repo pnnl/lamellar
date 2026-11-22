@@ -2312,7 +2312,7 @@ impl UnsafeArrayInner {
         }
     }
 
-    #[allow(dead_code)]
+    #[expect(dead_code)]
     pub(crate) fn global_end_index_for_pe(&self, pe: usize) -> usize {
         self.global_start_index_for_pe(pe) + self.num_elems_pe(pe)
     }

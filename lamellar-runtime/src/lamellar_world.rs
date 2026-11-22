@@ -224,7 +224,7 @@ impl LamellarWorld {
     }
 
     // #[doc(hidden)]
-    #[allow(non_snake_case)]
+    #[expect(non_snake_case)]
     // //#[tracing::instrument(skip_all, level = "debug")]
     /// Returns the total megabytes sent by this PE across all active lamellae backends.
     ///

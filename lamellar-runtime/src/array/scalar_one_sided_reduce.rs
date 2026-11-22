@@ -58,7 +58,7 @@ macro_rules! impl_reduce_scalar_type_match {
         floats: [$($float:ident),* $(,)?],
         bools: [$($bool:ident),* $(,)?] $(,)?
     ) => {
-        #[allow(unreachable_patterns)] // `_` arm is dead for int types (all 7 ops handled)
+        #[expect(unreachable_patterns)] // `_` arm is dead for int types (all 7 ops handled)
         async fn reduce_scalar_local(&self) -> Vec<u8> {
             match self.scalar_type {
                 $( ScalarType::$int => impl_reduce_scalar_type_match!(@reduce self, ints, $int), )*
@@ -67,7 +67,7 @@ macro_rules! impl_reduce_scalar_type_match {
             }
         }
 
-        #[allow(unreachable_patterns)]
+        #[expect(unreachable_patterns)]
         async fn merge_scalar(&self, left: Vec<u8>, right: Vec<u8>) -> Vec<u8> {
             if left.is_empty() && right.is_empty() {
                 Vec::new()
