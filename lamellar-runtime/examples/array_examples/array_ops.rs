@@ -662,18 +662,18 @@ fn main() {
     println!("====================================================================");
 
     println!("AND-----------------------");
-    let and_val = 1 << my_pe;
+    let and_val: u8 = 1u8.wrapping_shl(my_pe as u32);
     println!("and_val:  {:?}", and_val);
     test_and(array_u8.clone(), 255, and_val);
     test_and(array_i128.clone(), 1023, and_val.into());
 
-    let _ = (&array_u8).bit_and(3, 1 << num_pes).spawn();
+    let _ = (&array_u8).bit_and(3, 1u8.wrapping_shl(num_pes as u32)).spawn();
     array_u8.wait_all();
     array_u8.barrier();
     array_u8.print();
     array_u8.barrier();
 
-    let _ = (&array_i128).bit_and(3, 1 << num_pes).spawn();
+    let _ = (&array_i128).bit_and(3, 1i128.wrapping_shl(num_pes as u32)).spawn();
     array_i128.wait_all();
     array_i128.barrier();
     array_i128.print();
@@ -681,15 +681,15 @@ fn main() {
 
     println!("====================================================================");
     println!("OR-----------------------");
-    let or_val = 1 << my_pe;
+    let or_val: u8 = 1u8.wrapping_shl(my_pe as u32);
     test_or(array_u8.clone(), 0, or_val);
     test_or(array_i128.clone(), 0, or_val.into());
-    let _ = (&array_u8).bit_or(3, 1 << num_pes).spawn();
+    let _ = (&array_u8).bit_or(3, 1u8.wrapping_shl(num_pes as u32)).spawn();
     array_u8.wait_all();
     array_u8.barrier();
     array_u8.print();
     array_u8.barrier();
-    let _ = (&array_i128).bit_or(3, 1 << num_pes).spawn();
+    let _ = (&array_i128).bit_or(3, 1i128.wrapping_shl(num_pes as u32)).spawn();
     array_i128.wait_all();
     array_i128.barrier();
     array_i128.print();
@@ -697,15 +697,15 @@ fn main() {
 
     println!("====================================================================");
     println!("XOR-----------------------");
-    let xor_val = 1 << my_pe;
+    let xor_val: u8 = 1u8.wrapping_shl(my_pe as u32);
     test_xor(array_u8.clone(), 0, xor_val);
     test_xor(array_i128.clone(), 0, xor_val.into());
-    let _ = (&array_u8).bit_xor(3, 1 << num_pes).spawn();
+    let _ = (&array_u8).bit_xor(3, 1u8.wrapping_shl(num_pes as u32)).spawn();
     array_u8.wait_all();
     array_u8.barrier();
     array_u8.print();
     array_u8.barrier();
-    let _ = (&array_i128).bit_xor(3, 1 << num_pes).spawn();
+    let _ = (&array_i128).bit_xor(3, 1i128.wrapping_shl(num_pes as u32)).spawn();
     array_i128.wait_all();
     array_i128.barrier();
     array_i128.print();

@@ -28,13 +28,13 @@ struct UsizeWrap {
 
 impl std::ops::AddAssign for UsizeWrap {
     fn add_assign(&mut self, other: Self) {
-        self.val += other.val;
+        self.val = self.val.wrapping_add(other.val);
     }
 }
 
 impl std::ops::SubAssign for UsizeWrap {
     fn sub_assign(&mut self, other: Self) {
-        self.val -= other.val;
+        self.val = self.val.wrapping_sub(other.val);
     }
 }
 
@@ -42,14 +42,14 @@ impl std::ops::Sub for UsizeWrap {
     type Output = Self;
     fn sub(self, other: Self) -> Self {
         Self {
-            val: self.val - other.val,
+            val: self.val.wrapping_sub(other.val),
         }
     }
 }
 
 impl std::ops::MulAssign for UsizeWrap {
     fn mul_assign(&mut self, other: Self) {
-        self.val *= other.val;
+        self.val = self.val.wrapping_mul(other.val);
     }
 }
 

@@ -531,7 +531,7 @@ impl<T: Copy> RemoteMemAddressInfo<T> {
 
     #[track_caller]
     pub fn slice<U: Copy>(&self, range: impl MemoryRange) -> RemoteMemAddrSlice<'_, U> {
-        let (start, end) = range.bounds(self.len);
+        let (start, end) = range.bounds(self.len / std::mem::size_of::<U>().max(1)); // `range` counts elements of `U`; `self.len` is in bytes
         assert!(
             start < end,
             "Invalid range for remote memory slice: start: {}, end: {}",
@@ -600,7 +600,7 @@ impl<T: Copy> RemoteMemAddressInfo<T> {
     /// `range` must lie within this remote region (`start` and `end` are not bounds-checked), so
     /// that the offset address stays within the same remote allocation.
     pub unsafe fn slice_unchecked<U: Copy>(&self, range: impl MemoryRange) -> RemoteMemAddrSlice<'_, U> {
-        let (start, end) = range.bounds(self.len);
+        let (start, end) = range.bounds(self.len / std::mem::size_of::<U>().max(1)); // `range` counts elements of `U`; `self.len` is in bytes
         let len = end - start;
         let start = start * std::mem::size_of::<U>();
         // SAFETY: the caller guarantees the range is within the region, so the byte offset `start` stays
@@ -610,7 +610,7 @@ impl<T: Copy> RemoteMemAddressInfo<T> {
 
     #[track_caller]
     pub fn slice_mut<U: Copy>(&mut self, range: impl MemoryRange) -> RemoteMemAddrSliceMut<'_, U> {
-        let (start, end) = range.bounds(self.len);
+        let (start, end) = range.bounds(self.len / std::mem::size_of::<U>().max(1)); // `range` counts elements of `U`; `self.len` is in bytes
         assert!(
             start < end,
             "Invalid range for remote memory slice: start: {}, end: {}",
@@ -638,7 +638,7 @@ impl<T: Copy> RemoteMemAddressInfo<T> {
     }
 
     pub unsafe fn slice_mut_unchecked<U: Copy>(&mut self, range: impl MemoryRange) -> RemoteMemAddrSliceMut<'_, U> {
-        let (start, end) = range.bounds(self.len);
+        let (start, end) = range.bounds(self.len / std::mem::size_of::<U>().max(1)); // `range` counts elements of `U`; `self.len` is in bytes
         let len = end - start;
         let start = start * std::mem::size_of::<U>();
         RemoteMemAddrSliceMut::new(
