@@ -2190,7 +2190,7 @@ impl UnsafeArrayInner {
 
                 let mut num_elems = self.size / num_pes;
 
-                if self.size % num_pes != 0 {
+                if !self.size.is_multiple_of(num_pes) {
                     //we have leftover elements
                     if start_pe <= end_pe {
                         //no wrap around occurs
@@ -2366,7 +2366,7 @@ impl UnsafeArrayInner {
                         );
                     }; //inclusive
                     let mut num_elems = self.size / num_pes;
-                    if self.size % num_pes != 0 {
+                    if !self.size.is_multiple_of(num_pes) {
                         //we have left over elements
                         if start_pe <= end_pe {
                             //no wrap around occurs

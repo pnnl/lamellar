@@ -49,7 +49,7 @@ pub(crate) const LARGE_GRANULE: usize = 2 * 1024 * 1024;
 
 #[inline(always)]
 pub(crate) fn round_up(v: usize, align: usize) -> usize {
-    (v + align - 1) / align * align
+    v.div_ceil(align) * align
 }
 
 /// Spin on `cond`, falling back to `yield_now` after a short budget.

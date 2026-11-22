@@ -2085,7 +2085,7 @@ pub(crate) fn broadcast_padded<T, R>(
     post: impl FnOnce(&mut [T], bool) -> R,
 ) -> R {
     let len = buf.len();
-    if ranks > 1 && len != 0 && len % ranks != 0 {
+    if ranks > 1 && len != 0 && !len.is_multiple_of(ranks) {
         let padded_len = len.div_ceil(ranks) * ranks;
         // zero-filled: the padding is never read back
         let mut padded: Vec<std::mem::MaybeUninit<T>> = (0..padded_len)

@@ -74,7 +74,7 @@ where
     }
     fn elems(&self, in_elems: usize) -> usize {
         let in_elems = self.iter.elems(in_elems);
-        let elems = if in_elems % self.chunk_size > 0 {
+        let elems = if !in_elems.is_multiple_of(self.chunk_size) {
             1 + in_elems / self.chunk_size
         } else {
             in_elems / self.chunk_size

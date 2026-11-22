@@ -118,7 +118,7 @@ pub(crate) fn calc_alloc_padding_size_align(size: usize, align: usize) -> (usize
     // alloc constructors report `size` (the original request) directly - both
     // rely on this invariant surviving align_of::<T>() > ref_cnt_align (e.g. i128).
     let unaligned_total = size + ref_cnt_size;
-    let total = (unaligned_total + align - 1) / align * align;
+    let total = unaligned_total.div_ceil(align) * align;
     let padding = total - size - ref_cnt_size;
     (padding, total, align)
 }

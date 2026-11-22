@@ -1561,7 +1561,7 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm for LocalLockInitGetI
                 let num_pes = reqs.len();
                 for (start_index, req) in reqs.drain(..).enumerate() {
                     let data = req.await;
-                    let data_aligned = data.as_ptr() as usize % std::mem::align_of::<T>() == 0;
+                    let data_aligned = (data.as_ptr() as usize).is_multiple_of(std::mem::align_of::<T>());
                     if data_aligned {
                         // SAFETY: alignment was checked above; the completed AM returned whole
                         // T object representations from its read-locked local segment. data keeps

@@ -281,7 +281,7 @@ impl Barrier {
                                 let mut spins = 0u32;
                                 while w.load(Ordering::Acquire) < val {
                                     spins += 1;
-                                    if spins % NATIVE_SPINS == 0 {
+                                    if spins.is_multiple_of(NATIVE_SPINS) {
                                         let recv_pe =
                                             self.arch.single_iter(team_recv_pe).next().unwrap();
                                         self.barrier_timeout(

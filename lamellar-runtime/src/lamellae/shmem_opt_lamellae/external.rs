@@ -170,7 +170,7 @@ pub(super) fn register(
     }
     let page = page_size();
     let start = ptr as usize;
-    if len == 0 || start % page != 0 {
+    if len == 0 || !start.is_multiple_of(page) {
         return Err(AllocError::Unsupported(
             "the external range is empty or does not start on a page boundary",
         ));

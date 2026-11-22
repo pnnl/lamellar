@@ -5203,12 +5203,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         }
         let byte_offset = self.sub_region_offset * t_size;
         let byte_len = self.sub_region_size * t_size;
-        if byte_offset % u_size != 0 || byte_len % u_size != 0 {
+        if !byte_offset.is_multiple_of(u_size) || !byte_len.is_multiple_of(u_size) {
             return Err(MemRegionError::MemNotAlignedError);
         }
         if self.mr.mode != Mode::Remote {
             let base: usize = self.mr.alloc.inner_alloc.addr().into();
-            if base % std::mem::align_of::<U>() != 0 {
+            if !base.is_multiple_of(std::mem::align_of::<U>()) {
                 return Err(MemRegionError::MemNotAlignedError);
             }
         }

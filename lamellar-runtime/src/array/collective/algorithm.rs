@@ -1567,7 +1567,7 @@ async fn do_reduce_impl<A, T, F>(
     let virtual_id = (local + num_pes - root) % num_pes;
 
     while step < num_pes {
-        if virtual_id % (2 * step) == 0 {
+        if virtual_id.is_multiple_of(2 * step) {
             let virtual_partner = virtual_id + step;
             if virtual_partner < num_pes {
                 let partner = (virtual_partner + root) % num_pes;

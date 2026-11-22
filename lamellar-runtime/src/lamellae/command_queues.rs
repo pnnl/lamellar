@@ -63,19 +63,15 @@ impl Default for CmdMsg {
 
 #[repr(u8)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Default)]
 enum Cmd {
+    #[default]
     Clear = 1,
     Free,
     Release,
     Tx,
     Alloc,
     Panic,
-}
-impl Default for Cmd {
-    //#[tracing::instrument(skip_all, level = "debug")]
-    fn default() -> Self {
-        Cmd::Clear
-    }
 }
 
 impl CmdMsg {

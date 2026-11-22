@@ -2258,7 +2258,7 @@ impl UnsafeArrayInner {
                 }
                 let start_index = local_index / num_pes;
                 let mut num_elems = len / num_pes;
-                if len % num_pes != 0 {
+                if !len.is_multiple_of(num_pes) {
                     //we have left over elements
                     if start_pe <= end_pe {
                         //no wrap around occurs
@@ -2337,7 +2337,7 @@ impl UnsafeArrayInner {
             Distribution::Cyclic => {
                 let num_pes = self.data.num_pes;
                 let mut num_elems = len / num_pes;
-                if len % num_pes != 0 {
+                if !len.is_multiple_of(num_pes) {
                     //we have left over elements
                     if start_pe <= end_pe {
                         //no wrap around occurs

@@ -1685,7 +1685,7 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
                 let num_pes = reqs.len();
                 for (start_index, req) in reqs.drain(..).enumerate() {
                     let data = req.await;
-                    let data_aligned = data.as_ptr() as usize % std::mem::align_of::<T>() == 0;
+                    let data_aligned = (data.as_ptr() as usize).is_multiple_of(std::mem::align_of::<T>());
                     if data_aligned {
                         // SAFETY: the alignment of `data` for `T` was checked just above, and the length is the number of whole
                         // elements in the reply, whose bytes are object bytes of `T` elements read on the remote PE.

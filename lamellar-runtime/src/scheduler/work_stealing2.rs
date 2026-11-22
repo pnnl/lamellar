@@ -441,7 +441,7 @@ impl WorkStealing2 {
     // //#[tracing::instrument(skip_all)]
     fn init(&mut self) {
         let mut num_groups = self.max_num_threads / self.num_threads_per_group;
-        if self.max_num_threads % self.num_threads_per_group != 0 {
+        if !self.max_num_threads.is_multiple_of(self.num_threads_per_group) {
             num_groups += 1;
         }
 

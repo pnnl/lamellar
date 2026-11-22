@@ -1773,7 +1773,7 @@ impl<T: Remote> MemoryRegion<T> {
         if self.mode == Mode::Remote {
             return Ok(&mut []);
         }
-        if self.alloc.num_bytes() % std::mem::size_of::<R>() != 0 {
+        if !self.alloc.num_bytes().is_multiple_of(std::mem::size_of::<R>()) {
             return Err(MemRegionError::MemNotAlignedError);
         }
         // SAFETY: the allocation is local and valid for `num_bytes()` bytes; the check above ensures the byte length
@@ -1995,7 +1995,7 @@ impl<T: Remote> MemoryRegion<T> {
             return Err(anyhow::anyhow!("cannot register an empty external memory range"));
         }
         let start = ptr as usize;
-        if start % std::mem::align_of::<T>() != 0 {
+        if !start.is_multiple_of(std::mem::align_of::<T>()) {
             return Err(anyhow::anyhow!(
                 "external memory at {start:#x} is not aligned for the requested element type (align {})",
                 std::mem::align_of::<T>()

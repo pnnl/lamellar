@@ -61,7 +61,7 @@ fn env_usize(name: &str, default: usize) -> usize {
 }
 
 fn round_up(v: usize, to: usize) -> usize {
-    (v + to - 1) / to * to
+    v.div_ceil(to) * to
 }
 
 #[inline(always)]
@@ -123,7 +123,7 @@ impl Geom {
         let depth = env_usize("LAMELLAR_SHMEM_RING", 2);
         let free_depth = env_usize("LAMELLAR_SHMEM_FREE_RING", 4096);
         assert!(
-            slot >= 2 * LINE && slot % LINE == 0,
+            slot >= 2 * LINE && slot.is_multiple_of(LINE),
             "LAMELLAR_SHMEM_SLOT must be a multiple of {LINE} and >= {}",
             2 * LINE
         );
@@ -135,7 +135,7 @@ impl Geom {
             free_depth >= 2 && free_depth.is_power_of_two(),
             "LAMELLAR_SHMEM_FREE_RING must be a power of two >= 2"
         );
-        let bell_words = (num_pes + 63) / 64;
+        let bell_words = num_pes.div_ceil(64);
         let off_bells = LINE;
         let off_free = off_bells + round_up(bell_words * 8, LINE);
         let off_rings = off_free + LINE + round_up(free_depth * 16, LINE);
