@@ -47,42 +47,42 @@ fn main() {
     emit_api_cfgs(&out_path.join("bindings.rs"));
 
     // // Link with the libfabric and libinlined libraries to access their symbols.
-    // println!("cargo:rustc-link-search={}", ofi_lib_path.display());
-    // println!("cargo:rustc-link-search={}", out_path.display());
+    // println!("cargo::rustc-link-search={}", ofi_lib_path.display());
+    // println!("cargo::rustc-link-search={}", out_path.display());
 
-    // println!("cargo:rustc-link-lib=fabric");
-    println!("cargo:rerun-if-changed={}", "build.rs");
+    // println!("cargo::rustc-link-lib=fabric");
+    println!("cargo::rerun-if-changed={}", "build.rs");
     // Exposed to dependents as DEP_OFI_MAJOR (this crate has `links = "ofi"`), so lamellar-libfabric can gate on API changes.
     let fabric_h = artifacts.include_dir().join("rdma/fabric.h");
     if let Some(major) = header_define(&fabric_h, "FI_MAJOR_VERSION") {
-        println!("cargo:major={}", major);
+        println!("cargo::metadata=major={}", major);
         // The full version of the libfabric that was bound (DEP_OFI_VERSION), for the bundled ROFI build, whose configure
         // would otherwise ask pkg-config and read whichever libfabric that finds instead of this one.
         if let (Some(minor), Some(revision)) = (
             header_define(&fabric_h, "FI_MINOR_VERSION"),
             header_define(&fabric_h, "FI_REVISION_VERSION"),
         ) {
-            println!("cargo:version={}.{}.{}", major, minor, revision);
+            println!("cargo::metadata=version={}.{}.{}", major, minor, revision);
         }
     }
-    println!("cargo:root={}", artifacts.lib_dir().parent().unwrap_or(artifacts.lib_dir()).display());
+    println!("cargo::metadata=root={}", artifacts.lib_dir().parent().unwrap_or(artifacts.lib_dir()).display());
     // The directory holding libfabric (lib or lib64) and whether it is linked shared; rofi-sys links the same way.
-    println!("cargo:lib_dir={}", artifacts.lib_dir().display());
-    println!("cargo:shared={}", if artifacts.shared() { 1 } else { 0 });
-    println!("cargo:rustc-link-search={}", artifacts.lib_dir().display());
+    println!("cargo::metadata=lib_dir={}", artifacts.lib_dir().display());
+    println!("cargo::metadata=shared={}", if artifacts.shared() { 1 } else { 0 });
+    println!("cargo::rustc-link-search={}", artifacts.lib_dir().display());
     if artifacts.shared() {
-        println!("cargo:rustc-link-lib=dylib=fabric");
+        println!("cargo::rustc-link-lib=dylib=fabric");
     } else {
-        println!("cargo:rustc-link-lib=static=fabric");
+        println!("cargo::rustc-link-lib=static=fabric");
     }
-    println!("cargo:rustc-link-lib=rt");
-    println!("cargo:rustc-link-lib=rdmacm");
-    println!("cargo:rustc-link-lib=ibverbs");
-    println!("cargo:rustc-link-lib=atomic");
-    println!("cargo:rustc-link-lib=pthread");
-    println!("cargo:rustc-link-lib=dl");
-    println!("cargo:rustc-link-lib=numa");
-    println!("cargo:rustc-link-lib=uuid");
+    println!("cargo::rustc-link-lib=rt");
+    println!("cargo::rustc-link-lib=rdmacm");
+    println!("cargo::rustc-link-lib=ibverbs");
+    println!("cargo::rustc-link-lib=atomic");
+    println!("cargo::rustc-link-lib=pthread");
+    println!("cargo::rustc-link-lib=dl");
+    println!("cargo::rustc-link-lib=numa");
+    println!("cargo::rustc-link-lib=uuid");
 }
 
 // libfabric's C API differs between releases: structs gain or lose fields (`xpu_ctx`, `max_group_id`, ...), fields move
@@ -160,7 +160,7 @@ fn emit_api_cfgs(bindings_path: &std::path::Path) {
                     present.push(*cfg);
                 }
             }
-            None => println!("cargo:warning=struct {} not found in the generated bindings; treating {} as absent", struct_name, cfg),
+            None => println!("cargo::warning=struct {} not found in the generated bindings; treating {} as absent", struct_name, cfg),
         }
     }
     for (cfg, constant) in CONST_CFGS {
@@ -169,14 +169,14 @@ fn emit_api_cfgs(bindings_path: &std::path::Path) {
             present.push(*cfg);
         }
     }
-    println!("cargo:api_cfgs={}", present.join(","));
-    println!("cargo:all_api_cfgs={}", all.join(","));
+    println!("cargo::metadata=api_cfgs={}", present.join(","));
+    println!("cargo::metadata=all_api_cfgs={}", all.join(","));
     // the same cfgs for this crate's own code (src/compat.rs)
     for cfg in &all {
-        println!("cargo:rustc-check-cfg=cfg({})", cfg);
+        println!("cargo::rustc-check-cfg=cfg({})", cfg);
     }
     for cfg in &present {
-        println!("cargo:rustc-cfg={}", cfg);
+        println!("cargo::rustc-cfg={}", cfg);
     }
 }
 
@@ -211,7 +211,7 @@ fn check_api_version(
     // (The library's own source files are tracked individually.)
     let generated = std::env::var_os("OUT_DIR").map_or(false, |out| header.starts_with(out));
     if !generated {
-        println!("cargo:rerun-if-changed={}", header.display());
+        println!("cargo::rerun-if-changed={}", header.display());
     }
     let text = match std::fs::read_to_string(header) {
         Ok(text) => text,
@@ -229,7 +229,7 @@ fn check_api_version(
     if let (Some(major), Some(minor)) = (define(major_name), define(minor_name)) {
         if !in_range(major, minor) {
             println!(
-                "cargo:warning={} {}.{} ({}) is outside the versions {} was tested with ({}); if the build fails on a name \
+                "cargo::warning={} {}.{} ({}) is outside the versions {} was tested with ({}); if the build fails on a name \
                  like `..__bindgen_ty_N` the bindings do not match this version",
                 library,
                 major,

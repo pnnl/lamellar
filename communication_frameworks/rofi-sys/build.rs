@@ -59,7 +59,7 @@ fn build_rofi(
     // The CXI code path includes <rdma/fi_cxi_ext.h>; say so up front rather than failing inside ROFI's compile
     if provider == "cxi" && !ofi_inc.join("rdma/fi_cxi_ext.h").exists() {
         println!(
-            "cargo:warning=ROFI was asked to build for the CXI provider, but {} has no rdma/fi_cxi_ext.h: that libfabric \
+            "cargo::warning=ROFI was asked to build for the CXI provider, but {} has no rdma/fi_cxi_ext.h: that libfabric \
              was built without CXI support. Point OFI_DIR at a libfabric with the CXI provider (e.g. the system one on \
              Slingshot), or build for verbs.",
             ofi_inc.display()
@@ -71,7 +71,7 @@ fn build_rofi(
     if dest.exists() {
         fs::remove_dir_all(&dest).expect("failed to remove previous bundled ROFI source tree");
     }
-    // println!("cargo:warning =Building Rofisys with libfabric at {ofi_env:?} ofi_env,and placing the rofi source code in {dest:?} "); 
+    // println!("cargo::warning=Building Rofisys with libfabric at {ofi_env:?} ofi_env,and placing the rofi source code in {dest:?} "); 
     let cp_result = Command::new("cp")
         .args(&["-r", "rofi", &dest.to_string_lossy()])
         .status();
@@ -195,7 +195,7 @@ fn build_rofi(
         #[cfg(feature = "shared")]
         return (path,false,true);
     } else {
-        println!("cargo:warning =Failed to copy Rofi source code to {dest:?}");
+        println!("cargo::warning=Failed to copy Rofi source code to {dest:?}");
         exit(1);
     }
 }
@@ -204,11 +204,11 @@ fn build_rofi(
 /// `cxi` or `auto`); then auto-detection, which picks cxi when the libfabric install has `rdma/fi_cxi_ext.h` (installed
 /// exactly when libfabric was built with the CXI provider) and verbs otherwise.
 fn rofi_provider(ofi_inc: &std::path::Path, announce: bool) -> &'static str {
-    println!("cargo:rerun-if-env-changed=ROFI_OFI_PROVIDER");
+    println!("cargo::rerun-if-env-changed=ROFI_OFI_PROVIDER");
     let from_env = env::var("ROFI_OFI_PROVIDER").ok();
     if cfg!(feature = "cxi") {
         if matches!(from_env.as_deref(), Some(p) if p != "cxi" && p != "auto" && !p.is_empty()) {
-            println!("cargo:warning=the cxi feature is enabled, so ROFI_OFI_PROVIDER={} is ignored", from_env.unwrap());
+            println!("cargo::warning=the cxi feature is enabled, so ROFI_OFI_PROVIDER={} is ignored", from_env.unwrap());
         }
         return "cxi";
     }
@@ -225,7 +225,7 @@ fn rofi_provider(ofi_inc: &std::path::Path, announce: bool) -> &'static str {
                     .iter()
                     .any(|h| std::path::Path::new(h).exists());
                 println!(
-                    "cargo:warning=ROFI is being built for the CXI provider (HPE Slingshot): {} has rdma/fi_cxi_ext.h, so \
+                    "cargo::warning=ROFI is being built for the CXI provider (HPE Slingshot): {} has rdma/fi_cxi_ext.h, so \
                      this libfabric has the CXI provider.{} To build for the verbs provider instead, set \
                      ROFI_OFI_PROVIDER=verbs for the build (e.g. `ROFI_OFI_PROVIDER=verbs cargo build ...`); to silence this \
                      message, set ROFI_OFI_PROVIDER=cxi or enable the `rofi-cxi` feature.",
@@ -239,7 +239,7 @@ fn rofi_provider(ofi_inc: &std::path::Path, announce: bool) -> &'static str {
         }
         Some(other) => {
             println!(
-                "cargo:warning=unknown ROFI_OFI_PROVIDER '{}' (valid values: verbs, cxi, auto)",
+                "cargo::warning=unknown ROFI_OFI_PROVIDER '{}' (valid values: verbs, cxi, auto)",
                 other
             );
             exit(1);
@@ -301,7 +301,7 @@ fn pmix_root() -> Option<PathBuf> {
         Ok(val) => Some(PathBuf::from(val)),
         Err(_) => {
             println!(
-                "cargo:warning=PMIx support was requested, but DEP_PMIX_ROOT is not set. Ensure the vendored pmix-sys build dependency completed successfully."
+                "cargo::warning=PMIx support was requested, but DEP_PMIX_ROOT is not set. Ensure the vendored pmix-sys build dependency completed successfully."
             );
             exit(1);
         }
@@ -310,11 +310,8 @@ fn pmix_root() -> Option<PathBuf> {
 
 fn build_bindings() {
     let out_path = PathBuf::from(env::var("OUT_DIR").unwrap());
-    println!("cargo:warning =Building Rofisys with libfabric at {:?}", out_path);
+    // println!("cargo::warning=Building Rofisys with libfabric at {:?}", out_path);
 
-     for var in env::vars() {
-        println!("cargo:warning ={}={}", var.0, var.1);
-    }
     let ofi =PathBuf::from(env::var("DEP_OFI_ROOT").expect("DEP_OFI_ROOT not set"));
     let ofi_version = env::var("DEP_OFI_VERSION").ok();
     // libfabric-sys reports where the library is (lib or lib64) and whether it linked it shared
@@ -329,22 +326,22 @@ fn build_bindings() {
     // What a prebuilt ROFI (ROFI_DIR) is compiled for is read from the library below; the bundled build uses `provider`.
     let mut built_provider = provider;
     let pmix = pmix_root();
-    println!("cargo:warning =Building Rofisys with libfabric at {:?}", ofi_lib_dir);
-    println!("cargo:warning =Building Rofisys with libfabric include at {:?}", ofi_inc_dir);
-    println!("cargo:rustc-link-search=native={}", ofi_lib_dir.display());
+    // println!("cargo::warning=Building Rofisys with libfabric at {:?}", ofi_lib_dir);
+    // println!("cargo::warning=Building Rofisys with libfabric include at {:?}", ofi_inc_dir);
+    println!("cargo::rustc-link-search=native={}", ofi_lib_dir.display());
     if ofi_shared {
-        println!("cargo:rustc-link-lib=dylib=fabric");
+        println!("cargo::rustc-link-lib=dylib=fabric");
     } else {
-        println!("cargo:rustc-link-lib=static=fabric");
+        println!("cargo::rustc-link-lib=static=fabric");
     }
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", ofi_lib_dir.display());
+    println!("cargo::rustc-link-arg=-Wl,-rpath,{}", ofi_lib_dir.display());
 
     if let Some(pmix_root) = pmix.as_ref() {
         let pmix_lib_dir = pmix_root.join("lib");
-        println!("cargo:warning =Building Rofisys with vendored PMIx at {:?}", pmix_root);
-        println!("cargo:rustc-link-search=native={}", pmix_lib_dir.display());
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", pmix_lib_dir.display());
-        println!("cargo:rustc-link-lib=pmix");
+        // println!("cargo::warning=Building Rofisys with vendored PMIx at {:?}", pmix_root);
+        println!("cargo::rustc-link-search=native={}", pmix_lib_dir.display());
+        println!("cargo::rustc-link-arg=-Wl,-rpath,{}", pmix_lib_dir.display());
+        println!("cargo::rustc-link-lib=pmix");
     }
     
 
@@ -352,7 +349,7 @@ fn build_bindings() {
 
     let (rofi_env,rofi_a,rofi_so) = match env::var("ROFI_DIR") {
         Ok(val) => {
-            println!("cargo:warning =Trying to use Rofi at {:?}", val);
+            // println!("cargo::warning=Trying to use Rofi at {:?}", val);
             let rofi_path = std::path::PathBuf::from(val);
             let rofi_lib_dir = lib_dir_of(&rofi_path, &["librofi.so", "librofi.a"]);
             let rofi_a = rofi_lib_dir.join("librofi.a");
@@ -362,18 +359,18 @@ fn build_bindings() {
             let rofi_so_valid = check_lib_for_function(rofi_so.clone(), "rofi_transport_init").is_some();
             // an archive built without -fPIC cannot be linked into a PIE or cdylib: use the shared library instead
             if rofi_a_valid && rofi_so_valid && !archive_is_pic(&rofi_a, &out_path) {
-                println!("cargo:warning=librofi.a at {:?} is not position-independent; linking the shared librofi.so instead", &rofi_a);
+                println!("cargo::warning=librofi.a at {:?} is not position-independent; linking the shared librofi.so instead", &rofi_a);
                 rofi_a_valid = false;
             }
 
             if rofi_a_valid || rofi_so_valid {
                 if cfg!(feature = "shared") {
                     if !rofi_so_valid {
-                        println!("cargo:warning=Rofi shared library not found at {:?}, but static library found at {:?}. Using static library instead. (to supress compile without the shared feature, or unset ROFI_DIR to use bundled version", &rofi_so, &rofi_a);
+                        println!("cargo::warning=Rofi shared library not found at {:?}, but static library found at {:?}. Using static library instead. (to supress compile without the shared feature, or unset ROFI_DIR to use bundled version", &rofi_so, &rofi_a);
                     }
                 }else{
                     if !rofi_a_valid {
-                        println!("cargo:warning=Rofi static library not found at {:?}, but shared library found at {:?}. Using shared library instead. (to supress warning compile with the shared feature, or unset ROFI_DIR to use bundled version)", &rofi_a, &rofi_so);
+                        println!("cargo::warning=Rofi static library not found at {:?}, but shared library found at {:?}. Using shared library instead. (to supress warning compile with the shared feature, or unset ROFI_DIR to use bundled version)", &rofi_a, &rofi_so);
                     }
                 }
                 // A prebuilt ROFI's provider was fixed when it was configured (--with-ofi-provider); read it from the library
@@ -390,22 +387,22 @@ fn build_bindings() {
                 match compiled_provider_of(inspected) {
                     Some(detected) => {
                         built_provider = detected;
-                        println!("cargo:warning=the prebuilt ROFI at {:?} is compiled for the {} provider", inspected, detected);
+                        println!("cargo::warning=the prebuilt ROFI at {:?} is compiled for the {} provider", inspected, detected);
                         if requested.map_or(false, |r| r != detected) {
                             println!(
-                                "cargo:warning=a {} ROFI was requested (feature/ROFI_OFI_PROVIDER) but ROFI_DIR provides one compiled for {}; using it as is. Rebuild ROFI with --with-ofi-provider={} or unset ROFI_DIR to use the bundled one.",
+                                "cargo::warning=a {} ROFI was requested (feature/ROFI_OFI_PROVIDER) but ROFI_DIR provides one compiled for {}; using it as is. Rebuild ROFI with --with-ofi-provider={} or unset ROFI_DIR to use the bundled one.",
                                 requested.unwrap(), detected, requested.unwrap()
                             );
                         }
                     }
                     None => {
                         built_provider = "verbs";
-                        println!("cargo:warning=could not tell which provider the prebuilt ROFI at {:?} is compiled for (nm unavailable?); assuming verbs", inspected);
+                        println!("cargo::warning=could not tell which provider the prebuilt ROFI at {:?} is compiled for (nm unavailable?); assuming verbs", inspected);
                     }
                 }
                 (rofi_path,rofi_a_valid,rofi_so_valid)
             } else {
-                println!("cargo:warning=unable to detect rofi version at root path {:?} (lib path {:?}). SUGGESTED: Rofisys includes a bundled version of Rofi it can build itself, simply unset the ROFI_DIR env variable to use the bundled version. ALTERNATIVE: update to version 0.4 of Rofi manually.",rofi_path,rofi_lib_dir);
+                println!("cargo::warning=unable to detect rofi version at root path {:?} (lib path {:?}). SUGGESTED: Rofisys includes a bundled version of Rofi it can build itself, simply unset the ROFI_DIR env variable to use the bundled version. ALTERNATIVE: update to version 0.4 of Rofi manually.",rofi_path,rofi_lib_dir);
                 exit(1);
             }
 
@@ -429,13 +426,13 @@ fn build_bindings() {
     .expect("failed to write provider.rs");
     for entry in glob("rofi/**/*.c").expect("Failed to read glob pattern") {
         match entry {
-            Ok(path) => println!("cargo:rerun-if-changed={}", path.display()),
+            Ok(path) => println!("cargo::rerun-if-changed={}", path.display()),
             Err(_) => {}
         }
     }
     for entry in glob("rofi/**/*.h").expect("Failed to read glob pattern") {
         match entry {
-            Ok(path) => println!("cargo:rerun-if-changed={}", path.display()),
+            Ok(path) => println!("cargo::rerun-if-changed={}", path.display()),
             Err(_) => {}
         }
     }
@@ -443,26 +440,26 @@ fn build_bindings() {
     let rofi_inc_dir = rofi_env.join("include");
     let rofi_lib_dir = lib_dir_of(&rofi_env, &["librofi.so", "librofi.a"]);
 
-    println!("cargo:root={}", out_path.display());
-    println!("cargo:rustc-link-search=native={}", rofi_lib_dir.display());
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", rofi_lib_dir.display());
+    println!("cargo::metadata=root={}", out_path.display());
+    println!("cargo::rustc-link-search=native={}", rofi_lib_dir.display());
+    println!("cargo::rustc-link-arg=-Wl,-rpath,{}", rofi_lib_dir.display());
 
-    println!("cargo:rustc-link-search=native=/usr/lib64");
-    println!("cargo:rustc-link-search=native=/usr/lib64/libibverbs");
+    println!("cargo::rustc-link-search=native=/usr/lib64");
+    println!("cargo::rustc-link-search=native=/usr/lib64/libibverbs");
     
     
     if rofi_a {
-        println!("cargo:rustc-link-lib=static=rofi");
+        println!("cargo::rustc-link-lib=static=rofi");
     } else if rofi_so {
-        println!("cargo:rustc-link-lib=dylib=rofi");
+        println!("cargo::rustc-link-lib=dylib=rofi");
     } else {
-        println!("cargo:warning =Rofi library not found, please ensure Rofi is installed or set ROFI_DIR to a valid Rofi installation.");
+        println!("cargo::warning=Rofi library not found, please ensure Rofi is installed or set ROFI_DIR to a valid Rofi installation.");
         exit(1);
     }
    
-    println!("cargo:rustc-link-lib=ibverbs");
-    println!("cargo:rustc-link-lib=rdmacm");
-    println!("cargo:rustc-link-lib=pmi_simple");
+    println!("cargo::rustc-link-lib=ibverbs");
+    println!("cargo::rustc-link-lib=rdmacm");
+    println!("cargo::rustc-link-lib=pmi_simple");
 
     let bindings = bindgen::Builder::default()
         .wrap_unsafe_ops(true)
@@ -481,9 +478,9 @@ fn build_bindings() {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed={}", "build.rs");
-    println!("cargo:rerun-if-env-changed=DEP_OFI_ROOT");
-    println!("cargo:rerun-if-env-changed=DEP_OFI_VERSION");
-    println!("cargo:rerun-if-env-changed=DEP_PMIX_ROOT");
+    println!("cargo::rerun-if-changed={}", "build.rs");
+    println!("cargo::rerun-if-env-changed=DEP_OFI_ROOT");
+    println!("cargo::rerun-if-env-changed=DEP_OFI_VERSION");
+    println!("cargo::rerun-if-env-changed=DEP_PMIX_ROOT");
     build_bindings();
 }

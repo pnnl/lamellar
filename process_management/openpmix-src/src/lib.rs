@@ -25,7 +25,7 @@ const HWLOC_VERSION: &str = "2.11.2";
 /// missing or wrong tree fails with an actionable message instead of a bare
 /// "No such file or directory".
 fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
-    println!("cargo:rerun-if-env-changed={}", env_var);
+    println!("cargo::rerun-if-env-changed={}", env_var);
     let (dir, origin) = match env::var_os(env_var) {
         Some(v) if !v.is_empty() => (PathBuf::from(v), format!("{} environment variable", env_var)),
         _ => (

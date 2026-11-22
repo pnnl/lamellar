@@ -77,7 +77,7 @@ fn compiler_fallback(
     link_args: &[&str],
 ) -> Option<compiler_probe::Fallback> {
     for var in compiler_probe::ENV_VARS {
-        println!("cargo:rerun-if-env-changed={var}");
+        println!("cargo::rerun-if-env-changed={var}");
     }
     let cc = cc::Build::new().get_compiler();
     let cxx = cc::Build::new().cpp(true).get_compiler();
@@ -86,12 +86,12 @@ fn compiler_fallback(
         link_args: link_args.iter().map(|a| a.to_string()).collect(),
     };
     let fallback = compiler_probe::resolve(cc.path(), cxx.path(), &link, scratch)?;
-    println!("cargo:warning={}", fallback.message());
+    println!("cargo::warning={}", fallback.message());
     Some(fallback)
 }
 
 fn build_ucc(out_path: &PathBuf) -> PathBuf {
-    println!("cargo:warning=building vendored UCC {}", UCC_VERSION);
+    println!("cargo::warning=building vendored UCC {}", UCC_VERSION);
 
     let ucx_root_path = std::env::var("DEP_UCX_ROOT").expect("Could not find UCX installation.");
     let _ucx_lib_path = std::path::PathBuf::from(&ucx_root_path).join("lib");
@@ -260,35 +260,35 @@ fn link_sharp_coll() {
         root.join("lib")
     };
     println!(
-        "cargo:warning=vendored UCC built with SHARP (tl_sharp); linking libsharp_coll from {}. \
+        "cargo::warning=vendored UCC built with SHARP (tl_sharp); linking libsharp_coll from {}. \
          Note: an HPC-X SHARP also loads HPC-X's own libucp/libuct/libucs, a second UCX next to \
          the vendored one. Unset UCC_SHARP_DIR to build without SHARP.",
         libdir.display()
     );
-    println!("cargo:rustc-link-search=native={}", libdir.display());
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{}", libdir.display());
-    println!("cargo:rustc-link-lib=dylib=sharp_coll");
+    println!("cargo::rustc-link-search=native={}", libdir.display());
+    println!("cargo::rustc-link-arg=-Wl,-rpath,{}", libdir.display());
+    println!("cargo::rustc-link-lib=dylib=sharp_coll");
     // `rustc-link-arg` only reaches this package's own targets; downstream
     // crates (lamellar) re-emit the rpath from this metadata (DEP_UCC_SHARP_LIBDIR).
     // Without it the loader can pick a different libsharp_coll.so.5 from the
     // system cache (e.g. MOFED's, which lacks symbols HPC-X's has).
-    println!("cargo:sharp_libdir={}", libdir.display());
+    println!("cargo::metadata=sharp_libdir={}", libdir.display());
 }
 
 fn build_bindings() {
     let out_path = PathBuf::from(env::var("OUT_DIR").unwrap());
 
-    println!("cargo:rerun-if-env-changed=UCC_DIR");
-    println!("cargo:rerun-if-env-changed=UCC_SHARP_DIR");
+    println!("cargo::rerun-if-env-changed=UCC_DIR");
+    println!("cargo::rerun-if-env-changed=UCC_SHARP_DIR");
     let ucc_path = match env::var("UCC_DIR") {
         Ok(val) => std::path::PathBuf::from(val),
         Err(_) => {
             let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-             println!("cargo:warning=UCC_DIR environment variable not set, building UCC from source. This may take a while. To use a pre-built version of UCC, set the UCC_DIR environment variable to the path of the UCC installation.");
+             println!("cargo::warning=UCC_DIR environment variable not set, building UCC from source. This may take a while. To use a pre-built version of UCC, set the UCC_DIR environment variable to the path of the UCC installation.");
              build_ucc(&out_dir)
         }
     };
-    println!("cargo:root={}", ucc_path.display());
+    println!("cargo::metadata=root={}", ucc_path.display());
 
     // tested: UCC 1.4 (1.4.4) to the vendored 1.8
     check_api_version(
@@ -318,17 +318,17 @@ fn build_bindings() {
 
     let ucc_lib_path = lib_dir_of(&ucc_path, &["libucc.so", "libucc.a"]);
     println!(
-        "cargo:rustc-link-arg=-Wl,-rpath,{}",
+        "cargo::rustc-link-arg=-Wl,-rpath,{}",
         ucc_lib_path.display()
     );
-    println!("cargo:rustc-link-search={}", ucc_lib_path.display());
+    println!("cargo::rustc-link-search={}", ucc_lib_path.display());
     if let Ok(ucx_root_path) = env::var("DEP_UCX_ROOT") {
         let ucx_lib_path = std::path::PathBuf::from(ucx_root_path).join("lib");
         println!(
-            "cargo:rustc-link-arg=-Wl,-rpath,{}",
+            "cargo::rustc-link-arg=-Wl,-rpath,{}",
             ucx_lib_path.display()
         );
-        println!("cargo:rustc-link-search={}", ucx_lib_path.display());
+        println!("cargo::rustc-link-search={}", ucx_lib_path.display());
     }
     // Prefer static if a static archive was produced (vendored build now
     // defaults to enable_static/disable_shared); fall back to dylib for a
@@ -345,7 +345,7 @@ fn build_bindings() {
     let static_ucc = ucc_lib_path.join("libucc.a").exists()
         && !(system_ucc && ucc_lib_path.join("libucc.so").exists());
     if system_ucc && ucc_lib_path.join("libucc.a").exists() && !static_ucc {
-        println!("cargo:warning=UCC_DIR has both libucc.a and libucc.so; linking the shared library.");
+        println!("cargo::warning=UCC_DIR has both libucc.a and libucc.so; linking the shared library.");
     }
     if static_ucc {
         // UCC's CL/TL/MC/EC/sysinfo components are dlopen()ed plugins in a
@@ -355,10 +355,10 @@ fn build_bindings() {
         // their ucc_<fw>_<name> iface symbols); nothing else references those
         // objects, so every component archive and libucc.a itself (for its
         // config-table constructors) must be linked +whole-archive.
-        println!("cargo:rustc-link-lib=static:+whole-archive,-bundle=ucc");
+        println!("cargo::rustc-link-lib=static:+whole-archive,-bundle=ucc");
         let ucc_component_dir = ucc_lib_path.join("ucc");
         println!(
-            "cargo:rustc-link-search=native={}",
+            "cargo::rustc-link-search=native={}",
             ucc_component_dir.display()
         );
         let mut components: Vec<String> = std::fs::read_dir(&ucc_component_dir)
@@ -374,7 +374,7 @@ fn build_bindings() {
             .unwrap_or_default();
         components.sort();
         for component in components {
-            println!("cargo:rustc-link-lib=static:+whole-archive,-bundle={component}");
+            println!("cargo::rustc-link-lib=static:+whole-archive,-bundle={component}");
         }
         // tl_sharp (built when UCC's configure found SHARP) needs libsharp_coll
         // at link and run time.
@@ -382,7 +382,7 @@ fn build_bindings() {
             link_sharp_coll();
         }
     } else {
-        println!("cargo:rustc-link-lib=dylib=ucc");
+        println!("cargo::rustc-link-lib=dylib=ucc");
     }
 }
 
@@ -390,11 +390,11 @@ fn build_bindings() {
 fn main() {
     // Changing the selected UCX installation must reconfigure/relink UCC even
     // when the Cargo feature set and the UCC output directory are unchanged.
-    println!("cargo:rerun-if-env-changed=DEP_UCX_ROOT");
-    println!("cargo:rerun-if-changed={}", "build.rs");
-    println!("cargo:rerun-if-changed={}", "wrapper.h");
-    println!("cargo:rerun-if-changed={}", "wrapper.c");
-    println!("cargo:rerun-if-changed={}", "ucc/src/utils/ucc_component.c");
+    println!("cargo::rerun-if-env-changed=DEP_UCX_ROOT");
+    println!("cargo::rerun-if-changed={}", "build.rs");
+    println!("cargo::rerun-if-changed={}", "wrapper.h");
+    println!("cargo::rerun-if-changed={}", "wrapper.c");
+    println!("cargo::rerun-if-changed={}", "ucc/src/utils/ucc_component.c");
     build_bindings();
 }
 
@@ -417,7 +417,7 @@ fn check_api_version(
     // (The library's own source files are tracked individually.)
     let generated = std::env::var_os("OUT_DIR").map_or(false, |out| header.starts_with(out));
     if !generated {
-        println!("cargo:rerun-if-changed={}", header.display());
+        println!("cargo::rerun-if-changed={}", header.display());
     }
     let text = match std::fs::read_to_string(header) {
         Ok(text) => text,
@@ -435,7 +435,7 @@ fn check_api_version(
     if let (Some(major), Some(minor)) = (define(major_name), define(minor_name)) {
         if !in_range(major, minor) {
             println!(
-                "cargo:warning={} {}.{} ({}) is outside the versions {} was tested with ({}); if the build fails on a name \
+                "cargo::warning={} {}.{} ({}) is outside the versions {} was tested with ({}); if the build fails on a name \
                  like `..__bindgen_ty_N` the bindings do not match this version",
                 library,
                 major,

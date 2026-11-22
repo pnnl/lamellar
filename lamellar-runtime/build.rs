@@ -9,26 +9,26 @@ use std::path::{Path, PathBuf};
 fn main() {
     let mut lib_paths: Vec<String> = Vec::new();
 
-    println!("cargo:rerun-if-env-changed=DEP_OFI_ROOT");
+    println!("cargo::rerun-if-env-changed=DEP_OFI_ROOT");
     #[cfg(any(feature = "libfabric", feature = "libfabric-sys"))]
     {
         if let Ok(fabric_lib_dir) = env::var("DEP_OFI_ROOT") {
             let lib_path = PathBuf::from(fabric_lib_dir).join("lib");
-            println!("cargo:rustc-link-search=native={}", lib_path.display());
-            println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
+            println!("cargo::rustc-link-search=native={}", lib_path.display());
+            println!("cargo::rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
             lib_paths.push(lib_path.display().to_string());
         } else {
-            println!("cargo:warning=DEP_OFI_ROOT not set; skipping libfabric lib path");
+            println!("cargo::warning=DEP_OFI_ROOT not set; skipping libfabric lib path");
         }
     }
 
-    println!("cargo:rerun-if-env-changed=DEP_ROFI_ROOT");
+    println!("cargo::rerun-if-env-changed=DEP_ROFI_ROOT");
     #[cfg(feature = "enable-rofi-c-shared")]
     {
         if let Ok(rofi_lib_dir) = env::var("DEP_ROFI_ROOT") {
             let lib_path = PathBuf::from(rofi_lib_dir).join("lib");
-            println!("cargo:rustc-link-search=native={}", lib_path.display());
-            println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
+            println!("cargo::rustc-link-search=native={}", lib_path.display());
+            println!("cargo::rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
             lib_paths.push(lib_path.display().to_string());
         } else {
             panic!(
@@ -37,9 +37,9 @@ fn main() {
             )
         }
     }
-    println!("cargo:rerun-if-env-changed=DEP_UCX_ROOT");
-    println!("cargo:rerun-if-env-changed=DEP_UCC_ROOT");
-    println!("cargo:rerun-if-env-changed=DEP_UCC_SHARP_LIBDIR");
+    println!("cargo::rerun-if-env-changed=DEP_UCX_ROOT");
+    println!("cargo::rerun-if-env-changed=DEP_UCC_ROOT");
+    println!("cargo::rerun-if-env-changed=DEP_UCC_SHARP_LIBDIR");
     // libsharp_coll's directory, when the vendored UCC was built with SHARP.
     #[allow(unused_mut)]
     let mut sharp_libdir: Option<String> = None;
@@ -47,8 +47,8 @@ fn main() {
     {
         if let Ok(lamellar_ucx_lib_dir) = env::var("DEP_UCX_ROOT") {
             let lib_path = PathBuf::from(lamellar_ucx_lib_dir).join("lib");
-            println!("cargo:rustc-link-search=native={}", lib_path.display());
-            println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
+            println!("cargo::rustc-link-search=native={}", lib_path.display());
+            println!("cargo::rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
             lib_paths.push(lib_path.display().to_string());
         } else {
             panic!(
@@ -59,34 +59,34 @@ fn main() {
 
         if let Ok(lamellar_ucc_root) = env::var("DEP_UCC_ROOT") {
             let lib_path = PathBuf::from(lamellar_ucc_root).join("lib");
-            println!("cargo:rustc-link-search=native={}", lib_path.display());
-            println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
+            println!("cargo::rustc-link-search=native={}", lib_path.display());
+            println!("cargo::rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
             lib_paths.push(lib_path.display().to_string());
         }
 
         if let Ok(dir) = env::var("DEP_UCC_SHARP_LIBDIR") {
-            println!("cargo:rustc-link-arg=-Wl,-rpath,{}", dir);
+            println!("cargo::rustc-link-arg=-Wl,-rpath,{}", dir);
             sharp_libdir = Some(dir);
         }
     }
 
-    println!("cargo:rerun-if-env-changed=DEP_PMINATIVE_ROOT");
+    println!("cargo::rerun-if-env-changed=DEP_PMINATIVE_ROOT");
     if let Ok(pmi_native_lib_dir) = env::var("DEP_PMINATIVE_ROOT") {
         let lib_path = PathBuf::from(pmi_native_lib_dir).join("lib");
         // println!(
-        //     "cargo:warning=Adding PMI native lib path: {}",
+        //     "cargo::warning=Adding PMI native lib path: {}",
         //     lib_path.display()
         // );
-        println!("cargo:rustc-link-search=native={}", lib_path.display());
-        println!("cargo:rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
+        println!("cargo::rustc-link-search=native={}", lib_path.display());
+        println!("cargo::rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
         lib_paths.push(lib_path.display().to_string());
     } else {
-        println!("cargo:warning=DEP_PMINATIVE_ROOT not set; skipping PMI native lib path");
+        println!("cargo::warning=DEP_PMINATIVE_ROOT not set; skipping PMI native lib path");
     }
-    // println!("cargo:warning={:?}", env::vars());
+    // println!("cargo::warning={:?}", env::vars());
 
     let out_dir = env::var("OUT_DIR").unwrap_or_else(|_| ".".to_string());
-    // println!("cargo:warning=outdir: {out_dir:?}");
+    // println!("cargo::warning=outdir: {out_dir:?}");
     let out_path = PathBuf::from(&out_dir);
     // Everything this script writes lives under OUT_DIR (the only place a build
     // script may write); nothing is placed in the source tree or Cargo's target dirs.
@@ -101,12 +101,12 @@ fn main() {
     if let Some(dir) = &shared_libs_dir {
         rpath_dirs.push(dir.display().to_string());
     }
-    println!("cargo:rpath_dirs={}", rpath_dirs.join(":"));
+    println!("cargo::metadata=rpath_dirs={}", rpath_dirs.join(":"));
 
     // if let Ok(origin) = env::var("ORIGIN") {
-    //     println!("cargo:warning=rpath for sharedlibs: {}/shared_libs", origin);
+    //     println!("cargo::warning=rpath for sharedlibs: {}/shared_libs", origin);
     // }
-    println!("cargo:rustc-link-arg=-Wl,-rpath,$ORIGIN/shared_libs");
+    println!("cargo::rustc-link-arg=-Wl,-rpath,$ORIGIN/shared_libs");
 
     // Link system libraries required by libfabric/ROFI providers
     // Some providers reference libnuma and libuuid symbols (e.g. uuid_unparse, numa_*).
@@ -117,14 +117,14 @@ fn main() {
         feature = "enable-libfabric"
     ))]
     {
-        println!("cargo:rustc-link-lib=dylib=numa");
-        println!("cargo:rustc-link-lib=dylib=uuid");
+        println!("cargo::rustc-link-lib=dylib=numa");
+        println!("cargo::rustc-link-lib=dylib=uuid");
     }
 
     // Generate a bash script with the library paths. It is written to OUT_DIR and
-    // its location is exported as `cargo:env_script` metadata. Set
+    // its location is exported as `cargo::metadata=env_script` metadata. Set
     // LAMELLAR_ENV_SCRIPT_DIR to also get a copy in a directory of your choosing.
-    println!("cargo:rerun-if-env-changed=LAMELLAR_ENV_SCRIPT_DIR");
+    println!("cargo::rerun-if-env-changed=LAMELLAR_ENV_SCRIPT_DIR");
     let script_path = out_path.join("lamellar_env.sh");
 
     if let Ok(mut file) = File::create(&script_path) {
@@ -150,13 +150,13 @@ fn main() {
         }
         drop(file);
 
-        println!("cargo:env_script={}", script_path.display());
+        println!("cargo::metadata=env_script={}", script_path.display());
 
         if let Some(dir) = env::var_os("LAMELLAR_ENV_SCRIPT_DIR").filter(|d| !d.is_empty()) {
             let dest = PathBuf::from(dir).join("lamellar_env.sh");
             if let Err(err) = fs::copy(&script_path, &dest) {
                 println!(
-                    "cargo:warning=Unable to copy lamellar_env.sh to {}: {}",
+                    "cargo::warning=Unable to copy lamellar_env.sh to {}: {}",
                     dest.display(),
                     err
                 );
@@ -164,7 +164,7 @@ fn main() {
         }
     } else {
         println!(
-            "cargo:warning=Failed to create lamellar_env.sh at {}; skipping",
+            "cargo::warning=Failed to create lamellar_env.sh at {}; skipping",
             script_path.display()
         );
     }
@@ -181,7 +181,7 @@ fn copy_dependency_libs(lib_paths: &[String], out_dir: &Path) -> Option<PathBuf>
     let shared_libs_dir = out_dir.join("shared_libs");
     if let Err(err) = fs::create_dir_all(&shared_libs_dir) {
         println!(
-            "cargo:warning=Unable to create shared libs directory {}: {}",
+            "cargo::warning=Unable to create shared libs directory {}: {}",
             shared_libs_dir.display(),
             err
         );
@@ -189,11 +189,11 @@ fn copy_dependency_libs(lib_paths: &[String], out_dir: &Path) -> Option<PathBuf>
     }
 
     println!(
-        "cargo:rustc-env=LAMELLAR_SHARED_LIBS_DIR={}",
+        "cargo::rustc-env=LAMELLAR_SHARED_LIBS_DIR={}",
         shared_libs_dir.display()
     );
     println!(
-        "cargo:rustc-link-arg=-Wl,-rpath,{}",
+        "cargo::rustc-link-arg=-Wl,-rpath,{}",
         shared_libs_dir.display()
     );
 
@@ -208,7 +208,7 @@ fn copy_dependency_libs(lib_paths: &[String], out_dir: &Path) -> Option<PathBuf>
             Ok(entries) => entries,
             Err(err) => {
                 println!(
-                    "cargo:warning=Unable to read library directory {}: {}",
+                    "cargo::warning=Unable to read library directory {}: {}",
                     lib_dir.display(),
                     err
                 );
@@ -263,7 +263,7 @@ fn copy_dependency_libs(lib_paths: &[String], out_dir: &Path) -> Option<PathBuf>
         }
         if let Err(err) = symlink(&candidate.path, &dest) {
             println!(
-                "cargo:warning=Failed to link {} into {}: {}",
+                "cargo::warning=Failed to link {} into {}: {}",
                 candidate.path.display(),
                 dest.display(),
                 err
@@ -275,7 +275,7 @@ fn copy_dependency_libs(lib_paths: &[String], out_dir: &Path) -> Option<PathBuf>
 
     // if !linked.is_empty() {
     //     println!(
-    //         "cargo:warning=Linked {} shared libs into {}",
+    //         "cargo::warning=Linked {} shared libs into {}",
     //         linked.len(),
     //         shared_libs_dir.display()
     //     );

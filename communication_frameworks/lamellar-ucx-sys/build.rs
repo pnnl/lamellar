@@ -36,7 +36,7 @@ fn compiler_fallback(
     link_args: &[&str],
 ) -> Option<compiler_probe::Fallback> {
     for var in compiler_probe::ENV_VARS {
-        println!("cargo:rerun-if-env-changed={var}");
+        println!("cargo::rerun-if-env-changed={var}");
     }
     let cc = cc::Build::new().get_compiler();
     let cxx = cc::Build::new().cpp(true).get_compiler();
@@ -45,12 +45,12 @@ fn compiler_fallback(
         link_args: link_args.iter().map(|a| a.to_string()).collect(),
     };
     let fallback = compiler_probe::resolve(cc.path(), cxx.path(), &link, scratch)?;
-    println!("cargo:warning={}", fallback.message());
+    println!("cargo::warning={}", fallback.message());
     Some(fallback)
 }
 
 fn build_ucx(out_path: &PathBuf) -> PathBuf {
-    println!("cargo:warning=building vendored UCX {}", UCX_VERSION);
+    println!("cargo::warning=building vendored UCX {}", UCX_VERSION);
     let dest = out_path.clone().join("ucx_src");
     Command::new("cp")
         .args(&["-r", "ucx", &dest.to_string_lossy()])
@@ -152,7 +152,7 @@ fn check_lib_for_function(lib: PathBuf, func: &str) -> Option<()> {
 }
 
 fn build_bindings() {
-    println!("cargo:rerun-if-env-changed=UCX_DIR");
+    println!("cargo::rerun-if-env-changed=UCX_DIR");
     let out_path = PathBuf::from(env::var("OUT_DIR").unwrap());
 
     let ucx_env = match env::var("UCX_DIR") {
@@ -181,7 +181,7 @@ fn build_bindings() {
                 ucx_path
             } else {
                 println!(
-                    "cargo:warning=unable to detect ucx version at {:?}. SUGGESTED: Rofisys includes a bundled version of Rofi it can build itself, simply unset the ROFI_DIR env variable to use the bundled version. ALTERNATIVE: update to version 0.3 of Rofi manually.",
+                    "cargo::warning=unable to detect ucx version at {:?}. SUGGESTED: Rofisys includes a bundled version of Rofi it can build itself, simply unset the ROFI_DIR env variable to use the bundled version. ALTERNATIVE: update to version 0.3 of Rofi manually.",
                     ucx_path
                 );
                 exit(1);
@@ -191,13 +191,13 @@ fn build_bindings() {
     };
     for entry in glob("ucx/**/*.c").expect("Failed to read glob pattern") {
         match entry {
-            Ok(path) => println!("cargo:rerun-if-changed={}", path.display()),
+            Ok(path) => println!("cargo::rerun-if-changed={}", path.display()),
             Err(_) => {}
         }
     }
     for entry in glob("ucx/**/*.h").expect("Failed to read glob pattern") {
         match entry {
-            Ok(path) => println!("cargo:rerun-if-changed={}", path.display()),
+            Ok(path) => println!("cargo::rerun-if-changed={}", path.display()),
             Err(_) => {}
         }
     }
@@ -207,13 +207,13 @@ fn build_bindings() {
 
     // Consumers such as UCC must use the selected installation, not OUT_DIR:
     // an external UCX_DIR can otherwise be mixed with a stale vendored archive.
-    println!("cargo:root={}", ucx_env.display());
+    println!("cargo::metadata=root={}", ucx_env.display());
     println!(
-        "cargo:rustc-link-search=native={}",
+        "cargo::rustc-link-search=native={}",
         ucx_lib_dir_base.display()
     );
     println!(
-        "cargo:rustc-link-arg=-Wl,-rpath,{}",
+        "cargo::rustc-link-arg=-Wl,-rpath,{}",
         ucx_lib_dir_base.display()
     );
     // Prefer static if static archives were produced (vendored build now
@@ -228,7 +228,7 @@ fn build_bindings() {
     let static_ucx = ucx_lib_dir_base.join("libucp.a").exists()
         && !(system_ucx && ucx_lib_dir_base.join("libucp.so").exists());
     if system_ucx && ucx_lib_dir_base.join("libucp.a").exists() && !static_ucx {
-        println!("cargo:warning=UCX_DIR has both libucp.a and libucp.so; linking the shared libraries.");
+        println!("cargo::warning=UCX_DIR has both libucp.a and libucp.so; linking the shared libraries.");
     }
     if static_ucx {
         // UCX initializes itself entirely from constructors: ucs_init()
@@ -254,30 +254,30 @@ fn build_bindings() {
         // uct_ib_init would).
         let ucx_module_dir = ucx_lib_dir_base.join("ucx");
         println!(
-            "cargo:rustc-link-search=native={}",
+            "cargo::rustc-link-search=native={}",
             ucx_module_dir.display()
         );
         for lib in ["ucm", "ucs", "uct"] {
-            println!("cargo:rustc-link-lib=static:+whole-archive,-bundle={lib}");
+            println!("cargo::rustc-link-lib=static:+whole-archive,-bundle={lib}");
         }
         for module in ["uct_ib", "uct_ib_mlx5", "uct_rdmacm", "uct_cma", "uct_knem"] {
             if ucx_module_dir.join(format!("lib{module}.a")).exists() {
-                println!("cargo:rustc-link-lib=static:+whole-archive,-bundle={module}");
+                println!("cargo::rustc-link-lib=static:+whole-archive,-bundle={module}");
             }
         }
-        println!("cargo:rustc-link-lib=static:+whole-archive,-bundle=ucp");
+        println!("cargo::rustc-link-lib=static:+whole-archive,-bundle=ucp");
         if ucx_module_dir.join("libuct_ib_mlx5.a").exists() {
-            println!("cargo:rustc-link-lib=mlx5");
+            println!("cargo::rustc-link-lib=mlx5");
         }
     } else {
-        println!("cargo:rustc-link-lib=dylib=ucp");
-        println!("cargo:rustc-link-lib=dylib=uct");
-        println!("cargo:rustc-link-lib=dylib=ucs");
-        println!("cargo:rustc-link-lib=dylib=ucm");
+        println!("cargo::rustc-link-lib=dylib=ucp");
+        println!("cargo::rustc-link-lib=dylib=uct");
+        println!("cargo::rustc-link-lib=dylib=ucs");
+        println!("cargo::rustc-link-lib=dylib=ucm");
     }
-    println!("cargo:rustc-link-lib=ibverbs");
-    println!("cargo:rustc-link-lib=rdmacm");
-    // println!("cargo:rustc-link-lib=pmi_simple");
+    println!("cargo::rustc-link-lib=ibverbs");
+    println!("cargo::rustc-link-lib=rdmacm");
+    // println!("cargo::rustc-link-lib=pmi_simple");
 
     // tested: UCP 1.17 (UCX 1.17.0) to the vendored 1.20
     check_api_version(
@@ -331,7 +331,7 @@ fn check_api_version(
     // (The library's own source files are tracked individually.)
     let generated = std::env::var_os("OUT_DIR").map_or(false, |out| header.starts_with(out));
     if !generated {
-        println!("cargo:rerun-if-changed={}", header.display());
+        println!("cargo::rerun-if-changed={}", header.display());
     }
     let text = match std::fs::read_to_string(header) {
         Ok(text) => text,
@@ -349,7 +349,7 @@ fn check_api_version(
     if let (Some(major), Some(minor)) = (define(major_name), define(minor_name)) {
         if !in_range(major, minor) {
             println!(
-                "cargo:warning={} {}.{} ({}) is outside the versions {} was tested with ({}); if the build fails on a name \
+                "cargo::warning={} {}.{} ({}) is outside the versions {} was tested with ({}); if the build fails on a name \
                  like `..__bindgen_ty_N` the bindings do not match this version",
                 library,
                 major,

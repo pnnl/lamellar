@@ -19,7 +19,7 @@ const LIBFABRIC_VERSION: &str = "2.7.0";
 /// missing or wrong tree fails with an actionable message instead of a bare
 /// "No such file or directory".
 fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
-    println!("cargo:rerun-if-env-changed={}", env_var);
+    println!("cargo::rerun-if-env-changed={}", env_var);
     let (dir, origin) = match env::var_os(env_var) {
         Some(v) if !v.is_empty() => (PathBuf::from(v), format!("{} environment variable", env_var)),
         _ => (
@@ -170,8 +170,8 @@ impl Build {
     fn build_ofi(&self, ofi_dir: Option<&PathBuf>) -> std::path::PathBuf {
         match std::env::var("OFI_DIR") {
             Ok(val) => {
-                println!("cargo:rerun-if-changed={}/lib", val);
-                println!("cargo:rerun-if-changed={}/include", val);
+                println!("cargo::rerun-if-changed={}/lib", val);
+                println!("cargo::rerun-if-changed={}/include", val);
                 std::path::PathBuf::from(val)
             }
             Err(_) => {
@@ -267,7 +267,7 @@ impl Build {
     pub fn build(&self) -> Artifacts {
         // Explicit external-prefix changes (including unsetting the variable)
         // must not reuse a prior bundled/external selection from Cargo's cache.
-        println!("cargo:rerun-if-env-changed=OFI_DIR");
+        println!("cargo::rerun-if-env-changed=OFI_DIR");
         let out_dir = self.out_dir.as_ref().expect("OUT_DIR not set");
         let inlined_file_path = out_dir.join("inlined.c");
         let target = self.target.as_ref().expect("TARGET not set");
@@ -277,7 +277,7 @@ impl Build {
         let native_out = out_dir.join(format!("libfabric-{LIBFABRIC_VERSION}"));
         let dest = native_out.join("src");
         let src = source_dir();
-        println!("cargo:rerun-if-changed={}", src.display());
+        println!("cargo::rerun-if-changed={}", src.display());
 
         copy_rec(&src, &dest).expect("Failed to copy source_dir() to OUT_DIR/src");
 
@@ -296,7 +296,7 @@ impl Build {
         // providers compiled in (verbs, and on Slingshot or AWS also cxi and efa), and a static link then needs every
         // library those providers use (libcxi, libefa, ...) and a -fPIC build; the shared library carries those
         // dependencies itself. This is the same policy as UCX_DIR and UCC_DIR. OFI_LINK=static|shared overrides it.
-        println!("cargo:rerun-if-env-changed=OFI_LINK");
+        println!("cargo::rerun-if-env-changed=OFI_LINK");
         let link_pref = std::env::var("OFI_LINK").ok();
         let archive = lib_dir.join("libfabric.a");
         let so_exists = lib_dir.join("libfabric.so").exists();
@@ -305,7 +305,7 @@ impl Build {
             || (using_ofi_dir && so_exists && link_pref.as_deref() != Some("static"));
         if shared && !cfg!(feature = "shared") && using_ofi_dir {
             println!(
-                "cargo:warning=linking the shared libfabric.so from {}{}. Set OFI_LINK=static to link libfabric.a instead.",
+                "cargo::warning=linking the shared libfabric.so from {}{}. Set OFI_LINK=static to link libfabric.a instead.",
                 lib_dir.display(),
                 if archive.exists() { " (a libfabric.a is there too, but a static link needs the libraries of every provider compiled into it)" } else { " (there is no libfabric.a)" }
             );

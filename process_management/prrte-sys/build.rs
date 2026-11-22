@@ -3,7 +3,7 @@ extern crate prrte_src;
 
 fn env_inner(name: &str) -> Option<String> {
     let var = std::env::var(name);
-    println!("cargo:rerun-if-env-changed={name}");
+    println!("cargo::rerun-if-env-changed={name}");
 
     match var {
         Ok(v) => {
@@ -52,7 +52,7 @@ fn find_prrte_normal(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std:
                 }
             }
         }
-        println!("cargo:root={}", out_path.display());
+        println!("cargo::metadata=root={}", out_path.display());
         return (out_path.join("lib"), out_path.join("include"), out_path.join("bin"));
     }
     else {
@@ -78,7 +78,7 @@ fn find_prrte(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::path::
 fn main() {
     let out_path = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
-    println!("cargo:rerun-if-changed={}", "build.rs");
+    println!("cargo::rerun-if-changed={}", "build.rs");
     let artifacts = find_prrte(&out_path);
 
     // Generate the rust bindings
@@ -95,7 +95,7 @@ fn main() {
         .expect("Couldn't write bindings!");
 
     // Link with the pmi to access its symbols. 
-    println!("cargo:rustc-link-search={}", artifacts.0.display());
+    println!("cargo::rustc-link-search={}", artifacts.0.display());
 
-    println!("cargo:rustc-link-lib=prrte");
+    println!("cargo::rustc-link-lib=prrte");
 }

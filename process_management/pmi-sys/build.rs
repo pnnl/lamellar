@@ -5,7 +5,7 @@ extern crate pmi_mpich_src;
 
 fn env_inner(name: &str) -> Option<String> {
     let var = std::env::var(name);
-    println!("cargo:rerun-if-env-changed={name}");
+    println!("cargo::rerun-if-env-changed={name}");
 
     match var {
         Ok(v) => {
@@ -46,7 +46,7 @@ fn find_pmi_normal(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::p
             }
             std::os::unix::fs::symlink(target, &link).expect("link external PMI selection");
         }
-        println!("cargo:root={}", external.display());
+        println!("cargo::metadata=root={}", external.display());
         return (external.join("lib"), external.join("include"));
     }
     else {
@@ -71,7 +71,7 @@ fn find_pmi(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::path::Pa
 fn main(){
     let out_path = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
-    println!("cargo:rerun-if-changed={}", "build.rs");
+    println!("cargo::rerun-if-changed={}", "build.rs");
 
     let artifacts = find_pmi(&out_path);
 
@@ -89,10 +89,10 @@ fn main(){
         .expect("Couldn't write bindings!");
 
     // Instruct cargo to rerun the build script if any of the relevant files change
-    println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo::rerun-if-changed=build.rs");
 
     // Link with the pmi to access its symbols. 
-    println!("cargo:rustc-link-lib=pmi");
-    println!("cargo:rustc-link-search=native={}", artifacts.0.display());
-    println!("cargo:rustc-link-arg=-Wl,-rpath,{}",  artifacts.0.display());
+    println!("cargo::rustc-link-lib=pmi");
+    println!("cargo::rustc-link-search=native={}", artifacts.0.display());
+    println!("cargo::rustc-link-arg=-Wl,-rpath,{}",  artifacts.0.display());
 }

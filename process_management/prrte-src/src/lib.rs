@@ -16,7 +16,7 @@ const PRRTE_VERSION: &str = "3.0.14";
 /// missing or wrong tree fails with an actionable message instead of a bare
 /// "No such file or directory".
 fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
-    println!("cargo:rerun-if-env-changed={}", env_var);
+    println!("cargo::rerun-if-env-changed={}", env_var);
     let (dir, origin) = match env::var_os(env_var) {
         Some(v) if !v.is_empty() => (PathBuf::from(v), format!("{} environment variable", env_var)),
         _ => (
@@ -97,14 +97,14 @@ fn install_help_files(src_tree: &Path, prefix: &Path) {
         Ok(entries) => entries,
         Err(e) => {
             println!(
-                "cargo:warning=prrte-src: cannot read {} ({e}); PRRTE error messages will be missing their help text",
+                "cargo::warning=prrte-src: cannot read {} ({e}); PRRTE error messages will be missing their help text",
                 from.display()
             );
             return;
         }
     };
     if let Err(e) = std::fs::create_dir_all(&to) {
-        println!("cargo:warning=prrte-src: cannot create {} ({e})", to.display());
+        println!("cargo::warning=prrte-src: cannot create {} ({e})", to.display());
         return;
     }
     for entry in entries.flatten() {
@@ -115,7 +115,7 @@ fn install_help_files(src_tree: &Path, prefix: &Path) {
         let dst = to.join(&name);
         if is_help && !dst.exists() {
             if let Err(e) = std::fs::copy(&path, &dst) {
-                println!("cargo:warning=prrte-src: cannot install {} ({e})", dst.display());
+                println!("cargo::warning=prrte-src: cannot install {} ({e})", dst.display());
             }
         }
     }

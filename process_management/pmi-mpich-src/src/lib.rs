@@ -15,7 +15,7 @@ const MPICH_PMI_VERSION: &str = "5.0.0";
 /// missing or wrong tree fails with an actionable message instead of a bare
 /// "No such file or directory".
 fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
-    println!("cargo:rerun-if-env-changed={}", env_var);
+    println!("cargo::rerun-if-env-changed={}", env_var);
     let (dir, origin) = match env::var_os(env_var) {
         Some(v) if !v.is_empty() => (PathBuf::from(v), format!("{} environment variable", env_var)),
         _ => (
@@ -158,7 +158,7 @@ impl Build {
         let src = source_dir();
         // This helper runs inside pmi{,2}-sys's build script. Cargo otherwise
         // only tracks that caller's build.rs and misses edits to vendored C.
-        println!("cargo:rerun-if-changed={}", src.display());
+        println!("cargo::rerun-if-changed={}", src.display());
 
         copy_rec(&src, &dest).expect(&format!("Failed to copy {} to {}", src.display(), dest.display()));
         
