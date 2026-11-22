@@ -862,12 +862,9 @@ macro_rules! ImplNetworkAtomicOps {
                 self.store(unsafe { *(val as *const $t) }, Ordering::SeqCst);
             }
             unsafe fn local_swap(&self, val: *const T, res: *mut T){
-                let mut old = self.load(Ordering::SeqCst);
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *(val as *const $t) };
-                while self.compare_exchange(old, val_t, Ordering::SeqCst, Ordering::SeqCst).is_err(){
-                    old = self.load(Ordering::SeqCst);
-                }
+                let old = self.update(Ordering::SeqCst, Ordering::SeqCst, |_| val_t);
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
                 unsafe { *res = *(&old as *const $t as *const T); }
             }
