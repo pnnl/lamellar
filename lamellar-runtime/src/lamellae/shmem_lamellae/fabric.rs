@@ -762,14 +762,14 @@ impl ShmemAllocator {
     /// All PEs of the job must have attached the shared `alloc` segment (via `new`), and only the barrier protocol may touch the `mutex`, `id` and `barrier` words concurrently.
     pub(crate) unsafe fn barrier(&self) {
         let _allocs = self.allocs.read();
-        // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; the slice aliases memory other PEs write, which the barrier protocol (plain usize accesses, caller of this unsafe fn) tolerates.
-        let barrier1 = unsafe { std::slice::from_raw_parts_mut(self.barrier1, self.num_pes) };
-        // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; the slice aliases memory other PEs write, which the barrier protocol (plain usize accesses, caller of this unsafe fn) tolerates.
-        let barrier2 = unsafe { std::slice::from_raw_parts_mut(self.barrier2, self.num_pes) };
+        // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; `AtomicUsize` has the layout of `usize`, and all accesses go through atomic loads and stores because other PEs write these words concurrently.
+        let barrier1 = unsafe { std::slice::from_raw_parts(self.barrier1.cast::<AtomicUsize>(), self.num_pes) };
+        // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; `AtomicUsize` has the layout of `usize`, and all accesses go through atomic loads and stores because other PEs write these words concurrently.
+        let barrier2 = unsafe { std::slice::from_raw_parts(self.barrier2.cast::<AtomicUsize>(), self.num_pes) };
         // Wait for all PEs to reach this point
 
         for i in 0..self.num_pes {
-            while barrier2[i] != 0 {
+            while barrier2[i].load(Ordering::SeqCst) != 0 {
                 std::thread::yield_now();
             }
         }
@@ -777,20 +777,20 @@ impl ShmemAllocator {
             // SAFETY: `self.id` points to an aligned `AtomicUsize` inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and it is only accessed atomically.
             unsafe { (*self.id).fetch_add(1, Ordering::SeqCst) };
             // SAFETY: `self.id` points to an aligned `AtomicUsize` inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and it is only accessed atomically.
-            barrier1[self.my_pe] = unsafe { (*self.id).load(Ordering::SeqCst) };
+            barrier1[self.my_pe].store(unsafe { (*self.id).load(Ordering::SeqCst) }, Ordering::SeqCst);
         }
-        while barrier1[0] == 0 {
+        while barrier1[0].load(Ordering::SeqCst) == 0 {
             std::thread::yield_now();
         }
         // SAFETY: `self.id` points to an aligned `AtomicUsize` inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and it is only accessed atomically.
         let id = unsafe { (*self.id).load(Ordering::SeqCst) };
-        barrier1[self.my_pe] = id;
+        barrier1[self.my_pe].store(id, Ordering::SeqCst);
         for i in 1..self.num_pes {
-            while barrier1[i] < id {
+            while barrier1[i].load(Ordering::SeqCst) < id {
                 std::thread::yield_now();
             }
         }
-        barrier2[self.my_pe] = 1;
+        barrier2[self.my_pe].store(1, Ordering::SeqCst);
         if self.my_pe == 0 {
             // SAFETY: `self.mutex` is non-null (base of the shared `alloc` segment, kept mapped by `_shmem`) and points to an aligned `AtomicIsize` that is only accessed atomically.
             unsafe { self.mutex.as_ref() }
@@ -802,13 +802,13 @@ impl ShmemAllocator {
         // SAFETY: `self.mutex` is non-null (base of the shared `alloc` segment, kept mapped by `_shmem`) and points to an aligned `AtomicIsize` that is only accessed atomically.
         while unsafe { self.mutex.as_ref() }.unwrap().load(Ordering::SeqCst) != 0 {}
         // Reset barrier
-        barrier1[self.my_pe] = 0;
+        barrier1[self.my_pe].store(0, Ordering::SeqCst);
         for i in 0..self.num_pes {
-            while barrier1[i] != 0 {
+            while barrier1[i].load(Ordering::SeqCst) != 0 {
                 std::thread::yield_now();
             }
         }
-        barrier2[self.my_pe] = 0;
+        barrier2[self.my_pe].store(0, Ordering::SeqCst);
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -816,10 +816,10 @@ impl ShmemAllocator {
     /// Same as `barrier`: every PE in `pes` must call this collectively, and the shared `alloc` segment must be attached and used only through this protocol.
     pub(crate) unsafe fn alloc(&self, data_size: usize, align: usize, pes: &[usize]) -> ShmemAlloc {
         let mut allocs = self.allocs.write();
-        // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; the slice aliases memory other PEs write, which the barrier protocol (plain usize accesses, caller of this unsafe fn) tolerates.
-        let barrier1 = unsafe { std::slice::from_raw_parts_mut(self.barrier1, self.num_pes) };
-        // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; the slice aliases memory other PEs write, which the barrier protocol (plain usize accesses, caller of this unsafe fn) tolerates.
-        let barrier2 = unsafe { std::slice::from_raw_parts_mut(self.barrier2, self.num_pes) };
+        // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; `AtomicUsize` has the layout of `usize`, and all accesses go through atomic loads and stores because other PEs write these words concurrently.
+        let barrier1 = unsafe { std::slice::from_raw_parts(self.barrier1.cast::<AtomicUsize>(), self.num_pes) };
+        // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; `AtomicUsize` has the layout of `usize`, and all accesses go through atomic loads and stores because other PEs write these words concurrently.
+        let barrier2 = unsafe { std::slice::from_raw_parts(self.barrier2.cast::<AtomicUsize>(), self.num_pes) };
         // println!("trying to alloc! {:?} {:?} {:?}",self.my_pe, barrier1,barrier2);
         // let barrier3 = std::slice::from_raw_parts_mut(self.barrier1, self.num_pes) ;
         let mut sub_alloc_pe_id = None;
@@ -829,7 +829,7 @@ impl ShmemAllocator {
             if *pe == self.my_pe {
                 sub_alloc_pe_id = Some(i);
             }
-            while barrier2[*pe] != 0 {
+            while barrier2[*pe].load(Ordering::SeqCst) != 0 {
                 std::thread::yield_now();
             }
         }
@@ -853,22 +853,22 @@ impl ShmemAllocator {
             unsafe { (*self.id).fetch_add(1, Ordering::SeqCst) };
             // SAFETY: `self.id` points to an aligned `AtomicUsize` inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and it is only accessed atomically.
             let id = unsafe { (*self.id).load(Ordering::SeqCst) };
-            barrier1[self.my_pe] = id;
+            barrier1[self.my_pe].store(id, Ordering::SeqCst);
             for pe in pes.iter() {
-                while barrier1[*pe] != id {
+                while barrier1[*pe].load(Ordering::SeqCst) != id {
                     std::thread::yield_now();
                 }
             }
         } else {
-            while barrier1[pes[0]] == 0 {
+            while barrier1[pes[0]].load(Ordering::SeqCst) == 0 {
                 std::thread::yield_now();
             }
             // SAFETY: `self.id` points to an aligned `AtomicUsize` inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and it is only accessed atomically.
             let id = unsafe { (*self.id).load(Ordering::SeqCst) };
-            barrier1[self.my_pe] = id;
+            barrier1[self.my_pe].store(id, Ordering::SeqCst);
 
             for pe in pes.iter() {
-                while barrier1[*pe] != id {
+                while barrier1[*pe].load(Ordering::SeqCst) != id {
                     std::thread::yield_now();
                 }
             }
@@ -897,7 +897,7 @@ impl ShmemAllocator {
         // let base_ptr = shmem.base_ptr();
         // SAFETY: the new segment was attached with `size * pes.len() + coll_meta_size` bytes and `sub_alloc_pe_id < pes.len()`, so the offset stays within it.
         let my_base_ptr = unsafe { shmem.base_ptr().add(size * sub_alloc_pe_id) };
-        barrier2[self.my_pe] = my_base_ptr as usize; //save the start of my segment in my address space
+        barrier2[self.my_pe].store(my_base_ptr as usize, Ordering::SeqCst); //save the start of my segment in my address space
 
         if sub_alloc_pe_id == 0 {
             // SAFETY: the segment was attached with `size * pes.len() + coll_meta_size` bytes and `coll_meta_offset == size * pes.len()`, so the `coll_meta_size` bytes at that offset lie inside it; only PE 0 forms this slice, before the barrier below publishes the segment.
@@ -922,20 +922,20 @@ impl ShmemAllocator {
         unsafe { cnt.as_ref() }.unwrap().fetch_sub(1, Ordering::SeqCst);
         // SAFETY: `cnt` is the non-null base of the freshly attached segment, which is large enough and (assumed) aligned for an `AtomicIsize`, and is only accessed atomically.
         while unsafe { cnt.as_ref() }.unwrap().load(Ordering::SeqCst) != 0 {}
-        let addrs = barrier2.to_vec();
+        let addrs = barrier2.iter().map(|a| a.load(Ordering::SeqCst)).collect::<Vec<usize>>();
         trace!(
             "attached {:?} {:?} my offset: {:?}",
             self.my_pe,
             shmem.base_ptr(),
             my_base_ptr
         );
-        barrier1[self.my_pe] = 0;
+        barrier1[self.my_pe].store(0, Ordering::SeqCst);
         for pe in pes.into_iter() {
-            while barrier1[*pe] != 0 {
+            while barrier1[*pe].load(Ordering::SeqCst) != 0 {
                 std::thread::yield_now();
             }
         }
-        barrier2[self.my_pe] = 0;
+        barrier2[self.my_pe].store(0, Ordering::SeqCst);
         if sub_alloc_pe_id == 0 {
             // SAFETY: `self.mutex` is non-null (base of the shared `alloc` segment, kept mapped by `_shmem`) and points to an aligned `AtomicIsize` that is only accessed atomically.
             unsafe { self.mutex.as_ref() }.unwrap().store(0, Ordering::SeqCst);

@@ -273,6 +273,10 @@ impl ShmemOptHeap {
         // SAFETY: `fd` is an open descriptor owned here and not used again; the mapping stays valid after the close.
         unsafe { libc::close(fd) };
         let ctl = ptr as *mut CtlHeader;
+        if my_pe == 0 {
+            // SAFETY: `ctl` is the valid mapping created above, no reference to it exists yet, and PE0 is the only writer of `sym.limit`; the other PEs read it only after the Release store to `magic` below. This plain write is made before `hdr` is created so it does not overlap a live shared reference.
+            unsafe { (*ctl).sym.limit = 1usize << region_shift };
+        }
         // SAFETY: `ptr` is the successful (asserted) mapping of `len` bytes, page-aligned, which is assumed to be at least `size_of::<CtlHeader>()`; the zero-filled shared memory is a valid initial `CtlHeader` (atomics and plain integers).
         let hdr = unsafe { &*ctl };
         if my_pe == 0 {
@@ -280,8 +284,6 @@ impl ShmemOptHeap {
             hdr.num_pes.store(num_pes, Ordering::Relaxed);
             hdr.region_shift
                 .store(region_shift as usize, Ordering::Relaxed);
-            // SAFETY: same valid mapping as `hdr`; PE0 is the only writer of `sym.limit` here and the other PEs read it only after the Release store to `magic` below (note this writes through the raw pointer while the shared reference `hdr` exists).
-            unsafe { (*ctl).sym.limit = 1usize << region_shift };
             hdr.magic.store(CTL_MAGIC, Ordering::Release);
         } else {
             spin_until(|| hdr.magic.load(Ordering::Acquire) == CTL_MAGIC);
