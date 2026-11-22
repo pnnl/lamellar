@@ -461,18 +461,14 @@ impl<T: 'static> DarcInner<T> {
     fn inc_pe_ref_count(&self, pe: usize, amt: usize) -> usize {
         trace!("inc_pe_ref_count pe: {} amt: {} {:?}", pe, amt, self);
         let team_pe = pe;
-        // SAFETY: the slice element is within the Darc's registered allocation; the pointer is non-null and AtomicUsize has the same layout as usize.
+        // SAFETY: `index_addr` bounds-checks `team_pe` and yields the address of the usize slot inside the Darc's registered allocation, which is aligned and live; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
         let tot_ref_cnt = unsafe {
-            (&self.total_ref_cnt_slice[team_pe] as *const _ as *const AtomicUsize)
-                .as_ref()
-                .expect("invalid darc addr")
+            AtomicUsize::from_ptr(self.total_ref_cnt_slice.index_addr(team_pe).as_mut_ptr::<usize>())
         };
         tot_ref_cnt.fetch_add(amt, Ordering::SeqCst);
-        // SAFETY: the slice element is within the Darc's registered allocation; the pointer is non-null and AtomicUsize has the same layout as usize.
+        // SAFETY: `index_addr` bounds-checks `team_pe` and yields the address of the usize slot inside the Darc's registered allocation, which is aligned and live; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
         let ref_cnt = unsafe {
-            (&self.ref_cnt_slice[team_pe] as *const _ as *const AtomicUsize)
-                .as_ref()
-                .expect("invalid darc addr")
+            AtomicUsize::from_ptr(self.ref_cnt_slice.index_addr(team_pe).as_mut_ptr::<usize>())
         };
         ref_cnt.fetch_add(amt, Ordering::SeqCst)
     }
@@ -482,11 +478,9 @@ impl<T: 'static> DarcInner<T> {
     }
 
     fn set_dropping(&self) -> DarcMode {
-        // SAFETY: the slice element is within the Darc's registered allocation; the pointer is non-null and AtomicU64 has the same layout as u64.
+        // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
         let mode = unsafe {
-            (&self.mode_slice[self.my_pe] as *const _ as *const AtomicU64)
-                .as_ref()
-                .expect("invalid darc addr")
+            AtomicU64::from_ptr(self.mode_slice.index_addr(self.my_pe).as_mut_ptr::<u64>())
         };
         mode.swap(DarcMode::Dropping as u64, Ordering::SeqCst)
             .into()
@@ -660,9 +654,9 @@ impl<T: 'static> DarcInner<T> {
             while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
                 async_std::task::yield_now().await;
             }
-            // SAFETY: the mode slot is within the Darc's registered allocation; DarcMode is repr(u64), so the cast to AtomicU64 is layout-compatible.
+            // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, and the slot is only accessed atomically.
             unsafe {
-                (*(((&inner.mode_slice[inner.my_pe]) as *const DarcMode) as *const AtomicU64)) //this should be fine given that DarcMode uses Repr(u64)
+                AtomicU64::from_ptr(inner.mode_slice.index_addr(inner.my_pe).as_mut_ptr::<u64>())
                     .store(state as u64, Ordering::SeqCst)
             };
         } else {
