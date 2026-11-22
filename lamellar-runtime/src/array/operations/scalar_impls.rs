@@ -48,7 +48,7 @@ impl ScalarValBuf {
             Self::Inline(v) => v
                 .chunks_exact(std::mem::size_of::<T>())
                 // SAFETY: `chunks_exact` yields chunks of exactly size_of::<T>() bytes and `read_unaligned` needs no alignment; `T` is plain data.
-                .map(|c| unsafe { std::ptr::read_unaligned(c.as_ptr() as *const T) })
+                .map(|c| unsafe { std::ptr::read_unaligned(c.as_ptr().cast::<T>()) })
                 .collect(),
         }
     }
@@ -329,7 +329,7 @@ impl PackedIndicies {
         let byte_width = self.byte_width;
         let value_bytes =
             // SAFETY: `value` is a live local `T`. This is sound only while `byte_width <= size_of::<T>()`, which is not checked here: the only caller passes a `usize` index and the width comes from `array_index_size`, capped at 8 bytes. The low bytes are taken, which assumes a little-endian target.
-            unsafe { std::slice::from_raw_parts((&value as *const T) as *const u8, byte_width) };
+            unsafe { std::slice::from_raw_parts((&raw const value) as *const u8, byte_width) };
         self.data.extend_from_slice(value_bytes);
     }
     pub(crate) fn as_ptr(&self) -> *const u8 {
@@ -376,12 +376,12 @@ impl PackedIdxVal {
         let idx_byte_width = self.idx_byte_width;
         // SAFETY: `idx` is a live local `usize`. This is sound only while `idx_byte_width <= size_of::<usize>()`, which is not checked here: the width comes from `array_index_size`, capped at 8 bytes. The low bytes are taken, which assumes a little-endian target.
         let idx_bytes = unsafe {
-            std::slice::from_raw_parts((&idx as *const usize) as *const u8, idx_byte_width)
+            std::slice::from_raw_parts((&raw const idx) as *const u8, idx_byte_width)
         };
         self.data.extend_from_slice(idx_bytes);
         // SAFETY: `value` is a live local `T` and the slice length is exactly size_of::<T>().
         let value_bytes = unsafe {
-            std::slice::from_raw_parts((&value as *const T) as *const u8, std::mem::size_of::<T>())
+            std::slice::from_raw_parts((&raw const value) as *const u8, std::mem::size_of::<T>())
         };
         self.data.extend_from_slice(value_bytes);
     }
@@ -405,9 +405,9 @@ impl PackedIdxVal {
                 idx_data[..idx_byte_width].copy_from_slice(&chunk[..idx_byte_width]);
                 val_data.copy_from_slice(&chunk[idx_byte_width..]);
                 // SAFETY: `idx_data`/`val_data` are freshly allocated with exactly size_of::<usize>()/size_of::<T>() bytes and `read_unaligned` needs no alignment.
-                let idx = unsafe { std::ptr::read_unaligned(idx_data.as_ptr() as *const usize) };
+                let idx = unsafe { std::ptr::read_unaligned(idx_data.as_ptr().cast::<usize>()) };
                 // SAFETY: `idx_data`/`val_data` are freshly allocated with exactly size_of::<usize>()/size_of::<T>() bytes and `read_unaligned` needs no alignment.
-                let val = unsafe { std::ptr::read_unaligned(val_data.as_ptr() as *const T) };
+                let val = unsafe { std::ptr::read_unaligned(val_data.as_ptr().cast::<T>()) };
                 (idx, val)
             })
     }
@@ -431,7 +431,7 @@ impl ScalarSingleIdxMultiValAm {
         let vals = bytes
             .chunks_exact(std::mem::size_of::<T>())
             // SAFETY: `chunks_exact` yields chunks of exactly size_of::<T>() bytes and `read_unaligned` needs no alignment; `T` is plain data.
-            .map(|chunk| unsafe { std::ptr::read_unaligned(chunk.as_ptr() as *const T) });
+            .map(|chunk| unsafe { std::ptr::read_unaligned(chunk.as_ptr().cast::<T>()) });
         std::iter::repeat(self.index).zip(vals)
     }
     impl_ops_option_scalar_type_match!(bytes: Vec<u8>, &bytes, false);
@@ -471,7 +471,7 @@ impl ScalarSingleIdxMultiValAmReturn {
         let vals = bytes
             .chunks_exact(std::mem::size_of::<T>())
             // SAFETY: `chunks_exact` yields chunks of exactly size_of::<T>() bytes and `read_unaligned` needs no alignment; `T` is plain data.
-            .map(|chunk| unsafe { std::ptr::read_unaligned(chunk.as_ptr() as *const T) });
+            .map(|chunk| unsafe { std::ptr::read_unaligned(chunk.as_ptr().cast::<T>()) });
         std::iter::repeat(self.index).zip(vals)
     }
     impl_vec_to_bytes!();
@@ -511,7 +511,7 @@ impl ScalarMultiIdxSingleValAm {
         indices: I,
     ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T, I> {
         // SAFETY: `self.val` holds one `T` worth of bytes written when the AM was built and `read_unaligned` needs no alignment.
-        let val = unsafe { std::ptr::read_unaligned(self.val.as_ptr() as *const T) };
+        let val = unsafe { std::ptr::read_unaligned(self.val.as_ptr().cast::<T>()) };
         indices.zip(std::iter::repeat(val))
     }
     impl_ops_option_scalar_type_match!(bytes: impl Iterator<Item = usize>, bytes, false, [_]);
@@ -575,7 +575,7 @@ impl ScalarMultiIdxSingleValAmReturn {
         indices: I,
     ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T, I> {
         // SAFETY: `self.val` holds one `T` worth of bytes written when the AM was built and `read_unaligned` needs no alignment.
-        let val = unsafe { std::ptr::read_unaligned(self.val.as_ptr() as *const T) };
+        let val = unsafe { std::ptr::read_unaligned(self.val.as_ptr().cast::<T>()) };
         indices.zip(std::iter::repeat(val))
     }
     impl_vec_to_bytes!();

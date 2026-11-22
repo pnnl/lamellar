@@ -505,7 +505,7 @@ impl<T: 'static> DarcInner<T> {
             let cnt = ref_cnts[pe].swap(0, Ordering::SeqCst);
 
             if cnt > 0 {
-                let my_addr = &*self as *const DarcInner<T> as usize;
+                let my_addr = &raw const *self as usize;
                 let pe_addr = team.lamellae.comm().remote_addr(
                     team.arch.world_pe(pe).expect("invalid team member"),
                     my_addr,
@@ -537,7 +537,7 @@ impl<T: 'static> DarcInner<T> {
                     pe,
                     cnt,
                     team.team_hash,
-                    &*self as *const DarcInner<T> as usize
+                    &raw const *self as usize
                 );
             }
         }
@@ -982,7 +982,7 @@ impl<T: 'static> fmt::Debug for DarcInner<T> {
         )?;
         write!(f, "mode {:?} ", self.mode_slice.as_slice())?;
         write!(f, "item addr: {:x} ", self.item as usize)?;
-        write!(f, "my addr: {:x} ", self as *const _ as usize)?;
+        write!(f, "my addr: {:x} ", std::ptr::from_ref(self) as usize)?;
         Ok(())
     }
 }
@@ -1009,7 +1009,7 @@ impl<T> TeamAndItem<T> {
             }
             TeamAndItem::NonTeam(team_darc, item) => (
                 Darc::into_raw_team(team_darc),
-                Box::into_raw(Box::new(item)) as *const T,
+                Box::into_raw(Box::new(item)).cast_const(),
             ),
         }
     }
@@ -1149,7 +1149,7 @@ impl<T> Darc<T> {
         trace!("into_inner after block on outstanding {:?}", self.id);
         let this = std::mem::ManuallyDrop::new(self);
         // SAFETY: `item` came from `Box::into_raw` and this consumes the Darc (ManuallyDrop) so ownership is reclaimed exactly once.
-        let item = unsafe { Box::from_raw(this.inner().item as *mut T) };
+        let item = unsafe { Box::from_raw(this.inner().item.cast_mut()) };
         trace!("into_inner after box from raw");
         // SAFETY: `am_counters` came from `Arc::into_raw`; this reclaims that single owned reference exactly once.
         let _ = unsafe { Arc::from_raw(this.inner().am_counters) };
@@ -1160,7 +1160,7 @@ impl<T> Darc<T> {
         let mut darc_comm_ptr = std::mem::MaybeUninit::uninit();
         // SAFETY: the copies read initialized data from the live allocation into properly sized MaybeUninit storage.
         unsafe {
-            std::ptr::copy_nonoverlapping(&this.inner, darc_comm_ptr.as_mut_ptr(), 1);
+            std::ptr::copy_nonoverlapping(&raw const this.inner, darc_comm_ptr.as_mut_ptr(), 1);
             let darc_comm_ptr = darc_comm_ptr.assume_init();
             let mut darc_inner = std::mem::MaybeUninit::<DarcInner<T>>::uninit();
             std::ptr::copy_nonoverlapping(
@@ -1425,52 +1425,52 @@ impl<T: Send + Sync> Darc<T> {
             (*darc_temp_ptr).item = item;
             trace!("darc item ptr addr: {:p}", &(*darc_temp_ptr).item);
             // let darc_temp = DarcInner {
-            trace!("id ptr: {:?}", &(*darc_temp_ptr).id as *const usize);
+            trace!("id ptr: {:?}", &raw const (*darc_temp_ptr).id);
             (*darc_temp_ptr).id = DARC_ID.fetch_add(1, Ordering::Relaxed);
             (*darc_temp_ptr).uid = uid;
-            trace!("my_pe ptr: {:?}", &(*darc_temp_ptr).my_pe as *const usize);
+            trace!("my_pe ptr: {:?}", &raw const (*darc_temp_ptr).my_pe);
             (*darc_temp_ptr).my_pe = my_pe;
             trace!(
                 "num_pes ptr: {:?}",
-                &(*darc_temp_ptr).num_pes as *const usize
+                &raw const (*darc_temp_ptr).num_pes
             );
             (*darc_temp_ptr).num_pes = num_pes;
             trace!(
                 "local_cnt ptr: {:?}",
-                &(*darc_temp_ptr).local_cnt as *const AtomicUsize
+                &raw const (*darc_temp_ptr).local_cnt
             );
             (*darc_temp_ptr).local_cnt = AtomicUsize::new(1);
             trace!(
                 "total_local_cnt ptr: {:?}",
-                &(*darc_temp_ptr).total_local_cnt as *const AtomicUsize
+                &raw const (*darc_temp_ptr).total_local_cnt
             );
             (*darc_temp_ptr).total_local_cnt = AtomicUsize::new(1);
             trace!(
                 "weak_local_cnt ptr: {:?}",
-                &(*darc_temp_ptr).weak_local_cnt as *const AtomicUsize
+                &raw const (*darc_temp_ptr).weak_local_cnt
             );
             (*darc_temp_ptr).weak_local_cnt = AtomicUsize::new(0);
             trace!(
                 "dist_cnt ptr: {:?}",
-                &(*darc_temp_ptr).dist_cnt as *const AtomicUsize
+                &raw const (*darc_temp_ptr).dist_cnt
             );
             (*darc_temp_ptr).dist_cnt = AtomicUsize::new(0);
             trace!(
                 "total_dist_cnt ptr: {:?}",
-                &(*darc_temp_ptr).total_dist_cnt as *const AtomicUsize
+                &raw const (*darc_temp_ptr).total_dist_cnt
             );
             (*darc_temp_ptr).total_dist_cnt = AtomicUsize::new(0);
             trace!(
                 "am_counters ptr: {:?}",
-                &(*darc_temp_ptr).am_counters as *const *const AMCounters
+                &raw const (*darc_temp_ptr).am_counters
             );
             (*darc_temp_ptr).am_counters = std::ptr::null();
             trace!(
                 "creating slices, ref_cnt_slice ptr: {:?}",
-                &(*darc_temp_ptr).ref_cnt_slice as *const CommSlice<usize>
+                &raw const (*darc_temp_ptr).ref_cnt_slice
             );
             std::ptr::write(
-                &mut (*darc_temp_ptr).ref_cnt_slice,
+                &raw mut (*darc_temp_ptr).ref_cnt_slice,
                 darc_alloc.comm_slice_at_byte_offset(ref_cnt_offset, num_pes),
             );
             trace!(
@@ -1482,7 +1482,7 @@ impl<T: Send + Sync> Darc<T> {
                 )
             );
             std::ptr::write(
-                &mut (*darc_temp_ptr).total_ref_cnt_slice,
+                &raw mut (*darc_temp_ptr).total_ref_cnt_slice,
                 darc_alloc.comm_slice_at_byte_offset(total_ref_cnt_offset, num_pes),
             );
             trace!(
@@ -1494,7 +1494,7 @@ impl<T: Send + Sync> Darc<T> {
                 )
             );
             std::ptr::write(
-                &mut (*darc_temp_ptr).mode_slice,
+                &raw mut (*darc_temp_ptr).mode_slice,
                 darc_alloc.comm_slice_at_byte_offset(mode_offset, num_pes),
             );
             trace!(
@@ -1506,7 +1506,7 @@ impl<T: Send + Sync> Darc<T> {
                 )
             );
             std::ptr::write(
-                &mut (*darc_temp_ptr).mode_ref_cnt_slice,
+                &raw mut (*darc_temp_ptr).mode_ref_cnt_slice,
                 darc_alloc.comm_slice_at_byte_offset(mode_ref_cnt_offset, num_pes),
             );
             trace!(
@@ -1518,7 +1518,7 @@ impl<T: Send + Sync> Darc<T> {
                 )
             );
             std::ptr::write(
-                &mut (*darc_temp_ptr).mode_barrier_slice,
+                &raw mut (*darc_temp_ptr).mode_barrier_slice,
                 darc_alloc.comm_slice_at_byte_offset(mode_barrier_offset, num_pes),
             );
             trace!(
@@ -2033,12 +2033,12 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
             if let Some(my_drop) = self.inner.drop {
                 let mut dropped_done = false;
                 while !dropped_done {
-                    dropped_done = my_drop(&mut *(self.inner.item as *mut T));
+                    dropped_done = my_drop(&mut *self.inner.item.cast_mut());
                     async_std::task::yield_now().await;
                 }
             }
 
-            let _ = Box::from_raw(self.inner.item as *mut T);
+            let _ = Box::from_raw(self.inner.item.cast_mut());
 
             trace!("afterdrop object");
 

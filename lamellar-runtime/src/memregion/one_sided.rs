@@ -295,8 +295,8 @@ pub(crate) mod memregion_handle_serde {
             inner.my_id, inner.parent_id, inner.grand_parent_id, inner.orig_pe, inner.orig_addr,
         );
         super::MEMREGION_SEND_CTX.with(|ctx| {
-            if let Some(frame) = ctx.borrow_mut().last_mut() {
-                if frame.seen.insert(inner.my_id, ()).is_none() {
+            if let Some(frame) = ctx.borrow_mut().last_mut()
+                && frame.seen.insert(inner.my_id, ()).is_none() {
                     let old = inner
                         .remote_sent
                         .fetch_add(frame.recipients, Ordering::SeqCst);
@@ -311,7 +311,6 @@ pub(crate) mod memregion_handle_serde {
                     );
                     inner.team.serialize_update_cnts(frame.recipients);
                 }
-            }
         });
         let nethandle = super::NetMemRegionHandle::from(inner.clone());
         nethandle.serialize(serializer)

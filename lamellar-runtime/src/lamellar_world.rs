@@ -696,11 +696,10 @@ impl LamellarWorldBuilder {
             executor => executor,
         };
         let max_num_threads = Scheduler::max_threads(&executor, self.num_threads);
-        if let Ok(cores) = std::thread::available_parallelism() {
-            if max_num_threads > cores.get() {
+        if let Ok(cores) = std::thread::available_parallelism()
+            && max_num_threads > cores.get() {
                 RuntimeWarning::Oversubscribed(max_num_threads, cores.get()).print();
             }
-        }
         let mut lamellae_builder = create_lamellae(self.primary_lamellae, max_num_threads);
         trace!("lamellae created");
         // println!("{:?}: init_lamellae", timer.elapsed());
@@ -780,7 +779,7 @@ impl LamellarWorldBuilder {
         // timer = std::time::Instant::now();
         // let weak_rt = PinWeak::downgrade(team_rt.clone());
 
-        let team_rt_ptr_addr = team_rt.inner() as *const _ as usize;
+        let team_rt_ptr_addr = std::ptr::from_ref(team_rt.inner()) as usize;
         // println!("{:?}: weak_rt", timer.elapsed());
 
         // timer = std::time::Instant::now();

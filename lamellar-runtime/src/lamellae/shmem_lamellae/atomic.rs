@@ -92,13 +92,13 @@ pub(crate) struct ShmemAtomicFetchFuture<T> {
 
 impl<T: Remote> ShmemAtomicFetchFuture<T> {
     pub(crate) fn block(mut self) -> T {
-        net_atomic_fetch_op(&self.op, &self.dst, self.result.as_mut() as *mut T);
+        net_atomic_fetch_op(&self.op, &self.dst, std::ptr::from_mut::<T>(self.result.as_mut()));
         self.spawned = true;
         *self.result
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
-        net_atomic_fetch_op(&self.op, &self.dst, self.result.as_mut() as *mut T);
+        net_atomic_fetch_op(&self.op, &self.dst, std::ptr::from_mut::<T>(self.result.as_mut()));
         self.spawned = true;
         let counters = self.counters.clone();
         self.scheduler
@@ -128,7 +128,7 @@ impl<T: Remote> Future for ShmemAtomicFetchFuture<T> {
     type Output = T;
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            let res_ptr = self.result.as_mut() as *mut T;
+            let res_ptr = std::ptr::from_mut::<T>(self.result.as_mut());
             net_atomic_fetch_op(&self.op, &self.dst, res_ptr);
             *self.as_mut().project().spawned = true;
         }
@@ -320,7 +320,7 @@ impl CommAllocAtomic for ShmemAlloc {
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
         let mut result: T = unsafe { std::mem::zeroed() };
-        net_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr), &mut result as *mut T);
+        net_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr), &raw mut result);
         result
     }
     fn atomic_compare_exchange<T: Remote + PartialEq>(
@@ -476,7 +476,7 @@ impl CommAllocAtomic for OneSidedShmemAlloc {
         let remote_dst_base = self.start();
         let remote_dst_addr = remote_dst_base + offset;
         let mut result: T = unsafe { std::mem::zeroed() };
-        net_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr), &mut result as *mut T);
+        net_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr), &raw mut result);
         result
     }
     fn atomic_compare_exchange<T: Remote + PartialEq>(

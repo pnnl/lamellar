@@ -180,7 +180,7 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
         let byte_len = self.len() * std::mem::size_of::<T>();
         let mut bytes = Vec::with_capacity(byte_len);
         unsafe {
-            std::ptr::copy_nonoverlapping(self.as_ptr() as *const u8, bytes.as_mut_ptr(), byte_len);
+            std::ptr::copy_nonoverlapping(self.as_ptr().cast::<u8>(), bytes.as_mut_ptr(), byte_len);
             bytes.set_len(byte_len);
         }
         bytes
@@ -192,7 +192,7 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
             MemregionRdmaInputInner::SharedMemRegion(m) => unsafe { m.as_ptr().unwrap() },
             MemregionRdmaInputInner::LocalMemRegion(m) => unsafe { m.as_ptr().unwrap() },
             MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => s.as_ptr(),
-            MemregionRdmaInputInner::Owned(v) => v as *const T,
+            MemregionRdmaInputInner::Owned(v) => std::ptr::from_ref::<T>(v),
             MemregionRdmaInputInner::ArcVec((v, r)) => v[r.clone()].as_ptr(),
         }
     }
@@ -215,7 +215,7 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
                 (*addr >= start) && (*addr < end)
             }
             MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => s.contains(addr),
-            MemregionRdmaInputInner::Owned(v) => v as *const T as usize == *addr,
+            MemregionRdmaInputInner::Owned(v) => std::ptr::from_ref::<T>(v) as usize == *addr,
             MemregionRdmaInputInner::ArcVec((_v, r)) => r.contains(addr),
         }
     }

@@ -111,7 +111,7 @@ fn next_msg_hash() -> usize {
 #[lamellar_prof::prof]
 impl CmdMsg {
     fn as_bytes(&self) -> &[u8] {
-        let pointer = self as *const Self as *const u8;
+        let pointer = std::ptr::from_ref::<Self>(self) as *const u8;
         let size = std::mem::size_of::<Self>();
         let slice: &[u8] = unsafe { std::slice::from_raw_parts(pointer, size) };
         slice
@@ -374,13 +374,12 @@ impl InnerCQ {
             let mut do_alloc = false;
             let mut min_size = 0;
             for pe in 0..self.num_pes {
-                if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock() {
-                    if alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
+                if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock()
+                    && alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
                         info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
                         do_alloc = true;
                         min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
                     }
-                }
             }
             if do_alloc {
                 info!(
@@ -400,7 +399,7 @@ impl InnerCQ {
                 if panic_buf[pe].cmd != Cmd::Clear {
                     trace!(
                         "pe {} panic_buf not clear {:?}",
-                        pe, &panic_buf[pe] as *const CmdMsg
+                        pe, &raw const panic_buf[pe]
                     );
                     trace!("panic_buf {:?}", panic_buf[pe]);
                 }
@@ -511,8 +510,8 @@ impl InnerCQ {
         debug!("want to send data {:?} {:x}", dst, hash);
 
         // Eager path: small messages that fit in a ring slot.
-        if data.len() > 0 && data.len() <= EAGER_DATA_SIZE {
-            if let Some(slot_idx) = self.try_claim_eager_slot(dst) {
+        if data.len() > 0 && data.len() <= EAGER_DATA_SIZE
+            && let Some(slot_idx) = self.try_claim_eager_slot(dst) {
                 debug!(
                     "eager send to dst({dst}) size={} slot={slot_idx}",
                     data.len()
@@ -520,7 +519,6 @@ impl InnerCQ {
                 self.send_eager(data, dst, slot_idx).await;
                 return;
             }
-        }
 
         let mut printed = false;
 
@@ -611,8 +609,8 @@ impl InnerCQ {
         debug!("want to send vec data {:?} {:x}", dst, hash);
 
         // Eager path: small Vec messages.
-        if data.len() > 0 && data.len() <= EAGER_DATA_SIZE {
-            if let Some(slot_idx) = self.try_claim_eager_slot(dst) {
+        if data.len() > 0 && data.len() <= EAGER_DATA_SIZE
+            && let Some(slot_idx) = self.try_claim_eager_slot(dst) {
                 debug!(
                     "eager send_vec to dst({dst}) size={} slot={slot_idx}",
                     data.len()
@@ -620,7 +618,6 @@ impl InnerCQ {
                 self.send_eager_vec(data, dst, slot_idx).await;
                 return;
             }
-        }
 
         let mut printed = false;
 
@@ -824,23 +821,21 @@ impl InnerCQ {
             for pe in 0..self.num_pes {
                 if pe == self.my_pe {
                     while !my_alloc_buf[0].check_hash() || my_alloc_buf[0].cmd != Cmd::Clear {
-                        if my_alloc_buf[0].cmd == Cmd::Alloc {
-                            if my_alloc_buf[0].daddr > alloc_id {
+                        if my_alloc_buf[0].cmd == Cmd::Alloc
+                            && my_alloc_buf[0].daddr > alloc_id {
                                 new_alloc = true;
                                 break;
                             }
-                        }
                         async_std::task::yield_now().await;
                     }
                 } else {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Clear {
-                        if alloc_buf[0].cmd == Cmd::Alloc {
-                            if alloc_buf[0].daddr > alloc_id {
+                        if alloc_buf[0].cmd == Cmd::Alloc
+                            && alloc_buf[0].daddr > alloc_id {
                                 new_alloc = true;
                                 break;
                             }
-                        }
                         async_std::task::yield_now().await;
                     }
                 }

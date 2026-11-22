@@ -25,11 +25,10 @@ use tracing::trace;
 
 fn poll_all(tickets: &[Arc<Ticket>], cx: &mut Context<'_>) -> Poll<()> {
     for t in tickets {
-        if !t.is_done() {
-            if !t.register_waker(cx.waker()) {
+        if !t.is_done()
+            && !t.register_waker(cx.waker()) {
                 return Poll::Pending;
             }
-        }
     }
     Poll::Ready(())
 }
@@ -130,7 +129,7 @@ pub(crate) struct LibfabricSysOptAtomicFetchFuture<T> {
 
 impl<T: Remote> LibfabricSysOptAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
-        let result_ptr = self.result.as_mut() as *mut T;
+        let result_ptr = std::ptr::from_mut::<T>(self.result.as_mut());
         trace!(
             "performing atomic op: {:?} offset: {:?} result ptr: {:?} ",
             self.op,
@@ -185,11 +184,10 @@ impl<T: Remote> Future for LibfabricSysOptAtomicFetchFuture<T> {
             self.exec_op();
         }
         let ticket = self.ticket.clone().unwrap();
-        if !ticket.is_done() {
-            if !ticket.register_waker(cx.waker()) {
+        if !ticket.is_done()
+            && !ticket.register_waker(cx.waker()) {
                 return Poll::Pending;
             }
-        }
         Poll::Ready(*self.result)
     }
 }
@@ -213,8 +211,8 @@ impl<T: Remote + PartialEq> LibfabricSysOptAtomicCompareExchangeFuture<T> {
             &self.alloc,
             self.remote_pe,
             self.offset,
-            self.current.as_ref().get_ref() as *const T,
-            self.new.as_ref().get_ref() as *const T,
+            std::ptr::from_ref::<T>(self.current.as_ref().get_ref()),
+            std::ptr::from_ref::<T>(self.new.as_ref().get_ref()),
             std::slice::from_mut(self.result.as_mut()),
         ));
         self.spawned = true;
@@ -260,11 +258,10 @@ impl<T: Remote + PartialEq> Future for LibfabricSysOptAtomicCompareExchangeFutur
             self.exec_op();
         }
         let ticket = self.ticket.clone().unwrap();
-        if !ticket.is_done() {
-            if !ticket.register_waker(cx.waker()) {
+        if !ticket.is_done()
+            && !ticket.register_waker(cx.waker()) {
                 return Poll::Pending;
             }
-        }
         Poll::Ready(compare_exchange_result(*self.result, *self.current))
     }
 }
@@ -408,8 +405,8 @@ impl CommAllocAtomic for LibfabricSysOptAlloc {
             self,
             pe,
             offset,
-            &current as *const T,
-            &new as *const T,
+            &raw const current,
+            &raw const new,
             std::slice::from_mut(&mut result),
             true,
         );
@@ -579,8 +576,8 @@ impl CommAllocAtomic for OneSidedLibfabricSysOptAlloc {
             &self.alloc,
             pe,
             offset,
-            &current as *const T,
-            &new as *const T,
+            &raw const current,
+            &raw const new,
             std::slice::from_mut(&mut result),
             true,
         );

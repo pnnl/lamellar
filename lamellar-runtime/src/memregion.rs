@@ -2005,7 +2005,7 @@ impl<T: Remote> MemoryRegion<T> {
             }
             ranges.push((start, size));
         }
-        let alloc = match lamellae.comm().register_external(ptr as *mut u8, size) {
+        let alloc = match lamellae.comm().register_external(ptr.cast::<u8>(), size) {
             Ok(alloc) => alloc,
             Err(e) => {
                 EXTERNAL_RANGES.lock().unwrap().retain(|&(s, _)| s != start);

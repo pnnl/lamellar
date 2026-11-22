@@ -27,7 +27,7 @@ impl LocalAlloc {
     }
 
     pub(crate) unsafe fn as_mut_ptr<T>(&self) -> *mut T {
-        self.ptr as *mut T
+        self.ptr.cast::<T>()
     }
     pub(crate) unsafe fn as_mut_slice<T>(&self) -> &mut [T] {
         unsafe {

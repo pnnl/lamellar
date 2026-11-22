@@ -723,11 +723,11 @@ impl<T: 'static> OrigDarc<T> {
     unsafe fn get_item(&self) -> T {
         match self {
             // SAFETY: the caller guarantees `item` is the sole remaining owner of a `Box<T>` allocation.
-            OrigDarc::Darc(darc) => *unsafe { Box::from_raw(darc.inner().item as *mut T) },
+            OrigDarc::Darc(darc) => *unsafe { Box::from_raw(darc.inner().item.cast_mut()) },
             OrigDarc::LocalRw(darc) => {
                 // SAFETY: the caller guarantees `item` is the sole remaining owner of a `Box<Arc<RwLock<T>>>`.
                 let mut arc_item =
-                    (*unsafe { Box::from_raw(darc.inner().item as *mut Arc<RwLock<T>>) }).clone();
+                    (*unsafe { Box::from_raw(darc.inner().item.cast_mut()) }).clone();
                 let item: T = loop {
                     arc_item = match Arc::try_unwrap(arc_item) {
                         Ok(item) => break item.into_inner(),
@@ -739,7 +739,7 @@ impl<T: 'static> OrigDarc<T> {
             }
             OrigDarc::GlobalRw(darc) => {
                 // SAFETY: the caller guarantees `item` is the sole remaining owner of a `Box<DistRwLock<T>>`.
-                unsafe { Box::from_raw(darc.inner().item as *mut DistRwLock<T>) }.into_inner()
+                unsafe { Box::from_raw(darc.inner().item.cast_mut()) }.into_inner()
             }
         }
     }

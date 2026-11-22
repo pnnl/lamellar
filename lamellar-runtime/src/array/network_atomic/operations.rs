@@ -1070,7 +1070,7 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
                 .map(|(i, val)| {
                     let mut res = val;
                     // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
-                    unsafe { op(&data[i], &val as *const T, &mut res as *mut T) }
+                    unsafe { op(&data[i], &raw const val, &raw mut res) }
                     res
                 })
                 .collect();
@@ -1079,7 +1079,7 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
             idx_vals.for_each(|(i, val)| {
                 let mut res = val;
                 // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
-                unsafe { op(&data[i], &val as *const T, &mut res as *mut T) }
+                unsafe { op(&data[i], &raw const val, &raw mut res) }
             });
         }
     }
@@ -1099,9 +1099,9 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
                 let success = unsafe {
                     op(
                         &data[i],
-                        &val as *const T,
-                        &mut res as *mut T,
-                        &current as *const T,
+                        &raw const val,
+                        &raw mut res,
+                        &raw const current,
                     )
                 };
                 match success {
@@ -1128,10 +1128,10 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
                 let success = unsafe {
                     op(
                         &data[i],
-                        &val as *const T,
-                        &mut res as *mut T,
-                        &current as *const T,
-                        &epsilon as *const T,
+                        &raw const val,
+                        &raw mut res,
+                        &raw const current,
+                        &raw const epsilon,
                     )
                 };
                 match success {

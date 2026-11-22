@@ -247,7 +247,7 @@ impl ShmemOptHeap {
                     // SAFETY: an all-zero bit pattern is a valid value for the plain-data C struct `libc::stat`.
                     let mut st: libc::stat = unsafe { std::mem::zeroed() };
                     // SAFETY: `fd` is the open descriptor just returned by `shm_open` and `&mut st` is a valid, exclusively borrowed `stat`.
-                    if unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_size as usize >= len {
+                    if unsafe { libc::fstat(fd, &raw mut st) } == 0 && st.st_size as usize >= len {
                         break fd;
                     }
                     // SAFETY: `fd` is an open descriptor owned here and not used again after this close.
@@ -272,7 +272,7 @@ impl ShmemOptHeap {
         assert!(ptr != libc::MAP_FAILED, "mmap ctl failed: {}", errno_str());
         // SAFETY: `fd` is an open descriptor owned here and not used again; the mapping stays valid after the close.
         unsafe { libc::close(fd) };
-        let ctl = ptr as *mut CtlHeader;
+        let ctl = ptr.cast::<CtlHeader>();
         if my_pe == 0 {
             // SAFETY: `ctl` is the valid mapping created above, no reference to it exists yet, and PE0 is the only writer of `sym.limit`; the other PEs read it only after the Release store to `magic` below. This plain write is made before `hdr` is created so it does not overlap a live shared reference.
             unsafe { (*ctl).sym.limit = 1usize << region_shift };
@@ -516,7 +516,7 @@ impl ShmemOptHeap {
 
     fn slot(&self, leader: usize, member: usize) -> &AllocSlot {
         unsafe {
-            let slots = (self.ctl as *mut u8).add(std::mem::size_of::<CtlHeader>())
+            let slots = self.ctl.cast::<u8>().add(std::mem::size_of::<CtlHeader>())
                 as *const CachePadded<AllocSlot>;
             &*slots.add(leader * self.num_pes + member)
         }
@@ -606,7 +606,7 @@ impl ShmemOptHeap {
                 let addr = (self.region_base(pe) + off) as *mut libc::c_void;
                 unsafe {
                     if libc::madvise(addr, len, libc::MADV_REMOVE) != 0 {
-                        std::ptr::write_bytes(addr as *mut u8, 0, len);
+                        std::ptr::write_bytes(addr.cast::<u8>(), 0, len);
                     }
                 }
             }
@@ -621,7 +621,7 @@ impl Drop for ShmemOptHeap {
             if self.base != 0 {
                 libc::munmap(self.base as *mut libc::c_void, self.window_len);
             }
-            libc::munmap(self.ctl as *mut libc::c_void, self.ctl_len);
+            libc::munmap(self.ctl.cast::<libc::c_void>(), self.ctl_len);
         }
     }
 }

@@ -312,7 +312,7 @@ impl CommAllocAtomic for Arc<LocalAlloc> {
         net_atomic_fetch_op(
             &op,
             &CommAllocAddr(self.start() + offset * std::mem::size_of::<T>()),
-            &mut result,
+            &raw mut result,
         );
         result
     }

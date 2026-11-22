@@ -78,7 +78,7 @@ impl<T: Dist> ArrayRdmaGetHandle<T> {
                             std::mem::size_of::<T>()
                         );
                     }
-                    unsafe { std::ptr::read_unaligned(data.as_ptr() as *const T) }
+                    unsafe { std::ptr::read_unaligned(data.as_ptr().cast::<T>()) }
                 })
             }
             // ArrayRdmaGetState::LoadOp(req) => req.spawn(),
@@ -121,7 +121,7 @@ impl<T: Dist> ArrayRdmaGetHandle<T> {
                 if data.len() != std::mem::size_of::<T>() {
                     panic!("Remote AM get returned incorrect number of bytes");
                 }
-                unsafe { std::ptr::read_unaligned(data.as_ptr() as *const T) }
+                unsafe { std::ptr::read_unaligned(data.as_ptr().cast::<T>()) }
             }
             // ArrayRdmaGetState::LoadOp(req) => req.block(),
             ArrayRdmaGetState::RdmaGet(req) => req.block(),
@@ -142,7 +142,7 @@ impl<T: Dist> Future for ArrayRdmaGetHandle<T> {
                     if data.len() != std::mem::size_of::<T>() {
                         panic!("Remote AM get returned incorrect number of bytes");
                     }
-                    let value = unsafe { std::ptr::read_unaligned(data.as_ptr() as *const T) };
+                    let value = unsafe { std::ptr::read_unaligned(data.as_ptr().cast::<T>()) };
                     Poll::Ready(value)
                 }
                 Poll::Pending => Poll::Pending,
@@ -399,7 +399,7 @@ impl<T: Dist, B: AsLamellarBuffer<T> + 'static> ArrayRdmaGetIntoBufferHandle<T, 
                     let buf_slice = buf.as_mut_slice();
                     let buf_slice_u8 = unsafe {
                         std::slice::from_raw_parts_mut(
-                            buf_slice.as_mut_ptr() as *mut u8,
+                            buf_slice.as_mut_ptr().cast::<u8>(),
                             buf_slice.len() * std::mem::size_of::<T>(),
                         )
                     };
@@ -473,7 +473,7 @@ impl<T: Dist, B: AsLamellarBuffer<T> + 'static> ArrayRdmaGetIntoBufferHandle<T, 
                 let buf_slice = buf.as_mut_slice();
                 let buf_slice_u8 = unsafe {
                     std::slice::from_raw_parts_mut(
-                        buf_slice.as_mut_ptr() as *mut u8,
+                        buf_slice.as_mut_ptr().cast::<u8>(),
                         buf_slice.len() * std::mem::size_of::<T>(),
                     )
                 };
@@ -521,7 +521,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayRdmaGetIntoBufferHandle<T,
                     let buf_slice = buf.as_mut_slice();
                     let buf_slice_u8 = unsafe {
                         std::slice::from_raw_parts_mut(
-                            buf_slice.as_mut_ptr() as *mut u8,
+                            buf_slice.as_mut_ptr().cast::<u8>(),
                             buf_slice.len() * std::mem::size_of::<T>(),
                         )
                     };

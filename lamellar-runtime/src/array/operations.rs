@@ -139,18 +139,18 @@ impl<T: Dist> From<ArrayOpCmd<T>> for ArrayOpCmd<Vec<u8>> {
             ArrayOpCmd::Put => ArrayOpCmd::Put,
             ArrayOpCmd::Get => ArrayOpCmd::Get,
             ArrayOpCmd::CompareExchange(old) => {
-                let old_u8 = &old as *const T as *const u8;
+                let old_u8 = &raw const old as *const u8;
                 let old_u8_vec = unsafe {
                     std::slice::from_raw_parts(old_u8, std::mem::size_of::<T>()).to_vec()
                 };
                 ArrayOpCmd::CompareExchange(old_u8_vec)
             }
             ArrayOpCmd::CompareExchangeEps(old, eps) => {
-                let old_u8 = &old as *const T as *const u8;
+                let old_u8 = &raw const old as *const u8;
                 let old_u8_vec = unsafe {
                     std::slice::from_raw_parts(old_u8, std::mem::size_of::<T>()).to_vec()
                 };
-                let eps_u8 = &eps as *const T as *const u8;
+                let eps_u8 = &raw const eps as *const u8;
                 let eps_u8_vec = unsafe {
                     std::slice::from_raw_parts(eps_u8, std::mem::size_of::<T>()).to_vec()
                 };
@@ -189,12 +189,12 @@ impl<T: Dist> From<ArrayOpCmd<Vec<u8>>> for ArrayOpCmd<T> {
             ArrayOpCmd::Put => ArrayOpCmd::Put,
             ArrayOpCmd::Get => ArrayOpCmd::Get,
             ArrayOpCmd::CompareExchange(old) => {
-                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr() as *const T, 1) };
+                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr().cast::<T>(), 1) };
                 ArrayOpCmd::CompareExchange(old_t[0])
             }
             ArrayOpCmd::CompareExchangeEps(old, eps) => {
-                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr() as *const T, 1) };
-                let eps_t = unsafe { std::slice::from_raw_parts(eps.as_ptr() as *const T, 1) };
+                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr().cast::<T>(), 1) };
+                let eps_t = unsafe { std::slice::from_raw_parts(eps.as_ptr().cast::<T>(), 1) };
                 ArrayOpCmd::CompareExchangeEps(old_t[0], eps_t[0])
             }
             ArrayOpCmd::Shl => ArrayOpCmd::Shl,
@@ -230,12 +230,12 @@ impl<T: Dist> From<&ArrayOpCmd<Vec<u8>>> for ArrayOpCmd<T> {
             ArrayOpCmd::Put => ArrayOpCmd::Put,
             ArrayOpCmd::Get => ArrayOpCmd::Get,
             ArrayOpCmd::CompareExchange(old) => {
-                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr() as *const T, 1) };
+                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr().cast::<T>(), 1) };
                 ArrayOpCmd::CompareExchange(old_t[0])
             }
             ArrayOpCmd::CompareExchangeEps(old, eps) => {
-                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr() as *const T, 1) };
-                let eps_t = unsafe { std::slice::from_raw_parts(eps.as_ptr() as *const T, 1) };
+                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr().cast::<T>(), 1) };
+                let eps_t = unsafe { std::slice::from_raw_parts(eps.as_ptr().cast::<T>(), 1) };
                 ArrayOpCmd::CompareExchangeEps(old_t[0], eps_t[0])
             }
             ArrayOpCmd::Shl => ArrayOpCmd::Shl,
@@ -258,7 +258,7 @@ impl<I, T: Dist> IdxVal<I, T> {
     pub fn as_bytes(&self) -> &[u8] {
         unsafe {
             std::slice::from_raw_parts(
-                self as *const Self as *const u8,
+                std::ptr::from_ref::<Self>(self) as *const u8,
                 std::mem::size_of::<Self>(),
             )
         }
@@ -276,7 +276,7 @@ impl<I, T: Dist> IdxVal<I, T> {
             match index_size {
                 1 => Box::new(
                     std::slice::from_raw_parts(
-                        bytes.as_ptr() as *const IdxVal<u8, T>,
+                        bytes.as_ptr().cast::<IdxVal<u8, T>>(),
                         bytes.len() / std::mem::size_of::<IdxVal<u8, T>>(),
                     )
                     .iter()
@@ -284,7 +284,7 @@ impl<I, T: Dist> IdxVal<I, T> {
                 ) as Box<dyn Iterator<Item = (usize, T)>>,
                 2 => Box::new(
                     std::slice::from_raw_parts(
-                        bytes.as_ptr() as *const IdxVal<u16, T>,
+                        bytes.as_ptr().cast::<IdxVal<u16, T>>(),
                         bytes.len() / std::mem::size_of::<IdxVal<u16, T>>(),
                     )
                     .iter()
@@ -292,7 +292,7 @@ impl<I, T: Dist> IdxVal<I, T> {
                 ) as Box<dyn Iterator<Item = (usize, T)>>,
                 4 => Box::new(
                     std::slice::from_raw_parts(
-                        bytes.as_ptr() as *const IdxVal<u32, T>,
+                        bytes.as_ptr().cast::<IdxVal<u32, T>>(),
                         bytes.len() / std::mem::size_of::<IdxVal<u32, T>>(),
                     )
                     .iter()
@@ -300,7 +300,7 @@ impl<I, T: Dist> IdxVal<I, T> {
                 ) as Box<dyn Iterator<Item = (usize, T)>>,
                 8 => Box::new(
                     std::slice::from_raw_parts(
-                        bytes.as_ptr() as *const IdxVal<u64, T>,
+                        bytes.as_ptr().cast::<IdxVal<u64, T>>(),
                         bytes.len() / std::mem::size_of::<IdxVal<u64, T>>(),
                     )
                     .iter()
@@ -308,7 +308,7 @@ impl<I, T: Dist> IdxVal<I, T> {
                 ) as Box<dyn Iterator<Item = (usize, T)>>,
                 _ => Box::new(
                     std::slice::from_raw_parts(
-                        bytes.as_ptr() as *const IdxVal<usize, T>,
+                        bytes.as_ptr().cast::<IdxVal<usize, T>>(),
                         bytes.len() / std::mem::size_of::<IdxVal<usize, T>>(),
                     )
                     .iter()

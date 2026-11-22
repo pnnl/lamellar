@@ -118,8 +118,8 @@ impl MemoryHandleInner {
     /// this struct.
     pub(crate) fn ref_cnt_ptr(&self, offset: usize, idx: usize) -> *const AtomicUsize {
         match &self.ext_ref_cnts {
-            Some(cnts) => &cnts[idx] as *const AtomicUsize,
-            None => unsafe { self.as_ptr().add(offset) as *const AtomicUsize },
+            Some(cnts) => &raw const cnts[idx],
+            None => unsafe { self.as_ptr().add(offset).cast::<AtomicUsize>() },
         }
     }
 
@@ -141,7 +141,7 @@ impl MemoryHandleInner {
             exported_memh_buffer: std::ptr::null_mut(),
         };
         let mut handle = MaybeUninit::uninit();
-        let status = unsafe { ucp_mem_map(context.handle, &params, handle.as_mut_ptr()) };
+        let status = unsafe { ucp_mem_map(context.handle, &raw const params, handle.as_mut_ptr()) };
         assert_eq!(
             status,
             ucs_status_t::UCS_OK,
@@ -174,7 +174,7 @@ impl MemoryHandleInner {
             exported_memh_buffer: std::ptr::null_mut(),
         };
         let mut handle = MaybeUninit::uninit();
-        let status = unsafe { ucp_mem_map(context.handle, &params, handle.as_mut_ptr()) };
+        let status = unsafe { ucp_mem_map(context.handle, &raw const params, handle.as_mut_ptr()) };
         assert_eq!(status, ucs_status_t::UCS_OK);
         let handle = unsafe { handle.assume_init() };
         let mut attr = ucp_mem_attr_t {
@@ -185,7 +185,7 @@ impl MemoryHandleInner {
             address: std::ptr::null_mut(),
             mem_type: ucs_memory_type::UCS_MEMORY_TYPE_HOST,
         };
-        let status = unsafe { ucp_mem_query(handle, &mut attr) };
+        let status = unsafe { ucp_mem_query(handle, &raw mut attr) };
         assert_eq!(status, ucs_status_t::UCS_OK);
 
         Arc::new(MemoryHandleInner {
@@ -209,7 +209,7 @@ impl MemoryHandleInner {
             exported_memh_buffer: std::ptr::null_mut(),
         };
         let mut handle = MaybeUninit::uninit();
-        let status = unsafe { ucp_mem_map(context.handle, &params, handle.as_mut_ptr()) };
+        let status = unsafe { ucp_mem_map(context.handle, &raw const params, handle.as_mut_ptr()) };
         assert_eq!(status, ucs_status_t::UCS_OK);
         let handle = unsafe { handle.assume_init() };
         let mut attr = ucp_mem_attr_t {
@@ -220,7 +220,7 @@ impl MemoryHandleInner {
             address: std::ptr::null_mut(),
             mem_type: ucs_memory_type::UCS_MEMORY_TYPE_HOST,
         };
-        let status = unsafe { ucp_mem_query(handle, &mut attr) };
+        let status = unsafe { ucp_mem_query(handle, &raw mut attr) };
         assert_eq!(status, ucs_status_t::UCS_OK);
 
         Arc::new(MemoryHandleInner {
@@ -429,7 +429,7 @@ impl AsRef<[u8]> for RKeyBuffer {
 impl Drop for RKeyBuffer {
     fn drop(&mut self) {
         trace!(target: "drop", "begin drop RKeyBuffer");
-        unsafe { ucp_rkey_buffer_release(self.buf as _) }
+        unsafe { ucp_rkey_buffer_release(self.buf.cast()) }
         trace!(target: "drop", "end drop RKeyBuffer");
     }
 }
@@ -450,7 +450,7 @@ impl RKey {
         let status = unsafe {
             ucp_ep_rkey_unpack(
                 endpoint.handle,
-                rkey_buffer.as_ptr() as _,
+                rkey_buffer.as_ptr().cast(),
                 handle.as_mut_ptr(),
             )
         };

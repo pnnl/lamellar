@@ -126,7 +126,7 @@ impl UccLib {
             ucc_init_version(
                 UCC_API_MAJOR,
                 UCC_API_MINOR,
-                &params,
+                &raw const params,
                 config.handle,
                 handle.as_mut_ptr(),
             )
@@ -173,7 +173,7 @@ impl UccContext {
                 req_free: Some(req_free),
                 n_oob_eps: ucx_alloc.num_pes() as u32,
                 oob_ep: ucx_alloc.my_pe() as u32,
-                coll_info: &mut *params as *mut UccTeamParams as *mut c_void,
+                coll_info: &raw mut *params as *mut c_void,
             },
             ctx_id: ucx_alloc.my_pe() as u64,
             mem_params: ucc_mem_map_params {
@@ -186,7 +186,7 @@ impl UccContext {
         let mut ctx = MaybeUninit::uninit();
 
         let status = unsafe {
-            ucc_context_create(ucc_lib.handle, &ctx_params, config.handle, ctx.as_mut_ptr())
+            ucc_context_create(ucc_lib.handle, &raw const ctx_params, config.handle, ctx.as_mut_ptr())
         };
         Error::from_status(status)?;
 
@@ -257,7 +257,7 @@ impl UccTeam {
             req_free: Some(req_free),
             n_oob_eps: pes.len() as u32,
             oob_ep: team_pe as u32,
-            coll_info: &mut *params as *mut UccTeamParams as *mut c_void,
+            coll_info: &raw mut *params as *mut c_void,
         };
 
         // let is_contiguous = ucx_alloc.num_pes()).windows(2).all(|w| w[1] == w[0] + 1);
@@ -306,7 +306,7 @@ impl UccTeam {
             ucc_team_create_post(
                 contexts.as_mut_ptr(),
                 contexts.len() as u32,
-                &team_params,
+                &raw const team_params,
                 handle.as_mut_ptr(),
             )
         };
@@ -432,7 +432,7 @@ impl UccTeam {
             ucc_team_create_post(
                 contexts.as_mut_ptr(),
                 contexts.len() as u32,
-                &team_params,
+                &raw const team_params,
                 handle.as_mut_ptr(),
             )
         };
@@ -580,7 +580,7 @@ fn generate_coll_args<T: 'static>(
     args.flags = 0;
     args.coll_type = coll_type;
     args.src.info = ucc_coll_buffer_info_t {
-        buffer: buff.as_ptr() as *const ::std::os::raw::c_void as *mut ::std::os::raw::c_void,
+        buffer: buff.as_ptr().cast::<::std::os::raw::c_void>() as *mut ::std::os::raw::c_void,
         datatype: rust_type_to_ucc_dtype::<T>(),
         mem_type: ucc_memory_type_UCC_MEMORY_TYPE_HOST,
         count: buff.len() as u64,
@@ -697,7 +697,7 @@ impl UccTeam {
     ) -> Result<UccRequest, Error> {
         let mut coll_req = MaybeUninit::uninit();
         let err =
-            unsafe { ucc_collective_init(&mut coll_args, coll_req.as_mut_ptr(), self.handle) };
+            unsafe { ucc_collective_init(&raw mut coll_args, coll_req.as_mut_ptr(), self.handle) };
         // A failed init leaves the handle uninitialized: return before building a UccRequest, whose
         // Drop would call ucc_collective_finalize on garbage.
         Error::from_status(err)?;
@@ -827,8 +827,8 @@ impl UccTeam {
             as u64;
         scatterv_args.src.info_v = ucc_coll_buffer_info_v_t {
                 buffer: buff.as_ptr() as *mut ::std::os::raw::c_void,
-                counts: counts.as_ptr() as *mut ucc_count_t,
-                displacements: displacements.as_ptr() as *mut ucc_aint_t,
+                counts: counts.as_ptr().cast_mut(),
+                displacements: displacements.as_ptr().cast_mut(),
                 datatype: rust_type_to_ucc_dtype::<T>(),
                 mem_type: ucc_memory_type_UCC_MEMORY_TYPE_HOST,
             };
@@ -876,7 +876,7 @@ unsafe extern "C" fn oob_collective(
     // println!("[{}] size: {}", params.my_pe, size);
 
     let dst_addr =
-        unsafe { std::slice::from_raw_parts_mut(recv_buf as *mut u8, size * params.pes.len()) };
+        unsafe { std::slice::from_raw_parts_mut(recv_buf.cast::<u8>(), size * params.pes.len()) };
     let src_buf = unsafe { std::slice::from_raw_parts(src_buf as *const u8, size) };
     // println!("[{}] Source bufer: len:{}, data: {:x?}", params.my_pe, src_buf.len(), src_buf);
 

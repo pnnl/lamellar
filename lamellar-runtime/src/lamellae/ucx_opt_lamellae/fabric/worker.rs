@@ -136,7 +136,7 @@ impl Worker {
     /// This routine flushes all outstanding AMO and RMA communications on the worker.
     pub(crate) fn wait_all(&self) -> Result<(), Error> {
         let params = Self::flush_params();
-        let request = unsafe { ucp_worker_flush_nbx(self.handle, &params) };
+        let request = unsafe { ucp_worker_flush_nbx(self.handle, &raw const params) };
         if request.is_null() {
             Ok(())
         } else if UCS_PTR_IS_PTR(request) {
@@ -145,13 +145,13 @@ impl Worker {
                 // try-lock-and-spin loop has no anti-starvation guarantee under heavy
                 // contention (see `progress_blocking`'s doc comment).
                 self.progress_blocking(32);
-                if unsafe { ucp_request_check_status(request as _) }
+                if unsafe { ucp_request_check_status(request.cast()) }
                     != ucs_status_t::UCS_INPROGRESS
                 {
                     break;
                 }
             }
-            unsafe { ucp_request_free(request as _) };
+            unsafe { ucp_request_free(request.cast()) };
             Ok(())
         } else {
             Error::from_ptr(request)
@@ -167,7 +167,7 @@ impl Worker {
                 FlushState::Done => return Poll::Ready(Ok(())),
                 FlushState::NotIssued => {
                     let params = Self::flush_params();
-                    let request = unsafe { ucp_worker_flush_nbx(self.handle, &params) };
+                    let request = unsafe { ucp_worker_flush_nbx(self.handle, &raw const params) };
                     if request.is_null() {
                         *state = FlushState::Done;
                         return Poll::Ready(Ok(()));
@@ -181,12 +181,12 @@ impl Worker {
                 FlushState::Pending(request) => {
                     let request = *request;
                     let _ = self.try_progress(32);
-                    if unsafe { ucp_request_check_status(request as _) }
+                    if unsafe { ucp_request_check_status(request.cast()) }
                         == ucs_status_t::UCS_INPROGRESS
                     {
                         return Poll::Pending;
                     }
-                    unsafe { ucp_request_free(request as _) };
+                    unsafe { ucp_request_free(request.cast()) };
                     *state = FlushState::Done;
                     return Poll::Ready(Ok(()));
                 }

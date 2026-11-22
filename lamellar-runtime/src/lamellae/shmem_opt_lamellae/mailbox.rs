@@ -700,7 +700,7 @@ impl Mailbox {
                     slot + SLOT_HDR,
                     len,
                     MailboxRelease::Slot {
-                        seq: &hdr.seq,
+                        seq: &raw const hdr.seq,
                         val: released,
                     },
                 ),
@@ -900,10 +900,10 @@ fn futex_wait(word: &AtomicU32, val: u32, timeout_ns: i64) {
     unsafe {
         libc::syscall(
             libc::SYS_futex,
-            word as *const AtomicU32,
+            std::ptr::from_ref::<AtomicU32>(word),
             libc::FUTEX_WAIT,
             val,
-            &ts as *const libc::timespec,
+            &raw const ts,
             std::ptr::null::<u32>(),
             0u32,
         );
@@ -914,7 +914,7 @@ fn futex_wake(word: &AtomicU32) {
     unsafe {
         libc::syscall(
             libc::SYS_futex,
-            word as *const AtomicU32,
+            std::ptr::from_ref::<AtomicU32>(word),
             libc::FUTEX_WAKE,
             1i32,
             std::ptr::null::<libc::timespec>(),

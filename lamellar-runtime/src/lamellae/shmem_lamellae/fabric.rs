@@ -591,7 +591,7 @@ fn attach_to_shmem(
                         //         m.as_ptr() as *mut u8,
                         //         size,
                         //     );
-                        *(m.as_ptr() as *mut _ as *mut usize) = header;
+                        *(m.as_ptr().cast() as *mut usize) = header;
                     }
                 }
                 break Ok(m);
@@ -610,7 +610,7 @@ fn attach_to_shmem(
                                 //     m.as_ptr() as *mut u8,
                                 //     size,
                                 // );
-                                *(m.as_ptr() as *mut _ as *mut usize) = header;
+                                *(m.as_ptr().cast() as *mut usize) = header;
                             }
                             // unsafe {
                             //     println!(
@@ -637,7 +637,7 @@ fn attach_to_shmem(
         Err(e) => panic!("unable to create shared memory {:?} {:?}", shmem_id, e),
     };
 
-    while (unsafe { *(m.as_ptr() as *const _ as *const usize) } != header) {
+    while (unsafe { *(m.as_ptr().cast_const() as *const usize) } != header) {
         std::thread::yield_now()
     }
     // let cnt = unsafe {
@@ -656,7 +656,7 @@ fn attach_to_shmem(
         trace!(
             "shmem inited {:?} {:?}",
             shmem_id,
-            *(m.as_ptr() as *const _ as *const usize)
+            *(m.as_ptr().cast_const() as *const usize)
         );
     }
 
@@ -734,19 +734,18 @@ impl ShmemAllocator {
         trace!("new shmem allocated! base_pointer{:?}", base_ptr);
         ShmemAllocator {
             _shmem: shmem,
-            mutex: base_ptr as *mut AtomicIsize,
-            id: unsafe { base_ptr.add(std::mem::size_of::<AtomicIsize>()) as *mut AtomicUsize },
+            mutex: base_ptr.cast::<AtomicIsize>(),
+            id: unsafe { base_ptr.add(std::mem::size_of::<AtomicIsize>()).cast::<AtomicUsize>() },
             barrier1: unsafe {
                 base_ptr
-                    .add(std::mem::size_of::<AtomicIsize>() + std::mem::size_of::<AtomicUsize>())
-                    as *mut usize
+                    .add(std::mem::size_of::<AtomicIsize>() + std::mem::size_of::<AtomicUsize>()).cast::<usize>()
             },
             barrier2: unsafe {
                 base_ptr.add(
                     std::mem::size_of::<AtomicIsize>()
                         + std::mem::size_of::<AtomicUsize>()
                         + std::mem::size_of::<usize>() * num_pes,
-                ) as *mut usize
+                ).cast::<usize>()
             },
             // barrier3: unsafe { base_ptr.add(std::mem::size_of::<AtomicUsize>() + std::mem::size_of::<usize>()) as *mut usize + std::mem::size_of::<usize>()*num_pes*2},
             my_pe: pe,
@@ -910,7 +909,7 @@ impl ShmemAllocator {
         }
 
         //temporarily use the first element of the shared segment as a counter barrier
-        let cnt = shmem.base_ptr() as *mut AtomicIsize;
+        let cnt = shmem.base_ptr().cast::<AtomicIsize>();
         if sub_alloc_pe_id == 0 {
             // SAFETY: `cnt` is the non-null base of the freshly attached segment, which is large enough and (assumed) aligned for an `AtomicIsize`, and is only accessed atomically.
             unsafe { cnt.as_ref() }

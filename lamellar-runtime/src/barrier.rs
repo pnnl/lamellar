@@ -248,9 +248,9 @@ impl Barrier {
             self.cur_barrier_id.load(Ordering::SeqCst)
         );
         let mut s = Instant::now();
-        if self.panic.load(Ordering::SeqCst) == 0 {
-            if let Some(_) = &self.barrier_mem_region {
-                if let Ok(my_index) = self.arch.team_pe(self.my_pe) {
+        if self.panic.load(Ordering::SeqCst) == 0
+            && let Some(_) = &self.barrier_mem_region
+                && let Ok(my_index) = self.arch.team_pe(self.my_pe) {
                     let barrier_id = self.barrier_cnt.fetch_add(1, Ordering::SeqCst);
 
                     trace!(
@@ -391,8 +391,6 @@ impl Barrier {
                     self.cur_barrier_id.store(barrier_id + 1, Ordering::SeqCst);
                     // println!("leaving barrier {:?}", barrier_id);
                 }
-            }
-        }
 
         // self.print_bar();
         // self.lamellae.comm().flush();
@@ -445,9 +443,9 @@ impl Barrier {
         };
         trace!("in barrier handle");
         // self.print_bar();
-        if self.panic.load(Ordering::SeqCst) == 0 {
-            if let Some(_) = &self.barrier_mem_region {
-                if let Ok(my_index) = self.arch.team_pe(self.my_pe) {
+        if self.panic.load(Ordering::SeqCst) == 0
+            && let Some(_) = &self.barrier_mem_region
+                && let Ok(my_index) = self.arch.team_pe(self.my_pe) {
                     let barrier_id = self.barrier_cnt.fetch_add(1, Ordering::SeqCst);
                     trace!("barrier id: {:?}", barrier_id);
                     debug!(target: "barrier", my_pe = self.my_pe, thread = ?std::thread::current().id(), barrier_id, cur_barrier_id = self.cur_barrier_id.load(Ordering::SeqCst), "barrier_handle created, drew barrier_id");
@@ -478,8 +476,6 @@ impl Barrier {
                     self.cur_barrier_id.store(barrier_id + 1, Ordering::SeqCst);
                     handle.state = State::RoundInit(self.num_rounds);
                 }
-            }
-        }
         handle
     }
 

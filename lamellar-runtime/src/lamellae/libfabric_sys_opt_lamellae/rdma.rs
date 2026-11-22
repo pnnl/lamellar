@@ -51,11 +51,10 @@ fn wait_in_flight(tickets: &[Arc<Ticket>], ofi: &OptOfi) {
 /// again, and this scan restarts from the front each time.
 fn poll_all(tickets: &[Arc<Ticket>], cx: &mut Context<'_>) -> Poll<()> {
     for t in tickets {
-        if !t.is_done() {
-            if !t.register_waker(cx.waker()) {
+        if !t.is_done()
+            && !t.register_waker(cx.waker()) {
                 return Poll::Pending;
             }
-        }
     }
     Poll::Ready(())
 }
@@ -110,8 +109,8 @@ impl<T: Remote> LibfabricSysOptPutFuture<T> {
         // Up to the inject size the ticketed fi_writemsg sets FI_INJECT, so rxm
         // copies the source into its own registered tx buffer and an unregistered
         // heap source is safe as-is (see `inner_put_ticketed`).
-        if !registered && std::mem::size_of_val(src) >= self.alloc.ofi.inject_size() {
-            if let Some(staging) = self
+        if !registered && std::mem::size_of_val(src) >= self.alloc.ofi.inject_size()
+            && let Some(staging) = self
                 .alloc
                 .ofi
                 .staging_alloc(std::mem::size_of_val(src), std::mem::align_of::<T>())
@@ -119,7 +118,6 @@ impl<T: Remote> LibfabricSysOptPutFuture<T> {
                 unsafe { staging.as_mut_slice::<T>().copy_from_slice(src) };
                 self.staging = Some(staging);
             }
-        }
         let src: &[T] = match &self.staging {
             Some(staging) => unsafe { staging.as_slice::<T>() },
             None => src,

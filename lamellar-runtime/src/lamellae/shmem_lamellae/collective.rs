@@ -125,7 +125,7 @@ fn reduce_to_root<T: Remote>(
             let remote_dest = CommAllocAddr(remote_dst_address + i * std::mem::size_of::<T>());
             let atomic_op = reduce_to_atomic_op::<T>(*s, op);
             let mut old: T = unsafe { std::mem::zeroed() };
-            net_atomic_fetch_op(&atomic_op, &remote_dest, &mut old as *mut T);
+            net_atomic_fetch_op(&atomic_op, &remote_dest, &raw mut old);
         }
         alloc.coll_inc_barrier();
 

@@ -2093,14 +2093,14 @@ pub(crate) fn broadcast_padded<T, R>(
             .map(|_| std::mem::MaybeUninit::<T>::zeroed())
             .collect();
         unsafe {
-            std::ptr::copy_nonoverlapping(buf.as_ptr(), padded.as_mut_ptr() as *mut T, len);
+            std::ptr::copy_nonoverlapping(buf.as_ptr(), padded.as_mut_ptr().cast::<T>(), len);
         }
         let padded_slice =
-            unsafe { std::slice::from_raw_parts_mut(padded.as_mut_ptr() as *mut T, padded_len) };
+            unsafe { std::slice::from_raw_parts_mut(padded.as_mut_ptr().cast::<T>(), padded_len) };
         let result = post(padded_slice, true);
         if !is_root {
             unsafe {
-                std::ptr::copy_nonoverlapping(padded.as_ptr() as *const T, buf.as_mut_ptr(), len);
+                std::ptr::copy_nonoverlapping(padded.as_ptr().cast::<T>(), buf.as_mut_ptr(), len);
             }
         }
         return result;

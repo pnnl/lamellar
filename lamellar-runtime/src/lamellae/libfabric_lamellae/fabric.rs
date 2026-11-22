@@ -161,7 +161,7 @@ impl LibfabricMem {
     /// beside it so nothing is written outside the registered range.
     fn ref_cnt_ptr(&self, offset: usize, idx: usize) -> *const AtomicUsize {
         match self {
-            LibfabricMem::External(ext) => &ext.ref_cnts[idx] as *const AtomicUsize,
+            LibfabricMem::External(ext) => &raw const ext.ref_cnts[idx],
             _ => unsafe { self.as_ptr().add(offset) as *const AtomicUsize },
         }
     }
@@ -169,7 +169,7 @@ impl LibfabricMem {
     fn as_ptr(&self) -> *mut u8 {
         match self {
             LibfabricMem::External(ext) => ext.ptr as *mut u8,
-            LibfabricMem::Mmap(mem) => mem.as_ptr() as *mut u8,
+            LibfabricMem::Mmap(mem) => mem.as_ptr().cast_mut(),
             #[cfg(feature = "enable-on-node-shmem")]
             LibfabricMem::Shmem(segment) => segment.base_ptr(),
         }
@@ -279,11 +279,10 @@ impl CommGroup {
 
             match eq_res {
                 Ok(event) => {
-                    if let Event::JoinComplete(entry) = event {
-                        if entry.is_context_equal(ctx) {
+                    if let Event::JoinComplete(entry) = event
+                        && entry.is_context_equal(ctx) {
                             return Ok(entry);
                         }
-                    }
                 }
                 Err(err) => {
                     if !matches!(err.kind, libfabric::error::ErrorKind::TryAgain) {
@@ -463,16 +462,14 @@ impl CommGroup {
             let _ = self.progress();
             let wait_result = cntr.wait(prev_expected_cnt as u64, -1);
 
-            if let Err(err) = wait_result {
-                if let libfabric::error::ErrorKind::TimedOut = err.kind {
-                    if let Err(err) = self.progress() {
+            if let Err(err) = wait_result
+                && let libfabric::error::ErrorKind::TimedOut = err.kind
+                    && let Err(err) = self.progress() {
                         match err.kind {
                             libfabric::error::ErrorKind::TryAgain => {}
                             _ => return Err(err),
                         }
                     }
-                }
-            }
 
             cur_cnt = cntr.read();
             expected_cnt = pending.load(Ordering::SeqCst);
@@ -530,11 +527,10 @@ impl CommGroup {
     // Same fresh-read-order requirement as poll_wait_for_cntr: completed-count first,
     // issued-count second.
     fn poll_wait_for_collectives(&self) -> Poll<()> {
-        if let Some(_lock) = self.lock.try_lock() {
-            if let Err(e) = self.progress() {
+        if let Some(_lock) = self.lock.try_lock()
+            && let Err(e) = self.progress() {
                 panic!("Error in progress: {:?}", e);
             }
-        }
         let completed = self.coll_cnt_completed.load(Ordering::SeqCst);
         let issued = self.coll_cnt_issued.load(Ordering::SeqCst);
         if completed >= issued {
@@ -1537,7 +1533,7 @@ impl Ofi {
                     aligned_size, size,
                 ));
             // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr() as *mut u8;
+            let mem_base_ptr = mmap.as_ptr().cast_mut();
             (
                 LibfabricMem::Mmap(Arc::new(mmap)),
                 mem_base_ptr,
@@ -1646,7 +1642,7 @@ impl Ofi {
                 .map_anon()
                 .expect("Error in allocating aligned memory");
             // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr() as *mut u8;
+            let mem_base_ptr = mmap.as_ptr().cast_mut();
             (
                 LibfabricMem::Mmap(Arc::new(mmap)),
                 mem_base_ptr,
@@ -2021,7 +2017,7 @@ impl std::fmt::Debug for LibfabricAlloc {
             &format_args!(
                 "{} ({:?}): {}",
                 self.fabric_ref_cnt_offset,
-                self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0) as *const AtomicUsize,
+                self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast::<AtomicUsize>(),
                 fabric_ref_count
             ),
         );
@@ -2037,7 +2033,7 @@ impl std::fmt::Debug for LibfabricAlloc {
                 &format_args!(
                     "{} ({:?}): {}, {}",
                     self.rt_ref_cnt_offset,
-                    self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1) as *const AtomicUsize,
+                    self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast::<AtomicUsize>(),
                     rt_ref_count,
                     padding,
                 ),
@@ -2505,7 +2501,7 @@ impl LibfabricAlloc {
             // SAFETY: the assert above keeps `offset + len * size_of::<T>()` within `num_bytes()`, so the destination lies inside this PE's own allocation; the source slice is valid for its full byte length.
             unsafe {
                 std::ptr::copy(
-                    src_addr.as_ptr() as *const u8,
+                    src_addr.as_ptr().cast::<u8>(),
                     (self.start() + offset) as *mut u8,
                     src_addr.len() * std::mem::size_of::<T>(),
                 );
@@ -2517,8 +2513,8 @@ impl LibfabricAlloc {
             // SAFETY: `same_node_addr` is this PE's mapping of the remote PE's shmem segment for this allocation, and the assert above keeps the range within `num_bytes()`; the source slice is valid for its full byte length.
             unsafe {
                 std::ptr::copy(
-                    src_addr.as_ptr() as *const u8,
-                    addr.as_ptr::<u8>() as *mut u8,
+                    src_addr.as_ptr().cast::<u8>(),
+                    addr.as_ptr::<u8>().cast_mut(),
                     src_addr.len() * std::mem::size_of::<T>(),
                 );
             }
@@ -2612,7 +2608,7 @@ impl LibfabricAlloc {
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
-                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.as_mut_ptr().cast::<u8>(),
                     dst_addr.len() * std::mem::size_of::<T>(),
                 );
             }
@@ -2624,7 +2620,7 @@ impl LibfabricAlloc {
             unsafe {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
-                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.as_mut_ptr().cast::<u8>(),
                     dst_addr.len() * std::mem::size_of::<T>(),
                 );
             }
@@ -2684,7 +2680,7 @@ impl LibfabricAlloc {
                         "GET: from PE {} at addr {:?} to local addr {:?} len {}",
                         pe,
                         remote_src_addr,
-                        &mut dst_addr[curr_idx..curr_idx + msg_len] as *mut [T],
+                        &raw mut dst_addr[curr_idx..curr_idx + msg_len],
                         msg_len * std::mem::size_of::<T>()
                     );
                     cg.ep.read_from(
@@ -2722,7 +2718,7 @@ impl LibfabricAlloc {
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
-                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.as_mut_ptr().cast::<u8>(),
                     dst_addr.len() * std::mem::size_of::<T>(),
                 );
             }
@@ -2734,7 +2730,7 @@ impl LibfabricAlloc {
             unsafe {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
-                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.as_mut_ptr().cast::<u8>(),
                     dst_addr.len() * std::mem::size_of::<T>(),
                 );
             }
@@ -2835,7 +2831,7 @@ impl LibfabricAlloc {
             }
             _ => {}
         };
-        let src = op.src() as *const OFI;
+        let src = op.src().cast::<OFI>();
         // SAFETY: `op.src()` points at the op's single operand, a valid `T` with the same size and layout as `OFI` (fn contract), so a one-element `OFI` slice is in bounds.
         let buf = unsafe { std::slice::from_raw_parts(src, 1) };
         let cg = &self.ofi.comm_group;
@@ -2919,7 +2915,7 @@ impl LibfabricAlloc {
 
         // let res = std::mem::transmute::<&mut [T], &mut [OFI]>(result);
         // SAFETY: `T` and `OFI` have the same size and layout (fn contract), so reinterpreting the `result` slice as `[OFI]` keeps the same length and bounds; the exclusive borrow of `result` is carried over.
-        let res = unsafe { &mut *(result as *mut [T] as *mut [OFI]) };
+        let res = unsafe { &mut *(std::ptr::from_mut::<[T]>(result) as *mut [OFI]) };
         let cg = &self.ofi.comm_group;
 
         match op {
@@ -2942,7 +2938,7 @@ impl LibfabricAlloc {
             }
             _ => {}
         };
-        let src = op.src() as *const OFI;
+        let src = op.src().cast::<OFI>();
         // SAFETY: `op.src()` points at the op's single operand, a valid `T` with the same size and layout as `OFI` (fn contract), so a one-element `OFI` slice is in bounds.
         let buf = unsafe { std::slice::from_raw_parts(src, 1) };
         cg.post_get(blocking, || {
@@ -3059,11 +3055,11 @@ impl LibfabricAlloc {
         let remote_key = remote_alloc_info.key();
 
         // SAFETY: `new` and `current` point to valid values of `T`, which has the same size and layout as `OFI` (fn contract), so one-element `OFI` slices are in bounds.
-        let new_slice = unsafe { std::slice::from_raw_parts(new as *const OFI, 1) };
+        let new_slice = unsafe { std::slice::from_raw_parts(new.cast::<OFI>(), 1) };
         // SAFETY: see `new_slice` above: `current` points to a valid `T`, which has the same size and layout as `OFI`.
-        let current_slice = unsafe { std::slice::from_raw_parts(current as *const OFI, 1) };
+        let current_slice = unsafe { std::slice::from_raw_parts(current.cast::<OFI>(), 1) };
         // SAFETY: `T` and `OFI` have the same size and layout (fn contract), so reinterpreting the `result` slice as `[OFI]` keeps the same length and bounds; the exclusive borrow of `result` is carried over.
-        let res = unsafe { &mut *(result as *mut [T] as *mut [OFI]) };
+        let res = unsafe { &mut *(std::ptr::from_mut::<[T]>(result) as *mut [OFI]) };
         let cg = &self.ofi.comm_group;
         cg.post_get(blocking, || {
             // SAFETY: `new_slice`, `current_slice` and `res` are valid, correctly typed single-element buffers, and `remote_dst_addr`/`remote_key` come from this allocation's remote info with `offset` bounds-checked by the assert above; the caller keeps `result` alive until completion.
@@ -3146,7 +3142,7 @@ impl LibfabricAlloc {
         result: &mut [T],
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
-        let res = unsafe { &mut *(result as *mut [T] as *mut [OFI]) };
+        let res = unsafe { &mut *(std::ptr::from_mut::<[T]>(result) as *mut [OFI]) };
         let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
         let mc = self
@@ -3231,7 +3227,7 @@ impl LibfabricAlloc {
         result: &mut [T],
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
-        let res = unsafe { &mut *(result as *mut [T] as *mut [OFI]) };
+        let res = unsafe { &mut *(std::ptr::from_mut::<[T]>(result) as *mut [OFI]) };
         let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
         let mc = self
@@ -3293,7 +3289,7 @@ impl LibfabricAlloc {
         result: &mut [T],
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
-        let res = unsafe { &mut *(result as *mut [T] as *mut [OFI]) };
+        let res = unsafe { &mut *(std::ptr::from_mut::<[T]>(result) as *mut [OFI]) };
         let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
         let mc = self
@@ -3372,7 +3368,7 @@ impl LibfabricAlloc {
             Some(res) => unsafe { std::mem::transmute::<&mut [T], &mut [OFI]>(res) },
             None => {
                 let res_buf =
-                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr() as *mut T, src.len()) }; // if result is None, we are doing an in-place reduce or we reduce on a non-root PE, so we can reuse the source buffer as the destination buffer since it is either the destination or will be ignored by non-root PEs
+                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len()) }; // if result is None, we are doing an in-place reduce or we reduce on a non-root PE, so we can reuse the source buffer as the destination buffer since it is either the destination or will be ignored by non-root PEs
                 unsafe { std::mem::transmute::<&mut [T], &mut [OFI]>(res_buf) }
             }
         };
@@ -3452,7 +3448,7 @@ impl LibfabricAlloc {
             Some(res) => unsafe { std::mem::transmute::<&mut [T], &mut [OFI]>(res) },
             None => {
                 let res_buf =
-                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr() as *mut T, src.len()) }; // if result is None, we are a non-root PE, so we can reuse the source buffer as the destination buffer since it will be ignored.
+                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len()) }; // if result is None, we are a non-root PE, so we can reuse the source buffer as the destination buffer since it will be ignored.
                 unsafe { std::mem::transmute::<&mut [T], &mut [OFI]>(res_buf) }
             }
         };
@@ -3674,7 +3670,7 @@ impl LibfabricAlloc {
         result: &mut [T],
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
-        let res = unsafe { &mut *(result as *mut [T] as *mut [OFI]) };
+        let res = unsafe { &mut *(std::ptr::from_mut::<[T]>(result) as *mut [OFI]) };
         let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
         let mc = self

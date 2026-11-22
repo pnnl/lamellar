@@ -23,7 +23,7 @@ impl CommMem for LocalComm {
         let data_ptr = unsafe { std::alloc::alloc(layout) };
         let data_addr = data_ptr as usize;
         let alloc = Arc::new(LocalAlloc {
-            ptr: data_ptr as *mut u8,
+            ptr: data_ptr.cast::<u8>(),
             layout: layout,
         });
         let mut allocs = self.allocs.lock();

@@ -92,7 +92,7 @@ impl UcxSlabBacking {
             exported_memh_buffer: std::ptr::null_mut(),
         };
         let mut handle = MaybeUninit::uninit();
-        let status = unsafe { ucp_mem_map(self.context, &params, handle.as_mut_ptr()) };
+        let status = unsafe { ucp_mem_map(self.context, &raw const params, handle.as_mut_ptr()) };
         if status != ucs_status_t::UCS_OK {
             return None;
         }
@@ -105,7 +105,7 @@ impl UcxSlabBacking {
             address: std::ptr::null_mut(),
             mem_type: ucs_memory_type::UCS_MEMORY_TYPE_HOST,
         };
-        let status = unsafe { ucp_mem_query(memh, &mut attr) };
+        let status = unsafe { ucp_mem_query(memh, &raw mut attr) };
         if status != ucs_status_t::UCS_OK {
             unsafe { ucp_mem_unmap(self.context, memh) };
             return None;
@@ -127,8 +127,8 @@ impl StagingBacking for UcxSlabBacking {
             return None;
         }
         // Bump allocation from the newest slab. Blocks are multiples of BLOCK_ALIGN, so offsets stay aligned.
-        if let Some(slab) = set.slabs.last_mut() {
-            if slab.used + len <= slab.len {
+        if let Some(slab) = set.slabs.last_mut()
+            && slab.used + len <= slab.len {
                 let ptr = (slab.base + slab.used) as *mut u8;
                 slab.used += len;
                 return Some(RawBlock {
@@ -137,7 +137,6 @@ impl StagingBacking for UcxSlabBacking {
                     token: slab.memh as usize,
                 });
             }
-        }
         // The newest slab is full: map another, as big as the capacity left allows. A forced block (its size class
         // has nothing cached or checked out) goes past the capacity, with a modest slab, so that no size class can be
         // starved by room held as cached blocks of other sizes.

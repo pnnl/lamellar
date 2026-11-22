@@ -61,7 +61,7 @@ impl LamellarRequestAddResult for AmHandleInner {
         trace!("request complete");
     }
     fn update_counters(&self, _sub_id: usize) {
-        debug!(target: "counters", ptr = self as *const Self as usize, "AmHandleInner update_counters (dec_outstanding)");
+        debug!(target: "counters", ptr = std::ptr::from_ref::<Self>(self) as usize, "AmHandleInner update_counters (dec_outstanding)");
         self.team_counters.dec_outstanding(1);
         self.world_counters.dec_outstanding(1);
         if let Some(tg_counters) = self.tg_counters.clone() {
@@ -528,11 +528,10 @@ impl LamellarRequestAddResult for MultiAmHandleInner {
         self.data.lock().insert(pe, data);
         self.cnt.fetch_sub(1, Ordering::SeqCst);
 
-        if self.cnt.load(Ordering::SeqCst) == 0 {
-            if let Some(waker) = self.waker.lock().take() {
+        if self.cnt.load(Ordering::SeqCst) == 0
+            && let Some(waker) = self.waker.lock().take() {
                 waker.wake();
             }
-        }
     }
     fn update_counters(&self, _sub_id: usize) {
         self.team_counters.dec_outstanding(1);

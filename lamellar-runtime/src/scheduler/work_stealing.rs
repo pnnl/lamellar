@@ -670,12 +670,11 @@ impl LamellarExecutor for WorkStealing {
         };
         if let Some(runnable) = ret {
             runnable.run();
-        } else if let Some(hook) = self.progress_hook.0.get() {
-            if !IN_PROGRESS_HOOK.replace(true) {
+        } else if let Some(hook) = self.progress_hook.0.get()
+            && !IN_PROGRESS_HOOK.replace(true) {
                 hook();
                 IN_PROGRESS_HOOK.set(false);
             }
-        }
     }
 
     fn set_progress_hook(&self, hook: ProgressHook) {

@@ -450,7 +450,7 @@ impl CommAllocAtomic for UcxOptAlloc {
             pe,
             offset,
             true,
-            &current,
+            &raw const current,
             std::slice::from_mut(&mut result),
         );
         compare_exchange_result(result, current)
@@ -625,7 +625,7 @@ impl CommAllocAtomic for OneSidedUcxOptAlloc {
             pe,
             offset,
             true,
-            &current,
+            &raw const current,
             std::slice::from_mut(&mut result),
         );
         compare_exchange_result(result, current)

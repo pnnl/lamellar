@@ -130,13 +130,11 @@ fn rw_private_mappings() -> Vec<(usize, usize)> {
             continue;
         };
         let p = perms.as_bytes();
-        if p.len() >= 4 && p[0] == b'r' && p[1] == b'w' && p[3] == b'p' {
-            if let Some((lo, hi)) = range.split_once('-') {
-                if let (Ok(lo), Ok(hi)) = (usize::from_str_radix(lo, 16), usize::from_str_radix(hi, 16)) {
+        if p.len() >= 4 && p[0] == b'r' && p[1] == b'w' && p[3] == b'p'
+            && let Some((lo, hi)) = range.split_once('-')
+                && let (Ok(lo), Ok(hi)) = (usize::from_str_radix(lo, 16), usize::from_str_radix(hi, 16)) {
                     maps.push((lo, hi));
                 }
-            }
-        }
     }
     maps.sort();
     maps
@@ -218,7 +216,7 @@ pub(super) fn register(
     // Copy the live range into the shared file and map the file over it. Only locals are touched in between, because
     // anything written to the range after the copy would be lost.
     unsafe {
-        std::ptr::copy_nonoverlapping(start as *const u8, staging as *mut u8, map_len);
+        std::ptr::copy_nonoverlapping(start as *const u8, staging.cast::<u8>(), map_len);
         let r = libc::mmap(
             start as *mut libc::c_void,
             map_len,

@@ -426,7 +426,7 @@ impl CommAllocAtomic for RofiCAlloc {
         offset: usize,
     ) -> Result<T, T> {
         let mut result = new;
-        exec_rofi_compare_atomic(self, pe, offset, &current, &new, &mut result);
+        exec_rofi_compare_atomic(self, pe, offset, &raw const current, &raw const new, &mut result);
         self.wait().expect("rofi-c atomic wait failed");
         compare_exchange_result(result, current)
     }

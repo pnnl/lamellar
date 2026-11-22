@@ -454,7 +454,7 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                 //     panic!("Cannot reset buffer as it is shared");
                 // }
                 let data_usize_slice = unsafe {
-                    std::slice::from_raw_parts(data.as_ptr() as *const usize, data.len())
+                    std::slice::from_raw_parts(data.as_ptr().cast::<usize>(), data.len())
                 };
                 trace!(
                     "one sided iter buffered pending got data {:?}",
@@ -469,7 +469,7 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
             }
             State::Buffered(data) => {
                 let data_usize_slice = unsafe {
-                    std::slice::from_raw_parts(data.as_ptr() as *const usize, data.len())
+                    std::slice::from_raw_parts(data.as_ptr().cast::<usize>(), data.len())
                 };
                 trace!(
                     "one sided iter buffered next: index: {} buf_index: {} data: {:?}",

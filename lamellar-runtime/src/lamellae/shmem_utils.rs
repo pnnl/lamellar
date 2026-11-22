@@ -43,7 +43,7 @@ pub(crate) fn attach_shmem_segment(
             Ok(m) => {
                 if create {
                     unsafe {
-                        *(m.as_ptr() as *mut _ as *mut usize) = header;
+                        *(m.as_ptr().cast() as *mut usize) = header;
                     }
                 }
                 break Ok(m);
@@ -55,7 +55,7 @@ pub(crate) fn attach_shmem_segment(
                     Ok(m) => {
                         if create {
                             unsafe {
-                                *(m.as_ptr() as *mut _ as *mut usize) = header;
+                                *(m.as_ptr().cast() as *mut usize) = header;
                             }
                         }
                         break Ok(m);
@@ -76,7 +76,7 @@ pub(crate) fn attach_shmem_segment(
         Err(e) => panic!("unable to create shared memory {:?} {:?}", shmem_id, e),
     };
 
-    while unsafe { *(shmem.as_ptr() as *const _ as *const usize) } != header {
+    while unsafe { *(shmem.as_ptr().cast_const() as *const usize) } != header {
         std::thread::yield_now();
     }
 

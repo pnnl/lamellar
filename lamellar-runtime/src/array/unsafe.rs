@@ -217,7 +217,7 @@ impl __UnsafeByteArray {
             let u8_slice = self.inner.local_as_mut_slice();
             // println!("u8 slice {:?} u8_len {:?} len {:?}",u8_slice,u8_slice.len(),u8_slice.len()/std::mem::size_of::<T>());
             std::slice::from_raw_parts_mut(
-                u8_slice.as_mut_ptr() as *mut T,
+                u8_slice.as_mut_ptr().cast::<T>(),
                 u8_slice.len() / std::mem::size_of::<T>(),
             )
         }
@@ -547,7 +547,7 @@ impl<T: Dist + 'static> UnsafeArray<T> {
         // `len / size_of::<T>()` whole `T`s; the caller accepts the aliasing contract.
         unsafe {
             std::slice::from_raw_parts_mut(
-                u8_slice.as_mut_ptr() as *mut T,
+                u8_slice.as_mut_ptr().cast::<T>(),
                 u8_slice.len() / std::mem::size_of::<T>(),
             )
         }
@@ -611,7 +611,7 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     pub(crate) fn local_as_mut_ptr(&self) -> *mut T {
         // SAFETY: `local_as_mut_ptr` only requires the UnsafeArray access contract; this wrapper returns a raw pointer and dereferences nothing.
         let u8_ptr = unsafe { self.inner.local_as_mut_ptr() };
-        u8_ptr as *mut T
+        u8_ptr.cast::<T>()
     }
 
     /// Return the index range with respect to the original array over which this array handle represents)

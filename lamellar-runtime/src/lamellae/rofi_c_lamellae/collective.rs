@@ -225,7 +225,7 @@ struct CollectiveOp<T: Remote, D: OutBuf<T>, R: Send + 'static> {
 
 impl<T: Remote, D: OutBuf<T>, R: Send + 'static> RofiCCollectiveOp<R> for CollectiveOp<T, D, R> {
     fn post(&mut self) -> RofiCCollectiveReq {
-        let alloc_ptr = self.alloc.sub_data as *mut T;
+        let alloc_ptr = self.alloc.sub_data.cast::<T>();
         let dst_len = self.dst.slice_mut().len();
         assert!(
             dst_len >= self.dst_min,
@@ -237,8 +237,8 @@ impl<T: Remote, D: OutBuf<T>, R: Send + 'static> RofiCCollectiveOp<R> for Collec
             unsafe { std::ptr::copy_nonoverlapping(alloc_ptr.add(index), dst_ptr, self.count) };
         }
         let src_ptr = match self.src {
-            Source::None | Source::InPlace => dst_ptr as *const T,
-            Source::Alloc(index) => unsafe { alloc_ptr.add(index) as *const T },
+            Source::None | Source::InPlace => dst_ptr.cast_const(),
+            Source::Alloc(index) => unsafe { alloc_ptr.add(index).cast_const() },
         };
         unsafe {
             rofi_c_collective_post::<T>(

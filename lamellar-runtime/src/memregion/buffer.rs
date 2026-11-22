@@ -551,7 +551,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
             let data = unsafe { Box::from_raw(this.data.as_ptr()) };
             // drop Arc<Lamellae> that ManuallyDrop suppresses
             // SAFETY: `this` is ManuallyDrop so `lamellae` is dropped exactly once, here; it is not used afterwards.
-            unsafe { std::ptr::drop_in_place(&mut this.lamellae as *mut Arc<Lamellae>) };
+            unsafe { std::ptr::drop_in_place(&raw mut this.lamellae) };
             Ok(data.data)
         } else {
             Err(self)
@@ -592,7 +592,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
         trace!(target: "lamellae_debug", "successfully unwrapped LamellarBuffer, lamellae cnt: {:?}", Arc::strong_count(&this.lamellae));
         // drop Arc<Lamellae> that ManuallyDrop suppresses
         // SAFETY: `this` is ManuallyDrop so `lamellae` is dropped exactly once, here; it is not used afterwards.
-        unsafe { std::ptr::drop_in_place(&mut this.lamellae as *mut Arc<Lamellae>) };
+        unsafe { std::ptr::drop_in_place(&raw mut this.lamellae) };
         data.data
     }
 
@@ -679,7 +679,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe {
             std::slice::from_raw_parts(
-                self.data.as_ref().data.as_slice().as_ptr() as *const P,
+                self.data.as_ref().data.as_slice().as_ptr().cast::<P>(),
                 self.data.as_ref().data.as_slice().len() * std::mem::size_of::<T>()
                     / std::mem::size_of::<P>(),
             )
@@ -689,13 +689,13 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     #[expect(dead_code)]
     pub(crate) unsafe fn orig_as_ptr(&self) -> *const T {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
-        unsafe { self.data.as_ref().data.as_slice().as_ptr() as *const T }
+        unsafe { self.data.as_ref().data.as_slice().as_ptr().cast::<T>() }
     }
 
     #[expect(dead_code)]
     pub(crate) unsafe fn orig_as_casted_ptr<P>(&self) -> *const P {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
-        unsafe { self.data.as_ref().data.as_slice().as_ptr() as *const P }
+        unsafe { self.data.as_ref().data.as_slice().as_ptr().cast::<P>() }
     }
 
     #[expect(dead_code)]

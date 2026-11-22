@@ -87,7 +87,7 @@ fn eager<T>(elems: usize) -> bool {
 fn my_bytes<T>(alloc: &ShmemOptAlloc, index: usize, len: usize) -> &[u8] {
     unsafe {
         std::slice::from_raw_parts(
-            (alloc.data as *const T).add(index) as *const u8,
+            (alloc.data as *const T).add(index).cast::<u8>(),
             len * std::mem::size_of::<T>(),
         )
     }
@@ -124,7 +124,7 @@ fn all_reduce_rd<T: Remote>(alloc: &ShmemOptAlloc, index: usize, op: &ReduceOp, 
     let me = alloc.my_alloc_pe;
     let p2 = 1 << p.ilog2();
     let n = out.len();
-    let bytes = |s: &[T]| unsafe { std::slice::from_raw_parts(s.as_ptr() as *const u8, std::mem::size_of_val(s)) };
+    let bytes = |s: &[T]| unsafe { std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s)) };
     let epoch = alloc.coll_rd_begin();
     let sub = |idx: usize, k: usize| unsafe { std::slice::from_raw_parts(alloc.coll_rd_get::<T>(idx, epoch, k), n) };
     out.copy_from_slice(unsafe { std::slice::from_raw_parts((alloc.data as *const T).add(index), n) });
@@ -177,7 +177,7 @@ fn all_reduce_rsag<T: Remote>(alloc: &ShmemOptAlloc, index: usize, op: &ReduceOp
     alloc.coll_wait_all_arrive(epoch);
     let mine = range(me);
     let slot = unsafe {
-        std::slice::from_raw_parts_mut(alloc.coll_eager_peer::<T>(me, epoch) as *mut T, mine.len())
+        std::slice::from_raw_parts_mut(alloc.coll_eager_peer::<T>(me, epoch).cast_mut(), mine.len())
     };
     reduce_peers(alloc, |i| alloc.coll_peer_addr::<T>(i) as *const T, mine.start, slot, op);
     alloc.coll_done(epoch);

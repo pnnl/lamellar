@@ -48,7 +48,7 @@ impl<T> CommSlice<T> {
         if len * std::mem::size_of::<R>() != self.len() * std::mem::size_of::<T>() {
             return None; // size mismatch
         }
-        let ptr = self.as_mut_ptr() as *mut R;
+        let ptr = self.as_mut_ptr().cast::<R>();
         // SAFETY: `ptr` is the start of this slice's allocation and `len` elements of `R` cover exactly the same bytes (checked above); validity, alignment of `R` and aliasing are the caller's obligation per this unsafe fn's contract.
         Some(unsafe { std::slice::from_raw_parts_mut(ptr, len) })
     }

@@ -1197,7 +1197,7 @@ impl<T: Dist> LamellarRdmaPut<T> for GenericAtomicArray<T> {
                 // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
                 data: unsafe {
                     std::slice::from_raw_parts(
-                        (&data as *const T) as *const u8,
+                        (&raw const data) as *const u8,
                         std::mem::size_of::<T>(),
                     )
                     .to_vec()
@@ -1221,7 +1221,7 @@ impl<T: Dist> LamellarRdmaPut<T> for GenericAtomicArray<T> {
                 // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
                 data: unsafe {
                     std::slice::from_raw_parts(
-                        (&data as *const T) as *const u8,
+                        (&raw const data) as *const u8,
                         std::mem::size_of::<T>(),
                     )
                     .to_vec()
@@ -1277,7 +1277,7 @@ impl<T: Dist> LamellarRdmaPut<T> for GenericAtomicArray<T> {
             // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
             data: unsafe {
                 std::slice::from_raw_parts(
-                    (&data as *const T) as *const u8,
+                    (&raw const data) as *const u8,
                     std::mem::size_of::<T>(),
                 )
                 .to_vec()
@@ -1298,7 +1298,7 @@ impl<T: Dist> LamellarRdmaPut<T> for GenericAtomicArray<T> {
             // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
             data: unsafe {
                 std::slice::from_raw_parts(
-                    (&data as *const T) as *const u8,
+                    (&raw const data) as *const u8,
                     std::mem::size_of::<T>(),
                 )
                 .to_vec()
@@ -1692,7 +1692,7 @@ impl LamellarAm for GenericAtomicRemoteGetBufferPeAm {
             // SAFETY: the range was asserted to lie inside this (sub)array's local elements and the per-element locks
             // for exactly those elements are held, so the bytes read here are the requested elements' storage.
             unsafe { std::slice::from_raw_parts(
-                local_ptr as *const u8,
+                local_ptr.cast_const(),
                 self.num_elems * self.array.array.inner.elem_size,
             ) }
             .to_vec()
@@ -1740,7 +1740,7 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
                 // SAFETY: views the caller's exclusively borrowed `[T]` destination as bytes of the same total length; `u8` has
                 // no alignment requirement. The bytes written into it are object bytes of `T` elements read on the remote PE.
                 let buf_u8_slice = unsafe { std::slice::from_raw_parts_mut(
-                    buf_slice.as_mut_ptr() as *mut u8,
+                    buf_slice.as_mut_ptr().cast::<u8>(),
                     buf_slice.len() * std::mem::size_of::<T>(),
                 ) };
                 for req in reqs.drain(..) {
@@ -1759,7 +1759,7 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
                         // SAFETY: the alignment of `data` for `T` was checked just above, and the length is the number of whole
                         // elements in the reply, whose bytes are object bytes of `T` elements read on the remote PE.
                         let data_t_slice = unsafe { std::slice::from_raw_parts(
-                            data.as_ptr() as *const T,
+                            data.as_ptr().cast::<T>(),
                             data.len() / std::mem::size_of::<T>(),
                         ) };
                         for (i, val) in data_t_slice.iter().enumerate() {
@@ -1853,7 +1853,7 @@ impl LamellarAm for GenericAtomicRemoteGetIntoBufferPeAm {
         // SAFETY: the range was asserted to lie inside this (sub)array's local elements and the per-element locks
         // for exactly those elements are held, so the bytes read here are the requested elements' storage.
         unsafe { std::slice::from_raw_parts(
-            local_ptr as *const u8,
+            local_ptr.cast_const(),
             self.num_elems * self.array.array.inner.elem_size,
         ) }
         .to_vec()

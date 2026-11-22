@@ -15,7 +15,7 @@ pub(crate) fn rofi_c_init(provider: &str, domain: &str) -> Result<(), &'static s
     let prov_str = CString::new(provider).unwrap();
     let domain_str = CString::new(domain).unwrap();
     let retval = unsafe {
-        rofisys::rofi_init(prov_str.as_ptr() as *mut _, domain_str.as_ptr() as *mut _) as i32
+        rofisys::rofi_init(prov_str.as_ptr().cast_mut(), domain_str.as_ptr().cast_mut()) as i32
     };
     if retval == 0 {
         Ok(())
@@ -48,7 +48,7 @@ pub(crate) fn rofi_c_barrier() {
 
 pub(crate) fn rofi_c_alloc(size: usize, alloc: AllocationType) -> AllocResult<*mut u8> {
     let mut base_ptr: *mut u8 = std::ptr::null_mut();
-    let base_ptr_ptr = (&mut base_ptr as *mut _) as *mut *mut std::ffi::c_void;
+    let base_ptr_ptr = (&raw mut base_ptr) as *mut *mut std::ffi::c_void;
     // println!("rofi_c_alloc");
     unsafe {
         let ret = match alloc {
@@ -77,7 +77,7 @@ pub(crate) fn rofi_c_release(addr: usize) {
     let base_ptr = addr as *mut u8;
     // println!("rofi_c_release");
     unsafe {
-        if rofisys::rofi_release(base_ptr as *mut std::ffi::c_void) != 0 {
+        if rofisys::rofi_release(base_ptr.cast::<std::ffi::c_void>()) != 0 {
             panic!("unable to release memory region");
         }
     }
@@ -88,7 +88,7 @@ pub(crate) fn rofi_c_local_addr(remote_pe: usize, remote_addr: usize) -> AllocRe
     let addr = unsafe {
         // println!("{:x} {:?} {:?} {:?}",remote_addr,(remote_addr as *mut u8) as *mut std::ffi::c_void,remote_pe,remote_pe as u32);
         rofisys::rofi_get_local_addr_from_remote_addr(
-            (remote_addr as *mut u8) as *mut std::ffi::c_void,
+            (remote_addr as *mut u8).cast::<std::ffi::c_void>(),
             remote_pe as u32,
         ) as usize
     };
@@ -104,7 +104,7 @@ pub(crate) fn rofi_c_local_addr(remote_pe: usize, remote_addr: usize) -> AllocRe
 pub(crate) fn rofi_c_remote_addr(pe: usize, local_addr: usize) -> AllocResult<usize> {
     let addr = unsafe {
         // println!("{:x} {:?} {:?} {:?}",local_addr,(local_addr as *mut u8) as *mut std::ffi::c_void,pe,pe as u32);
-        rofisys::rofi_get_remote_addr((local_addr as *mut u8) as *mut std::ffi::c_void, pe as u32)
+        rofisys::rofi_get_remote_addr((local_addr as *mut u8).cast::<std::ffi::c_void>(), pe as u32)
             as usize
     };
     // println!("remote addr {:?} 0x{:x}", addr as *mut u8 ,addr as usize);
@@ -372,8 +372,8 @@ pub(crate) fn rofi_c_atomic_op<T: Copy + 'static>(
     let value = operand_ptr(op);
     let mut ret = unsafe {
         rofisys::rofi_atomic_op(
-            addr as *mut std::ffi::c_void,
-            value as _,
+            addr.cast::<std::ffi::c_void>(),
+            value.cast(),
             1,
             dt,
             rop,
@@ -384,8 +384,8 @@ pub(crate) fn rofi_c_atomic_op<T: Copy + 'static>(
         std::thread::yield_now();
         ret = unsafe {
             rofisys::rofi_atomic_op(
-                addr as *mut std::ffi::c_void,
-                value as _,
+                addr.cast::<std::ffi::c_void>(),
+                value.cast(),
                 1,
                 dt,
                 rop,
@@ -407,9 +407,9 @@ pub(crate) fn rofi_c_atomic_fetch<T: Copy + 'static>(
     let value = operand_ptr(op);
     let mut ret = unsafe {
         rofisys::rofi_atomic_fetch(
-            addr as *mut std::ffi::c_void,
-            value as _,
-            result as *mut T as *mut std::ffi::c_void,
+            addr.cast::<std::ffi::c_void>(),
+            value.cast(),
+            std::ptr::from_mut::<T>(result) as *mut std::ffi::c_void,
             1,
             dt,
             rop,
@@ -420,9 +420,9 @@ pub(crate) fn rofi_c_atomic_fetch<T: Copy + 'static>(
         std::thread::yield_now();
         ret = unsafe {
             rofisys::rofi_atomic_fetch(
-                addr as *mut std::ffi::c_void,
-                value as _,
-                result as *mut T as *mut std::ffi::c_void,
+                addr.cast::<std::ffi::c_void>(),
+                value.cast(),
+                std::ptr::from_mut::<T>(result) as *mut std::ffi::c_void,
                 1,
                 dt,
                 rop,
@@ -443,10 +443,10 @@ pub(crate) fn rofi_c_compare_atomic<T: Copy + 'static>(
     let dt = get_rofi_c_dt::<T>().expect("type should be atomic");
     let mut ret = unsafe {
         rofisys::rofi_compare_atomic(
-            addr as *mut std::ffi::c_void,
-            new as *const std::ffi::c_void,
-            current as *const std::ffi::c_void,
-            result as *mut T as *mut std::ffi::c_void,
+            addr.cast::<std::ffi::c_void>(),
+            new.cast::<std::ffi::c_void>(),
+            current.cast::<std::ffi::c_void>(),
+            std::ptr::from_mut::<T>(result) as *mut std::ffi::c_void,
             1,
             dt,
             rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_CSWAP,
@@ -457,10 +457,10 @@ pub(crate) fn rofi_c_compare_atomic<T: Copy + 'static>(
         std::thread::yield_now();
         ret = unsafe {
             rofisys::rofi_compare_atomic(
-                addr as *mut std::ffi::c_void,
-                new as *const std::ffi::c_void,
-                current as *const std::ffi::c_void,
-                result as *mut T as *mut std::ffi::c_void,
+                addr.cast::<std::ffi::c_void>(),
+                new.cast::<std::ffi::c_void>(),
+                current.cast::<std::ffi::c_void>(),
+                std::ptr::from_mut::<T>(result) as *mut std::ffi::c_void,
                 1,
                 dt,
                 rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_CSWAP,
@@ -1080,7 +1080,7 @@ pub(crate) unsafe fn rofi_c_collective_post<T: 'static>(
     let (op, reduce) = rofi_c_collective_op(kind).expect("rofi_c collective kind has no ROFI collective");
     let (dt, scale) = rofi_c_collective_type::<T>(reduce).expect("rofi_c collective on an unsupported type");
     let (pes, num_pes) = match team {
-        Some(team) => (team.as_ptr() as *const u64, team.len() as u64),
+        Some(team) => (team.as_ptr().cast::<u64>(), team.len() as u64),
         None => (std::ptr::null(), 0),
     };
     let mut req: *mut std::ffi::c_void = std::ptr::null_mut();
@@ -1090,14 +1090,14 @@ pub(crate) unsafe fn rofi_c_collective_post<T: 'static>(
         pes,
         num_pes,
         root as u64,
-        src as *const std::ffi::c_void,
-        dst as *mut std::ffi::c_void,
+        src.cast::<std::ffi::c_void>(),
+        dst.cast::<std::ffi::c_void>(),
         count * scale,
         dt,
         reduce
             .map(rofi_c_reduce_op)
             .unwrap_or(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_MIN),
-        &mut req,
+        &raw mut req,
     ) };
     if ret != 0 {
         panic!("rofi_c collective (ROFI op {op}) could not be started: error code {ret}");

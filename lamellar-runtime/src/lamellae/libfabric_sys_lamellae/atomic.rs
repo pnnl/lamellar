@@ -115,7 +115,7 @@ pub(crate) struct LibfabricSysAtomicFetchFuture<T> {
 
 impl<T: Remote> LibfabricSysAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
-        let result_ptr = self.result.as_mut() as *mut T;
+        let result_ptr = std::ptr::from_mut::<T>(self.result.as_mut());
         trace!(
             "performing atomic op: {:?} offset: {:?} result ptr: {:?} ",
             self.op,
@@ -201,8 +201,8 @@ impl<T: Remote + PartialEq> LibfabricSysAtomicCompareExchangeFuture<T> {
             &self.alloc,
             self.remote_pe,
             self.offset,
-            self.current.as_ref().get_ref() as *const T,
-            self.new.as_ref().get_ref() as *const T,
+            std::ptr::from_ref::<T>(self.current.as_ref().get_ref()),
+            std::ptr::from_ref::<T>(self.new.as_ref().get_ref()),
             std::slice::from_mut(self.result.as_mut()),
             false,
         );
@@ -391,8 +391,8 @@ impl CommAllocAtomic for LibfabricSysAlloc {
             self,
             pe,
             offset,
-            &current as *const T,
-            &new as *const T,
+            &raw const current,
+            &raw const new,
             std::slice::from_mut(&mut result),
             true,
         );
@@ -562,8 +562,8 @@ impl CommAllocAtomic for OneSidedLibfabricSysAlloc {
             &self.alloc,
             pe,
             offset,
-            &current as *const T,
-            &new as *const T,
+            &raw const current,
+            &raw const new,
             std::slice::from_mut(&mut result),
             true,
         );

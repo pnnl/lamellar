@@ -1686,11 +1686,11 @@ impl LamellarTeamRT {
             target: "barrier",
             my_pe = self.world_pe,
             send_req_cnt = self.team_counters.send_req_cnt.load(Ordering::SeqCst),
-            send_req_cnt_addr = ?(&self.team_counters.send_req_cnt as *const _),
+            send_req_cnt_addr = ?(&raw const self.team_counters.send_req_cnt),
             outstanding_reqs = self.team_counters.outstanding_reqs.load(Ordering::SeqCst),
             outstanding_reqs_addr = ?Arc::as_ptr(&self.team_counters.outstanding_reqs),
             launched_req_cnt = self.team_counters.launched_req_cnt.load(Ordering::SeqCst),
-            launched_req_cnt_addr = ?(&self.team_counters.launched_req_cnt as *const _),
+            launched_req_cnt_addr = ?(&raw const self.team_counters.launched_req_cnt),
             "team wait_all: entering poll loop"
         );
         // Wrapped in block_in_place so that on the tokio executor, a worker thread
@@ -1727,11 +1727,11 @@ impl LamellarTeamRT {
                             target: "counters",
                             mype = ?self.world_pe,
                             send_req_cnt = self.team_counters.send_req_cnt.load(Ordering::SeqCst),
-                            send_req_cnt_addr = ?(&self.team_counters.send_req_cnt as *const _),
+                            send_req_cnt_addr = ?(&raw const self.team_counters.send_req_cnt),
                             outstanding_reqs = self.team_counters.outstanding_reqs.load(Ordering::SeqCst),
                             outstanding_reqs_addr = ?Arc::as_ptr(&self.team_counters.outstanding_reqs),
                             launched_req_cnt = self.team_counters.launched_req_cnt.load(Ordering::SeqCst),
-                            launched_req_cnt_addr = ?(&self.team_counters.launched_req_cnt as *const _),
+                            launched_req_cnt_addr = ?(&raw const self.team_counters.launched_req_cnt),
                             send_cnts = ?print_stats!(&*BATCHER_AM_PE_SEND_CNTS),
                             recv_cnts = ?print_stats!(&*BATCHER_AM_PE_RECV_CNTS),
                             launched_tasks = ?task_launched_to_string(),

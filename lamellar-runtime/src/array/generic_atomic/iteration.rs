@@ -252,14 +252,14 @@ impl<'a, T: Dist> GenericAtomicDistIterElement<'a, T> {
     pub fn store(&self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe { std::ptr::write(self.value as *mut T, val) }
+        unsafe { std::ptr::write(self.value.cast_mut(), val) }
     }
     pub fn swap(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
         unsafe {
             let old = std::ptr::read(self.value);
-            std::ptr::write(self.value as *mut T, val);
+            std::ptr::write(self.value.cast_mut(), val);
             old
         }
     }
@@ -273,7 +273,7 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicDistIterElement<'a, T> {
             let old = std::ptr::read(self.value);
             let mut new_val = old;
             new_val += val;
-            std::ptr::write(self.value as *mut T, new_val);
+            std::ptr::write(self.value.cast_mut(), new_val);
             old
         }
     }
@@ -284,7 +284,7 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicDistIterElement<'a, T> {
             let old = std::ptr::read(self.value);
             let mut new_val = old;
             new_val -= val;
-            std::ptr::write(self.value as *mut T, new_val);
+            std::ptr::write(self.value.cast_mut(), new_val);
             old
         }
     }
@@ -295,7 +295,7 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicDistIterElement<'a, T> {
             let old = std::ptr::read(self.value);
             let mut new_val = old;
             new_val *= val;
-            std::ptr::write(self.value as *mut T, new_val);
+            std::ptr::write(self.value.cast_mut(), new_val);
             old
         }
     }
@@ -306,7 +306,7 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicDistIterElement<'a, T> {
             let old = std::ptr::read(self.value);
             let mut new_val = old;
             new_val /= val;
-            std::ptr::write(self.value as *mut T, new_val);
+            std::ptr::write(self.value.cast_mut(), new_val);
             old
         }
     }
@@ -317,7 +317,7 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicDistIterElement<'a, T> {
             let old = std::ptr::read(self.value);
             let mut new_val = old;
             new_val %= val;
-            std::ptr::write(self.value as *mut T, new_val);
+            std::ptr::write(self.value.cast_mut(), new_val);
             old
         }
     }
@@ -330,7 +330,7 @@ impl<'a, T: Dist + std::cmp::Eq> GenericAtomicDistIterElement<'a, T> {
         let current_val = unsafe { std::ptr::read(self.value) };
         if current_val == current {
             // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-            unsafe { std::ptr::write(self.value as *mut T, new) }
+            unsafe { std::ptr::write(self.value.cast_mut(), new) }
             Ok(current_val)
         } else {
             Err(current_val)
@@ -352,7 +352,7 @@ impl<'a, T: Dist + std::cmp::PartialEq + std::cmp::PartialOrd + std::ops::Sub<Ou
         };
         if same {
             // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-            unsafe { std::ptr::write(self.value as *mut T, new) }
+            unsafe { std::ptr::write(self.value.cast_mut(), new) }
             Ok(current_val)
         } else {
             Err(current_val)
@@ -368,7 +368,7 @@ impl<'a, T: ElementBitWiseOps + 'static> GenericAtomicDistIterElement<'a, T> {
             let old = std::ptr::read(self.value);
             let mut new_val = old;
             new_val &= val;
-            std::ptr::write(self.value as *mut T, new_val);
+            std::ptr::write(self.value.cast_mut(), new_val);
             old
         }
     }
@@ -379,7 +379,7 @@ impl<'a, T: ElementBitWiseOps + 'static> GenericAtomicDistIterElement<'a, T> {
             let old = std::ptr::read(self.value);
             let mut new_val = old;
             new_val |= val;
-            std::ptr::write(self.value as *mut T, new_val);
+            std::ptr::write(self.value.cast_mut(), new_val);
             old
         }
     }
@@ -390,7 +390,7 @@ impl<'a, T: ElementBitWiseOps + 'static> GenericAtomicDistIterElement<'a, T> {
             let old = std::ptr::read(self.value);
             let mut new_val = old;
             new_val ^= val;
-            std::ptr::write(self.value as *mut T, new_val);
+            std::ptr::write(self.value.cast_mut(), new_val);
             old
         }
     }
@@ -404,7 +404,7 @@ impl<'a, T: ElementShiftOps + 'static> GenericAtomicDistIterElement<'a, T> {
             let old = std::ptr::read(self.value);
             let mut new_val = old;
             new_val <<= val;
-            std::ptr::write(self.value as *mut T, new_val);
+            std::ptr::write(self.value.cast_mut(), new_val);
             old
         }
     }
@@ -415,7 +415,7 @@ impl<'a, T: ElementShiftOps + 'static> GenericAtomicDistIterElement<'a, T> {
             let old = std::ptr::read(self.value);
             let mut new_val = old;
             new_val >>= val;
-            std::ptr::write(self.value as *mut T, new_val);
+            std::ptr::write(self.value.cast_mut(), new_val);
             old
         }
     }
@@ -428,7 +428,7 @@ impl<'a, T: Dist + ElementArithmeticOps> AddAssign<T> for GenericAtomicDistIterE
         unsafe {
             let mut tmp = std::ptr::read(self.value);
             tmp += val;
-            std::ptr::write(self.value as *mut T, tmp);
+            std::ptr::write(self.value.cast_mut(), tmp);
         }
     }
 }
@@ -439,7 +439,7 @@ impl<'a, T: Dist + ElementArithmeticOps> SubAssign<T> for GenericAtomicDistIterE
         unsafe {
             let mut tmp = std::ptr::read(self.value);
             tmp -= val;
-            std::ptr::write(self.value as *mut T, tmp);
+            std::ptr::write(self.value.cast_mut(), tmp);
         }
     }
 }
@@ -450,7 +450,7 @@ impl<'a, T: Dist + ElementArithmeticOps> MulAssign<T> for GenericAtomicDistIterE
         unsafe {
             let mut tmp = std::ptr::read(self.value);
             tmp *= val;
-            std::ptr::write(self.value as *mut T, tmp);
+            std::ptr::write(self.value.cast_mut(), tmp);
         }
     }
 }
@@ -461,7 +461,7 @@ impl<'a, T: Dist + ElementArithmeticOps> DivAssign<T> for GenericAtomicDistIterE
         unsafe {
             let mut tmp = std::ptr::read(self.value);
             tmp /= val;
-            std::ptr::write(self.value as *mut T, tmp);
+            std::ptr::write(self.value.cast_mut(), tmp);
         }
     }
 }
@@ -472,7 +472,7 @@ impl<'a, T: Dist + ElementArithmeticOps> RemAssign<T> for GenericAtomicDistIterE
         unsafe {
             let mut tmp = std::ptr::read(self.value);
             tmp %= val;
-            std::ptr::write(self.value as *mut T, tmp);
+            std::ptr::write(self.value.cast_mut(), tmp);
         }
     }
 }
@@ -483,7 +483,7 @@ impl<'a, T: Dist + ElementBitWiseOps> BitAndAssign<T> for GenericAtomicDistIterE
         unsafe {
             let mut tmp = std::ptr::read(self.value);
             tmp &= val;
-            std::ptr::write(self.value as *mut T, tmp);
+            std::ptr::write(self.value.cast_mut(), tmp);
         }
     }
 }
@@ -494,7 +494,7 @@ impl<'a, T: Dist + ElementBitWiseOps> BitOrAssign<T> for GenericAtomicDistIterEl
         unsafe {
             let mut tmp = std::ptr::read(self.value);
             tmp |= val;
-            std::ptr::write(self.value as *mut T, tmp);
+            std::ptr::write(self.value.cast_mut(), tmp);
         }
     }
 }
@@ -505,7 +505,7 @@ impl<'a, T: Dist + ElementBitWiseOps> BitXorAssign<T> for GenericAtomicDistIterE
         unsafe {
             let mut tmp = std::ptr::read(self.value);
             tmp ^= val;
-            std::ptr::write(self.value as *mut T, tmp);
+            std::ptr::write(self.value.cast_mut(), tmp);
         }
     }
 }
@@ -516,7 +516,7 @@ impl<'a, T: Dist + ElementShiftOps> ShlAssign<T> for GenericAtomicDistIterElemen
         unsafe {
             let mut tmp = std::ptr::read(self.value);
             tmp.shl_assign(val);
-            std::ptr::write(self.value as *mut T, tmp);
+            std::ptr::write(self.value.cast_mut(), tmp);
         }
     }
 }
@@ -527,7 +527,7 @@ impl<'a, T: Dist + ElementShiftOps> ShrAssign<T> for GenericAtomicDistIterElemen
         unsafe {
             let mut tmp = std::ptr::read(self.value);
             tmp.shr_assign(val);
-            std::ptr::write(self.value as *mut T, tmp);
+            std::ptr::write(self.value.cast_mut(), tmp);
         }
     }
 }
@@ -564,7 +564,7 @@ pub(crate) unsafe fn element_at_local_index<T: Dist>(
         .pe_full_offset_for_local_index(data.array.inner.data.my_pe, local_i)
         .expect("invalid local index");
     // SAFETY: `data.locks` is heap-backed and outlives the element per this function's contract, so extending the borrow to 'static is sound.
-    let lock: &'static Mutex<()> = unsafe { &*(&data.locks[lock_i] as *const Mutex<()>) };
+    let lock: &'static Mutex<()> = unsafe { &*(&raw const data.locks[lock_i]) };
     // SAFETY: `local_i` indexes the PE-local data (it was just mapped through `pe_full_offset_for_local_index`), so the offset stays in bounds.
     let value: *const T = unsafe { data.local_as_ptr().add(local_i) };
     GenericAtomicDistIterElement {

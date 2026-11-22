@@ -54,11 +54,11 @@ impl UcxRequest {
         }
         if UCS_PTR_IS_PTR(self.request) {
             let _ = self.worker.progress();
-            let status = unsafe { ucp_request_check_status(self.request as _) };
+            let status = unsafe { ucp_request_check_status(self.request.cast()) };
             if status == ucs_status_t::UCS_INPROGRESS {
                 return Poll::Pending;
             }
-            unsafe { ucp_request_free(self.request as _) };
+            unsafe { ucp_request_free(self.request.cast()) };
             self.request = std::ptr::null_mut();
             // A request that finished with an error status must report it, not look like success.
             Poll::Ready(Error::from_status(status))
@@ -82,12 +82,12 @@ impl UcxRequest {
                 // println!("Request is not null");
                 let status = loop {
                     let _ = self.worker.progress();
-                    let status = unsafe { ucp_request_check_status(self.request as _) };
+                    let status = unsafe { ucp_request_check_status(self.request.cast()) };
                     if status != ucs_status_t::UCS_INPROGRESS {
                         break status;
                     }
                 };
-                unsafe { ucp_request_free(self.request as _) };
+                unsafe { ucp_request_free(self.request.cast()) };
                 self.request = std::ptr::null_mut();
                 // A request that finished with an error status must report it, not look like success.
                 Error::from_status(status)
@@ -103,7 +103,7 @@ impl Drop for UcxRequest {
     fn drop(&mut self) {
         trace!(target: "drop", "begin drop UcxRequest");
         if UCS_PTR_IS_PTR(self.request) {
-            unsafe { ucp_request_free(self.request as _) };
+            unsafe { ucp_request_free(self.request.cast()) };
         }
         trace!(target: "drop", "end drop UcxRequest");
     }
@@ -124,7 +124,7 @@ impl Endpoint {
     pub(crate) fn new(worker: Arc<Worker>, remote_address: &[u8]) -> Result<Arc<Endpoint>, Error> {
         let params = ucp_ep_params {
             field_mask: (ucp_ep_params_field::UCP_EP_PARAM_FIELD_REMOTE_ADDRESS).0 as u64,
-            address: remote_address.as_ptr() as *const _ as *mut _,
+            address: remote_address.as_ptr().cast_mut().cast(),
             flags: 0,
             name: std::ptr::null(),
             conn_request: std::ptr::null_mut(),
@@ -145,7 +145,7 @@ impl Endpoint {
         };
         let mut handle = MaybeUninit::uninit();
         // let lock_handle = worker.lock.lock();
-        let status = unsafe { ucp_ep_create(worker.handle, &params, handle.as_mut_ptr()) };
+        let status = unsafe { ucp_ep_create(worker.handle, &raw const params, handle.as_mut_ptr()) };
         Error::from_status(status)?;
         // let request_size = worker.request_size();
         // drop(lock_handle);
@@ -165,7 +165,7 @@ impl Endpoint {
             p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
             p
         };
-        let request = unsafe { ucp_ep_flush_nbx(self.handle, &params) };
+        let request = unsafe { ucp_ep_flush_nbx(self.handle, &raw const params) };
         UcxRequest::new(request, self.worker.clone(), false).wait()
     }
 
@@ -188,11 +188,11 @@ impl Endpoint {
         let request = unsafe {
             ucp_put_nbx(
                 self.handle,
-                buf as _,
+                buf.cast(),
                 size as _,
                 remote_addr as _,
                 rkey.handle,
-                &{
+                std::ptr::from_ref(&{
                     let mut p: ucp_request_param_t = std::mem::zeroed();
                     p.op_attr_mask = ucp_op_attr_t::UCP_OP_ATTR_FIELD_MEMORY_TYPE as u32
                         | ucp_op_attr_t::UCP_OP_ATTR_FLAG_FAST_CMPL as u32;
@@ -200,7 +200,7 @@ impl Endpoint {
                     p.flags = 0;
                     p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
                     p
-                } as _,
+                }),
             )
         };
         // println!("after inner put");
@@ -255,13 +255,13 @@ impl Endpoint {
                 size as _,
                 remote_addr as _,
                 rkey.handle,
-                &{
+                std::ptr::from_ref(&{
                     let mut p: ucp_request_param_t = std::mem::zeroed();
                     p.op_attr_mask = attr_mask;
                     p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
                     p.memh = memh;
                     p
-                } as _,
+                }),
             )
         };
         UcxRequest::new(request, self.worker.clone(), false)
@@ -281,7 +281,7 @@ impl Endpoint {
             ucp_atomic_op_nbx(
                 self.handle,
                 op,
-                value as _,
+                value.cast(),
                 1 as _,
                 remote_addr as _,
                 rkey.handle,
@@ -317,7 +317,7 @@ impl Endpoint {
             ucp_atomic_op_nbx(
                 self.handle,
                 ucp_atomic_op_t::UCP_ATOMIC_OP_ADD,
-                zero as _,
+                zero.cast(),
                 1 as _,
                 remote_addr as _,
                 rkey.handle,
@@ -327,7 +327,7 @@ impl Endpoint {
                         | ucp_op_attr_t::UCP_OP_ATTR_FIELD_REPLY_BUFFER as u32
                         | ucp_op_attr_t::UCP_OP_ATTR_FIELD_MEMORY_TYPE as u32;
                     p.datatype = ucp_dt_make_contig(std::mem::size_of::<T>() as _);
-                    p.reply_buffer = reply_buf as *mut _;
+                    p.reply_buffer = reply_buf.cast();
                     p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
                     p
                 },
@@ -350,7 +350,7 @@ impl Endpoint {
             ucp_atomic_op_nbx(
                 self.handle,
                 ucp_atomic_op_t::UCP_ATOMIC_OP_SWAP,
-                value as _,
+                value.cast(),
                 1 as _,
                 remote_addr as _,
                 rkey.handle,
@@ -360,7 +360,7 @@ impl Endpoint {
                         | ucp_op_attr_t::UCP_OP_ATTR_FIELD_REPLY_BUFFER as u32
                         | ucp_op_attr_t::UCP_OP_ATTR_FIELD_MEMORY_TYPE as u32;
                     p.datatype = ucp_dt_make_contig(std::mem::size_of::<T>() as _);
-                    p.reply_buffer = reply_buf as *mut _;
+                    p.reply_buffer = reply_buf.cast();
                     p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
                     p
                 },
@@ -386,7 +386,7 @@ impl Endpoint {
             ucp_atomic_op_nbx(
                 self.handle,
                 ucp_atomic_op_t::UCP_ATOMIC_OP_CSWAP,
-                compare as _,
+                compare.cast(),
                 1 as _,
                 remote_addr as _,
                 rkey.handle,
@@ -396,7 +396,7 @@ impl Endpoint {
                         | ucp_op_attr_t::UCP_OP_ATTR_FIELD_REPLY_BUFFER as u32
                         | ucp_op_attr_t::UCP_OP_ATTR_FIELD_MEMORY_TYPE as u32;
                     p.datatype = ucp_dt_make_contig(std::mem::size_of::<T>() as _);
-                    p.reply_buffer = reply_buf as *mut _;
+                    p.reply_buffer = reply_buf.cast();
                     p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
                     p
                 },
@@ -418,7 +418,7 @@ impl Endpoint {
             ucp_atomic_op_nbx(
                 self.handle,
                 op,
-                value as _,
+                value.cast(),
                 1 as _,
                 remote_addr as _,
                 rkey.handle,
@@ -428,7 +428,7 @@ impl Endpoint {
                         | ucp_op_attr_t::UCP_OP_ATTR_FIELD_REPLY_BUFFER as u32
                         | ucp_op_attr_t::UCP_OP_ATTR_FIELD_MEMORY_TYPE as u32;
                     p.datatype = ucp_dt_make_contig(std::mem::size_of::<T>() as _);
-                    p.reply_buffer = reply_buf as *mut _;
+                    p.reply_buffer = reply_buf.cast();
                     p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
                     p
                 },
@@ -459,13 +459,13 @@ impl Drop for Endpoint {
                     let _ = self.worker.progress();
                     if UCS_PTR_IS_PTR(request) {
                         // println!("Close request in progress");
-                        if ucp_request_check_status(request as _) != ucs_status_t::UCS_INPROGRESS {
+                        if ucp_request_check_status(request.cast()) != ucs_status_t::UCS_INPROGRESS {
                             // println!("Close request completed");
                             break;
                         }
                     }
                 }
-                ucp_request_free(request as _);
+                ucp_request_free(request.cast());
                 // println!("Close request freed");
             } else {
                 // println!("Close error");

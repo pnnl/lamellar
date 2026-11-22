@@ -59,8 +59,8 @@ unsafe impl Sync for RawMcGroup {}
 impl Drop for RawMcGroup {
     fn drop(&mut self) {
         unsafe {
-            close_fid("multicast group", &mut (*self.mc).fid);
-            close_fid("address-vector set", &mut (*self.av_set).fid);
+            close_fid("multicast group", &raw mut (*self.mc).fid);
+            close_fid("address-vector set", &raw mut (*self.av_set).fid);
         }
     }
 }
@@ -172,14 +172,14 @@ impl TicketCtx {
             ticket: Arc::into_raw(ticket),
         });
         crate::lamellae::comm::TRACKED_INFLIGHT.fetch_add(1, Ordering::Relaxed);
-        Box::into_raw(boxed) as *mut std::ffi::c_void
+        Box::into_raw(boxed).cast::<std::ffi::c_void>()
     }
 
     /// Reverses [`Self::leak`]: reclaims the `Box<TicketCtx>` and the `Arc<Ticket>` it carried.
     /// `ctx` must be a pointer produced by `leak` and not already reclaimed.
     unsafe fn reclaim(ctx: *mut std::ffi::c_void) -> Arc<Ticket> {
         // SAFETY: `ctx` was produced by `leak` via `Box::into_raw` of a `TicketCtx` and has not been reclaimed yet (contract of `reclaim`).
-        let boxed = unsafe { Box::from_raw(ctx as *mut TicketCtx) };
+        let boxed = unsafe { Box::from_raw(ctx.cast::<TicketCtx>()) };
         crate::lamellae::comm::TRACKED_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
         // SAFETY: `boxed.ticket` came from `Arc::into_raw` in `leak` and this is the single reclamation of that strong count.
         unsafe { Arc::from_raw(boxed.ticket) }
@@ -241,8 +241,8 @@ impl CommGroup {
             let ret = unsafe {
                 libfabric_sys::inlined_fi_eq_read(
                     self.eq,
-                    &mut event_type,
-                    event_entry.as_mut_ptr() as *mut libc::c_void,
+                    &raw mut event_type,
+                    event_entry.as_mut_ptr().cast::<libc::c_void>(),
                     std::mem::size_of::<libfabric_sys::fi_eq_cm_entry>(),
                     0,
                 )
@@ -289,7 +289,7 @@ impl CommGroup {
         let ret = unsafe {
             libfabric_sys::inlined_fi_cq_read(
                 self.cq,
-                cq_entry.as_mut_ptr() as *mut libc::c_void,
+                cq_entry.as_mut_ptr().cast::<libc::c_void>(),
                 1,
             )
         };
@@ -651,7 +651,7 @@ impl LibfabricSysOptMem {
     /// beside it so nothing is written outside the registered range.
     fn ref_cnt_ptr(&self, offset: usize, idx: usize) -> *const AtomicUsize {
         match self {
-            LibfabricSysOptMem::External(ext) => &ext.ref_cnts[idx] as *const AtomicUsize,
+            LibfabricSysOptMem::External(ext) => &raw const ext.ref_cnts[idx],
             _ => unsafe { self.as_ptr().add(offset) as *const AtomicUsize },
         }
     }
@@ -659,7 +659,7 @@ impl LibfabricSysOptMem {
     fn as_ptr(&self) -> *mut u8 {
         match self {
             LibfabricSysOptMem::External(ext) => ext.ptr as *mut u8,
-            LibfabricSysOptMem::Mmap(mem) => mem.as_ptr() as *mut u8,
+            LibfabricSysOptMem::Mmap(mem) => mem.as_ptr().cast_mut(),
             #[cfg(feature = "enable-on-node-shmem")]
             LibfabricSysOptMem::Shmem(segment) => segment.base_ptr(),
         }
@@ -930,7 +930,7 @@ impl OptOfi {
 
             let ret = libfabric_sys::inlined_fi_eq_open(
                 fabric,
-                &mut eq_attr,
+                &raw mut eq_attr,
                 eq.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -956,7 +956,7 @@ impl OptOfi {
             };
             let ret = libfabric_sys::inlined_fi_cq_open(
                 domain,
-                &mut cq_attr,
+                &raw mut cq_attr,
                 cq.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -980,7 +980,7 @@ impl OptOfi {
             };
             let ret = libfabric_sys::inlined_fi_av_open(
                 domain,
-                &mut av_attr,
+                &raw mut av_attr,
                 av.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -1003,7 +1003,7 @@ impl OptOfi {
             };
             let ret = libfabric_sys::inlined_fi_cntr_open(
                 domain,
-                &mut cntr_attr,
+                &raw mut cntr_attr,
                 cntr.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -1026,7 +1026,7 @@ impl OptOfi {
             };
             let ret = libfabric_sys::inlined_fi_cntr_open(
                 domain,
-                &mut cntr_attr,
+                &raw mut cntr_attr,
                 cntr.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -1053,26 +1053,26 @@ impl OptOfi {
         };
 
         unsafe {
-            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &mut (*eq).fid, 0);
+            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &raw mut (*eq).fid, 0);
             if ret != 0 {
                 eprintln!("Error binding EQ: {}", ret);
                 Err(FabricError::InitError(-ret as u32))?;
             }
             let flags = (libfabric_sys::FI_TRANSMIT | libfabric_sys::FI_RECV) as u64
                 | libfabric_sys::FI_SELECTIVE_COMPLETION;
-            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &mut (*cq).fid, flags);
+            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &raw mut (*cq).fid, flags);
             if ret != 0 {
                 eprintln!("Error binding CQ: {}", ret);
                 Err(FabricError::InitError(-ret as u32))?;
             }
-            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &mut (*av).fid, 0);
+            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &raw mut (*av).fid, 0);
             if ret != 0 {
                 eprintln!("Error binding AV: {}", ret);
                 Err(FabricError::InitError(-ret as u32))?;
             }
             let ret = libfabric_sys::inlined_fi_ep_bind(
                 ep,
-                &mut (*put_cntr).fid,
+                &raw mut (*put_cntr).fid,
                 libfabric_sys::FI_WRITE as u64,
             );
             if ret != 0 {
@@ -1081,7 +1081,7 @@ impl OptOfi {
             }
             let ret = libfabric_sys::inlined_fi_ep_bind(
                 ep,
-                &mut (*get_cntr).fid,
+                &raw mut (*get_cntr).fid,
                 libfabric_sys::FI_READ as u64,
             );
             if ret != 0 {
@@ -1100,16 +1100,16 @@ impl OptOfi {
         let address_bytes = unsafe {
             let mut len = 0;
             let ret =
-                libfabric_sys::inlined_fi_getname(&mut (*ep).fid, std::ptr::null_mut(), &mut len);
+                libfabric_sys::inlined_fi_getname(&raw mut (*ep).fid, std::ptr::null_mut(), &raw mut len);
             if ret != -(libfabric_sys::FI_ETOOSMALL as i32) {
                 eprintln!("Error getting endpoint name: {}", ret);
                 Err(FabricError::InitError(-ret as u32))?;
             }
             let mut addr = vec![0u8; len];
             let ret = libfabric_sys::inlined_fi_getname(
-                &mut (*ep).fid,
+                &raw mut (*ep).fid,
                 addr.as_mut_ptr().cast(),
-                &mut len,
+                &raw mut len,
             );
             if ret != 0 {
                 eprintln!("Error getting endpoint name: {}", ret);
@@ -1206,7 +1206,7 @@ impl OptOfi {
                 libfabric_sys::inlined_fi_query_collective(
                     domain,
                     libfabric_sys::fi_collective_op_FI_ALLGATHER,
-                    &mut attr,
+                    &raw mut attr,
                     0,
                 )
             }) == 0
@@ -1254,7 +1254,7 @@ impl OptOfi {
                 cg.ep,
                 data_type,
                 libfabric_sys::fi_op_FI_SUM,
-                &mut count as *mut usize,
+                &raw mut count,
             )
         };
         avail &= if ret != 0 { false } else { true };
@@ -1264,7 +1264,7 @@ impl OptOfi {
                 cg.ep,
                 data_type,
                 libfabric_sys::fi_op_FI_ATOMIC_READ,
-                &mut count as *mut usize,
+                &raw mut count,
             )
         };
         avail &= if ret != 0 { false } else { true };
@@ -1274,7 +1274,7 @@ impl OptOfi {
                 cg.ep,
                 data_type,
                 libfabric_sys::fi_op_FI_CSWAP,
-                &mut count as *mut usize,
+                &raw mut count,
             )
         };
         avail &= if ret != 0 { false } else { true };
@@ -1309,7 +1309,7 @@ impl OptOfi {
                     cg.ep,
                     data_type,
                     fi_op,
-                    &mut count as *mut usize,
+                    &raw mut count,
                 )
             };
             avail &= if ret != 0 { false } else { true };
@@ -1319,7 +1319,7 @@ impl OptOfi {
                     cg.ep,
                     data_type,
                     fi_op,
-                    &mut count as *mut usize,
+                    &raw mut count,
                 )
             };
             avail &= if ret != 0 { false } else { true };
@@ -1329,7 +1329,7 @@ impl OptOfi {
                     cg.ep,
                     data_type,
                     fi_op,
-                    &mut count as *mut usize,
+                    &raw mut count,
                 )
             };
             avail &= if ret != 0 { false } else { true };
@@ -1452,7 +1452,7 @@ impl OptOfi {
             attr.op = reduce_fi_op;
         }
         return unsafe {
-            libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &mut attr, 0)
+            libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &raw mut attr, 0)
         } == 0;
     }
 
@@ -1481,7 +1481,7 @@ impl OptOfi {
             let mut av_set = MaybeUninit::<*mut libfabric_sys::fid_av_set>::uninit();
             let res = libfabric_sys::inlined_fi_av_set(
                 cg.av,
-                &mut av_set_attr,
+                &raw mut av_set_attr,
                 av_set.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -1506,7 +1506,7 @@ impl OptOfi {
 
         let av_set_addr = unsafe {
             let mut addr: u64 = 0;
-            let ret = libfabric_sys::inlined_fi_av_set_addr(av_set, &mut addr);
+            let ret = libfabric_sys::inlined_fi_av_set_addr(av_set, &raw mut addr);
             if ret != 0 {
                 panic!("Error getting AV set address: {}", ret);
             }
@@ -1526,14 +1526,14 @@ impl OptOfi {
                     av_set,
                     0,
                     mc.as_mut_ptr(),
-                    (&mut ctx) as *mut libfabric_sys::fi_context2 as *mut libc::c_void,
+                    &raw mut ctx as *mut libc::c_void,
                 )
             };
             if ret != 0 {
                 panic!("Error registering memory for MC group: {}", ret);
             }
             cg.wait_for_join_event(
-                (&mut ctx) as *mut libfabric_sys::fi_context2 as *mut libc::c_void,
+                &raw mut ctx as *mut libc::c_void,
             );
             mc.assume_init()
         };
@@ -1566,9 +1566,9 @@ impl OptOfi {
             {
                 let err = libfabric_sys::inlined_fi_mr_raw_attr(
                     mr,
-                    &mut base_addr,
+                    &raw mut base_addr,
                     raw_key.as_mut_ptr().cast(),
-                    &mut key_size,
+                    &raw mut key_size,
                     0,
                 );
 
@@ -1578,7 +1578,7 @@ impl OptOfi {
 
                 let raw_key_len = raw_key.len();
                 raw_key[raw_key_len - std::mem::size_of::<u64>()..].copy_from_slice(
-                    std::slice::from_raw_parts(&base_addr as *const u64 as *const u8, 8),
+                    std::slice::from_raw_parts(&raw const base_addr as *const u8, 8),
                 );
                 raw_key
             } else {
@@ -1589,11 +1589,11 @@ impl OptOfi {
 
                 let mut bytes = vec![0; std::mem::size_of::<u64>() + std::mem::size_of::<usize>()];
                 bytes[..std::mem::size_of::<u64>()].copy_from_slice(std::slice::from_raw_parts(
-                    &key as *const u64 as *const u8,
+                    &raw const key as *const u8,
                     std::mem::size_of::<u64>(),
                 ));
                 bytes[std::mem::size_of::<u64>()..].copy_from_slice(std::slice::from_raw_parts(
-                    &base_addr as *const u64 as *const u8,
+                    &raw const base_addr as *const u8,
                     std::mem::size_of::<usize>(),
                 ));
 
@@ -1603,7 +1603,7 @@ impl OptOfi {
 
         key_bytes.extend(unsafe {
             std::slice::from_raw_parts(
-                &addr_size as *const usize as *const u8,
+                &raw const addr_size as *const u8,
                 std::mem::size_of::<usize>(),
             )
         });
@@ -1613,12 +1613,12 @@ impl OptOfi {
 
     fn decode_remote_mem_info(&self, chunk: &[u8]) -> RemoteMemAddressInfo {
         let addr_len = unsafe {
-            *(chunk[chunk.len() - std::mem::size_of::<usize>()..].as_ptr() as *const u64)
+            *chunk[chunk.len() - std::mem::size_of::<usize>()..].as_ptr().cast::<u64>()
         };
         let key_addr = unsafe {
-            *(chunk[chunk.len() - std::mem::size_of::<usize>() - std::mem::size_of::<u64>()
+            *chunk[chunk.len() - std::mem::size_of::<usize>() - std::mem::size_of::<u64>()
                 ..chunk.len() - std::mem::size_of::<usize>()]
-                .as_ptr() as *const u64)
+                .as_ptr().cast::<u64>()
         };
         let mut key = chunk
             [..chunk.len() - std::mem::size_of::<usize>() - std::mem::size_of::<u64>()]
@@ -1635,7 +1635,7 @@ impl OptOfi {
                     key_addr,
                     key.as_mut_ptr(),
                     key.len(),
-                    &mut mapped_key,
+                    &raw mut mapped_key,
                     0,
                 )
             };
@@ -1650,7 +1650,7 @@ impl OptOfi {
         } else {
             let mut key_mapped = 0u64;
             unsafe {
-                std::slice::from_raw_parts_mut(&mut key_mapped as *mut u64 as *mut u8, 8)
+                std::slice::from_raw_parts_mut(&raw mut key_mapped as *mut u8, 8)
                     .copy_from_slice(&key)
             };
             RemoteMemAddressInfo {
@@ -1773,7 +1773,7 @@ impl OptOfi {
             libfabric_sys::inlined_fi_query_collective(
                 self.domain,
                 libfabric_sys::fi_collective_op_FI_BARRIER,
-                &mut coll_attr,
+                &raw mut coll_attr,
                 0,
             )
         };
@@ -1980,11 +1980,11 @@ impl OptOfi {
             return Ok(());
         }
         // SAFETY: `mr` is a live MR (fn contract) and `comm_group.ep` is the valid endpoint owned by the comm group; both derefs and the FFI call use those live objects.
-        let ret = unsafe { libfabric_sys::inlined_fi_mr_bind(mr, &mut (*self.comm_group.ep).fid, 0) };
+        let ret = unsafe { libfabric_sys::inlined_fi_mr_bind(mr, &raw mut (*self.comm_group.ep).fid, 0) };
         if ret != 0 {
             eprintln!("Error binding memory region to endpoint: {}", ret);
             // SAFETY: `mr` is a live MR (fn contract); the bind failed so the MR is closed here and not used afterwards (error is returned).
-            unsafe { close_fid("memory region", &mut (*mr).fid) };
+            unsafe { close_fid("memory region", &raw mut (*mr).fid) };
             Err(AllocError::FabricAllocationError(-ret as i32))?;
         }
         // SAFETY: `mr` is a live MR (fn contract), bound to the endpoint above.
@@ -1992,7 +1992,7 @@ impl OptOfi {
         if ret != 0 {
             eprintln!("Error enabling memory region: {}", ret);
             // SAFETY: `mr` is a live MR (fn contract); enabling failed so it is closed here and not used afterwards (error is returned).
-            unsafe { close_fid("memory region", &mut (*mr).fid) };
+            unsafe { close_fid("memory region", &raw mut (*mr).fid) };
             Err(AllocError::FabricAllocationError(-ret as i32))?;
         }
         Ok(())
@@ -2012,7 +2012,7 @@ impl OptOfi {
             let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
             let ret = libfabric_sys::inlined_fi_mr_reg(
                 self.domain,
-                ptr as *mut libc::c_void,
+                ptr.cast::<libc::c_void>(),
                 len,
                 (libfabric_sys::FI_READ
                     | libfabric_sys::FI_WRITE
@@ -2097,7 +2097,7 @@ impl OptOfi {
                 .map_anon()
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
             // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr() as *mut u8;
+            let mem_base_ptr = mmap.as_ptr().cast_mut();
             (
                 LibfabricSysOptMem::Mmap(Arc::new(mmap)),
                 mem_base_ptr,
@@ -2144,7 +2144,7 @@ impl OptOfi {
             let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
             let ret = libfabric_sys::inlined_fi_mr_reg(
                 self.domain,
-                mem_base_ptr as *mut libc::c_void,
+                mem_base_ptr.cast::<libc::c_void>(),
                 aligned_size,
                 (libfabric_sys::FI_READ
                     | libfabric_sys::FI_WRITE
@@ -2231,7 +2231,7 @@ impl OptOfi {
                 .map_anon()
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
             // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr() as *mut u8;
+            let mem_base_ptr = mmap.as_ptr().cast_mut();
             (
                 LibfabricSysOptMem::Mmap(Arc::new(mmap)),
                 mem_base_ptr,
@@ -2246,7 +2246,7 @@ impl OptOfi {
             let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
             let ret = libfabric_sys::inlined_fi_mr_reg(
                 self.domain,
-                mem_base_ptr as *mut libc::c_void,
+                mem_base_ptr.cast::<libc::c_void>(),
                 aligned_size,
                 (libfabric_sys::FI_READ
                     | libfabric_sys::FI_WRITE
@@ -2485,14 +2485,14 @@ impl OptOfi {
             .expect("PMI barrier failed during final OFI teardown sync");
 
         unsafe {
-            close_fid("endpoint", &mut (*self.comm_group.ep).fid);
-            close_fid("write counter", &mut (*self.comm_group.put_cntr).fid);
-            close_fid("read counter", &mut (*self.comm_group.get_cntr).fid);
-            close_fid("completion queue", &mut (*self.comm_group.cq).fid);
-            close_fid("event queue", &mut (*self.comm_group.eq).fid);
-            close_fid("address vector", &mut (*self.comm_group.av).fid);
-            close_fid("domain", &mut (*self.domain).fid);
-            close_fid("fabric", &mut (*self.fabric).fid);
+            close_fid("endpoint", &raw mut (*self.comm_group.ep).fid);
+            close_fid("write counter", &raw mut (*self.comm_group.put_cntr).fid);
+            close_fid("read counter", &raw mut (*self.comm_group.get_cntr).fid);
+            close_fid("completion queue", &raw mut (*self.comm_group.cq).fid);
+            close_fid("event queue", &raw mut (*self.comm_group.eq).fid);
+            close_fid("address vector", &raw mut (*self.comm_group.av).fid);
+            close_fid("domain", &raw mut (*self.domain).fid);
+            close_fid("fabric", &raw mut (*self.fabric).fid);
             libfabric_sys::fi_freeinfo(self.comm_group.info_entry);
         }
         trace!(target: "drop", "end teardown libfabric-sys OptOfi");
@@ -2843,7 +2843,7 @@ impl std::fmt::Debug for LibfabricSysOptAlloc {
             &format_args!(
                 "{} ({:?}): {}",
                 self.fabric_ref_cnt_offset,
-                self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0) as *const AtomicUsize,
+                self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast::<AtomicUsize>(),
                 fabric_ref_count
             ),
         );
@@ -2859,7 +2859,7 @@ impl std::fmt::Debug for LibfabricSysOptAlloc {
                 &format_args!(
                     "{} ({:?}): {}, {}",
                     self.rt_ref_cnt_offset,
-                    self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1) as *const AtomicUsize,
+                    self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast::<AtomicUsize>(),
                     rt_ref_count,
                     padding,
                 ),
@@ -3329,7 +3329,7 @@ impl LibfabricSysOptAlloc {
         if pe == self.ofi.my_pe {
             // SAFETY: `src_addr` is readable for `len * size_of::<T>()` bytes and the destination `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`); `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
-                src_addr.as_ptr() as *const u8,
+                src_addr.as_ptr().cast::<u8>(),
                 (self.start() + offset) as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
             ); }
@@ -3339,8 +3339,8 @@ impl LibfabricSysOptAlloc {
         if let Some(addr) = self.same_node_addr(pe, offset) {
             // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
-                src_addr.as_ptr() as *const u8,
-                addr.as_ptr::<u8>() as *mut u8,
+                src_addr.as_ptr().cast::<u8>(),
+                addr.as_ptr::<u8>().cast_mut(),
                 src_addr.len() * std::mem::size_of::<T>(),
             ); }
             return;
@@ -3441,7 +3441,7 @@ impl LibfabricSysOptAlloc {
             // SAFETY: the source `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`) and `dst_addr` is writable for `len * size_of::<T>()` bytes; `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
                 (self.start() + offset) as *const u8,
-                dst_addr.as_mut_ptr() as *mut u8,
+                dst_addr.as_mut_ptr().cast::<u8>(),
                 dst_addr.len() * std::mem::size_of::<T>(),
             ); }
             return;
@@ -3451,7 +3451,7 @@ impl LibfabricSysOptAlloc {
             // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
                 addr.as_ptr::<u8>(),
-                dst_addr.as_mut_ptr() as *mut u8,
+                dst_addr.as_mut_ptr().cast::<u8>(),
                 dst_addr.len() * std::mem::size_of::<T>(),
             ); }
             return;
@@ -3524,7 +3524,7 @@ impl LibfabricSysOptAlloc {
                         "GET: from PE {} at addr {:?} to local addr {:?} len {}",
                         pe,
                         remote_src_addr,
-                        &mut dst_addr[curr_idx..curr_idx + msg_len] as *mut [T],
+                        &raw mut dst_addr[curr_idx..curr_idx + msg_len],
                         msg_len * std::mem::size_of::<T>()
                     );
                     libfabric_sys::inlined_fi_read(
@@ -3559,7 +3559,7 @@ impl LibfabricSysOptAlloc {
             // SAFETY: the source `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`) and `dst_addr` is writable for `len * size_of::<T>()` bytes; `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
                 (self.start() + offset) as *const u8,
-                dst_addr.as_mut_ptr() as *mut u8,
+                dst_addr.as_mut_ptr().cast::<u8>(),
                 dst_addr.len() * std::mem::size_of::<T>(),
             ); }
             return;
@@ -3569,7 +3569,7 @@ impl LibfabricSysOptAlloc {
             // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
                 addr.as_ptr::<u8>(),
-                dst_addr.as_mut_ptr() as *mut u8,
+                dst_addr.as_mut_ptr().cast::<u8>(),
                 dst_addr.len() * std::mem::size_of::<T>(),
             ); }
             return;
@@ -3627,7 +3627,7 @@ impl LibfabricSysOptAlloc {
         if pe == self.ofi.my_pe {
             // SAFETY: `src_addr` is readable for `len * size_of::<T>()` bytes and the destination `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`); `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
-                src_addr.as_ptr() as *const u8,
+                src_addr.as_ptr().cast::<u8>(),
                 (self.start() + offset) as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
             ); }
@@ -3637,8 +3637,8 @@ impl LibfabricSysOptAlloc {
         if let Some(addr) = self.same_node_addr(pe, offset) {
             // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
-                src_addr.as_ptr() as *const u8,
-                addr.as_ptr::<u8>() as *mut u8,
+                src_addr.as_ptr().cast::<u8>(),
+                addr.as_ptr::<u8>().cast_mut(),
                 src_addr.len() * std::mem::size_of::<T>(),
             ); }
             return Vec::new();
@@ -3712,7 +3712,7 @@ impl LibfabricSysOptAlloc {
                 data: 0,
             };
             cg.post_ticketed(&cg.put_cnt, || unsafe {
-                libfabric_sys::inlined_fi_writemsg(cg.ep, &msg, flags)
+                libfabric_sys::inlined_fi_writemsg(cg.ep, &raw const msg, flags)
             });
             tickets.push(ticket);
 
@@ -3741,7 +3741,7 @@ impl LibfabricSysOptAlloc {
             // SAFETY: the source `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`) and `dst_addr` is writable for `len * size_of::<T>()` bytes; `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
                 (self.start() + offset) as *const u8,
-                dst_addr.as_mut_ptr() as *mut u8,
+                dst_addr.as_mut_ptr().cast::<u8>(),
                 dst_addr.len() * std::mem::size_of::<T>(),
             ); }
             return Vec::new();
@@ -3751,7 +3751,7 @@ impl LibfabricSysOptAlloc {
             // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
                 addr.as_ptr::<u8>(),
-                dst_addr.as_mut_ptr() as *mut u8,
+                dst_addr.as_mut_ptr().cast::<u8>(),
                 dst_addr.len() * std::mem::size_of::<T>(),
             ); }
             return Vec::new();
@@ -3787,7 +3787,7 @@ impl LibfabricSysOptAlloc {
                 let byte_len = seg_len * elem_size;
                 iovs.push(libfabric_sys::iovec {
                     // SAFETY: `seg_start < dst_addr.len()` (loop condition), so the offset stays within the `dst_addr` slice.
-                    iov_base: unsafe { dst_ptr.add(seg_start) } as *mut std::ffi::c_void,
+                    iov_base: unsafe { dst_ptr.add(seg_start) }.cast::<std::ffi::c_void>(),
                     iov_len: byte_len,
                 });
                 rma_iovs.push(libfabric_sys::fi_rma_iov {
@@ -3813,7 +3813,7 @@ impl LibfabricSysOptAlloc {
                 data: 0,
             };
             cg.post_ticketed(&cg.get_cnt, || unsafe {
-                libfabric_sys::inlined_fi_readmsg(cg.ep, &msg, libfabric_sys::FI_COMPLETION as u64)
+                libfabric_sys::inlined_fi_readmsg(cg.ep, &raw const msg, libfabric_sys::FI_COMPLETION as u64)
             });
             tickets.push(ticket);
 
@@ -4077,11 +4077,11 @@ impl LibfabricSysOptAlloc {
             key: remote_key,
         };
         let msg = libfabric_sys::fi_msg_atomic {
-            msg_iov: &ioc,
+            msg_iov: &raw const ioc,
             desc: desc.as_mut_ptr(),
             iov_count: 1,
             addr: cg.mapped_addresses[pe],
-            rma_iov: &rma_ioc,
+            rma_iov: &raw const rma_ioc,
             rma_iov_count: 1,
             datatype: data_type,
             op: fi_op,
@@ -4089,7 +4089,7 @@ impl LibfabricSysOptAlloc {
             data: 0,
         };
         cg.post_ticketed(&cg.put_cnt, || unsafe {
-            libfabric_sys::inlined_fi_atomicmsg(cg.ep, &msg, libfabric_sys::FI_COMPLETION as u64)
+            libfabric_sys::inlined_fi_atomicmsg(cg.ep, &raw const msg, libfabric_sys::FI_COMPLETION as u64)
         });
         ticket
     }
@@ -4160,15 +4160,15 @@ impl LibfabricSysOptAlloc {
             key: remote_key,
         };
         let mut result_ioc = libfabric_sys::fi_ioc {
-            addr: result.as_mut_ptr() as *mut std::ffi::c_void,
+            addr: result.as_mut_ptr().cast::<std::ffi::c_void>(),
             count: 1,
         };
         let msg = libfabric_sys::fi_msg_atomic {
-            msg_iov: &ioc,
+            msg_iov: &raw const ioc,
             desc: desc.as_mut_ptr(),
             iov_count: 1,
             addr: cg.mapped_addresses[pe],
-            rma_iov: &rma_ioc,
+            rma_iov: &raw const rma_ioc,
             rma_iov_count: 1,
             datatype: data_type,
             op: fi_op,
@@ -4178,8 +4178,8 @@ impl LibfabricSysOptAlloc {
         cg.post_ticketed(&cg.get_cnt, || unsafe {
             libfabric_sys::inlined_fi_fetch_atomicmsg(
                 cg.ep,
-                &msg,
-                &mut result_ioc,
+                &raw const msg,
+                &raw mut result_ioc,
                 result_desc.as_mut_ptr(),
                 1,
                 libfabric_sys::FI_COMPLETION as u64,
@@ -4242,15 +4242,15 @@ impl LibfabricSysOptAlloc {
             key: remote_key,
         };
         let mut result_ioc = libfabric_sys::fi_ioc {
-            addr: result.as_mut_ptr() as *mut std::ffi::c_void,
+            addr: result.as_mut_ptr().cast::<std::ffi::c_void>(),
             count: 1,
         };
         let msg = libfabric_sys::fi_msg_atomic {
-            msg_iov: &ioc,
+            msg_iov: &raw const ioc,
             desc: desc.as_mut_ptr(),
             iov_count: 1,
             addr: cg.mapped_addresses[pe],
-            rma_iov: &rma_ioc,
+            rma_iov: &raw const rma_ioc,
             rma_iov_count: 1,
             datatype: rust_type_to_fi_type::<T>().expect("Unsupported type for atomic operation"),
             op: libfabric_sys::fi_op_FI_CSWAP,
@@ -4260,11 +4260,11 @@ impl LibfabricSysOptAlloc {
         cg.post_ticketed(&cg.get_cnt, || unsafe {
             libfabric_sys::inlined_fi_compare_atomicmsg(
                 cg.ep,
-                &msg,
-                &compare_ioc,
+                &raw const msg,
+                &raw const compare_ioc,
                 compare_desc.as_mut_ptr(),
                 1,
-                &mut result_ioc,
+                &raw mut result_ioc,
                 result_desc.as_mut_ptr(),
                 1,
                 libfabric_sys::FI_COMPLETION as u64,
@@ -4402,7 +4402,7 @@ impl LibfabricSysOptAlloc {
             Some(res) => res,
             None => {
                 let res_buf =
-                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr() as *mut T, src.len()) }; // if result is None, we are doing an in-place reduce or we reduce on a non-root PE, so we can reuse the source buffer as the destination buffer since it is either the destination or will be ignored by non-root PEs
+                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len()) }; // if result is None, we are doing an in-place reduce or we reduce on a non-root PE, so we can reuse the source buffer as the destination buffer since it is either the destination or will be ignored by non-root PEs
                 res_buf
             }
         };
@@ -4443,7 +4443,7 @@ impl LibfabricSysOptAlloc {
             Some(res) => res,
             None => {
                 let res_buf =
-                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr() as *mut T, src.len()) }; // if result is None, we are a non-root PE, so we can reuse the source buffer as the destination buffer since it will be ignored.
+                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len()) }; // if result is None, we are a non-root PE, so we can reuse the source buffer as the destination buffer since it will be ignored.
                 res_buf
             }
         };
@@ -4627,7 +4627,7 @@ impl Drop for LibfabricSysOptAlloc {
             // segment is released by field destruction.
             drop(self.mcast_group.take());
             unsafe {
-                close_fid("memory region", &mut (*self.mr).fid);
+                close_fid("memory region", &raw mut (*self.mr).fid);
             }
         }
     }

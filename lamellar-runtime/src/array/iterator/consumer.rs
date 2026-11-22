@@ -149,13 +149,12 @@ impl<I: IterConsumer> Iterator for IterScheduleIter<I> {
                     let mut rng = rng();
                     let mut workers = (0..siblings.len()).collect::<Vec<usize>>();
                     workers.shuffle(&mut rng);
-                    if let Some(worker) = workers.pop() {
-                        if let Some((start, end)) = siblings[worker].steal() {
+                    if let Some(worker) = workers.pop()
+                        && let Some((start, end)) = siblings[worker].steal() {
                             *iter = iter.init(start, end - start);
                             range.set_range(start, end);
                             next = inner_next(iter);
                         }
-                    }
                 }
                 next
             }

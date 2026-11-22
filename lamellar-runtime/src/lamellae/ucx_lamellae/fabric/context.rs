@@ -105,7 +105,7 @@ impl Context {
             ucp_init_version(
                 UCP_API_MAJOR,
                 UCP_API_MINOR,
-                &params,
+                &raw const params,
                 config.handle,
                 handle.as_mut_ptr(),
             )

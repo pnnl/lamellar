@@ -714,28 +714,28 @@ pub(crate) fn net_atomic_op<T: 'static>(op: &AtomicOp<T>, dst_addr: &CommAllocAd
     unsafe {
         if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u8>() {
             // println!("im here u8");
-            typed_atomic_op::<u8, T>(op, dst_addr.as_ptr() as *const u8)
+            typed_atomic_op::<u8, T>(op, dst_addr.as_ptr::<u8>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u16>() {
             // println!("im here u16");
-            typed_atomic_op::<u16, T>(op, dst_addr.as_ptr() as *const u16)
+            typed_atomic_op::<u16, T>(op, dst_addr.as_ptr::<u16>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u32>() {
-            typed_atomic_op::<u32, T>(op, dst_addr.as_ptr() as *const u32)
+            typed_atomic_op::<u32, T>(op, dst_addr.as_ptr::<u32>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u64>() {
-            typed_atomic_op::<u64, T>(op, dst_addr.as_ptr() as *const u64)
+            typed_atomic_op::<u64, T>(op, dst_addr.as_ptr::<u64>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<usize>() {
-            typed_atomic_op::<usize, T>(op, dst_addr.as_ptr() as *const usize)
+            typed_atomic_op::<usize, T>(op, dst_addr.as_ptr::<usize>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i8>() {
-            typed_atomic_op::<i8, T>(op, dst_addr.as_ptr() as *const i8)
+            typed_atomic_op::<i8, T>(op, dst_addr.as_ptr::<i8>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i16>() {
             // println!("im here i16");
-            typed_atomic_op::<i16, T>(op, dst_addr.as_ptr() as *const i16)
+            typed_atomic_op::<i16, T>(op, dst_addr.as_ptr::<i16>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i32>() {
-            typed_atomic_op::<i32, T>(op, dst_addr.as_ptr() as *const i32)
+            typed_atomic_op::<i32, T>(op, dst_addr.as_ptr::<i32>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i64>() {
             // println!("im here i64");
-            typed_atomic_op::<i64, T>(op, dst_addr.as_ptr() as *const i64)
+            typed_atomic_op::<i64, T>(op, dst_addr.as_ptr::<i64>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<isize>() {
-            typed_atomic_op::<isize, T>(op, dst_addr.as_ptr() as *const isize)
+            typed_atomic_op::<isize, T>(op, dst_addr.as_ptr::<isize>())
         } else {
             panic!("Unsupported atomic operation type");
         }
@@ -750,25 +750,25 @@ pub(crate) fn net_atomic_fetch_op<T: 'static>(
     unsafe {
         // println!("dst_addr: {:?}", (dst_addr.as_ptr() as *const usize).read());
         if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u8>() {
-            typed_atomic_fetch_op::<u8, T>(op, dst_addr.as_ptr() as *const u8, result)
+            typed_atomic_fetch_op::<u8, T>(op, dst_addr.as_ptr::<u8>(), result)
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u16>() {
-            typed_atomic_fetch_op::<u16, T>(op, dst_addr.as_ptr() as *const u16, result)
+            typed_atomic_fetch_op::<u16, T>(op, dst_addr.as_ptr::<u16>(), result)
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u32>() {
-            typed_atomic_fetch_op::<u32, T>(op, dst_addr.as_ptr() as *const u32, result)
+            typed_atomic_fetch_op::<u32, T>(op, dst_addr.as_ptr::<u32>(), result)
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u64>() {
-            typed_atomic_fetch_op::<u64, T>(op, dst_addr.as_ptr() as *const u64, result)
+            typed_atomic_fetch_op::<u64, T>(op, dst_addr.as_ptr::<u64>(), result)
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<usize>() {
-            typed_atomic_fetch_op::<usize, T>(op, dst_addr.as_ptr() as *const usize, result)
+            typed_atomic_fetch_op::<usize, T>(op, dst_addr.as_ptr::<usize>(), result)
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i8>() {
-            typed_atomic_fetch_op::<i8, T>(op, dst_addr.as_ptr() as *const i8, result)
+            typed_atomic_fetch_op::<i8, T>(op, dst_addr.as_ptr::<i8>(), result)
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i16>() {
-            typed_atomic_fetch_op::<i16, T>(op, dst_addr.as_ptr() as *const i16, result)
+            typed_atomic_fetch_op::<i16, T>(op, dst_addr.as_ptr::<i16>(), result)
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i32>() {
-            typed_atomic_fetch_op::<i32, T>(op, dst_addr.as_ptr() as *const i32, result)
+            typed_atomic_fetch_op::<i32, T>(op, dst_addr.as_ptr::<i32>(), result)
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i64>() {
-            typed_atomic_fetch_op::<i64, T>(op, dst_addr.as_ptr() as *const i64, result)
+            typed_atomic_fetch_op::<i64, T>(op, dst_addr.as_ptr::<i64>(), result)
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<isize>() {
-            typed_atomic_fetch_op::<isize, T>(op, dst_addr.as_ptr() as *const isize, result)
+            typed_atomic_fetch_op::<isize, T>(op, dst_addr.as_ptr::<isize>(), result)
         } else {
             panic!("Unsupported atomic operation type");
         }
@@ -782,56 +782,56 @@ pub(crate) fn net_atomic_compare_exchange<T: Copy + 'static>(
 ) -> Result<T, T> {
     unsafe {
         if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u8>() {
-            typed_atomic_compare_exchange::<u8, T>(current, new, dst_addr.as_ptr() as *const u8)
+            typed_atomic_compare_exchange::<u8, T>(current, new, dst_addr.as_ptr::<u8>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u16>() {
             typed_atomic_compare_exchange::<u16, T>(
                 current,
                 new,
-                dst_addr.as_ptr() as *const u16,
+                dst_addr.as_ptr::<u16>(),
             )
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u32>() {
             typed_atomic_compare_exchange::<u32, T>(
                 current,
                 new,
-                dst_addr.as_ptr() as *const u32,
+                dst_addr.as_ptr::<u32>(),
             )
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u64>() {
             typed_atomic_compare_exchange::<u64, T>(
                 current,
                 new,
-                dst_addr.as_ptr() as *const u64,
+                dst_addr.as_ptr::<u64>(),
             )
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<usize>() {
             typed_atomic_compare_exchange::<usize, T>(
                 current,
                 new,
-                dst_addr.as_ptr() as *const usize,
+                dst_addr.as_ptr::<usize>(),
             )
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i8>() {
-            typed_atomic_compare_exchange::<i8, T>(current, new, dst_addr.as_ptr() as *const i8)
+            typed_atomic_compare_exchange::<i8, T>(current, new, dst_addr.as_ptr::<i8>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i16>() {
             typed_atomic_compare_exchange::<i16, T>(
                 current,
                 new,
-                dst_addr.as_ptr() as *const i16,
+                dst_addr.as_ptr::<i16>(),
             )
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i32>() {
             typed_atomic_compare_exchange::<i32, T>(
                 current,
                 new,
-                dst_addr.as_ptr() as *const i32,
+                dst_addr.as_ptr::<i32>(),
             )
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i64>() {
             typed_atomic_compare_exchange::<i64, T>(
                 current,
                 new,
-                dst_addr.as_ptr() as *const i64,
+                dst_addr.as_ptr::<i64>(),
             )
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<isize>() {
             typed_atomic_compare_exchange::<isize, T>(
                 current,
                 new,
-                dst_addr.as_ptr() as *const isize,
+                dst_addr.as_ptr::<isize>(),
             )
         } else {
             panic!("Unsupported atomic operation type");
@@ -847,31 +847,31 @@ unsafe fn typed_atomic_op<A: AsAtomic, T>(op: &AtomicOp<T>, dst: *const A) {
     match op {
         AtomicOp::Write(val) => {
             // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-            unsafe { A::store(dst as *mut A, **val) };
+            unsafe { A::store(dst.cast_mut(), **val) };
         }
         AtomicOp::Sum(val) => {
             // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-            unsafe { A::fetch_add(dst as *mut A, **val) };
+            unsafe { A::fetch_add(dst.cast_mut(), **val) };
         }
         AtomicOp::Sub(val) => {
             // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-            unsafe { A::fetch_sub(dst as *mut A, **val) };
+            unsafe { A::fetch_sub(dst.cast_mut(), **val) };
         }
         AtomicOp::Prod(val) => {
             // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-            unsafe { A::fetch_mul(dst as *mut A, **val) };
+            unsafe { A::fetch_mul(dst.cast_mut(), **val) };
         }
         AtomicOp::BitOr(val) => {
             // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-            unsafe { A::fetch_or(dst as *mut A, **val) };
+            unsafe { A::fetch_or(dst.cast_mut(), **val) };
         }
         AtomicOp::BitXor(val) => {
             // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-            unsafe { A::fetch_xor(dst as *mut A, **val) };
+            unsafe { A::fetch_xor(dst.cast_mut(), **val) };
         }
         AtomicOp::BitAnd(val) => {
             // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-            unsafe { A::fetch_and(dst as *mut A, **val) };
+            unsafe { A::fetch_and(dst.cast_mut(), **val) };
         }
         AtomicOp::Read(_) => {
             panic!("Read atomic op not supported in this context");
@@ -902,25 +902,25 @@ unsafe fn typed_atomic_fetch_op<A: AsAtomic, T>(op: &AtomicOp<T>, dst: *const A,
     let op = unsafe { std::mem::transmute::<&AtomicOp<T>, &AtomicOp<A>>(op) };
     let res = match op {
         // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-        AtomicOp::FetchMin(val) => unsafe { A::fetch_min(dst as *mut A, **val) },
+        AtomicOp::FetchMin(val) => unsafe { A::fetch_min(dst.cast_mut(), **val) },
         // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-        AtomicOp::FetchMax(val) => unsafe { A::fetch_max(dst as *mut A, **val) },
+        AtomicOp::FetchMax(val) => unsafe { A::fetch_max(dst.cast_mut(), **val) },
         // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-        AtomicOp::FetchSum(val) => unsafe { A::fetch_add(dst as *mut A, **val) },
+        AtomicOp::FetchSum(val) => unsafe { A::fetch_add(dst.cast_mut(), **val) },
         // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-        AtomicOp::FetchSub(val) => unsafe { A::fetch_sub(dst as *mut A, **val) },
+        AtomicOp::FetchSub(val) => unsafe { A::fetch_sub(dst.cast_mut(), **val) },
         // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-        AtomicOp::FetchProd(val) => unsafe { A::fetch_mul(dst as *mut A, **val) },
+        AtomicOp::FetchProd(val) => unsafe { A::fetch_mul(dst.cast_mut(), **val) },
         // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-        AtomicOp::FetchBitOr(val) => unsafe { A::fetch_or(dst as *mut A, **val) },
+        AtomicOp::FetchBitOr(val) => unsafe { A::fetch_or(dst.cast_mut(), **val) },
         // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-        AtomicOp::FetchBitXor(val) => unsafe { A::fetch_xor(dst as *mut A, **val) },
+        AtomicOp::FetchBitXor(val) => unsafe { A::fetch_xor(dst.cast_mut(), **val) },
         // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-        AtomicOp::FetchBitAnd(val) => unsafe { A::fetch_and(dst as *mut A, **val) },
+        AtomicOp::FetchBitAnd(val) => unsafe { A::fetch_and(dst.cast_mut(), **val) },
         // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
         AtomicOp::Read(_) => unsafe { A::load(dst) },
         // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
-        AtomicOp::Write(val) => unsafe { A::swap(dst as *mut A, **val) },
+        AtomicOp::Write(val) => unsafe { A::swap(dst.cast_mut(), **val) },
         AtomicOp::Cas => panic!("Cas atomic op not supported in this context"),
         // Reject non-fetch variants in fetch path
         AtomicOp::Min(_)
@@ -935,7 +935,7 @@ unsafe fn typed_atomic_fetch_op<A: AsAtomic, T>(op: &AtomicOp<T>, dst: *const A,
         }
     };
     // SAFETY: the caller guarantees `result` points to writable, aligned storage for a `T`, which has the same size and layout as `A` here.
-    unsafe { (result as *mut A).write(res) };
+    unsafe { result.cast::<A>().write(res) };
 }
 
 /// # Safety
@@ -946,15 +946,15 @@ unsafe fn typed_atomic_compare_exchange<A: AsAtomic, T: Copy>(
     dst: *const A,
 ) -> Result<T, T> {
     // SAFETY: `A` is the same-size integer type matching `T` (TypeId dispatch in the callers); the reference is to a live local, so reading it as `A` is valid (alignment of `A` is assumed to be satisfied by the local `T`).
-    let current = unsafe { *(&current as *const T as *const A) };
+    let current = unsafe { *(&raw const current as *const A) };
     // SAFETY: `A` is the same-size integer type matching `T` (TypeId dispatch in the callers); the reference is to a live local, so reading it as `A` is valid (alignment of `A` is assumed to be satisfied by the local `T`).
-    let new = unsafe { *(&new as *const T as *const A) };
+    let new = unsafe { *(&raw const new as *const A) };
     // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, aligned `A` with no conflicting non-atomic access for the duration of the op.
-    match unsafe { A::compare_exchange(dst as *mut A, current, new) } {
+    match unsafe { A::compare_exchange(dst.cast_mut(), current, new) } {
         // SAFETY: `old` is a live local `A` with the same size as `T`; the read reinterprets it back as the original `T`.
-        Ok(old) => Ok(unsafe { *(&old as *const A as *const T) }),
+        Ok(old) => Ok(unsafe { *(&raw const old as *const T) }),
         // SAFETY: `old` is a live local `A` with the same size as `T`; the read reinterprets it back as the original `T`.
-        Err(old) => Err(unsafe { *(&old as *const A as *const T) }),
+        Err(old) => Err(unsafe { *(&raw const old as *const T) }),
     }
 }
 

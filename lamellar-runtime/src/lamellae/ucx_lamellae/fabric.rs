@@ -558,7 +558,7 @@ impl UcxWorld {
                 attach_shmem_segment(job_id, size * num_pes, 8, &shmem_id, alloc_id, true);
             let mem_handle = MemoryHandleInner::map_existing(
                 context,
-                local_segment.base_ptr() as *mut c_void,
+                local_segment.base_ptr().cast::<c_void>(),
                 size * num_pes,
             );
             let (mut same_node_bases, same_node_segments) =
@@ -638,7 +638,7 @@ impl UcxWorld {
                 attach_shmem_segment(self.job_id, size, align, &shmem_id, alloc_id, true);
             let mem_handle = MemoryHandleInner::map_existing(
                 &self.context,
-                local_segment.base_ptr() as *mut c_void,
+                local_segment.base_ptr().cast::<c_void>(),
                 size,
             );
             let (mut same_node_bases, same_node_segments) = build_same_node_segments(
@@ -707,7 +707,7 @@ impl UcxWorld {
     /// was sized at startup from the key of a `ucp_mem_map`-allocated region. Every PE computes the
     /// same key size for the same kind of memory, so all PEs take the error path together.
     pub(crate) fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<UcxAlloc> {
-        let mem_handle = MemoryHandleInner::register_external(&self.context, ptr as *mut std::ffi::c_void, len);
+        let mem_handle = MemoryHandleInner::register_external(&self.context, ptr.cast::<std::ffi::c_void>(), len);
         let exchange_buffer = self.exchange_buffer.as_ref().unwrap();
         let needed = (std::mem::size_of::<usize>() + mem_handle.pack().as_ref().len()) * self.num_pes;
         if needed > exchange_buffer.num_bytes() {
@@ -1148,7 +1148,7 @@ impl std::fmt::Debug for UcxAlloc {
                 "{} ({:?}) cnt: {}",
                 self.fabric_ref_cnt_offset,
                 {
-                    self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0) as *const AtomicUsize
+                    self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast::<AtomicUsize>()
                 },
                 fabric_ref_count
             ),
@@ -1166,7 +1166,7 @@ impl std::fmt::Debug for UcxAlloc {
                     "{} ({:?}) cnt: {}, padding: {}",
                     self.rt_ref_cnt_offset,
                     {
-                        self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1) as *const AtomicUsize
+                        self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast::<AtomicUsize>()
                     },
                     rt_ref_count,
                     padding,
@@ -1562,7 +1562,7 @@ impl UcxAlloc {
         if pe == self.my_pe {
             // SAFETY: local put: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the destination lies in this PE's allocation; src_addr is a live slice (ptr::copy tolerates overlap).
             unsafe { std::ptr::copy(
-                src_addr.as_ptr() as *const u8,
+                src_addr.as_ptr().cast::<u8>(),
                 (self.start() + offset) as *mut u8,
                 src_addr.len() * std::mem::size_of::<T>(),
             ) };
@@ -1573,8 +1573,8 @@ impl UcxAlloc {
         if let Some(addr) = self.same_node_addr(pe, offset) {
             // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
-                src_addr.as_ptr() as *const u8,
-                addr.as_ptr::<u8>() as *mut u8,
+                src_addr.as_ptr().cast::<u8>(),
+                addr.as_ptr::<u8>().cast_mut(),
                 src_addr.len() * std::mem::size_of::<T>(),
             ); }
             trace!(target: "ucx", "Completed same-node put to pe {} at offset {}", pe, offset);
@@ -1596,7 +1596,7 @@ impl UcxAlloc {
             rkey
         );
         let req = self.endpoints[pe].put(
-            src_addr.as_ptr() as _,
+            src_addr.as_ptr().cast(),
             src_addr.len() * std::mem::size_of::<T>(),
             remote_addr + offset,
             rkey,
@@ -1634,7 +1634,7 @@ impl UcxAlloc {
             // SAFETY: local get: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the source lies in this PE's allocation; dst_addr is a live exclusive slice.
             unsafe { std::ptr::copy(
                 (self.start() + offset) as *const u8,
-                dst_addr.as_mut_ptr() as *mut u8,
+                dst_addr.as_mut_ptr().cast::<u8>(),
                 dst_addr.len() * std::mem::size_of::<T>(),
             ) };
             return None;
@@ -1644,7 +1644,7 @@ impl UcxAlloc {
             // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
             unsafe { std::ptr::copy(
                 addr.as_ptr::<u8>(),
-                dst_addr.as_mut_ptr() as *mut u8,
+                dst_addr.as_mut_ptr().cast::<u8>(),
                 dst_addr.len() * std::mem::size_of::<T>(),
             ); }
             return None;
@@ -1752,7 +1752,7 @@ impl UcxAlloc {
         let req = match op {
             AtomicOp::Write(val) => self.endpoints[pe].atomic_swap(
                 val.as_ref().get_ref(),
-                &ATOMIC_PUT_TMP as *const _ as *mut T,
+                &raw const ATOMIC_PUT_TMP as *mut T,
                 remote_addr + offset,
                 rkey,
                 managed,
@@ -1811,7 +1811,7 @@ impl UcxAlloc {
                     );
                 };
                 self.endpoints[pe].atomic_get(
-                    &**zero,
+                    &raw const **zero,
                     result.as_mut_ptr(),
                     remote_addr + offset,
                     rkey,
@@ -1988,7 +1988,7 @@ impl UcxAlloc {
             let res = match result {
                 Some(res) => res,
                 None => unsafe {
-                    std::slice::from_raw_parts_mut(src.as_ptr() as *mut T, src.len())
+                    std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len())
                 },
             };
 
@@ -2018,7 +2018,7 @@ impl UcxAlloc {
             let res = match result {
                 Some(res) => res,
                 None => unsafe {
-                    std::slice::from_raw_parts_mut(src.as_ptr() as *mut T, src.len())
+                    std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len())
                 },
             };
 
@@ -2042,7 +2042,7 @@ impl UcxAlloc {
         if let Some(ucc_team) = &self.ucc_team {
             let (res, root_pe) = match root_src {
                 RootSrcOrSliceMut::Root(src) => (
-                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr() as *mut T, src.len()) },
+                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len()) },
                     ucc_team.team_pe(),
                 ),
                 RootSrcOrSliceMut::NotRoot(result, root_pe) => (result, root_pe),

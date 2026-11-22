@@ -56,7 +56,7 @@ impl<T: Remote> RofiCPutFuture<T> {
                     .expect(&format!("rofi_c_put failed {}", pe))
             }
         } else {
-            unsafe { std::ptr::copy(val as *const T, dst as *mut T, 1) }
+            unsafe { std::ptr::copy(std::ptr::from_ref::<T>(val), dst as *mut T, 1) }
         }
     }
     fn exec_put_buf(&self, pe: usize, src: &MemregionRdmaInputInner<T>) {
@@ -165,7 +165,7 @@ impl<T: Remote> RofiCGetFuture<T> {
             unsafe {
                 std::ptr::copy(
                     src as *const u8,
-                    &mut *self.result as *mut T as *mut u8,
+                    &raw mut *self.result as *mut u8,
                     std::mem::size_of::<T>(),
                 )
             }
@@ -255,7 +255,7 @@ impl<T: Remote> RofiCGetBufferFuture<T> {
             unsafe {
                 std::ptr::copy(
                     src as *const u8,
-                    self.result.as_mut_ptr() as *mut u8,
+                    self.result.as_mut_ptr().cast::<u8>(),
                     self.len * std::mem::size_of::<T>(),
                 )
             }
@@ -340,7 +340,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RofiCGetIntoBufferFuture<T, B> {
             unsafe {
                 std::ptr::copy(
                     src as *const u8,
-                    self.dst.as_mut_slice().as_mut_ptr() as *mut u8,
+                    self.dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                     self.dst.len() * std::mem::size_of::<T>(),
                 )
             }
@@ -447,7 +447,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
             self.wait().expect("rofi_c_wait failed");
         } else {
             trace!("rofi_c put unmanaged val locally addr: {:x?}", self.start());
-            unsafe { std::ptr::copy(&src as *const T, dst as *mut T, 1) }
+            unsafe { std::ptr::copy(&raw const src, dst as *mut T, 1) }
         }
     }
 
@@ -469,7 +469,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
             self.wait().expect("rofi_c_wait failed");
         } else {
             trace!("rofi_c put blocking val locally addr: {:x?}", self.start());
-            unsafe { std::ptr::copy(&src as *const T, dst as *mut T, 1) }
+            unsafe { std::ptr::copy(&raw const src, dst as *mut T, 1) }
         }
     }
 
@@ -550,7 +550,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
                     rofi_c_put(std::slice::from_ref(&src), dst, pe).expect("rofi_c_put failed")
                 }
             } else {
-                unsafe { std::ptr::copy(&src as *const T, dst as *mut T, 1) }
+                unsafe { std::ptr::copy(&raw const src, dst as *mut T, 1) }
             }
         }
         // `src` is a stack local that rofi does not copy, so every put must complete before we return.
@@ -634,7 +634,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
             unsafe {
                 std::ptr::copy(
                     src as *const u8,
-                    &mut val as *mut T as *mut u8,
+                    &raw mut val as *mut u8,
                     std::mem::size_of::<T>(),
                 )
             }
@@ -683,7 +683,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
             unsafe {
                 std::ptr::copy(
                     src as *const u8,
-                    dst.as_mut_ptr() as *mut u8,
+                    dst.as_mut_ptr().cast::<u8>(),
                     len * std::mem::size_of::<T>(),
                 )
             }

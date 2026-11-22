@@ -84,7 +84,7 @@ impl Default for Cmd {
 #[lamellar_prof::prof]
 impl CmdMsg {
     fn as_bytes(&self) -> &[u8] {
-        let pointer = self as *const Self as *const u8;
+        let pointer = std::ptr::from_ref::<Self>(self) as *const u8;
         let size = std::mem::size_of::<Self>();
         unsafe { std::slice::from_raw_parts(pointer, size) }
     }
@@ -362,13 +362,12 @@ impl InnerCQ {
             let mut do_alloc = false;
             let mut min_size = 0;
             for pe in 0..self.num_pes {
-                if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock() {
-                    if alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
+                if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock()
+                    && alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
                         info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
                         do_alloc = true;
                         min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
                     }
-                }
             }
             if do_alloc {
                 info!(
@@ -388,7 +387,7 @@ impl InnerCQ {
                 if panic_buf[pe].cmd != Cmd::Clear {
                     debug!(
                         "pe {} panic_buf not clear {:?}",
-                        pe, &panic_buf[pe] as *const CmdMsg
+                        pe, &raw const panic_buf[pe]
                     );
                     debug!("panic_buf {:?}", panic_buf[pe]);
                 }
@@ -411,8 +410,8 @@ impl InnerCQ {
             if dst == self.my_pe {
                 continue;
             }
-            if let Some(mut send_buf) = self.send_buffer[dst].try_lock() {
-                if send_buf[0].cmd == Cmd::Free {
+            if let Some(mut send_buf) = self.send_buffer[dst].try_lock()
+                && send_buf[0].cmd == Cmd::Free {
                     debug!("cleanup_transfers: freeing data for dst({dst})");
                     if send_buf[0].dsize > 0 {
                         let _alloc = self
@@ -422,7 +421,6 @@ impl InnerCQ {
                     }
                     send_buf[0] = **self.clear_cmd;
                 }
-            }
         }
     }
 
@@ -579,23 +577,21 @@ impl InnerCQ {
             for pe in 0..self.num_pes {
                 if pe == self.my_pe {
                     while !my_alloc_buf[0].check_hash() || my_alloc_buf[0].cmd != Cmd::Clear {
-                        if my_alloc_buf[0].cmd == Cmd::Alloc {
-                            if my_alloc_buf[0].daddr > alloc_id {
+                        if my_alloc_buf[0].cmd == Cmd::Alloc
+                            && my_alloc_buf[0].daddr > alloc_id {
                                 new_alloc = true;
                                 break;
                             }
-                        }
                         async_std::task::yield_now().await;
                     }
                 } else {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Clear {
-                        if alloc_buf[0].cmd == Cmd::Alloc {
-                            if alloc_buf[0].daddr > alloc_id {
+                        if alloc_buf[0].cmd == Cmd::Alloc
+                            && alloc_buf[0].daddr > alloc_id {
                                 new_alloc = true;
                                 break;
                             }
-                        }
                         async_std::task::yield_now().await;
                     }
                 }
@@ -939,15 +935,14 @@ impl CQGetEager {
     }
 
     pub(crate) async fn send_data(&self, data: SerializedData, dst: usize) {
-        if data.len() > 0 && data.len() <= EAGER_DATA_SIZE {
-            if let Some(slot_idx) = self.cq.try_claim_eager_slot(dst) {
+        if data.len() > 0 && data.len() <= EAGER_DATA_SIZE
+            && let Some(slot_idx) = self.cq.try_claim_eager_slot(dst) {
                 self.cq
                     .send_eager(data.ser_data_bytes.clone(), dst, slot_idx)
                     .await;
                 // send_eager awaits the PUT — data is safe to drop here, no Free ack needed
                 return;
             }
-        }
         let hash = crate::lamellae::next_msg_hash();
         let data_slice = data.ser_data_bytes.clone();
         data.leak_alloc()
@@ -962,12 +957,11 @@ impl CQGetEager {
             vec_data.len(),
             dst
         );
-        if vec_data.len() > 0 && vec_data.len() <= EAGER_DATA_SIZE {
-            if let Some(slot_idx) = self.cq.try_claim_eager_slot(dst) {
+        if vec_data.len() > 0 && vec_data.len() <= EAGER_DATA_SIZE
+            && let Some(slot_idx) = self.cq.try_claim_eager_slot(dst) {
                 self.cq.send_eager_vec(vec_data, dst, slot_idx).await;
                 return;
             }
-        }
         // Rendezvous fallback: copy into registered memory and send via GET.
         let mut data = self
             .cq

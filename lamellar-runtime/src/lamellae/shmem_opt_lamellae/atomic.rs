@@ -189,7 +189,7 @@ fn shm_atomic_op<T: Remote>(op: &AtomicOp<T>, dst: &CommAllocAddr) {
     // T == A in the taken arm, so the casts are identities
     with_int_type!(T, A => unsafe {
         A::op(
-            &*(op as *const AtomicOp<T> as *const AtomicOp<A>),
+            &*(std::ptr::from_ref::<AtomicOp<T>>(op) as *const AtomicOp<A>),
             dst.as_mut_ptr::<A>(),
         )
     })
@@ -199,7 +199,7 @@ fn shm_atomic_op<T: Remote>(op: &AtomicOp<T>, dst: &CommAllocAddr) {
 fn shm_atomic_fetch_op<T: Remote>(op: &AtomicOp<T>, dst: &CommAllocAddr) -> T {
     with_int_type!(T, A => unsafe {
         let old = A::fetch_op(
-            &*(op as *const AtomicOp<T> as *const AtomicOp<A>),
+            &*(std::ptr::from_ref::<AtomicOp<T>>(op) as *const AtomicOp<A>),
             dst.as_mut_ptr::<A>(),
         );
         std::mem::transmute_copy::<A, T>(&old)

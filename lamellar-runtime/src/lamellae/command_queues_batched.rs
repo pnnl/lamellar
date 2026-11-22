@@ -81,7 +81,7 @@ impl Default for Cmd {
 impl CmdMsg {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn as_bytes(&self) -> &[u8] {
-        let pointer = self as *const Self as *const u8;
+        let pointer = std::ptr::from_ref::<Self>(self) as *const u8;
         let size = std::mem::size_of::<Self>();
         let slice: &[u8] = unsafe { std::slice::from_raw_parts(pointer, size) };
         slice
@@ -595,11 +595,10 @@ impl InnerCQ {
     }
 
     fn available_to_send(&self, pe: usize) -> bool {
-        if let Some(send_buf) = self.send_buffer[pe].try_lock() {
-            if send_buf[0].hash() == self.clear_cmd.hash() {
+        if let Some(send_buf) = self.send_buffer[pe].try_lock()
+            && send_buf[0].hash() == self.clear_cmd.hash() {
                 return true;
             }
-        }
         false
     }
 
@@ -615,14 +614,13 @@ impl InnerCQ {
             let mut do_alloc = false;
             let mut min_size = 0;
             for pe in 0..self.num_pes {
-                if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock() {
-                    if alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
+                if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock()
+                    && alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
                         info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
                         do_alloc = true;
                         min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
                         // break;
                     }
-                }
             }
             if do_alloc {
                 info!(
@@ -643,7 +641,7 @@ impl InnerCQ {
                 if panic_buf[pe].cmd != Cmd::Clear {
                     debug!(
                         "pe {} panic_buf not clear {:?}",
-                        pe, &panic_buf[pe] as *const CmdMsg
+                        pe, &raw const panic_buf[pe]
                     );
                     debug!("panic_buf {:?}", panic_buf[pe]);
                 }
@@ -953,23 +951,21 @@ impl InnerCQ {
             for pe in 0..self.num_pes {
                 if pe == self.my_pe {
                     while !my_alloc_buf[0].check_hash() || my_alloc_buf[0].cmd != Cmd::Clear {
-                        if my_alloc_buf[0].cmd == Cmd::Alloc {
-                            if my_alloc_buf[0].daddr > alloc_id {
+                        if my_alloc_buf[0].cmd == Cmd::Alloc
+                            && my_alloc_buf[0].daddr > alloc_id {
                                 new_alloc = true;
                                 break;
                             }
-                        }
                         async_std::task::yield_now().await;
                     }
                 } else {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Clear {
-                        if alloc_buf[0].cmd == Cmd::Alloc {
-                            if alloc_buf[0].daddr > alloc_id {
+                        if alloc_buf[0].cmd == Cmd::Alloc
+                            && alloc_buf[0].daddr > alloc_id {
                                 new_alloc = true;
                                 break;
                             }
-                        }
                         async_std::task::yield_now().await;
                     }
                 }
@@ -1589,11 +1585,11 @@ impl CQBatched {
             let recv_buffer = self.cq.recv_buffer[pe].read();
             println!(
                 "recv_buffer outer ptr for pe {pe}: {:?}",
-                &*recv_buffer as *const CommSlice<CmdMsg>
+                &raw const *recv_buffer
             );
             println!(
                 "send_buffer outer ptr for pe {pe}: {:?}",
-                &*send_buffer as *const CommSlice<CmdMsg>
+                &raw const *send_buffer
             );
             println!(
                 "recv_buffer ptr for pe {pe}: {:x}",

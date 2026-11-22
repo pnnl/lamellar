@@ -435,7 +435,7 @@ impl<B: StagingBacking> Staging<B> {
         // SAFETY: the caller guarantees a live, aligned range of valid T values and exclusive access for this borrow.
         unsafe {
             std::slice::from_raw_parts_mut(
-                self.ptr() as *mut T,
+                self.ptr().cast::<T>(),
                 self.bytes / std::mem::size_of::<T>(),
             )
         }

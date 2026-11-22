@@ -565,7 +565,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
 
         // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
         let val_bytes_slice = unsafe {
-            std::slice::from_raw_parts(&val as *const T as *const u8, std::mem::size_of::<T>())
+            std::slice::from_raw_parts(&raw const val as *const u8, std::mem::size_of::<T>())
         };
 
         // println!("single_val_multi_index");
@@ -1048,7 +1048,7 @@ impl MultiValSingleIndex {
             if payload_bytes < config().scalar_inline_threshold {
                 // SAFETY: `val` holds `val.len()` elements, so `payload_bytes` (len * size_of::<T>()) bytes are readable and initialized.
                 let inline = unsafe {
-                    std::slice::from_raw_parts(val.as_ptr() as *const u8, payload_bytes).to_vec()
+                    std::slice::from_raw_parts(val.as_ptr().cast::<u8>(), payload_bytes).to_vec()
                 };
                 (Some(ScalarValBuf::Inline(inline)), None)
             } else {
@@ -1072,7 +1072,7 @@ impl MultiValSingleIndex {
         } else {
             // SAFETY: `val` holds `val.len()` elements, so `payload_bytes` (len * size_of::<T>()) bytes are readable and initialized.
             let val_u8 = unsafe {
-                std::slice::from_raw_parts(val.as_ptr() as *const u8, payload_bytes).to_vec()
+                std::slice::from_raw_parts(val.as_ptr().cast::<u8>(), payload_bytes).to_vec()
             };
             (None, Some(val_u8))
         };

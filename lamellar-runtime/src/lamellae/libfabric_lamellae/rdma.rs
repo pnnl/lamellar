@@ -76,8 +76,8 @@ impl<T: Remote> LibfabricPutFuture<T> {
         };
         // Below the inject size rxm copies the source into its own buffers;
         // registered sources are DMA'd from where they are.
-        if !registered && std::mem::size_of_val(src) >= self.alloc.ofi.inject_size() {
-            if let Some(staging) = self
+        if !registered && std::mem::size_of_val(src) >= self.alloc.ofi.inject_size()
+            && let Some(staging) = self
                 .alloc
                 .ofi
                 .staging_alloc(std::mem::size_of_val(src), std::mem::align_of::<T>())
@@ -85,7 +85,6 @@ impl<T: Remote> LibfabricPutFuture<T> {
                 unsafe { staging.as_mut_slice::<T>().copy_from_slice(src) };
                 self.staging = Some(staging);
             }
-        }
         let src: &[T] = match &self.staging {
             Some(staging) => unsafe { staging.as_slice::<T>() },
             None => src,

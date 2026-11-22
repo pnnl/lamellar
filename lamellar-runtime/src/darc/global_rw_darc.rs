@@ -235,8 +235,8 @@ impl<T> DistRwLock<T> {
         debug!(target: "darc::global_rw", pe, collective_cnt, "collective_writer_unlock: all PEs entered unlock");
         //we have all entered the unlock
         //now have pe 0 unlock the global write lock (other PEs are free to finish)
-        if pe == 0 {
-            if let Err(val) = self.writer.compare_exchange(
+        if pe == 0
+            && let Err(val) = self.writer.compare_exchange(
                 collective_cnt,
                 self.team.num_pes,
                 Ordering::SeqCst,
@@ -247,7 +247,6 @@ impl<T> DistRwLock<T> {
                     pe, val
                 );
             }
-        }
     }
 }
 
@@ -350,7 +349,7 @@ impl<T: 'static> Drop for GlobalRwDarcReadGuard<T> {
             let team = inner.darc_rt_team();
             let remote_rwlock_addr = team.lamellae.comm().remote_addr(
                 team.arch.world_pe(0).expect("team rank 0 exists"), // world PE of the lock holder (team rank 0)
-                inner as *const DarcInner<DistRwLock<T>> as *const () as usize,
+                std::ptr::from_ref::<DarcInner<DistRwLock<T>>>(inner) as *const () as usize,
             );
             let _am = team.spawn_am_pe_tg(
                 0,
@@ -406,7 +405,7 @@ impl<T: 'static> Drop for GlobalRwDarcWriteGuard<T> {
         let team = inner.darc_rt_team();
         let remote_rwlock_addr = team.lamellae.comm().remote_addr(
             team.arch.world_pe(0).expect("team rank 0 exists"), // world PE of the lock holder (team rank 0)
-            inner as *const DarcInner<DistRwLock<T>> as *const () as usize,
+            std::ptr::from_ref::<DarcInner<DistRwLock<T>>>(inner) as *const () as usize,
         );
         let _am = team.spawn_am_pe_tg(
             0,
@@ -459,7 +458,7 @@ impl<T: 'static> Drop for GlobalRwDarcCollectiveWriteGuard<T> {
         let team = inner.darc_rt_team();
         let remote_rwlock_addr = team.lamellae.comm().remote_addr(
             team.arch.world_pe(0).expect("team rank 0 exists"), // world PE of the lock holder (team rank 0)
-            inner as *const DarcInner<DistRwLock<T>> as *const () as usize,
+            std::ptr::from_ref::<DarcInner<DistRwLock<T>>>(inner) as *const () as usize,
         );
         let _am = team.spawn_am_pe_tg(
             0,
@@ -637,7 +636,7 @@ impl<T> GlobalRwDarc<T> {
         let team = inner.darc_rt_team();
         let remote_rwlock_addr = team.lamellae.comm().remote_addr(
             team.arch.world_pe(0).expect("team rank 0 exists"), // world PE of the lock holder (team rank 0)
-            inner as *const DarcInner<DistRwLock<T>> as *const () as usize,
+            std::ptr::from_ref::<DarcInner<DistRwLock<T>>>(inner) as *const () as usize,
         );
         let am = team.exec_am_pe_tg(
             0,
@@ -702,7 +701,7 @@ impl<T> GlobalRwDarc<T> {
         let team = inner.darc_rt_team();
         let remote_rwlock_addr = team.lamellae.comm().remote_addr(
             team.arch.world_pe(0).expect("team rank 0 exists"), // world PE of the lock holder (team rank 0)
-            inner as *const DarcInner<DistRwLock<T>> as *const () as usize,
+            std::ptr::from_ref::<DarcInner<DistRwLock<T>>>(inner) as *const () as usize,
         );
 
         let am = team.exec_am_pe_tg(
@@ -748,7 +747,7 @@ impl<T> GlobalRwDarc<T> {
         let team = inner.darc_rt_team();
         let remote_rwlock_addr = team.lamellae.comm().remote_addr(
             team.arch.world_pe(0).expect("team rank 0 exists"), // world PE of the lock holder (team rank 0)
-            inner as *const DarcInner<DistRwLock<T>> as *const () as usize,
+            std::ptr::from_ref::<DarcInner<DistRwLock<T>>>(inner) as *const () as usize,
         );
         let collective_cnt = inner.item().collective_cnt.fetch_add(1, Ordering::SeqCst);
         let am = team.exec_am_pe_tg(

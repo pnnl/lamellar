@@ -81,8 +81,8 @@ impl<T: Remote> ShmemOptFuture<T> {
         );
         unsafe {
             std::ptr::copy_nonoverlapping(
-                src.as_ptr() as *const u8,
-                dst.as_mut_ptr::<T>() as *mut u8,
+                src.as_ptr().cast::<u8>(),
+                dst.as_mut_ptr::<T>().cast::<u8>(),
                 src.len() * std::mem::size_of::<T>(),
             )
         };
@@ -288,8 +288,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptGetIntoBufferFuture<T, B> {
         let dst = self.buffer.as_mut_slice();
         unsafe {
             copy_bytes(
-                self.src.as_ptr::<T>() as *const u8,
-                dst.as_mut_ptr() as *mut u8,
+                self.src.as_ptr::<T>().cast::<u8>(),
+                dst.as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
             );
         }
@@ -603,8 +603,8 @@ impl CommAllocRdma for ShmemOptAlloc {
         fence(Ordering::Acquire);
         unsafe {
             copy_bytes(
-                remote_src_addr.as_ptr::<T>() as *const u8,
-                dst.as_mut_slice().as_mut_ptr() as *mut u8,
+                remote_src_addr.as_ptr::<T>().cast::<u8>(),
+                dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
             );
         }
@@ -623,8 +623,8 @@ impl CommAllocRdma for ShmemOptAlloc {
         fence(Ordering::SeqCst);
         unsafe {
             copy_bytes(
-                remote_src_addr.as_ptr::<T>() as *const u8,
-                dst.as_mut_slice().as_mut_ptr() as *mut u8,
+                remote_src_addr.as_ptr::<T>().cast::<u8>(),
+                dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
             );
         }
@@ -898,8 +898,8 @@ impl CommAllocRdma for OneSidedShmemOptAlloc {
         fence(Ordering::Acquire);
         unsafe {
             copy_bytes(
-                remote_src_addr.as_ptr::<T>() as *const u8,
-                dst.as_mut_slice().as_mut_ptr() as *mut u8,
+                remote_src_addr.as_ptr::<T>().cast::<u8>(),
+                dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
             );
         }
@@ -919,8 +919,8 @@ impl CommAllocRdma for OneSidedShmemOptAlloc {
         fence(Ordering::SeqCst);
         unsafe {
             copy_bytes(
-                remote_src_addr.as_ptr::<T>() as *const u8,
-                dst.as_mut_slice().as_mut_ptr() as *mut u8,
+                remote_src_addr.as_ptr::<T>().cast::<u8>(),
+                dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
             );
         }
@@ -1198,8 +1198,8 @@ impl CommAllocRdma for super::external::ShmemOptExternAlloc {
         fence(Ordering::Acquire);
         unsafe {
             copy_bytes(
-                remote_src_addr.as_ptr::<T>() as *const u8,
-                dst.as_mut_slice().as_mut_ptr() as *mut u8,
+                remote_src_addr.as_ptr::<T>().cast::<u8>(),
+                dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
             );
         }
@@ -1218,8 +1218,8 @@ impl CommAllocRdma for super::external::ShmemOptExternAlloc {
         fence(Ordering::SeqCst);
         unsafe {
             copy_bytes(
-                remote_src_addr.as_ptr::<T>() as *const u8,
-                dst.as_mut_slice().as_mut_ptr() as *mut u8,
+                remote_src_addr.as_ptr::<T>().cast::<u8>(),
+                dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
             );
         }

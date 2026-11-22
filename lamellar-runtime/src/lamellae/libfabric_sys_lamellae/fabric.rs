@@ -59,8 +59,8 @@ unsafe impl Sync for RawMcGroup {}
 impl Drop for RawMcGroup {
     fn drop(&mut self) {
         unsafe {
-            close_fid("multicast group", &mut (*self.mc).fid);
-            close_fid("address-vector set", &mut (*self.av_set).fid);
+            close_fid("multicast group", &raw mut (*self.mc).fid);
+            close_fid("address-vector set", &raw mut (*self.av_set).fid);
         }
     }
 }
@@ -134,8 +134,8 @@ impl CommGroup {
             let ret = unsafe {
                 libfabric_sys::inlined_fi_eq_read(
                     self.eq,
-                    &mut event_type,
-                    event_entry.as_mut_ptr() as *mut libc::c_void,
+                    &raw mut event_type,
+                    event_entry.as_mut_ptr().cast::<libc::c_void>(),
                     std::mem::size_of::<libfabric_sys::fi_eq_cm_entry>(),
                     0,
                 )
@@ -162,7 +162,7 @@ impl CommGroup {
         let ret = unsafe {
             libfabric_sys::inlined_fi_cq_read(
                 self.cq,
-                cq_entry.as_mut_ptr() as *mut libc::c_void,
+                cq_entry.as_mut_ptr().cast::<libc::c_void>(),
                 1,
             )
         };
@@ -452,7 +452,7 @@ pub(crate) enum LibfabricSysMem {
 impl LibfabricSysMem {
     fn as_ptr(&self) -> *mut u8 {
         match self {
-            LibfabricSysMem::Mmap(mem) => mem.as_ptr() as *mut u8,
+            LibfabricSysMem::Mmap(mem) => mem.as_ptr().cast_mut(),
             #[cfg(feature = "enable-on-node-shmem")]
             LibfabricSysMem::Shmem(segment) => segment.base_ptr(),
         }
@@ -718,7 +718,7 @@ impl Ofi {
 
             let ret = libfabric_sys::inlined_fi_eq_open(
                 fabric,
-                &mut eq_attr,
+                &raw mut eq_attr,
                 eq.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -744,7 +744,7 @@ impl Ofi {
             };
             let ret = libfabric_sys::inlined_fi_cq_open(
                 domain,
-                &mut cq_attr,
+                &raw mut cq_attr,
                 cq.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -768,7 +768,7 @@ impl Ofi {
             };
             let ret = libfabric_sys::inlined_fi_av_open(
                 domain,
-                &mut av_attr,
+                &raw mut av_attr,
                 av.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -791,7 +791,7 @@ impl Ofi {
             };
             let ret = libfabric_sys::inlined_fi_cntr_open(
                 domain,
-                &mut cntr_attr,
+                &raw mut cntr_attr,
                 cntr.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -814,7 +814,7 @@ impl Ofi {
             };
             let ret = libfabric_sys::inlined_fi_cntr_open(
                 domain,
-                &mut cntr_attr,
+                &raw mut cntr_attr,
                 cntr.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -841,26 +841,26 @@ impl Ofi {
         };
 
         unsafe {
-            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &mut (*eq).fid, 0);
+            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &raw mut (*eq).fid, 0);
             if ret != 0 {
                 eprintln!("Error binding EQ: {}", ret);
                 Err(FabricError::InitError(-ret as u32))?;
             }
             let flags = (libfabric_sys::FI_TRANSMIT | libfabric_sys::FI_RECV) as u64
                 | libfabric_sys::FI_SELECTIVE_COMPLETION;
-            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &mut (*cq).fid, flags);
+            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &raw mut (*cq).fid, flags);
             if ret != 0 {
                 eprintln!("Error binding CQ: {}", ret);
                 Err(FabricError::InitError(-ret as u32))?;
             }
-            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &mut (*av).fid, 0);
+            let ret = libfabric_sys::inlined_fi_ep_bind(ep, &raw mut (*av).fid, 0);
             if ret != 0 {
                 eprintln!("Error binding AV: {}", ret);
                 Err(FabricError::InitError(-ret as u32))?;
             }
             let ret = libfabric_sys::inlined_fi_ep_bind(
                 ep,
-                &mut (*put_cntr).fid,
+                &raw mut (*put_cntr).fid,
                 libfabric_sys::FI_WRITE as u64,
             );
             if ret != 0 {
@@ -869,7 +869,7 @@ impl Ofi {
             }
             let ret = libfabric_sys::inlined_fi_ep_bind(
                 ep,
-                &mut (*get_cntr).fid,
+                &raw mut (*get_cntr).fid,
                 libfabric_sys::FI_READ as u64,
             );
             if ret != 0 {
@@ -888,16 +888,16 @@ impl Ofi {
         let address_bytes = unsafe {
             let mut len = 0;
             let ret =
-                libfabric_sys::inlined_fi_getname(&mut (*ep).fid, std::ptr::null_mut(), &mut len);
+                libfabric_sys::inlined_fi_getname(&raw mut (*ep).fid, std::ptr::null_mut(), &raw mut len);
             if ret != -(libfabric_sys::FI_ETOOSMALL as i32) {
                 eprintln!("Error getting endpoint name: {}", ret);
                 Err(FabricError::InitError(-ret as u32))?;
             }
             let mut addr = vec![0u8; len];
             let ret = libfabric_sys::inlined_fi_getname(
-                &mut (*ep).fid,
+                &raw mut (*ep).fid,
                 addr.as_mut_ptr().cast(),
-                &mut len,
+                &raw mut len,
             );
             if ret != 0 {
                 eprintln!("Error getting endpoint name: {}", ret);
@@ -992,7 +992,7 @@ impl Ofi {
                 libfabric_sys::inlined_fi_query_collective(
                     domain,
                     libfabric_sys::fi_collective_op_FI_ALLGATHER,
-                    &mut attr,
+                    &raw mut attr,
                     0,
                 )
             }) == 0
@@ -1038,7 +1038,7 @@ impl Ofi {
                 cg.ep,
                 data_type,
                 libfabric_sys::fi_op_FI_SUM,
-                &mut count as *mut usize,
+                &raw mut count,
             )
         };
         avail &= if ret != 0 { false } else { true };
@@ -1048,7 +1048,7 @@ impl Ofi {
                 cg.ep,
                 data_type,
                 libfabric_sys::fi_op_FI_ATOMIC_READ,
-                &mut count as *mut usize,
+                &raw mut count,
             )
         };
         avail &= if ret != 0 { false } else { true };
@@ -1058,7 +1058,7 @@ impl Ofi {
                 cg.ep,
                 data_type,
                 libfabric_sys::fi_op_FI_CSWAP,
-                &mut count as *mut usize,
+                &raw mut count,
             )
         };
         avail &= if ret != 0 { false } else { true };
@@ -1093,7 +1093,7 @@ impl Ofi {
                     cg.ep,
                     data_type,
                     fi_op,
-                    &mut count as *mut usize,
+                    &raw mut count,
                 )
             };
             avail &= if ret != 0 { false } else { true };
@@ -1103,7 +1103,7 @@ impl Ofi {
                     cg.ep,
                     data_type,
                     fi_op,
-                    &mut count as *mut usize,
+                    &raw mut count,
                 )
             };
             avail &= if ret != 0 { false } else { true };
@@ -1113,7 +1113,7 @@ impl Ofi {
                     cg.ep,
                     data_type,
                     fi_op,
-                    &mut count as *mut usize,
+                    &raw mut count,
                 )
             };
             avail &= if ret != 0 { false } else { true };
@@ -1236,7 +1236,7 @@ impl Ofi {
             attr.op = reduce_fi_op;
         }
         return unsafe {
-            libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &mut attr, 0)
+            libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &raw mut attr, 0)
         } == 0;
     }
 
@@ -1265,7 +1265,7 @@ impl Ofi {
             let mut av_set = MaybeUninit::<*mut libfabric_sys::fid_av_set>::uninit();
             let res = libfabric_sys::inlined_fi_av_set(
                 cg.av,
-                &mut av_set_attr,
+                &raw mut av_set_attr,
                 av_set.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -1290,7 +1290,7 @@ impl Ofi {
 
         let av_set_addr = unsafe {
             let mut addr: u64 = 0;
-            let ret = libfabric_sys::inlined_fi_av_set_addr(av_set, &mut addr);
+            let ret = libfabric_sys::inlined_fi_av_set_addr(av_set, &raw mut addr);
             if ret != 0 {
                 panic!("Error getting AV set address: {}", ret);
             }
@@ -1308,14 +1308,14 @@ impl Ofi {
                     av_set,
                     0,
                     mc.as_mut_ptr(),
-                    (&mut ctx) as *mut libfabric_sys::fi_context2 as *mut libc::c_void,
+                    &raw mut ctx as *mut libc::c_void,
                 )
             };
             if ret != 0 {
                 panic!("Error registering memory for MC group: {}", ret);
             }
             cg.wait_for_join_event(
-                (&mut ctx) as *mut libfabric_sys::fi_context2 as *mut libc::c_void,
+                &raw mut ctx as *mut libc::c_void,
             );
             mc.assume_init()
         };
@@ -1348,9 +1348,9 @@ impl Ofi {
             {
                 let err = libfabric_sys::inlined_fi_mr_raw_attr(
                     mr,
-                    &mut base_addr,
+                    &raw mut base_addr,
                     raw_key.as_mut_ptr().cast(),
-                    &mut key_size,
+                    &raw mut key_size,
                     0,
                 );
 
@@ -1360,7 +1360,7 @@ impl Ofi {
 
                 let raw_key_len = raw_key.len();
                 raw_key[raw_key_len - std::mem::size_of::<u64>()..].copy_from_slice(
-                    std::slice::from_raw_parts(&base_addr as *const u64 as *const u8, 8),
+                    std::slice::from_raw_parts(&raw const base_addr as *const u8, 8),
                 );
                 raw_key
             } else {
@@ -1371,11 +1371,11 @@ impl Ofi {
 
                 let mut bytes = vec![0; std::mem::size_of::<u64>() + std::mem::size_of::<usize>()];
                 bytes[..std::mem::size_of::<u64>()].copy_from_slice(std::slice::from_raw_parts(
-                    &key as *const u64 as *const u8,
+                    &raw const key as *const u8,
                     std::mem::size_of::<u64>(),
                 ));
                 bytes[std::mem::size_of::<u64>()..].copy_from_slice(std::slice::from_raw_parts(
-                    &base_addr as *const u64 as *const u8,
+                    &raw const base_addr as *const u8,
                     std::mem::size_of::<usize>(),
                 ));
 
@@ -1385,7 +1385,7 @@ impl Ofi {
 
         key_bytes.extend(unsafe {
             std::slice::from_raw_parts(
-                &addr_size as *const usize as *const u8,
+                &raw const addr_size as *const u8,
                 std::mem::size_of::<usize>(),
             )
         });
@@ -1395,12 +1395,12 @@ impl Ofi {
 
     fn decode_remote_mem_info(&self, chunk: &[u8]) -> RemoteMemAddressInfo {
         let addr_len = unsafe {
-            *(chunk[chunk.len() - std::mem::size_of::<usize>()..].as_ptr() as *const u64)
+            *chunk[chunk.len() - std::mem::size_of::<usize>()..].as_ptr().cast::<u64>()
         };
         let key_addr = unsafe {
-            *(chunk[chunk.len() - std::mem::size_of::<usize>() - std::mem::size_of::<u64>()
+            *chunk[chunk.len() - std::mem::size_of::<usize>() - std::mem::size_of::<u64>()
                 ..chunk.len() - std::mem::size_of::<usize>()]
-                .as_ptr() as *const u64)
+                .as_ptr().cast::<u64>()
         };
         let mut key = chunk
             [..chunk.len() - std::mem::size_of::<usize>() - std::mem::size_of::<u64>()]
@@ -1417,7 +1417,7 @@ impl Ofi {
                     key_addr,
                     key.as_mut_ptr(),
                     key.len(),
-                    &mut mapped_key,
+                    &raw mut mapped_key,
                     0,
                 )
             };
@@ -1432,7 +1432,7 @@ impl Ofi {
         } else {
             let mut key_mapped = 0u64;
             unsafe {
-                std::slice::from_raw_parts_mut(&mut key_mapped as *mut u64 as *mut u8, 8)
+                std::slice::from_raw_parts_mut(&raw mut key_mapped as *mut u8, 8)
                     .copy_from_slice(&key)
             };
             RemoteMemAddressInfo {
@@ -1550,7 +1550,7 @@ impl Ofi {
             libfabric_sys::inlined_fi_query_collective(
                 self.domain,
                 libfabric_sys::fi_collective_op_FI_BARRIER,
-                &mut coll_attr,
+                &raw mut coll_attr,
                 0,
             )
         };
@@ -1714,11 +1714,11 @@ impl Ofi {
             return Ok(());
         }
         // SAFETY: `mr` is a valid registered MR (fn contract) and `comm_group.ep` is the live endpoint opened at start-up.
-        let ret = unsafe { libfabric_sys::inlined_fi_mr_bind(mr, &mut (*self.comm_group.ep).fid, 0) };
+        let ret = unsafe { libfabric_sys::inlined_fi_mr_bind(mr, &raw mut (*self.comm_group.ep).fid, 0) };
         if ret != 0 {
             eprintln!("Error binding memory region to endpoint: {}", ret);
             // SAFETY: `mr` is a valid MR (fn contract) and is not used again after this error path.
-            unsafe { close_fid("memory region", &mut (*mr).fid) };
+            unsafe { close_fid("memory region", &raw mut (*mr).fid) };
             Err(AllocError::FabricAllocationError(-ret as i32))?;
         }
         // SAFETY: `mr` is a valid MR that was just bound to the endpoint (fn contract).
@@ -1726,7 +1726,7 @@ impl Ofi {
         if ret != 0 {
             eprintln!("Error enabling memory region: {}", ret);
             // SAFETY: `mr` is a valid MR (fn contract) and is not used again after this error path.
-            unsafe { close_fid("memory region", &mut (*mr).fid) };
+            unsafe { close_fid("memory region", &raw mut (*mr).fid) };
             Err(AllocError::FabricAllocationError(-ret as i32))?;
         }
         Ok(())
@@ -1767,7 +1767,7 @@ impl Ofi {
                 .map_anon()
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
             // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr() as *mut u8;
+            let mem_base_ptr = mmap.as_ptr().cast_mut();
             (
                 LibfabricSysMem::Mmap(Arc::new(mmap)),
                 mem_base_ptr,
@@ -1814,7 +1814,7 @@ impl Ofi {
             let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
             let ret = libfabric_sys::inlined_fi_mr_reg(
                 self.domain,
-                mem_base_ptr as *mut libc::c_void,
+                mem_base_ptr.cast::<libc::c_void>(),
                 aligned_size,
                 (libfabric_sys::FI_READ
                     | libfabric_sys::FI_WRITE
@@ -1901,7 +1901,7 @@ impl Ofi {
                 .map_anon()
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
             // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr() as *mut u8;
+            let mem_base_ptr = mmap.as_ptr().cast_mut();
             (
                 LibfabricSysMem::Mmap(Arc::new(mmap)),
                 mem_base_ptr,
@@ -1916,7 +1916,7 @@ impl Ofi {
             let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
             let ret = libfabric_sys::inlined_fi_mr_reg(
                 self.domain,
-                mem_base_ptr as *mut libc::c_void,
+                mem_base_ptr.cast::<libc::c_void>(),
                 aligned_size,
                 (libfabric_sys::FI_READ
                     | libfabric_sys::FI_WRITE
@@ -2126,14 +2126,14 @@ impl Ofi {
         *self.comm_group.barrier_impl.write() = BarrierImpl::Uninit;
 
         unsafe {
-            close_fid("endpoint", &mut (*self.comm_group.ep).fid);
-            close_fid("write counter", &mut (*self.comm_group.put_cntr).fid);
-            close_fid("read counter", &mut (*self.comm_group.get_cntr).fid);
-            close_fid("completion queue", &mut (*self.comm_group.cq).fid);
-            close_fid("event queue", &mut (*self.comm_group.eq).fid);
-            close_fid("address vector", &mut (*self.comm_group.av).fid);
-            close_fid("domain", &mut (*self.domain).fid);
-            close_fid("fabric", &mut (*self.fabric).fid);
+            close_fid("endpoint", &raw mut (*self.comm_group.ep).fid);
+            close_fid("write counter", &raw mut (*self.comm_group.put_cntr).fid);
+            close_fid("read counter", &raw mut (*self.comm_group.get_cntr).fid);
+            close_fid("completion queue", &raw mut (*self.comm_group.cq).fid);
+            close_fid("event queue", &raw mut (*self.comm_group.eq).fid);
+            close_fid("address vector", &raw mut (*self.comm_group.av).fid);
+            close_fid("domain", &raw mut (*self.domain).fid);
+            close_fid("fabric", &raw mut (*self.fabric).fid);
             libfabric_sys::fi_freeinfo(self.comm_group.info_entry);
         }
         trace!(target: "drop", "end drop libfabric-sys Ofi");
@@ -2976,7 +2976,7 @@ impl LibfabricSysAlloc {
             // SAFETY: the assert above keeps `offset + len * size_of::<T>()` within `num_bytes()`, so the destination lies inside this PE's own allocation; the source slice is valid for its full byte length.
             unsafe {
                 std::ptr::copy(
-                    src_addr.as_ptr() as *const u8,
+                    src_addr.as_ptr().cast::<u8>(),
                     (self.start() + offset) as *mut u8,
                     src_addr.len() * std::mem::size_of::<T>(),
                 );
@@ -2988,8 +2988,8 @@ impl LibfabricSysAlloc {
             // SAFETY: `same_node_addr` is this PE's mapping of the remote PE's shmem segment for this allocation, and the assert above keeps the range within `num_bytes()`; the source slice is valid for its full byte length.
             unsafe {
                 std::ptr::copy(
-                    src_addr.as_ptr() as *const u8,
-                    addr.as_ptr::<u8>() as *mut u8,
+                    src_addr.as_ptr().cast::<u8>(),
+                    addr.as_ptr::<u8>().cast_mut(),
                     src_addr.len() * std::mem::size_of::<T>(),
                 );
             }
@@ -3094,7 +3094,7 @@ impl LibfabricSysAlloc {
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
-                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.as_mut_ptr().cast::<u8>(),
                     dst_addr.len() * std::mem::size_of::<T>(),
                 );
             }
@@ -3106,7 +3106,7 @@ impl LibfabricSysAlloc {
             unsafe {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
-                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.as_mut_ptr().cast::<u8>(),
                     dst_addr.len() * std::mem::size_of::<T>(),
                 );
             }
@@ -3180,7 +3180,7 @@ impl LibfabricSysAlloc {
                         "GET: from PE {} at addr {:?} to local addr {:?} len {}",
                         pe,
                         remote_src_addr,
-                        &mut dst_addr[curr_idx..curr_idx + msg_len] as *mut [T],
+                        &raw mut dst_addr[curr_idx..curr_idx + msg_len],
                         msg_len * std::mem::size_of::<T>()
                     );
                     libfabric_sys::inlined_fi_read(
@@ -3218,7 +3218,7 @@ impl LibfabricSysAlloc {
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
-                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.as_mut_ptr().cast::<u8>(),
                     dst_addr.len() * std::mem::size_of::<T>(),
                 );
             }
@@ -3230,7 +3230,7 @@ impl LibfabricSysAlloc {
             unsafe {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
-                    dst_addr.as_mut_ptr() as *mut u8,
+                    dst_addr.as_mut_ptr().cast::<u8>(),
                     dst_addr.len() * std::mem::size_of::<T>(),
                 );
             }
@@ -3579,7 +3579,7 @@ impl LibfabricSysAlloc {
             Some(res) => res,
             None => {
                 let res_buf =
-                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr() as *mut T, src.len()) }; // if result is None, we are doing an in-place reduce or we reduce on a non-root PE, so we can reuse the source buffer as the destination buffer since it is either the destination or will be ignored by non-root PEs
+                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len()) }; // if result is None, we are doing an in-place reduce or we reduce on a non-root PE, so we can reuse the source buffer as the destination buffer since it is either the destination or will be ignored by non-root PEs
                 res_buf
             }
         };
@@ -3620,7 +3620,7 @@ impl LibfabricSysAlloc {
             Some(res) => res,
             None => {
                 let res_buf =
-                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr() as *mut T, src.len()) }; // if result is None, we are a non-root PE, so we can reuse the source buffer as the destination buffer since it will be ignored.
+                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len()) }; // if result is None, we are a non-root PE, so we can reuse the source buffer as the destination buffer since it will be ignored.
                 res_buf
             }
         };
@@ -3797,7 +3797,7 @@ impl Drop for LibfabricSysAlloc {
             // segment is released by field destruction.
             drop(self.mcast_group.take());
             unsafe {
-                close_fid("memory region", &mut (*self.mr).fid);
+                close_fid("memory region", &raw mut (*self.mr).fid);
             }
         }
     }

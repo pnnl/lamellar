@@ -109,12 +109,12 @@ impl<T: Remote> UcxOptPutFuture<T> {
         match &self.op {
             AllocOp::Put(pe, src) => {
                 let pe = *pe;
-                let ptr: *const T = &**src;
+                let ptr: *const T = &raw const **src;
                 self.inner_put(pe, ptr);
             }
             AllocOp::PutAll(pes, src) => {
                 let pes = pes.clone();
-                let ptr: *const T = &**src;
+                let ptr: *const T = &raw const **src;
                 self.inner_put_all(&pes, ptr);
             }
             AllocOp::PutBuf(pe, src) => {
