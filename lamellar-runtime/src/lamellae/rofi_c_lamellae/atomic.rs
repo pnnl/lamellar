@@ -14,7 +14,6 @@ use super::{
     rofi::{rofi_c_atomic_fetch, rofi_c_atomic_op, rofi_c_compare_atomic},
     Scheduler,
 };
-use futures_util::Future;
 use pin_project::{pin_project, pinned_drop};
 use std::{
     pin::Pin,

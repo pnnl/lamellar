@@ -869,9 +869,8 @@ unsafe extern "C" fn oob_collective(
     _request: *mut *mut ::std::os::raw::c_void,
 ) -> ucc_status_t {
     let params = unsafe { &*(allgather_info as *const UccTeamParams) };
-    let my_team_idx = match params.pes.iter().position(|&pe| pe == params.my_pe) {
-        Some(idx) => idx,
-        None => return ucc_status_t_UCC_ERR_INVALID_PARAM,
+    let Some(my_team_idx) = params.pes.iter().position(|&pe| pe == params.my_pe) else {
+        return ucc_status_t_UCC_ERR_INVALID_PARAM;
     };
     // println!("[{}] size: {}", params.my_pe, size);
 

@@ -1452,7 +1452,7 @@ impl UcxOptAlloc {
     /// members') and the local PE, which is handled without one.
     pub(crate) fn all_pes(&self) -> Vec<usize> {
         (0..self.remote_keys.len().max(self.my_pe + 1))
-            .filter(|&pe| pe == self.my_pe || self.remote_keys.get(pe).map_or(false, |k| k.is_some()))
+            .filter(|&pe| pe == self.my_pe || self.remote_keys.get(pe).is_some_and(|k| k.is_some()))
             .collect()
     }
     pub(crate) fn num_bytes(&self) -> usize {

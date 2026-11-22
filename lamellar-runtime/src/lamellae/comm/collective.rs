@@ -104,7 +104,6 @@ use crate::lamellae::local_lamellae::collective::{
     LocalCollectiveScatterIntoBufferFuture,
 };
 
-use futures_util::Future;
 use pin_project::pin_project;
 use std::{
     pin::Pin,

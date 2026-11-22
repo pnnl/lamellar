@@ -1242,9 +1242,7 @@ impl OptOfi {
 
     fn atomic_avail_inner<T: 'static>(&self) -> bool {
         let cg = &self.comm_group;
-        let data_type = if let Some(dt) = rust_type_to_fi_type::<T>() {
-            dt
-        } else {
+        let Some(data_type) = rust_type_to_fi_type::<T>() else {
             return false;
         };
         let mut count: usize = 0;
@@ -1283,9 +1281,7 @@ impl OptOfi {
 
     fn atomic_op_avail_inner<T: 'static>(&self, op: AtomicOpKind) -> bool {
         let cg = &self.comm_group;
-        let data_type = if let Some(dt) = rust_type_to_fi_type::<T>() {
-            dt
-        } else {
+        let Some(data_type) = rust_type_to_fi_type::<T>() else {
             return false;
         };
         let mut count: usize = 0;
@@ -1426,9 +1422,7 @@ impl OptOfi {
             CollectiveOpKind::Gather => (libfabric_sys::fi_collective_op_FI_GATHER, None),
         };
 
-        let data_type = if let Some(dt) = rust_type_to_fi_type::<T>() {
-            dt
-        } else {
+        let Some(data_type) = rust_type_to_fi_type::<T>() else {
             return false;
         };
         let mut attr = libfabric_sys::fi_collective_attr {

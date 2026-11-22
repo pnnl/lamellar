@@ -94,7 +94,7 @@ impl LamellaeInit for ShmemOptBuilder {
         };
         // opt-in immediate queue: re-queues ahead of AM work on every yield. Off by default:
         // prompt draining defeats batcher aggregation (measured worse on am_bw small sizes)
-        if std::env::var("LAMELLAR_SHMEM_RECV_IMM").map_or(false, |v| v != "0") {
+        if std::env::var("LAMELLAR_SHMEM_RECV_IMM").is_ok_and(|v| v != "0") {
             scheduler.submit_immediate_task(task);
         } else {
             scheduler.submit_task(task);

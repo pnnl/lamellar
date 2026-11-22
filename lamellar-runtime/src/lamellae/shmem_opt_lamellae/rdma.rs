@@ -8,7 +8,6 @@ use std::{
     task::{Context, Poll},
 };
 
-use futures_util::Future;
 use pin_project::{pin_project, pinned_drop};
 use tracing::trace;
 

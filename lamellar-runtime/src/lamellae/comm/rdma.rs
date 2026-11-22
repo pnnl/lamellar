@@ -42,7 +42,6 @@ use crate::{
 };
 
 use enum_dispatch::enum_dispatch;
-use futures_util::Future;
 use pin_project::pin_project;
 use std::{
     pin::Pin,

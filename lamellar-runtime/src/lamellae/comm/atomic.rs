@@ -43,7 +43,6 @@ use crate::{
     LamellarTask, Remote,
 };
 
-use futures_util::Future;
 pub(crate) fn atomic_type_supported<T: 'static>() -> bool {
     let type_id = std::any::TypeId::of::<T>();
     type_id == std::any::TypeId::of::<u8>()
