@@ -405,7 +405,7 @@ impl<T: std::marker::Copy> RemoteMemAddrSlice<'_, T> {
     pub fn split_at(&self, mid: usize) -> (Self, Self) {
         let first_start = self.mem_address;
         assert!(mid <= self.len, "Split index out of bounds");
-        let second_start = unsafe { self.mem_address.add(mid * std::mem::size_of::<T>()) };
+        let second_start = unsafe { self.mem_address.add(mid) };
 
         let first = Self::new(first_start, mid, self.key.clone());
 
@@ -420,7 +420,7 @@ impl<T: std::marker::Copy> RemoteMemAddrSlice<'_, T> {
 
         let first = Self::new(first_start, mid, self.key.clone());
 
-        let second = Self::new(second_start, self.mem_size() - mid, self.key.clone());
+        let second = Self::new(second_start, self.len - mid, self.key.clone());
 
         (first, second)
     }
@@ -468,7 +468,7 @@ impl<T: Copy> RemoteMemAddrSliceMut<'_, T> {
     pub fn split_at_mut(&mut self, mid: usize) -> (Self, Self) {
         let first_start = self.mem_address;
         assert!(mid <= self.len, "Split index out of bounds");
-        let second_start = unsafe { self.mem_address.add(mid * std::mem::size_of::<T>()) };
+        let second_start = unsafe { self.mem_address.add(mid) };
 
         let first = Self::new(first_start, mid, self.key.clone());
 
@@ -479,7 +479,7 @@ impl<T: Copy> RemoteMemAddrSliceMut<'_, T> {
 
     pub fn split_at_mut_unchecked(&mut self, mid: usize) -> (Self, Self) {
         let first_start = self.mem_address;
-        let second_start = unsafe { self.mem_address.add(mid * std::mem::size_of::<T>()) };
+        let second_start = unsafe { self.mem_address.add(mid) };
 
         let first = Self::new(first_start, mid, self.key.clone());
 

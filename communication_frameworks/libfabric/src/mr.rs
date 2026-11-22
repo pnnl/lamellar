@@ -84,20 +84,17 @@ impl OwnedMemoryRegionKey {
     unsafe fn from_bytes_impl(raw: &[u8], domain: &(impl DomainImplT + ?Sized)) -> Self {
         if domain.mr_mode().is_raw() {
             assert!(raw.len() == domain.mr_key_size() + std::mem::size_of::<u64>());
-            // SAFETY: the assert above guarantees `raw` holds at least 8 trailing bytes, so the read is in
-            // bounds; NOTE the cast pointer is not checked for u64 alignment (possible unaligned read).
-            let base_addr = unsafe { *(raw[raw.len() - std::mem::size_of::<u64>()..].as_ptr() as *const u64) };
+            let base_addr = u64::from_ne_bytes(
+                raw[raw.len() - std::mem::size_of::<u64>()..]
+                    .try_into()
+                    .unwrap(),
+            );
             Self::RawKey((
                 raw[0..raw.len() - std::mem::size_of::<u64>()].to_vec(),
                 base_addr,
             ))
         } else {
-            let mut key = 0u64;
-            unsafe {
-                std::slice::from_raw_parts_mut(&mut key as *mut u64 as *mut u8, 8)
-                    .copy_from_slice(raw)
-            };
-            Self::Key(key)
+            Self::Key(u64::from_ne_bytes(raw.try_into().unwrap()))
         }
     }
 
