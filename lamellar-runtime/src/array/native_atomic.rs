@@ -56,6 +56,24 @@ macro_rules! as_type{
     }
 }
 
+// `cur $op val` for the read-modify-write loops. Multiplication and shifts wrap, like the atomic `fetch_add` and
+// `fetch_sub` do, so the result does not depend on whether overflow checks are enabled (a shift amount at or above
+// the bit width is masked, as in a release build). Division and remainder are unchanged.
+macro_rules! wrapping_op {
+    ($cur:expr, *, $val:expr) => {
+        $cur.wrapping_mul($val)
+    };
+    ($cur:expr, <<, $val:expr) => {
+        $cur.wrapping_shl($val as u32)
+    };
+    ($cur:expr, >>, $val:expr) => {
+        $cur.wrapping_shr($val as u32)
+    };
+    ($cur:expr, $op:tt, $val:expr) => {
+        $cur $op $val
+    };
+}
+
 macro_rules! compare_exchange_op{
     ($A:ty, $B:ty, $self:ident, $val:ident) => { //used for swap -- can't fail
         {
@@ -133,11 +151,11 @@ macro_rules! compare_exchange_op{
             let slice = slice_as_atomic!($A,$B,slice);
             let val = as_type!($val,$A);
             let mut cur = slice[$self.local_index].load(Ordering::SeqCst);
-            let mut new = cur $op val;
+            let mut new = wrapping_op!(cur, $op, val);
             while slice[$self.local_index].compare_exchange(cur,new,Ordering::SeqCst,Ordering::SeqCst).is_err(){
                 std::thread::yield_now();
                 cur = slice[$self.local_index].load(Ordering::SeqCst);
-                new = cur $op val;
+                new = wrapping_op!(cur, $op, val);
             }
             cur
         }

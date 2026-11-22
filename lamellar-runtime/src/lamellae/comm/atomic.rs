@@ -652,14 +652,14 @@ macro_rules! impl_as_atomic {
                     // SAFETY: the caller guarantees `ptr` is valid, aligned and only accessed atomically.
                     let atomic = unsafe { <$a>::from_ptr(ptr) };
                     let mut cur = atomic.load(Ordering::SeqCst);
-                    let mut new = cur * val;
+                    let mut new = cur.wrapping_mul(val);
                     while atomic
                         .compare_exchange(cur, new, Ordering::SeqCst, Ordering::SeqCst)
                         .is_err()
                     {
                         std::thread::yield_now();
                         cur = atomic.load(Ordering::SeqCst);
-                        new = cur * val;
+                        new = cur.wrapping_mul(val);
                     }
                     cur
                 }

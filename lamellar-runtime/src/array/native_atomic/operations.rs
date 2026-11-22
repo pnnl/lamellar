@@ -139,11 +139,11 @@ macro_rules! ImplNativeAtomicOps {
                 let mut old = self.load(Ordering::SeqCst);
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *(val as *const $t) };
-                let mut new = old * val_t;
+                let mut new = old.wrapping_mul(val_t);
                 while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
-                    new = old * val_t;
+                    new = old.wrapping_mul(val_t);
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
                 unsafe { *res = *(&old as *const $t as *const T); }
