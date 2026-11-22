@@ -31,7 +31,7 @@ use crate::array::LamellarArray;
 use crate::memregion::Dist;
 use crate::warnings::RuntimeWarning;
 use crate::LamellarTask;
-use futures_util::{Future, Stream};
+use futures_util::Stream;
 use pin_project::pin_project;
 use std::pin::Pin;
 use std::task::{Context, Poll};

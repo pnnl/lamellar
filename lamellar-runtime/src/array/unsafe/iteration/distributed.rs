@@ -9,7 +9,6 @@ use crate::memregion::Dist;
 use crate::{LamellarTeam, Remote};
 
 use core::marker::PhantomData;
-use futures_util::Future;
 use paste::paste;
 use std::sync::Arc;
 

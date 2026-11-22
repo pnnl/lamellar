@@ -1132,7 +1132,7 @@ async fn do_all_reduce_impl<A, T, F>(
     let mut round = 1;
 
     if local < 2 * rem {
-        if local % 2 == 0 {
+        if local.is_multiple_of(2) {
             sync_alloc.put_unmanaged(round, array.world_pe(local + 1), 2 + my_pe);
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local + 1, "signaled partner (even leaf), waiting for ack");
             while sync_slice[2 + local + 1].load(std::sync::atomic::Ordering::SeqCst) < round {
@@ -1193,7 +1193,7 @@ async fn do_all_reduce_impl<A, T, F>(
             let mut spin_count: u64 = 0;
             while sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst) < round {
                 spin_count += 1;
-                if spin_count % 200_000 == 0 {
+                if spin_count.is_multiple_of(200_000) {
                     debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner_pe, spin_count, observed = sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst), expected = round, "still spinning on partner ready signal");
                 }
                 yield_now().await; // wait for partner PE to signal that their data is ready
@@ -1217,7 +1217,7 @@ async fn do_all_reduce_impl<A, T, F>(
             let mut spin_count2: u64 = 0;
             while sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst) < round {
                 spin_count2 += 1;
-                if spin_count2 % 200_000 == 0 {
+                if spin_count2.is_multiple_of(200_000) {
                     debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner_pe, spin_count2, observed = sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst), expected = round, "still spinning on partner done-processing signal");
                 }
                 yield_now().await; // wait for partner PE to signal that they are done processing my data

@@ -1390,8 +1390,7 @@ impl<T: Dist> ActiveMessaging for UnsafeArray<T> {
     }
     fn spawn<F>(&self, f: F) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         self.inner.data.team.scheduler.spawn_task(
             f,
@@ -1965,8 +1964,7 @@ impl<T: Dist + AmDist + ElementBitWiseOps + 'static> UnsafeArray<T> {
 impl UnsafeArrayInner {
     pub(crate) fn spawn<F>(&self, f: F) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         self.data.team.scheduler.spawn_task(
             f,
@@ -2179,17 +2177,15 @@ impl UnsafeArrayInner {
             }
             Distribution::Cyclic => {
                 let num_pes = self.data.num_pes;
-                let start_pe = match self.pe_for_dist_index(0) {
-                    Some(i) => i,
-                    None => panic!("index 0 out of bounds for array of length {:?}", self.size),
+                let Some(start_pe) = self.pe_for_dist_index(0) else {
+                    panic!("index 0 out of bounds for array of length {:?}", self.size);
                 };
-                let end_pe = match self.pe_for_dist_index(self.size - 1) {
-                    Some(i) => i,
-                    None => panic!(
+                let Some(end_pe) = self.pe_for_dist_index(self.size - 1) else {
+                    panic!(
                         "index {:?} out of bounds for array of length {:?}",
                         self.size - 1,
                         self.size
-                    ),
+                    );
                 };
 
                 let mut num_elems = self.size / num_pes;
@@ -2362,13 +2358,12 @@ impl UnsafeArrayInner {
             Distribution::Cyclic => {
                 let num_pes = self.data.num_pes;
                 if let Some(start_pe) = self.pe_for_dist_index(0) {
-                    let end_pe = match self.pe_for_dist_index(self.size - 1) {
-                        Some(i) => i,
-                        None => panic!(
+                    let Some(end_pe) = self.pe_for_dist_index(self.size - 1) else {
+                        panic!(
                             "index {:?} out of bounds for array of length {:?}",
                             self.size - 1,
                             self.size
-                        ),
+                        );
                     }; //inclusive
                     let mut num_elems = self.size / num_pes;
                     if self.size % num_pes != 0 {

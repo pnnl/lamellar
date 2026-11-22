@@ -45,7 +45,6 @@ use crate::LamellarTeam;
 use crate::active_messaging::SyncSend;
 
 use enum_dispatch::enum_dispatch;
-use futures_util::Future;
 use paste::paste;
 use std::marker::PhantomData;
 use std::sync::Arc;

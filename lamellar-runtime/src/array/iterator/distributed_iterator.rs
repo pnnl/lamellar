@@ -45,7 +45,6 @@ use crate::array::{
 use crate::memregion::Dist;
 use crate::LamellarTeam;
 
-use futures_util::Future;
 use paste::paste;
 use std::marker::PhantomData;
 use std::sync::Arc;

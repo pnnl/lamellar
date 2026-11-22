@@ -8,7 +8,6 @@ use crate::warnings::RuntimeWarning;
 use crate::{Darc, LocalLockArray};
 use crate::{Dist, LamellarTeamRT, Remote};
 
-use futures_util::Future;
 use pin_project::{pin_project, pinned_drop};
 
 use super::{

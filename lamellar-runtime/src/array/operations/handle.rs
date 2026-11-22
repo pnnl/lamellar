@@ -16,7 +16,7 @@ use std::{
     task::{Context, Poll},
 };
 
-use futures_util::{ready, Future};
+use std::task::ready;
 
 use pin_project::{pin_project, pinned_drop};
 

@@ -5,7 +5,7 @@ use super::{ArrayOps, NetworkAtomicArray, NetworkAtomicType};
 use crate::warnings::RuntimeWarning;
 use crate::{Darc, Dist, LamellarTeamRT, UnsafeArray};
 
-use futures_util::{ready, Future};
+use std::task::ready;
 use pin_project::{pin_project, pinned_drop};
 
 #[must_use = " NetworkAtomicArray 'new' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]

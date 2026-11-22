@@ -37,17 +37,15 @@ impl<T: Dist> UnsafeArray<T> {
     ) -> Vec<RdmaHandle<T>> {
         let global_index = index + self.inner.offset;
         let buf = buf.into();
-        let start_pe = match self.inner.pe_for_dist_index(index) {
-            Some(pe) => pe,
-            None => panic!("index out of bounds {:?} len {:?}", index, self.len()),
+        let Some(start_pe) = self.inner.pe_for_dist_index(index) else {
+            panic!("index out of bounds {:?} len {:?}", index, self.len());
         };
-        let end_pe = match self.inner.pe_for_dist_index(index + buf.len() - 1) {
-            Some(pe) => pe,
-            None => panic!(
+        let Some(end_pe) = self.inner.pe_for_dist_index(index + buf.len() - 1) else {
+            panic!(
                 "index out of bounds {:?} len {:?}",
                 index + buf.len() - 1,
                 self.len()
-            ),
+            );
         };
         let mut dist_index = global_index;
         let mut buf_index = 0;
@@ -98,17 +96,15 @@ impl<T: Dist> UnsafeArray<T> {
     ) -> FuturesOrdered<RdmaGetBufferHandle<T>> {
         trace!("rdma_block_get_buffer index {index} num_elems {num_elems}");
         let global_index = index + self.inner.offset;
-        let start_pe = match self.inner.pe_for_dist_index(index) {
-            Some(pe) => pe,
-            None => panic!("index out of bounds {:?} len {:?}", index, self.len()),
+        let Some(start_pe) = self.inner.pe_for_dist_index(index) else {
+            panic!("index out of bounds {:?} len {:?}", index, self.len());
         };
-        let end_pe = match self.inner.pe_for_dist_index(index + num_elems - 1) {
-            Some(pe) => pe,
-            None => panic!(
+        let Some(end_pe) = self.inner.pe_for_dist_index(index + num_elems - 1) else {
+            panic!(
                 "index out of bounds {:?} len {:?}",
                 index + num_elems - 1,
                 self.len()
-            ),
+            );
         };
         let mut dist_index = global_index;
         let mut buf_index = 0;
@@ -139,17 +135,15 @@ impl<T: Dist> UnsafeArray<T> {
         mut dst: LamellarBuffer<T, B>,
     ) -> FuturesOrdered<RdmaGetIntoBufferHandle<T, B>> {
         let global_index = index + self.inner.offset;
-        let start_pe = match self.inner.pe_for_dist_index(index) {
-            Some(pe) => pe,
-            None => panic!("index out of bounds {:?} len {:?}", index, self.len()),
+        let Some(start_pe) = self.inner.pe_for_dist_index(index) else {
+            panic!("index out of bounds {:?} len {:?}", index, self.len());
         };
-        let end_pe = match self.inner.pe_for_dist_index(index + dst.len() - 1) {
-            Some(pe) => pe,
-            None => panic!(
+        let Some(end_pe) = self.inner.pe_for_dist_index(index + dst.len() - 1) else {
+            panic!(
                 "index out of bounds {:?} len {:?}",
                 index + dst.len() - 1,
                 self.len()
-            ),
+            );
         };
         let mut dist_index = global_index;
         let mut buf_index = 0;
@@ -184,17 +178,15 @@ impl<T: Dist> UnsafeArray<T> {
         mut dst: LamellarBuffer<T, B>,
     ) {
         let global_index = index + self.inner.offset;
-        let start_pe = match self.inner.pe_for_dist_index(index) {
-            Some(pe) => pe,
-            None => panic!("index out of bounds {:?} len {:?}", index, self.len()),
+        let Some(start_pe) = self.inner.pe_for_dist_index(index) else {
+            panic!("index out of bounds {:?} len {:?}", index, self.len());
         };
-        let end_pe = match self.inner.pe_for_dist_index(index + dst.len() - 1) {
-            Some(pe) => pe,
-            None => panic!(
+        let Some(end_pe) = self.inner.pe_for_dist_index(index + dst.len() - 1) else {
+            panic!(
                 "index out of bounds {:?} len {:?}",
                 index + dst.len() - 1,
                 self.len()
-            ),
+            );
         };
         let mut dist_index = global_index;
         let mut buf_index = 0;
@@ -2205,20 +2197,18 @@ impl UnsafeArrayInner {
         len: usize,
     ) -> Option<(&mut [u8], Box<dyn Iterator<Item = usize>>)> {
         let my_pe = self.data.my_pe;
-        let start_pe = match self.pe_for_dist_index(index) {
-            Some(pe) => pe,
-            None => panic!(
+        let Some(start_pe) = self.pe_for_dist_index(index) else {
+            panic!(
                 "Index: {index} out of bounds for array of len {:?}",
                 self.size
-            ),
+            );
         };
-        let end_pe = match self.pe_for_dist_index(index + len - 1) {
-            Some(pe) => pe,
-            None => panic!(
+        let Some(end_pe) = self.pe_for_dist_index(index + len - 1) else {
+            panic!(
                 "Index: {:?} out of bounds for array of len {:?}",
                 index + len - 1,
                 self.size
-            ),
+            );
         };
 
         // println!(
@@ -2306,20 +2296,18 @@ impl UnsafeArrayInner {
         index: usize,
         len: usize,
     ) -> Option<usize> {
-        let start_pe = match self.pe_for_dist_index(index) {
-            Some(pe) => pe,
-            None => panic!(
+        let Some(start_pe) = self.pe_for_dist_index(index) else {
+            panic!(
                 "Index: {index} out of bounds for array of len {:?}",
                 self.size
-            ),
+            );
         };
-        let end_pe = match self.pe_for_dist_index(index + len - 1) {
-            Some(pe) => pe,
-            None => panic!(
+        let Some(end_pe) = self.pe_for_dist_index(index + len - 1) else {
+            panic!(
                 "Index: {:?} out of bounds for array of len {:?}",
                 index + len - 1,
                 self.size
-            ),
+            );
         };
 
         // println!("i {:?} len {:?} pe {:?} spe {:?} epe {:?}  ",index,len,pe,start_pe,end_pe);

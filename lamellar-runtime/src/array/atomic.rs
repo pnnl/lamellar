@@ -813,8 +813,7 @@ impl<T: Dist> ActiveMessaging for AtomicArray<T> {
     }
     fn spawn<F>(&self, f: F) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.spawn(f),
@@ -883,8 +882,7 @@ impl __AtomicByteArray {
 
     pub(crate) fn spawn<F>(&self, f: F) -> crate::LamellarTask<F::Output>
     where
-        F: std::future::Future + Send + 'static,
-        F::Output: Send,
+        F: std::future::Future<Output: Send> + Send + 'static,
     {
         match self {
             __AtomicByteArray::NativeAtomicByteArray(array) => array.array.inner.spawn(f),

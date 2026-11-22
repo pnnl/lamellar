@@ -5,7 +5,6 @@ use super::{ArrayOps, GenericAtomicArray};
 use crate::warnings::RuntimeWarning;
 use crate::{Darc, Dist, LamellarTeamRT};
 
-use futures_util::Future;
 use pin_project::{pin_project, pinned_drop};
 
 #[must_use = " GenericAtomicArray 'new' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]

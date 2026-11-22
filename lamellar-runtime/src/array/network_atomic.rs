@@ -1739,8 +1739,7 @@ impl<T: Dist> ActiveMessaging for NetworkAtomicArray<T> {
     }
     fn spawn<F: Future>(&self, f: F) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         self.array.spawn(f)
     }

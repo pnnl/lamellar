@@ -839,8 +839,7 @@ impl<T: Dist> ActiveMessaging for ReadOnlyArray<T> {
     }
     fn spawn<F>(&self, f: F) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         self.array.spawn(f)
     }

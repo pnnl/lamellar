@@ -11,7 +11,6 @@ pub mod consumer;
 
 use crate::memregion::Dist;
 
-use futures_util::Future;
 
 // //#[doc(hidden)]
 // #[async_trait]

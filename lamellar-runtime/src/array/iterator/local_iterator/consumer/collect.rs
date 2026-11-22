@@ -15,7 +15,7 @@ use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
 
 use core::marker::PhantomData;
-use futures_util::{ready, Future};
+use std::task::ready;
 use pin_project::{pin_project, pinned_drop};
 use std::collections::VecDeque;
 use std::pin::Pin;
