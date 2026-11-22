@@ -1035,6 +1035,11 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for __NetworkAtomicLocalData<T> {
 }
 
 /// Supertrait specifying that array elements must be [Sized] and must be able to be used in remote operations [Dist].
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be an element of a distributed array",
+    label = "`{Self}` does not implement `ElementOps`",
+    note = "array elements must implement `Dist` (see its documentation) and be `Sized`"
+)]
 pub trait ElementOps: Dist + Sized {}
 impl<T> ElementOps for T where T: Dist {}
 

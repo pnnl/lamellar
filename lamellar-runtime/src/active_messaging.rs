@@ -985,6 +985,11 @@ impl<T: Sync + Send> SyncSend for T {}
 /// Supertrait specifying a Type can be used in (remote)ActiveMessages
 ///
 /// Types must impl [Serialize][serde::ser::Serialize], [Deserialize][serde::de::DeserializeOwned], and [SyncSend]
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be sent in an active message",
+    label = "`{Self}` does not implement `AmDist`",
+    note = "types used in active messages must be `Send + Sync + 'static` and implement serde `Serialize` and `Deserialize`"
+)]
 pub trait AmDist: serde::ser::Serialize + serde::de::DeserializeOwned + SyncSend + 'static {}
 
 impl<T: serde::ser::Serialize + serde::de::DeserializeOwned + SyncSend + 'static> AmDist for T {}

@@ -8,6 +8,11 @@ use super::handle::{
 /// - And ```&```
 /// - Or ```|```
 /// - Xor ```^```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not support remote bitwise operations",
+    label = "`{Self}` does not implement `ElementBitWiseOps`",
+    note = "the element type needs `BitAndAssign`, `BitOrAssign` and `BitXorAssign`, as well as `Dist`"
+)]
 pub trait ElementBitWiseOps:
     std::ops::BitAndAssign + std::ops::BitOrAssign + std::ops::BitXorAssign + Dist + Sized
 //+ AmDist

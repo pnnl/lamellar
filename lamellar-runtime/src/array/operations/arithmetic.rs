@@ -10,6 +10,11 @@ use super::handle::{
 /// - Multiplication ```*=```
 /// - Division ```/=```
 /// - Remainder ```%=```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not support remote arithmetic operations",
+    label = "`{Self}` does not implement `ElementArithmeticOps`",
+    note = "the element type needs `AddAssign`, `SubAssign`, `MulAssign`, `DivAssign` and `RemAssign`, as well as `Dist`"
+)]
 pub trait ElementArithmeticOps:
     std::ops::AddAssign
     + std::ops::SubAssign

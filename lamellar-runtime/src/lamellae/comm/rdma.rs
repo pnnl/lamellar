@@ -59,6 +59,11 @@ use std::{
 /// Region collectives that run as put/get algorithms (the backend has no native version for the operation or element
 /// type) build their scratch buffers zero-filled, so for those the all-zero bit pattern must be a valid `T`. That holds
 /// for the integer and float types the reductions support; it does not hold for types such as `NonZeroU32`.
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used in a remote memory operation",
+    label = "`{Self}` does not implement `Remote`",
+    note = "types used in remote memory operations must be `Copy + Send + Sync + 'static`"
+)]
 pub trait Remote: Copy + Sync + Send + 'static {}
 impl<T: Copy + Sync + Send + 'static> Remote for T {}
 

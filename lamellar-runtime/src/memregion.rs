@@ -107,6 +107,11 @@ pub type MemResult<T> = Result<T, MemRegionError>;
 /// Trait representing types that can be used in remote operations
 ///
 /// as well as [Copy] so we can perform bitwise copies
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` cannot be used as remote data",
+    label = "`{Self}` does not implement `Dist`",
+    note = "`Dist` types must be `Copy + Send + Sync + 'static` and implement serde `Serialize` and `Deserialize`, for example with `#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]` or `#[lamellar::AmData(Clone, Copy)]`"
+)]
 pub trait Dist:
     AmDist + Remote + Sync + serde::ser::Serialize + serde::de::DeserializeOwned
 // + Default

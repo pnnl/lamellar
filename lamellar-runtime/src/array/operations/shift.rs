@@ -7,6 +7,11 @@ use super::handle::{
 /// Supertrait specifying elements of the array support remote Shift operations
 /// - Left ```<<```
 /// - Right ```>>```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not support remote shift operations",
+    label = "`{Self}` does not implement `ElementShiftOps`",
+    note = "the element type needs `ShlAssign` and `ShrAssign`, as well as `Dist`"
+)]
 pub trait ElementShiftOps: std::ops::ShlAssign + std::ops::ShrAssign + Dist + Sized {}
 
 // //#[doc(hidden)]

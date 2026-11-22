@@ -6,6 +6,11 @@ use super::handle::{ArrayResultBatchOpHandle, ArrayResultOpHandle};
 /// Supertrait specifying elements of the array support remote Equality operations
 /// - ```==```
 /// - ```!=```
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not support remote equality comparison",
+    label = "`{Self}` does not implement `ElementCompareEqOps`",
+    note = "the element type needs `Eq`, as well as `Dist`"
+)]
 pub trait ElementCompareEqOps: std::cmp::Eq + Dist + Sized //+ AmDist
 {
 }
@@ -14,6 +19,11 @@ pub trait ElementCompareEqOps: std::cmp::Eq + Dist + Sized //+ AmDist
 // }
 
 /// Supertrait specifying elements of the array support remote Partial Equality operations
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` does not support remote partial-equality comparison",
+    label = "`{Self}` does not implement `ElementComparePartialEqOps`",
+    note = "the element type needs `PartialEq`, `PartialOrd` and `Sub<Output = Self>`, as well as `Dist`"
+)]
 pub trait ElementComparePartialEqOps:
     std::cmp::PartialEq + std::cmp::PartialOrd + std::ops::Sub<Output = Self> + Dist + Sized
 //+ AmDist
