@@ -646,7 +646,6 @@ use crate::scheduler::{Executor, LamellarExecutor, LamellarTask, ReqId};
 
 use async_trait::async_trait;
 use futures_util::future::join_all;
-use futures_util::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use tracing::trace;
@@ -1578,8 +1577,7 @@ pub trait ActiveMessaging {
     ///```
     fn spawn<F>(&self, f: F) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send;
+        F: Future<Output: Send> + Send + 'static;
 
     #[doc(alias("One-sided", "onesided"))]
     /// Run a future to completion on the current thread

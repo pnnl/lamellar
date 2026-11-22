@@ -338,9 +338,8 @@ impl MyTimer {
                     sym_str = Some(Self::clean_symbol(name));
                 }
             });
-            let clean = match sym_str {
-                Some(s) => s,
-                None => continue,
+            let Some(clean) = sym_str else {
+                continue;
             };
             if Self::is_noise(&clean) {
                 continue;

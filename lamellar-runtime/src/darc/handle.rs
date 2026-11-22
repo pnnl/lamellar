@@ -12,7 +12,7 @@ use crate::{AmHandle, Darc, IdError};
 use crate::{GlobalRwDarc, LamellarTeamRT};
 
 use async_lock::{RwLock, RwLockReadGuardArc, RwLockWriteGuardArc};
-use futures_util::{ready, Future};
+use std::task::ready;
 use pin_project::{pin_project, pinned_drop};
 
 use super::global_rw_darc::{

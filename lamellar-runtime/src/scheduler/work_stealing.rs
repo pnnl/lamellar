@@ -11,7 +11,6 @@ use crate::stats;
 use async_task::{Builder, Runnable};
 use core_affinity::CoreId;
 use crossbeam::deque::Worker;
-use futures_util::Future;
 use rand::prelude::*;
 use std::collections::BTreeMap;
 use std::panic;
@@ -313,8 +312,7 @@ thread_local! {
 impl LamellarExecutor for WorkStealing {
     fn spawn_task<F>(&self, task: F, executor: Arc<Executor>) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         stats!(
             TASKS_LAUNCHED
@@ -357,8 +355,7 @@ impl LamellarExecutor for WorkStealing {
 
     fn submit_long_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         stats!(
             TASKS_LAUNCHED
@@ -396,8 +393,7 @@ impl LamellarExecutor for WorkStealing {
     }
     fn submit_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         stats!(
             TASKS_LAUNCHED
@@ -436,8 +432,7 @@ impl LamellarExecutor for WorkStealing {
 
     fn submit_task_thread<F>(&self, task: F, tid: usize)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         stats!(
             TASKS_LAUNCHED
@@ -475,8 +470,7 @@ impl LamellarExecutor for WorkStealing {
 
     fn submit_io_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         stats!(
             TASKS_LAUNCHED
@@ -516,8 +510,7 @@ impl LamellarExecutor for WorkStealing {
 
     fn submit_immediate_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         stats!(
             TASKS_LAUNCHED

@@ -609,6 +609,7 @@ impl MemoryRegion {
     /// It's provided as an experimental method to ensure that the data reference have been registered
     /// as part of a MemoryRegion.
     // pub unsafe fn slice(&self, index: usize, range: impl MemoryRange)  -> MemoryRegionSlice<'_> {
+    #[track_caller]
     pub unsafe fn slice(&self, range: impl MemoryRange)  -> MemoryRegionSlice<'_> {
         let bounds = range.bounds(self.backing_buffer_range.1);
         assert!(bounds.0 < bounds.1, "Invalid range");        
@@ -628,6 +629,7 @@ impl MemoryRegion {
     /// It's provided as an experimental method to ensure that the data reference have been registered
     /// as part of a MemoryRegion.
     // pub unsafe fn slice(&self, index: usize, range: impl MemoryRange)  -> MemoryRegionSlice<'_> {
+    #[track_caller]
     pub unsafe fn slice_mut(&mut self, range: impl MemoryRange)  -> MemoryRegionSliceMut<'_> {
         let bounds = range.bounds(self.backing_buffer_range.1);
         assert!(bounds.0 < bounds.1, "Invalid range");        
@@ -668,6 +670,7 @@ impl<'a> MemoryRegionSlice<'a> {
         }
     }
 
+    #[track_caller]
     pub fn split_at(&self, mid: usize) -> (Self, Self) {
         let first_start  = self.mem_base;
         assert!(mid <= self.mem_len, "Split index out of bounds");
@@ -699,6 +702,7 @@ impl<'a> MemoryRegionSliceMut<'a> {
         }
     }
 
+    #[track_caller]
     pub fn split_at_mut(&'a mut self, mid: usize) -> (Self, Self) {
         let first_start  = self.mem_base;
         assert!(mid <= self.mem_len, "Split index out of bounds");

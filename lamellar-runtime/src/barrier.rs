@@ -12,7 +12,6 @@ use crate::{
     warnings::RuntimeWarning,
 };
 
-use futures_util::Future;
 use pin_project::{pin_project, pinned_drop};
 use std::pin::Pin;
 use std::sync::{

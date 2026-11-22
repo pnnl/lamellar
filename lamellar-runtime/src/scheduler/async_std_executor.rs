@@ -4,7 +4,6 @@ use crate::scheduler::{Executor, LamellarExecutor, LamellarTask, LamellarTaskInn
 
 use async_std::task;
 
-use futures_util::Future;
 
 #[derive(Debug)]
 pub(crate) struct AsyncStdRt {
@@ -14,8 +13,7 @@ pub(crate) struct AsyncStdRt {
 impl LamellarExecutor for AsyncStdRt {
     fn spawn_task<F>(&self, task: F, executor: Arc<Executor>) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("spawn_task").in_scope(|| {
         let task = task::spawn(task);
@@ -28,8 +26,7 @@ impl LamellarExecutor for AsyncStdRt {
     }
     fn submit_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         task::spawn(async move { task.await });
@@ -38,8 +35,7 @@ impl LamellarExecutor for AsyncStdRt {
 
     fn submit_task_thread<F>(&self, task: F, _: usize)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         task::spawn(async move { task.await });
@@ -47,8 +43,7 @@ impl LamellarExecutor for AsyncStdRt {
     }
     fn submit_io_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         task::spawn(async move { task.await });
@@ -57,8 +52,7 @@ impl LamellarExecutor for AsyncStdRt {
 
     fn submit_immediate_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         task::spawn(async move { task.await });

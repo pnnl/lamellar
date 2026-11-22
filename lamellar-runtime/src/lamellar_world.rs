@@ -21,7 +21,6 @@ use crate::{
 
 use tracing::{debug, error, trace};
 
-use futures_util::Future;
 use futures_util::future::join_all;
 use parking_lot::RwLock;
 use std::collections::HashMap;
@@ -104,8 +103,7 @@ impl ActiveMessaging for LamellarWorld {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn spawn<F>(&self, f: F) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         self.team_rt.scheduler.spawn_task(
             f,
@@ -378,6 +376,7 @@ impl LamellarWorld {
     /// let handle = world.spawn_am_pe(0, MyAm { val: world.my_pe() });
     /// let result = handle.block();
     ///```
+    #[track_caller]
     pub fn spawn_am_pe<F>(&self, pe: usize, am: F) -> AmHandle<F::Output>
     where
         F: RemoteActiveMessage + LamellarAM + Serde + AmDist + 'static,

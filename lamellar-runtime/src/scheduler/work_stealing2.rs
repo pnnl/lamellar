@@ -10,7 +10,6 @@ use tracing::trace;
 use async_task::{Builder, Runnable};
 use core_affinity::CoreId;
 use crossbeam::deque::{Injector, Stealer, Worker};
-use futures_util::Future;
 use rand::distr::Uniform;
 use rand::prelude::*;
 use std::collections::HashMap;
@@ -227,8 +226,7 @@ pub(crate) struct WorkStealing2 {
 impl LamellarExecutor for WorkStealing2 {
     fn spawn_task<F>(&self, task: F, executor: Arc<Executor>) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         let work_inj = self.get_injector();
         let schedule = move |runnable| work_inj.push(runnable);
@@ -245,8 +243,7 @@ impl LamellarExecutor for WorkStealing2 {
     }
     fn submit_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         let work_inj = self.get_injector();
@@ -262,8 +259,7 @@ impl LamellarExecutor for WorkStealing2 {
 
     fn submit_task_thread<F>(&self, task: F, _: usize)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         let work_inj = self.get_injector();
@@ -279,8 +275,7 @@ impl LamellarExecutor for WorkStealing2 {
 
     fn submit_io_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         let io_inj = self.get_injector();
@@ -296,8 +291,7 @@ impl LamellarExecutor for WorkStealing2 {
 
     fn submit_immediate_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         let imm_inj = self.imm_inj.clone();

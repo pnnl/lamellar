@@ -1498,12 +1498,11 @@ mod tests {
 
         cq.signal().unwrap();
         let ret = cq.sread(1, 2000);
-        if let Err(ref err) = ret {
-            if !(matches!(err.kind, crate::error::ErrorKind::TryAgain)
+        if let Err(ref err) = ret
+            && !(matches!(err.kind, crate::error::ErrorKind::TryAgain)
                 || matches!(err.kind, crate::error::ErrorKind::Canceled))
-            {
-                ret.unwrap();
-            }
+        {
+            ret.unwrap();
         }
     }
 

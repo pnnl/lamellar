@@ -17,7 +17,7 @@ use crate::{
 // use futures_util::StreamExt;
 
 use futures_util::future::join_all;
-use futures_util::{Future, StreamExt};
+use futures_util::StreamExt;
 use parking_lot::Mutex;
 use pin_project::{pin_project, pinned_drop};
 use std::collections::{BTreeMap, HashMap};
@@ -977,8 +977,7 @@ impl ActiveMessaging for LamellarTaskGroup {
 
     fn spawn<F>(&self, task: F) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         self.team.scheduler.spawn_task(
             task,

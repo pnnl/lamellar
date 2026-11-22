@@ -173,10 +173,10 @@ pub fn available_backends() -> Vec<&'static str> {
 }
 
 fn default_executor() -> String {
-    #[cfg(feature = "tokio-executor")]
-    return "tokio".to_owned();
-    #[cfg(not(feature = "tokio-executor"))]
-    return "lamellar".to_owned();
+    cfg_select! {
+        feature = "tokio-executor" => { "tokio".to_owned() }
+        _ => { "lamellar".to_owned() }
+    }
 }
 
 fn default_batcher() -> String {
@@ -270,13 +270,9 @@ fn default_scalar_inline_threshold() -> usize {
 // The provider the bundled ROFI was compiled for (verbs, or cxi when requested or auto-detected by rofi-sys's build
 // script); LAMELLAR_ROFI_PROVIDER overrides it at run time.
 fn default_rofi_provider() -> String {
-    #[cfg(any(feature = "enable-rofi-c", feature = "enable-rofi-c-shared"))]
-    {
-        rofisys::OFI_PROVIDER.to_owned()
-    }
-    #[cfg(not(any(feature = "enable-rofi-c", feature = "enable-rofi-c-shared")))]
-    {
-        "verbs".to_owned()
+    cfg_select! {
+        any(feature = "enable-rofi-c", feature = "enable-rofi-c-shared") => { rofisys::OFI_PROVIDER.to_owned() }
+        _ => { "verbs".to_owned() }
     }
 }
 

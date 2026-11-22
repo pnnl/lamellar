@@ -1,5 +1,4 @@
 use async_task::Builder;
-use futures_util::Future;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -66,8 +65,7 @@ impl SingleThread {
 impl LamellarExecutor for SingleThread {
     fn spawn_task<F>(&self, task: F, executor: Arc<Executor>) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         let task_id = TASK_ID.fetch_add(1, Ordering::Relaxed);
         let queue = self.queue.clone();
@@ -102,8 +100,7 @@ impl LamellarExecutor for SingleThread {
 
     fn submit_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         let task_id = TASK_ID.fetch_add(1, Ordering::Relaxed);
         let queue = self.queue.clone();
@@ -135,24 +132,21 @@ impl LamellarExecutor for SingleThread {
 
     fn submit_task_thread<F>(&self, task: F, _tid: usize)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         self.submit_task(task);
     }
 
     fn submit_io_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         self.submit_task(task);
     }
 
     fn submit_immediate_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         self.submit_task(task);
     }

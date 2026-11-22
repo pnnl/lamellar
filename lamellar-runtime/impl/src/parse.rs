@@ -56,9 +56,8 @@ pub(crate) struct ReductionArgs {
 impl Parse for ReductionArgs {
     fn parse(input: ParseStream) -> Result<Self> {
         let mut tys = vec![];
-        let name = match input.parse() {
-            Ok(name) => name,
-            Err(_) => abort_call_site!("register reduction expects a name as first argument"),
+        let Ok(name) = input.parse() else {
+            abort_call_site!("register reduction expects a name as first argument");
         };
         input.parse::<Token![,]>()?;
         let closure = match input.parse() {

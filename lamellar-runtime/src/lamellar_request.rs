@@ -2,7 +2,6 @@ use crate::active_messaging::{AmHandleInner, LamellarAny, MultiAmHandleInner, Re
 use crate::darc::Darc;
 use crate::lamellar_task_group::{TaskGroupAmHandleInner, TaskGroupMultiAmHandleInner};
 
-use futures_util::Future;
 use std::sync::Arc;
 use std::task::Waker;
 

@@ -8,7 +8,6 @@ use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
 use crate::LamellarTeamRT;
 
-use futures_util::Future;
 use pin_project::{pin_project, pinned_drop};
 
 #[must_use = " SharedMemoryRegion 'new' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]

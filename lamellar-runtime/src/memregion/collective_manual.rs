@@ -10,7 +10,7 @@
 //! Memory without a sync allocation (external memory, local regions) cannot run the algorithms, so it keeps calling
 //! the native implementation and gets its panic message if the backend has none.
 
-use std::{future::Future, pin::Pin, sync::atomic::Ordering, sync::Arc};
+use std::{pin::Pin, sync::atomic::Ordering, sync::Arc};
 
 use crate::{
     array::collective::algorithm::{

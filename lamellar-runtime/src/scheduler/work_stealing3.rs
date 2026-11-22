@@ -9,7 +9,6 @@ use tracing::trace;
 
 use async_task::{Builder, Runnable};
 use core_affinity::CoreId;
-use futures_util::Future;
 use rand::prelude::*;
 use std::panic;
 use std::pin::Pin;
@@ -145,8 +144,7 @@ pub(crate) struct WorkStealing3 {
 impl LamellarExecutor for WorkStealing3 {
     fn spawn_task<F>(&self, task: F, executor: Arc<Executor>) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         let work_inj = self.work_inj.clone();
@@ -172,8 +170,7 @@ impl LamellarExecutor for WorkStealing3 {
 
     fn submit_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         let work_inj = self.work_inj.clone();
@@ -195,8 +192,7 @@ impl LamellarExecutor for WorkStealing3 {
 
     fn submit_task_thread<F>(&self, task: F, _: usize)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         let work_inj = self.work_inj.clone();
@@ -218,8 +214,7 @@ impl LamellarExecutor for WorkStealing3 {
 
     fn submit_io_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
 
@@ -241,8 +236,7 @@ impl LamellarExecutor for WorkStealing3 {
 
     fn submit_immediate_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         let imm_inj = self.imm_inj.clone();

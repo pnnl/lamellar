@@ -3,7 +3,6 @@ use lamellar::darc::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use std::collections::HashMap;
-use std::future::Future;
 use std::sync::Arc;
 
 #[derive(Clone)]

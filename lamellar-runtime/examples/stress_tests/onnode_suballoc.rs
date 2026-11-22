@@ -49,7 +49,7 @@ fn main() {
         eprintln!("PE {my_pe} round {round}: creating subset team");
         // `create_team_from_arch` returns Some on every PE of the parent team; real membership is `team_pe_id()`
         let team = world.create_team_from_arch(BlockedArch::new(0, num_pes - 1));
-        let member = team.as_ref().map_or(false, |t| t.team_pe_id().is_ok());
+        let member = team.as_ref().is_some_and(|t| t.team_pe_id().is_ok());
         eprintln!("PE {my_pe} round {round}: team created (member: {member})");
         if stage >= 1 && member {
             let team = team.as_ref().unwrap();

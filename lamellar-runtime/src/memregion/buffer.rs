@@ -461,6 +461,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     /// assert_eq!(left.len(), 2);
     /// assert_eq!(right.len(), 3);
     ///```
+    #[track_caller]
     pub fn split(self, at: usize) -> (Self, Self) {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe {
@@ -501,6 +502,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     /// assert_eq!(buf.len(), 3);
     /// assert_eq!(tail.len(), 2);
     ///```
+    #[track_caller]
     pub fn split_off(&mut self, at: usize) -> Self {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.
         unsafe {

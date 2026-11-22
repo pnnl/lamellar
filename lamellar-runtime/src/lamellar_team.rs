@@ -37,7 +37,6 @@ use std::hash::{Hash, Hasher};
 use std::ops::Deref;
 // use std::any;
 use futures_util::future::join_all;
-use futures_util::Future;
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::marker::PhantomPinned;
@@ -714,8 +713,7 @@ impl ActiveMessaging for Arc<LamellarTeam> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn spawn<F>(&self, task: F) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         assert!(self.panic.load(Ordering::SeqCst) == 0);
         self.team.scheduler.spawn_task(
@@ -1656,8 +1654,7 @@ impl LamellarTeamRT {
 
     pub(crate) fn spawn<F>(&self, task: F) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         assert!(self.panic.load(Ordering::SeqCst) == 0);
         self.scheduler.spawn_task(
@@ -1874,8 +1871,7 @@ impl LamellarTeamRT {
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn block_on<F>(&self, f: F) -> F::Output
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         assert!(self.panic.load(Ordering::SeqCst) == 0);
 

@@ -47,9 +47,9 @@ fn main() {
     }
     let mut bws = vec![];
     let only = std::env::var("AM_LOG2").ok().and_then(|v| v.parse::<u32>().ok());
-    let as_bytes = std::env::var("AM_BYTES").map_or(false, |v| v == "1");
+    let as_bytes = std::env::var("AM_BYTES").is_ok_and(|v| v == "1");
     for i in 0..27 {
-        if only.map_or(false, |o| o != i) {
+        if only.is_some_and(|o| o != i) {
             continue;
         }
         let num_bytes = 2_u64.pow(i);

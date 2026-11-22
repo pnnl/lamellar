@@ -402,6 +402,7 @@ impl<T: std::marker::Copy> RemoteMemAddrSlice<'_, T> {
         &self.key
     }
 
+    #[track_caller]
     pub fn split_at(&self, mid: usize) -> (Self, Self) {
         let first_start = self.mem_address;
         assert!(mid <= self.len, "Split index out of bounds");
@@ -465,6 +466,7 @@ impl<T: Copy> RemoteMemAddrSliceMut<'_, T> {
         &self.key
     }
 
+    #[track_caller]
     pub fn split_at_mut(&mut self, mid: usize) -> (Self, Self) {
         let first_start = self.mem_address;
         assert!(mid <= self.len, "Split index out of bounds");
@@ -527,6 +529,7 @@ impl<T: Copy> RemoteMemAddressInfo<T> {
         *addr >= start && *addr < end
     }
 
+    #[track_caller]
     pub fn slice<U: Copy>(&self, range: impl MemoryRange) -> RemoteMemAddrSlice<'_, U> {
         let (start, end) = range.bounds(self.len);
         assert!(
@@ -556,6 +559,7 @@ impl<T: Copy> RemoteMemAddressInfo<T> {
         )
     }
 
+    #[track_caller]
     pub unsafe fn sub_region(&self, range: impl MemoryRange) -> Self {
         let (start, end) = range.bounds(self.len);
         // We can create a zero-length sub-region.
@@ -604,6 +608,7 @@ impl<T: Copy> RemoteMemAddressInfo<T> {
         RemoteMemAddrSlice::new(unsafe { self.mem_address.add(start) }, len, self.key.clone())
     }
 
+    #[track_caller]
     pub fn slice_mut<U: Copy>(&mut self, range: impl MemoryRange) -> RemoteMemAddrSliceMut<'_, U> {
         let (start, end) = range.bounds(self.len);
         assert!(

@@ -102,7 +102,7 @@ pub(crate) async fn exec_stream_frame(
                     // Context is !Send: keep it out of scope across the awaits below
                     let polled = fut
                         .as_mut()
-                        .poll(&mut Context::from_waker(futures_util::task::noop_waker_ref()));
+                        .poll(&mut Context::from_waker(std::task::Waker::noop()));
                     if let Poll::Ready(ret) = polled {
                         world.team.world_counters.dec_outstanding(1);
                         team.team.team_counters.dec_outstanding(1);

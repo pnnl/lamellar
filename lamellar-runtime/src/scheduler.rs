@@ -14,7 +14,6 @@ use crate::stats;
 use crate::warnings::RuntimeWarning;
 
 use enum_dispatch::enum_dispatch;
-use futures_util::Future;
 use pin_project::pin_project;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -227,36 +226,30 @@ pub(crate) type ProgressHook = Box<dyn Fn() -> usize + Send + Sync>;
 pub(crate) trait LamellarExecutor {
     fn spawn_task<F>(&self, future: F, executor: Arc<Executor>) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send;
+        F: Future<Output: Send> + Send + 'static;
 
     fn submit_task<F>(&self, future: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send;
+        F: Future<Output: Send> + Send + 'static;
 
     fn submit_task_thread<F>(&self, future: F, tid: usize)
     where
-        F: Future + Send + 'static,
-        F::Output: Send;
+        F: Future<Output: Send> + Send + 'static;
 
     fn submit_long_task<F>(&self, future: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         self.submit_task(future)
     }
 
     fn submit_io_task<F>(&self, future: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send;
+        F: Future<Output: Send> + Send + 'static;
 
     fn submit_immediate_task<F>(&self, future: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         Self::submit_task(self, future)
     }
@@ -482,8 +475,7 @@ impl Scheduler {
         outstanding_reqs: Option<Arc<[Arc<AMCounters>]>>,
     ) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         let num_tasks = self.num_tasks.clone();
         num_tasks.fetch_add(1, Ordering::Relaxed);

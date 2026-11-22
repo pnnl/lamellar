@@ -1,7 +1,6 @@
 use crate::scheduler::{Executor, LamellarExecutor, LamellarTask, LamellarTaskInner};
 use tokio::runtime::Runtime;
 
-use futures_util::Future;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -13,8 +12,7 @@ pub(crate) struct TokioRt {
 impl LamellarExecutor for TokioRt {
     fn spawn_task<F>(&self, task: F, executor: Arc<Executor>) -> LamellarTask<F::Output>
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("spawn_task").in_scope(|| {
         let task = self.rt.spawn(task);
@@ -27,8 +25,7 @@ impl LamellarExecutor for TokioRt {
     }
     fn submit_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         self.rt.spawn(async move { task.await });
@@ -37,8 +34,7 @@ impl LamellarExecutor for TokioRt {
 
     fn submit_task_thread<F>(&self, task: F, _: usize)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         self.rt.spawn(async move { task.await });
@@ -46,8 +42,7 @@ impl LamellarExecutor for TokioRt {
     }
     fn submit_io_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         self.rt.spawn(async move { task.await });
@@ -56,8 +51,7 @@ impl LamellarExecutor for TokioRt {
 
     fn submit_immediate_task<F>(&self, task: F)
     where
-        F: Future + Send + 'static,
-        F::Output: Send,
+        F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
         self.rt.spawn(async move { task.await });
