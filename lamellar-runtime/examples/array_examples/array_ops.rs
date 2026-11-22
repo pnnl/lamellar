@@ -16,7 +16,7 @@ struct Custom {
 impl std::ops::AddAssign for Custom {
     fn add_assign(&mut self, other: Self) {
         *self = Self {
-            int: self.int + other.int,
+            int: self.int.wrapping_add(other.int),
             float: self.float + other.float,
         }
     }
@@ -25,7 +25,7 @@ impl std::ops::AddAssign for Custom {
 impl std::ops::SubAssign for Custom {
     fn sub_assign(&mut self, other: Self) {
         *self = Self {
-            int: self.int - other.int,
+            int: self.int.wrapping_sub(other.int),
             float: self.float - other.float,
         }
     }
@@ -35,7 +35,7 @@ impl std::ops::Sub for Custom {
     type Output = Self;
     fn sub(self, other: Self) -> Self {
         Self {
-            int: self.int - other.int,
+            int: self.int.wrapping_sub(other.int),
             float: self.float - other.float,
         }
     }
@@ -44,7 +44,7 @@ impl std::ops::Sub for Custom {
 impl std::ops::MulAssign for Custom {
     fn mul_assign(&mut self, other: Self) {
         *self = Self {
-            int: self.int * other.int,
+            int: self.int.wrapping_mul(other.int),
             float: self.float * other.float,
         }
     }
