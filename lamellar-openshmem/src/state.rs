@@ -48,6 +48,10 @@ pub(crate) struct State {
     pub data_base: usize,
     pub data_len: usize,
     pub meta_off: usize,
+    /// Region offset of `RED_LEN` bytes of symmetric scratch (after the metadata words): collectives whose operand is not in the
+    /// symmetric heap (a static/global buffer, e.g. the reduction operands of Conveyor's mpp2shmem) are staged here so they can
+    /// still take the runtime's allreduce/broadcast/gather instead of the O(PEs) pull-based fold.
+    pub red_off: usize,
     /// Serializes collectives and holds the per-peer message counters they synchronize with.
     pub coll: Mutex<CollState>,
     /// Optional background progress thread (`SHMEM_PROGRESS_THREAD=1`), stopped in `shmem_finalize`.
@@ -227,7 +231,9 @@ fn init_inner(requested: c_int) -> c_int {
     // Collective: every PE requests the identical size.
     let num_pes = world.num_pes();
     let meta_off = user_len;
-    let meta_len = 8 * num_pes + 8;
+    let coll_len = 8 * num_pes + 8;
+    let red_off = meta_off + coll_len.div_ceil(64) * 64;
+    let meta_len = (red_off - meta_off) + RED_LEN;
     // Allocated as u64 words so that the whole region is aligned for the 4- and 8-byte atomics, then viewed as bytes.
     let region: SharedMemoryRegion<u8> = match canonical_heap_address() {
         Some(va) => unsafe { canonical_region(&world.team(), va, meta_off + meta_len) },
@@ -258,6 +264,7 @@ fn init_inner(requested: c_int) -> c_int {
         data_base,
         data_len,
         meta_off,
+        red_off,
         progress_thread: Mutex::new(progress_thread),
         coll: Mutex::new(CollState {
             sent: vec![0; num_pes],
@@ -515,6 +522,8 @@ fn canonical_heap_address() -> Option<usize> {
 /// Room reserved after the user's part of the canonical heap for the shim's per-PE metadata (`8 * num_pes + 8` bytes, known
 /// only once the world exists).
 const CANONICAL_META_RESERVE: usize = 1 << 20;
+/// Size of the symmetric scratch area `State::red_off` points at (the largest staged collective operand).
+pub const RED_LEN: usize = 64 << 10;
 
 /// Whether `canonical_premap` already mapped the range, and where/how long.
 static CANONICAL_MAP: std::sync::Mutex<Option<(usize, usize)>> = std::sync::Mutex::new(None);

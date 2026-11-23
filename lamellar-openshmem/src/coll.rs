@@ -13,7 +13,7 @@ use lamellar::BroadcastInput;
 
 use crate::heap::offset_of;
 use crate::rma::{get_bytes, get_off};
-use crate::state::state;
+use crate::state::{state, RED_LEN};
 use crate::sym::ReduceKind;
 use crate::sync::{barrier_locked, ActiveSet};
 
@@ -31,6 +31,29 @@ fn runtime_path(set: &ActiveSet, source: *const c_void) -> Option<usize> {
     } else {
         None
     }
+}
+
+
+/// Serializes use of the symmetric staging scratch (`State::red_off`).
+static STAGE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
+/// The runtime collectives need their operand inside the symmetric heap. Bale's Conveyor, like many OpenSHMEM programs, passes
+/// static/global buffers (`.bss`) to `shmem_*_to_all`, `shmem_broadcast` and `shmem_fcollect`; without help those take the
+/// pull-based fold: one blocking get per PE per call plus two barriers (O(PEs) round trips, ~8x slower at 1024 PEs). When the
+/// call spans the whole team in PE order, the operand fits the scratch and is not already in the heap, copy it into the
+/// scratch (same offset on every PE) and hand that to the runtime. `None` means: not eligible, use the existing paths.
+/// Callers must hold `STAGE_LOCK` until the runtime call has returned.
+unsafe fn stage(set: &ActiveSet, source: *const c_void, nbytes: usize) -> Option<usize> {
+    if nbytes == 0 || nbytes > RED_LEN || lamellar::config().backend == "rofi_c" {
+        return None;
+    }
+    let world = set.size == state().num_pes && set.pe(0) == 0 && (set.size == 1 || set.pe(1) == 1);
+    if !world || offset_of(source as *const u8).is_some() {
+        return None;
+    }
+    let s = state();
+    std::ptr::copy_nonoverlapping(source as *const u8, (s.base + s.red_off) as *mut u8, nbytes);
+    Some(s.red_off)
 }
 
 #[no_mangle]
@@ -69,6 +92,17 @@ unsafe fn bcast(target: *mut c_void, source: *const c_void, nbytes: usize, root:
         }
         return;
     }
+    {
+        // static/global source on a whole-team broadcast: stage it in the symmetric scratch (see `stage`)
+        let _g = STAGE_LOCK.lock();
+        if let Some(idx) = stage(&set, source, nbytes) {
+            let input = if me == root as usize { BroadcastInput::Root(idx) } else { BroadcastInput::NotRoot(root as usize) };
+            if let Some(v) = (*state().region).broadcast_from_pe(input, nbytes).block() {
+                std::ptr::copy_nonoverlapping(v.as_ptr(), target as *mut u8, nbytes);
+            }
+            return;
+        }
+    }
     barrier_locked(&mut st, &set);
     // The root's own target is not updated (per spec).
     if me != root as usize {
@@ -100,6 +134,14 @@ unsafe fn fcollect(target: *mut c_void, source: *const c_void, nbytes: usize, st
         let v = (*state().region).gather_all(idx, nbytes).block();
         std::ptr::copy_nonoverlapping(v.as_ptr(), target as *mut u8, set.size * nbytes);
         return;
+    }
+    {
+        let _g = STAGE_LOCK.lock();
+        if let Some(idx) = stage(&set, source, nbytes) {
+            let v = (*state().region).gather_all(idx, nbytes).block();
+            std::ptr::copy_nonoverlapping(v.as_ptr(), target as *mut u8, set.size * nbytes);
+            return;
+        }
     }
     barrier_locked(&mut st, &set);
     for j in 0..set.size {
@@ -155,6 +197,18 @@ unsafe fn reduce<T: Copy + lamellar::Remote>(
             if let Some(v) = state().heap.allreduce::<T>(idx, n, rop) {
                 std::ptr::copy_nonoverlapping(v.as_ptr(), dest, n);
                 return;
+            }
+        }
+    }
+    // Whole team, source outside the symmetric heap (static/global): stage it, then the runtime's allreduce (see `stage`).
+    if runtime_reduce_enabled() {
+        let _g = STAGE_LOCK.lock();
+        if let Some(idx) = stage(set, source as *const c_void, n * std::mem::size_of::<T>()) {
+            if idx % std::mem::align_of::<T>() == 0 {
+                if let Some(v) = state().heap.allreduce::<T>(idx, n, rop) {
+                    std::ptr::copy_nonoverlapping(v.as_ptr(), dest, n);
+                    return;
+                }
             }
         }
     }
