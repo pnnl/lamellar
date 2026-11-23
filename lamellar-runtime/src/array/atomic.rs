@@ -1009,8 +1009,9 @@ impl crate::active_messaging::DarcSerde for __AtomicByteArray {
 /// It may be useful (albeit incorrect) to think of this as a slice of the PEs local data.
 pub struct AtomicLocalData<T: Dist> {
     pub(crate) array: AtomicArray<T>,
-    /// pointer and length of this PE's local slice, computed once when the handle is created (network-atomic arrays
-    /// only), so that `at_ref` does not have to recompute them for every element
+    /// pointer and length of this PE's local slice, computed once when the handle is created (native- and
+    /// network-atomic arrays), so that `at_ref` does not have to recompute them for every element.  It cannot go stale:
+    /// see `NativeAtomicElementRef::cache`.
     pub(crate) cache: Option<(*mut T, usize)>,
 }
 
@@ -1158,9 +1159,16 @@ impl<T: Dist + 'static> AtomicLocalData<T> {
     /// local_data.at_ref(0).fetch_add(1);
     ///```
     pub fn at_ref(&self, index: usize) -> AtomicElementRef<'_, T> {
-        if let (Some((ptr, len)), AtomicArray::NetworkAtomicArray(array)) = (self.cache, &self.array) {
-            assert!(index < len, "AtomicLocalData index {index} out of bounds");
-            return AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref_cached(index, ptr, len));
+        match (self.cache, &self.array) {
+            (Some((ptr, len)), AtomicArray::NetworkAtomicArray(array)) => {
+                assert!(index < len, "AtomicLocalData index {index} out of bounds");
+                return AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref_cached(index, ptr, len));
+            }
+            (Some((ptr, len)), AtomicArray::NativeAtomicArray(array)) => {
+                assert!(index < len, "AtomicLocalData index {index} out of bounds");
+                return AtomicElementRef::NativeAtomicElementRef(array.get_element_ref_cached(index, ptr, len));
+            }
+            _ => {}
         }
         let Some(val) = self.array.get_element_ref(index) else {
             panic!("AtomicLocalData index {index} out of bounds");
@@ -1170,8 +1178,14 @@ impl<T: Dist + 'static> AtomicLocalData<T> {
 
     /// Like [`at_ref`](AtomicLocalData::at_ref), but returns `None` if `index` is out of bounds.
     pub fn get_ref(&self, index: usize) -> Option<AtomicElementRef<'_, T>> {
-        if let (Some((ptr, len)), AtomicArray::NetworkAtomicArray(array)) = (self.cache, &self.array) {
-            return (index < len).then(|| AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref_cached(index, ptr, len)));
+        match (self.cache, &self.array) {
+            (Some((ptr, len)), AtomicArray::NetworkAtomicArray(array)) => {
+                return (index < len).then(|| AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref_cached(index, ptr, len)));
+            }
+            (Some((ptr, len)), AtomicArray::NativeAtomicArray(array)) => {
+                return (index < len).then(|| AtomicElementRef::NativeAtomicElementRef(array.get_element_ref_cached(index, ptr, len)));
+            }
+            _ => {}
         }
         self.array.get_element_ref(index)
     }
@@ -1281,14 +1295,18 @@ impl<T: Dist + 'static> AtomicArray<T> {
         }
     }
 
-    /// Pointer and length of this PE's local slice, for the network-atomic variant (see `AtomicLocalData::cache`).
+    /// Pointer and length of this PE's local slice, for the native- and network-atomic variants (see `AtomicLocalData::cache`).
     pub(crate) fn local_slice_cache(&self) -> Option<(*mut T, usize)> {
         match self {
+            AtomicArray::NativeAtomicArray(array) => {
+                let slice = unsafe { array.__local_as_mut_slice() };
+                Some((slice.as_mut_ptr(), slice.len()))
+            }
             AtomicArray::NetworkAtomicArray(array) => {
                 let slice = unsafe { array.__local_as_mut_slice() };
                 Some((slice.as_mut_ptr(), slice.len()))
             }
-            _ => None,
+            AtomicArray::GenericAtomicArray(_) => None, // every access takes a per-element lock, which dominates
         }
     }
 
