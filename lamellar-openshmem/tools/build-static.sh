@@ -8,6 +8,7 @@
 #   shmem      shmem-opt                                shmem, shmem-opt
 #   ucx        ucx ucx-opt shmem-opt                    ucx, ucx-opt, shmem, shmem-opt
 #   libfabric  libfabric libfabric-sys-opt shmem-opt    libfabric, libfabric-sys-opt, shmem, shmem-opt
+#   rofi       rofi shmem-opt                           rofi_c, shmem, shmem-opt
 #
 # A backend names a family: the plain lamellae and their -opt version are always built together, and so is shmem-opt, so
 # one library serves every choice of LAMELLAR_BACKEND at run time (single-node shmem and shmem-opt only run on one node).
@@ -34,6 +35,7 @@ case "$name" in
   shmem|shmem-opt)                  family=shmem;     features="shmem-opt" ;;
   ucx|ucx-opt|ucx-all)              family=ucx;       features="ucx ucx-opt shmem-opt" ;;
   libfabric|libfabric-sys-opt)      family=libfabric; features="libfabric libfabric-sys-opt shmem-opt" ;;
+  rofi|rofi_c)                      family=rofi;      features="rofi shmem-opt" ;;
   *) echo "tools/build-static.sh: unknown backend '$name' (see the header of this script)" >&2; exit 2 ;;
 esac
 cargo cinstall --help >/dev/null 2>&1 || { echo "tools/build-static.sh needs cargo-c: cargo install cargo-c" >&2; exit 2; }
@@ -78,12 +80,25 @@ case "$family" in
     ar r "$prefix/lib/libshmem.a" "$work/uc_all.o"
     rm -rf "$work"
     ;;
+  rofi)
+    # rofi-sys links ROFI's PMI shim (libpmi_simple.a: PMI_* calls on top of PMIx) as a separate native library, which
+    # cargo does not put into the Rust static library; PMIx and ROFI itself are already inside libshmem.a
+    echo "== add ROFI's libpmi_simple.a to libshmem.a"
+    bdir="$tdir/$triple/release/build"
+    pmi_simple="$(ls -dt "$bdir"/rofisys-*/out/lib/libpmi_simple.a 2>/dev/null | head -n 1)"
+    [ -n "$pmi_simple" ] || { echo "tools/build-static.sh: libpmi_simple.a not found under $bdir" >&2; exit 1; }
+    work="$(mktemp -d "$tdir/merge.XXXXXX")"
+    ${LD:-ld} -r -o "$work/pmi_simple.o" --whole-archive "$pmi_simple" --no-whole-archive
+    ar r "$prefix/lib/libshmem.a" "$work/pmi_simple.o"
+    rm -rf "$work"
+    ;;
 esac
 
 # libraries that are now inside libshmem.a and must not appear on the link line
 is_inside() {
   case "$family" in
     ucx) case "$1" in -lucc*|-lucp|-luct*|-lucs|-lucm) return 0 ;; esac ;;
+    rofi) case "$1" in -lpmix|-lpmi_simple) return 0 ;; esac ;;
   esac
   return 1
 }

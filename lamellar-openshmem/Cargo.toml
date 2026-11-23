@@ -51,7 +51,10 @@ shmem-opt = ["lamellar/with-pmix", "lamellar/vendored-pmi"]
 # LAMELLAR_BACKEND=libfabric-sys-opt. The -shared form builds libfabric as libfabric.so, which the libshmem.so cdylib needs.
 libfabric-sys-opt = ["lamellar/enable-libfabric-sys-opt", "lamellar/with-pmix", "lamellar/vendored-pmi"]
 libfabric-sys-opt-shared = ["libfabric-sys-opt", "dep:ofi-sys-shared"]
-rofi = ["lamellar/enable-rofi-c"]
+# ROFI (the C library, built from rofi-sys) on libfabric/verbs. Select it at run time with LAMELLAR_BACKEND=rofi_c.
+# ROFI is told to use PMIx (enable-rofi-c-pmix) so that it bootstraps under prterun/oshrun like the other backends;
+# the PMIx and libevent it links are the vendored ones (this crate builds lamellar with default-features = false).
+rofi = ["lamellar/enable-rofi-c-pmix", "lamellar/with-pmix", "lamellar/vendored-pmi", "lamellar/vendored-pmix", "lamellar/vendored-libevent"]
 
 [profile.release]
 lto = true
