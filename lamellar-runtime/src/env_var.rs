@@ -52,7 +52,7 @@
 //! - `LAMELLAR_DROPPED_UNUSED_HANDLE_WARNING` - flag used to print warnings when users drop active message handles without awaiting, spawning, or blocking on them. Default:
 //! - `LAMELLAR_UNSPAWNED_TASK_WARNING` - flag used to print warnings when users attempt to call wait_all while there are tasks that have not been spawned. Default: true
 //! - `LAMELLAR_BARRIER_DISSEMINATION_FACTOR` - (Experimental) The dissemination factor for the n-way barrier, default: 2
-//! - `LAMELLAR_BATCH_OP_THREADS` - the number of threads used to initiate batched operations, defaults to 1/4 LAMELLAR_THREADS
+//! - `LAMELLAR_BATCH_OP_THREADS` - the number of threads used to initiate batched operations, defaults to 1/2 LAMELLAR_THREADS (it was 1/4, which left a single task packing a whole batch at 4 threads per PE)
 //! - `LAMELLAR_ARRAY_INDEX_SIZE` - specify static or dynamic array index size
 //!     - possible values
 //!         - `static` -- constant usize indices

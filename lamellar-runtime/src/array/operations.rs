@@ -595,7 +595,7 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a [T] {
         } else {
             match config().batch_op_threads {
                 Some(n) => n,
-                None => std::cmp::max(1, config().threads / 4),
+                None => std::cmp::max(1, config().threads / 2),
             }
         };
         let num_per_batch = len / num;
@@ -655,7 +655,7 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a mut [T] {
         } else {
             match config().batch_op_threads {
                 Some(n) => n,
-                None => std::cmp::max(1, config().threads / 4),
+                None => std::cmp::max(1, config().threads / 2),
             }
         };
         let num_per_batch = len / num;
@@ -701,7 +701,7 @@ impl<'a, T: Dist> OpInput<'a, T> for Vec<T> {
         } else {
             match config().batch_op_threads {
                 Some(n) => n,
-                None => std::cmp::max(1, config().threads / 4),
+                None => std::cmp::max(1, config().threads / 2),
             }
         };
         let num_per_batch = len / num;
@@ -814,7 +814,7 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a LocalLockLocalData<T> {
             } else {
                 match config().batch_op_threads {
                     Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 4),
+                    None => std::cmp::max(1, config().threads / 2),
                 }
             };
             let num_per_batch = len / num;
@@ -854,7 +854,7 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a GlobalLockLocalData<T> {
             } else {
                 match config().batch_op_threads {
                     Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 4),
+                    None => std::cmp::max(1, config().threads / 2),
                 }
             };
             let num_per_batch = len / num;
@@ -930,7 +930,7 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__GenericAtomicLocalData<T> {
             } else {
                 match config().batch_op_threads {
                     Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 4),
+                    None => std::cmp::max(1, config().threads / 2),
                 }
             };
             let num_per_batch = len / num;
@@ -975,7 +975,7 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__NativeAtomicLocalData<T> {
             } else {
                 match config().batch_op_threads {
                     Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 4),
+                    None => std::cmp::max(1, config().threads / 2),
                 }
             };
             let num_per_batch = len / num;
@@ -1024,7 +1024,7 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__NetworkAtomicLocalData<T> {
             } else {
                 match config().batch_op_threads {
                     Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 4),
+                    None => std::cmp::max(1, config().threads / 2),
                 }
             };
             let num_per_batch = len / num;
