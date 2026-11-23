@@ -1,4 +1,29 @@
 use std::any;
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
+struct YieldNow(bool);
+
+impl Future for YieldNow {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            Poll::Ready(())
+        } else {
+            self.0 = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+}
+
+/// Yield the current task back to the executor once, letting other queued tasks run.
+/// Executor independent (wakes itself and returns `Pending` on the first poll).
+#[doc(hidden)]
+pub async fn yield_now() {
+    YieldNow(false).await
+}
 
 #[doc(hidden)]
 pub fn print_type_of<T>(_: &T) {

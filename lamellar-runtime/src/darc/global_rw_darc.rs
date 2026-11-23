@@ -95,7 +95,7 @@ impl<T> DistRwLock<T> {
     async fn async_reader_lock(&self, _pe: usize) {
         loop {
             while self.writer.load(Ordering::SeqCst) != self.team.num_pes {
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
             // println!(
             //     "\t{:?} inc read count {:?} {:?}",
@@ -127,7 +127,7 @@ impl<T> DistRwLock<T> {
             self.writer
                 .compare_exchange(self.team.num_pes, pe, Ordering::SeqCst, Ordering::SeqCst)
         {
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         }
         // println!(
         //     "\t{:?} write lock checking for readers {:?} {:?}",
@@ -136,7 +136,7 @@ impl<T> DistRwLock<T> {
         //     self.writer.load(Ordering::SeqCst)
         // );
         while self.readers.load(Ordering::SeqCst) != 0 {
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         }
         // println!(
         //     "\t{:?} write locked {:?} {:?}",
@@ -153,10 +153,10 @@ impl<T> DistRwLock<T> {
             self.async_writer_lock(collective_cnt).await;
         } else {
             while self.writer.load(Ordering::SeqCst) != collective_cnt {
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
             while self.readers.load(Ordering::SeqCst) != 0 {
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
         }
         // at this point at least PE pe and PE 0 have entered the lock,
@@ -166,7 +166,7 @@ impl<T> DistRwLock<T> {
         let arrived = self.lock_arrivals.fetch_add(1, Ordering::SeqCst) + 1;
         debug!(target: "darc::global_rw", pe, collective_cnt, arrived, target, "async_collective_writer_lock: entered collective barrier, waiting for all PEs");
         while self.lock_arrivals.load(Ordering::SeqCst) < target {
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         }
         debug!(target: "darc::global_rw", pe, collective_cnt, "async_collective_writer_lock: all PEs entered, lock acquired");
         //at this point we have to global write lock and everyone has entered the collective write lock
@@ -230,7 +230,7 @@ impl<T> DistRwLock<T> {
         let arrived = self.unlock_arrivals.fetch_add(1, Ordering::SeqCst) + 1;
         debug!(target: "darc::global_rw", pe, collective_cnt, arrived, target, "collective_writer_unlock: entered collective barrier, waiting for all PEs");
         while self.unlock_arrivals.load(Ordering::SeqCst) < target {
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         }
         debug!(target: "darc::global_rw", pe, collective_cnt, "collective_writer_unlock: all PEs entered unlock");
         //we have all entered the unlock
@@ -871,7 +871,7 @@ impl<T: Send> GlobalRwDarc<T> {
             launched: false,
             outstanding_future: Box::pin(async move {
                 while wrapped_lock.item().dirty_num_locks() != 0 {
-                    async_std::task::yield_now().await;
+                    crate::utils::yield_now().await;
                 }
                 DarcInner::block_on_outstanding(inner, DarcMode::Darc, 0).await;
             }),
@@ -919,7 +919,7 @@ impl<T: Send> GlobalRwDarc<T> {
             launched: false,
             outstanding_future: Box::pin(async move {
                 while wrapped_lock.item().dirty_num_locks() != 0 {
-                    async_std::task::yield_now().await;
+                    crate::utils::yield_now().await;
                 }
                 DarcInner::block_on_outstanding(inner, DarcMode::LocalRw, 0).await;
             }),

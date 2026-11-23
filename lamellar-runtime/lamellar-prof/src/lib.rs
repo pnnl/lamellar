@@ -630,7 +630,7 @@ pub fn init_prof_bt(_item: TokenStream) -> TokenStream {
                         "rustc_demangle::", "memchr::", "object::",
                         "miniz_oxide::",
                         "futures_executor::", "futures_task::", "futures_util::",
-                        "tokio::", "smol::", "async_std::",
+                        "tokio::", "smol::", "async_std::", "async_executor::",
                     ];
                     NOISE.iter().any(|p| sym.starts_with(p))
                         || sym.ends_with("::timer_start")

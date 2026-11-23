@@ -168,7 +168,7 @@ impl Batcher for SimpleBatcher {
                         timer = std::time::Instant::now();
                     }
                     stall_mark = cur_stall_mark.load(Ordering::Relaxed);
-                    async_std::task::yield_now().await;
+                    crate::utils::yield_now().await;
                 }
                 if batch_id == batch.batch_id.load(Ordering::SeqCst) {
                     //this batch is still valid
@@ -278,7 +278,7 @@ impl Batcher for SimpleBatcher {
                         timer = std::time::Instant::now();
                     }
                     stall_mark = cur_stall_mark.load(Ordering::Relaxed);
-                    async_std::task::yield_now().await;
+                    crate::utils::yield_now().await;
                 }
                 if batch_id == batch.batch_id.load(Ordering::SeqCst) {
                     //this batch is still valid
@@ -388,7 +388,7 @@ impl Batcher for SimpleBatcher {
                         timer = std::time::Instant::now();
                     }
                     stall_mark = cur_stall_mark.load(Ordering::Relaxed);
-                    async_std::task::yield_now().await;
+                    crate::utils::yield_now().await;
                 }
                 if batch_id == batch.batch_id.load(Ordering::SeqCst) {
                     //this batch is still valid
@@ -483,7 +483,7 @@ impl Batcher for SimpleBatcher {
                         timer = std::time::Instant::now();
                     }
                     stall_mark = cur_stall_mark.load(Ordering::Relaxed);
-                    async_std::task::yield_now().await;
+                    crate::utils::yield_now().await;
                 }
                 if batch_id == batch.batch_id.load(Ordering::SeqCst) {
                     //this batch is still valid
@@ -912,7 +912,7 @@ impl SimpleBatcher {
     ) -> SerializedData {
         let mut data = lamellae.serialize_header(header, size);
         while let Err(err) = data {
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
             match err.downcast_ref::<AllocError>() {
                 Some(AllocError::OutOfMemoryError(_)) => {
                     lamellae.request_new_alloc(size * 2).await;

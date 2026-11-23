@@ -113,7 +113,7 @@ impl LamellarAM for TeamAM {
         // let team = lamellar::team;
         // println!("current_pe: {:?}, team.global_pe_id(): {:?}, team.team_pe_id(): {:?} team members: {:?} sec {:?}",
         // lamellar::current_pe , team.global_pe_id(), team.team_pe_id(), team.get_pes(),self.secs);
-        async_std::task::sleep(Duration::from_secs(self.secs)).await;
+        async_io::Timer::after(Duration::from_secs(self.secs)).await;
     }
 }
 

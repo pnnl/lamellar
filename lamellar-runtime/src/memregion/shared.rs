@@ -138,7 +138,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
                     alloc.clone(),
                 );
                 while let Err(_e) = mr_t {
-                    async_std::task::yield_now().await;
+                    crate::utils::yield_now().await;
                     team.lamellae
                         .request_new_alloc(size * std::mem::size_of::<T>())
                         .await;

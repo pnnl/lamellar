@@ -601,7 +601,7 @@ impl<T: 'static> DarcInner<T> {
                     return false;
                 }
                 rdma.thread_flush();
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
         }
         true
@@ -652,7 +652,7 @@ impl<T: 'static> DarcInner<T> {
                 inner.mode_slice.as_ptr(),
             );
             while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
             // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, and the slot is only accessed atomically.
             unsafe {
@@ -681,7 +681,7 @@ impl<T: 'static> DarcInner<T> {
             );
 
             while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
             trace!(
                 "[{:?}] finished waiting for local cnt to meet threshold: {:?} {:?} {:?} {:?}",
@@ -745,7 +745,7 @@ impl<T: 'static> DarcInner<T> {
                 }
                 let old_barrier_id = barrier_id; //we potentially will set barrier_id to 0 but want to maintiain the previously highest value
                 while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
-                    async_std::task::yield_now().await;
+                    crate::utils::yield_now().await;
                 }
                 join_all(inner.send_finished()).await;
                 // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
@@ -922,7 +922,7 @@ impl<T: 'static> DarcInner<T> {
             {
                 orig_reqs = am_counters.send_req_cnt.load(Ordering::SeqCst);
                 orig_launched = am_counters.launched_req_cnt.load(Ordering::SeqCst);
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
                 if temp_now.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
                     println!(
                         "in darc await_all mype: {:?} cnt: {:?} {:?}",
@@ -1973,7 +1973,7 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
         );
         for pe in self.inner.mode_slice.iter() {
             while *pe != DarcMode::Dropped {
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
 
                 if self.inner.local_cnt.load(Ordering::SeqCst) == 0 {
                     join_all(self.inner.send_finished()).await;
@@ -2025,7 +2025,7 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
                     );
                     timeout = std::time::Instant::now();
                 }
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
 
             trace!("going to drop object");
@@ -2034,7 +2034,7 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
                 let mut dropped_done = false;
                 while !dropped_done {
                     dropped_done = my_drop(&mut *self.inner.item.cast_mut());
-                    async_std::task::yield_now().await;
+                    crate::utils::yield_now().await;
                 }
             }
 
@@ -2044,7 +2044,7 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
 
             while self.inner.weak_local_cnt.load(Ordering::SeqCst) != 0 {
                 //we can't actually free the darc memory until all weak pointers are gone too
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
             // let _team = Arc::from_raw(self.inner.team); //return to rust to drop appropriately
             // let team = Box::from_raw(self.inner.team as *mut LamellarTeamRT);

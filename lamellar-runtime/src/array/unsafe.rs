@@ -681,7 +681,7 @@ impl<T: Dist + 'static> UnsafeArray<T> {
             {
                 orig_reqs = am_counters.send_req_cnt.load(Ordering::SeqCst);
                 orig_launched = am_counters.launched_req_cnt.load(Ordering::SeqCst);
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
                 if temp_now.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
                     println!(
                         "in darc await_all mype: {:?} cnt: {:?} {:?}",

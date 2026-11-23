@@ -146,7 +146,7 @@ impl DirectBatcher {
                     same_stall_count = 0;
                 }
                 prev_stall_mark = current_stall_mark;
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
             debug!("Batcher task exiting!!!!!!");
             trace!(target: "lamellae_debug", "Batcher task exiting lamellae cnt: {:?}", Arc::strong_count(&lamellae));

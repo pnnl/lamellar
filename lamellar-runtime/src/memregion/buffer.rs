@@ -563,7 +563,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
     /// Asynchronously waits until this is the sole remaining reference, then reclaims the
     /// backing store.
     ///
-    /// Yields via `async_std::task::yield_now` while other references exist.
+    /// Yields via `crate::utils::yield_now` while other references exist.
     ///
     /// # Examples
     ///```no_run
@@ -586,7 +586,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
         {
             // println!("Waiting to unwrap LamellarBuffer: {:?}", self);
             trace!("Waiting to unwrap LamellarBuffer: {:?}", self);
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         }
         let mut this = std::mem::ManuallyDrop::new(self);
         // SAFETY: the count was 1 so this is the last handle; `data` came from `Box::into_raw` and is reclaimed exactly once.

@@ -449,7 +449,7 @@ impl InnerCQ {
                     }
                 }
             }
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         }
     }
 
@@ -477,7 +477,7 @@ impl InnerCQ {
             self.pending_alloc.store(false, Ordering::SeqCst);
         } else {
             while self.pending_alloc.load(Ordering::Relaxed) {
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
         }
     }
@@ -516,7 +516,7 @@ impl InnerCQ {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Alloc {
                         self.comm.thread_flush();
-                        async_std::task::yield_now().await;
+                        crate::utils::yield_now().await;
                         if start.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
                             info!(
                                 "waiting to alloc from[{pe}]: {:?} {:?} {:?}",
@@ -555,7 +555,7 @@ impl InnerCQ {
                                 new_alloc = true;
                                 break;
                             }
-                        async_std::task::yield_now().await;
+                        crate::utils::yield_now().await;
                     }
                 } else {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
@@ -565,7 +565,7 @@ impl InnerCQ {
                                 new_alloc = true;
                                 break;
                             }
-                        async_std::task::yield_now().await;
+                        crate::utils::yield_now().await;
                     }
                 }
             }
@@ -655,7 +655,7 @@ impl InnerCQ {
                 debug!("msg_id: {msg_id} get cmd buf stuck waiting for alloc");
                 print = false;
             }
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
             self.send_alloc(cmd.dsize).await;
             ser_data = self.comm.new_serialized_data(cmd.dsize as usize);
         }
@@ -825,7 +825,7 @@ impl CQGetSlots {
             .comm
             .rt_alloc_uninit(vec_data.len(), std::mem::align_of::<u8>());
         while let Err(_) = data {
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
             data = self
                 .cq
                 .comm
@@ -908,8 +908,8 @@ impl CQGetSlots {
             // }
             self.cq.check_alloc(print).await;
             // print = false;
-            // async_std::task::yield_now().await;
-            async_std::task::sleep(std::time::Duration::from_millis(10)).await;
+            // crate::utils::yield_now().await;
+            async_io::Timer::after(std::time::Duration::from_millis(10)).await;
         }
     }
 
@@ -917,7 +917,7 @@ impl CQGetSlots {
         let mut panic = false;
         while self.scheduler.active(0) && !panic {
             panic = self.cq.check_panic();
-            async_std::task::sleep(std::time::Duration::from_millis(1000)).await;
+            async_io::Timer::after(std::time::Duration::from_millis(1000)).await;
         }
         if panic {
             warn!("received panic from other PE");
@@ -979,7 +979,7 @@ impl CQGetSlots {
 
             comm.background_flush();
             self.cq.cleanup_transfers();
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         }
         self.active
             .store(CmdQStatus::Finished as u8, Ordering::SeqCst);

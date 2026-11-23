@@ -288,7 +288,7 @@ macro_rules! impl_vec_to_bytes {
                     .try_alloc_one_sided_mem_region_uninit::<T>(result.len())
             };
             while let None = mem_region {
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
                 // SAFETY: the uninitialised region is fully written by `local_copy_from_slice` below before any read.
                 mem_region = unsafe {
                     self.array

@@ -244,7 +244,7 @@ impl VecTeamAmBatcher {
                     );
                     timer = std::time::Instant::now();
                 }
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
             if slot.batch_id.load(Ordering::SeqCst) != batch_id {
                 return;

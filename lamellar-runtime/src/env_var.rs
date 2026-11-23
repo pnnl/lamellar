@@ -14,7 +14,7 @@
 //! - `LAMELLAR_EXECUTOR` - the executor used during execution. Note that if a executor is explicitly set in the world builder, this variable is ignored.
 //!     - possible values
 //!         - `lamellar` -- default, work stealing backend
-//!         - `async_std` -- alternative backend from async_std
+//!         - `smol` -- alternative backend built on the smol `async-executor` (the deprecated name `async_std` is still accepted as an alias)
 //!         - `tokio` -- only available with the `tokio-executor` feature in which case it is the default executor
 //! - `LAMELLAR_BATCHER` - selects how small active messages are batched for remote operations
 //!     - possible values
@@ -359,7 +359,7 @@ pub struct Config {
 
     /// The executor (thread scheduler) to use, default: 'lamellar' unless the tokio feature is turned on
     #[serde(default = "default_executor")]
-    pub executor: String, //lamellar,tokio,async_std
+    pub executor: String, //lamellar,tokio,smol
 
     /// The batcher to use, default: 'auto' (stream on shmem-opt, adaptive otherwise)
     #[serde(default = "default_batcher")]

@@ -376,7 +376,7 @@ pub trait LocalIterator: SyncSend + InnerIter + 'static {
     /// let array: ReadOnlyArray<usize> = ReadOnlyArray::new(&world,100,Distribution::Block).block();
     ///
     /// let iter = array.local_iter().for_each_async(|elem| async move {
-    ///     async_std::task::yield_now().await;
+    ///     lamellar::yield_now().await;
     ///     println!("{:?} {elem}",std::thread::current().id())
     /// });
     /// iter.block();
@@ -413,7 +413,7 @@ pub trait LocalIterator: SyncSend + InnerIter + 'static {
     /// let array: ReadOnlyArray<usize> = ReadOnlyArray::new(&world,100,Distribution::Block).block();
     ///
     /// array.local_iter().for_each_async_with_schedule(Schedule::Chunk(10),|elem| async move {
-    ///     async_std::task::yield_now().await;
+    ///     lamellar::yield_now().await;
     ///     println!("{:?} {elem}",std::thread::current().id())
     /// }).block();
     ///```

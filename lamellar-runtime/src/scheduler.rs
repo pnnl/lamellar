@@ -54,8 +54,8 @@ use work_stealing2::WorkStealing2;
 pub(crate) mod work_stealing3;
 use work_stealing3::WorkStealing3;
 
-pub(crate) mod async_std_executor;
-use async_std_executor::AsyncStdRt;
+pub(crate) mod smol_executor;
+use smol_executor::SmolRt;
 
 pub(crate) mod single_thread;
 use single_thread::SingleThread;
@@ -111,8 +111,8 @@ pub enum ExecutorType {
     LamellarWorkStealing2,
     /// Experimental numa-aware(ish) work stealing executor
     LamellarWorkStealing3,
-    /// executor provided by the AsyncStd crate
-    AsyncStd,
+    /// executor built on the smol `async-executor` crate
+    Smol,
     #[cfg(feature = "tokio-executor")]
     #[cfg_attr(docsrs, doc(cfg(feature = "tokio-executor")))]
     /// The tokio executor
@@ -164,7 +164,7 @@ pub(crate) enum LamellarTaskInner<T> {
     #[cfg_attr(not(feature = "enable-shmem-opt"), allow(dead_code))]
     Finished(Option<T>),
     LamellarTask(Option<async_task::Task<T, usize>>),
-    AsyncStdTask(async_std::task::JoinHandle<T>),
+    SmolTask(Option<async_executor::Task<T>>),
     #[cfg(feature = "tokio-executor")]
     TokioTask(tokio::task::JoinHandle<T>),
 }
@@ -185,7 +185,13 @@ impl<T> Drop for LamellarTaskInner<T> {
             LamellarTaskInner::LamellarTask(task) => {
                 task.take().expect("task already taken").detach();
             }
-            LamellarTaskInner::AsyncStdTask(_task) => {}
+            LamellarTaskInner::SmolTask(task) => {
+                // dropping an async_executor task cancels it; detach so dropping a
+                // LamellarTask leaves the work running, as with the other executors
+                if let Some(task) = task.take() {
+                    task.detach();
+                }
+            }
             #[cfg(feature = "tokio-executor")]
             LamellarTaskInner::TokioTask(_task) => {}
         }
@@ -207,7 +213,9 @@ impl<T> Future for LamellarTaskInner<T> {
                         unreachable!()
                     }
                 }
-                LamellarTaskInner::AsyncStdTask(task) => Pin::new_unchecked(task).poll(cx),
+                LamellarTaskInner::SmolTask(task) => {
+                    Pin::new_unchecked(task.as_mut().expect("task already taken")).poll(cx)
+                }
                 #[cfg(feature = "tokio-executor")]
                 LamellarTaskInner::TokioTask(task) => match Pin::new_unchecked(task).poll(cx) {
                     Poll::Pending => Poll::Pending,
@@ -286,7 +294,7 @@ pub(crate) enum Executor {
     WorkStealing(WorkStealing),
     WorkStealing2(WorkStealing2),
     WorkStealing3(WorkStealing3),
-    AsyncStd(AsyncStdRt),
+    Smol(SmolRt),
     #[cfg(feature = "tokio-executor")]
     Tokio(TokioRt),
     SingleThread(SingleThread),
@@ -727,7 +735,7 @@ impl Scheduler {
             // `LamellarWorldBuilder::set_num_threads`). These executors run the main thread
             // separately from their pool (it can't execute pool tasks), so the pool gets
             // `num_workers - 1` threads, and at least one.
-            ExecutorType::AsyncStd => std::cmp::max(2, num_workers),
+            ExecutorType::Smol => std::cmp::max(2, num_workers),
             #[cfg(feature = "tokio-executor")]
             ExecutorType::Tokio => std::cmp::max(2, num_workers),
             ExecutorType::SingleThread => 1,
@@ -753,7 +761,7 @@ impl Scheduler {
             ExecutorType::LamellarWorkStealing3 => {
                 WorkStealing3::new(num_workers, status.clone(), panic.clone()).into()
             }
-            ExecutorType::AsyncStd => AsyncStdRt::new(num_workers).into(),
+            ExecutorType::Smol => SmolRt::new(num_workers).into(),
 
             #[cfg(feature = "tokio-executor")]
             ExecutorType::Tokio => TokioRt::new(num_workers).into(),

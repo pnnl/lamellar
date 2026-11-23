@@ -14,7 +14,7 @@ use crate::{
     ElementComparePartialEqOps, GenericAtomicArray, GlobalLockArray, LamellarArray, LamellarBuffer,
     LamellarEnv, NativeAtomicArray, ReadOnlyOps,
 };
-use async_std::task::yield_now;
+use crate::utils::yield_now;
 use tracing::debug;
 
 // Scratch buffers for the Manual algorithms below. `Remote` types are plain data (`Copy`, no destructor), and every

@@ -1538,7 +1538,7 @@ pub trait ActiveMessaging {
     /// # Examples
     ///```no_run  
     /// # use lamellar::active_messaging::prelude::*;
-    /// use async_std::prelude::*;
+    /// use std::io::Read;
     /// # #[lamellar::AmData(Debug,Clone)]
     /// # struct MyAm{
     /// # // can contain anything that impls Sync, Send  
@@ -1561,10 +1561,10 @@ pub trait ActiveMessaging {
     /// // you can also directly pass an async block
     /// let world_clone = world.clone();
     /// let task = world.spawn(async move {
-    ///     let mut file = async_std::fs::File::open("a.txt").await.unwrap();
+    ///     let mut file = std::fs::File::open("a.txt").unwrap();
     ///     let mut buf = vec![0u8;1000];
     ///     for pe in 0..num_pes{
-    ///         let data = file.read(&mut buf).await.unwrap();
+    ///         let data = file.read(&mut buf).unwrap();
     ///         let _ = world_clone.spawn_am_pe(pe,MyAm{val: data});
     ///     }
     ///     let _ = world_clone.spawn_am_all(MyAm{val: buf[0] as usize});
@@ -1590,7 +1590,7 @@ pub trait ActiveMessaging {
     /// # Examples
     ///```no_run  
     /// # use lamellar::active_messaging::prelude::*;
-    /// use async_std::prelude::*;
+    /// use std::io::Read;
     /// # #[lamellar::AmData(Debug,Clone)]
     /// # struct MyAm{
     /// # // can contain anything that impls Sync, Send  
@@ -1613,10 +1613,10 @@ pub trait ActiveMessaging {
     /// // you can also directly pass an async block
     /// let world_clone = world.clone();
     /// world.block_on(async move {
-    ///     let mut file = async_std::fs::File::open("a.txt").await.unwrap();
+    ///     let mut file = std::fs::File::open("a.txt").unwrap();
     ///     let mut buf = vec![0u8;1000];
     ///     for pe in 0..num_pes{
-    ///         let data = file.read(&mut buf).await.unwrap();
+    ///         let data = file.read(&mut buf).unwrap();
     ///         world_clone.exec_am_pe(pe,MyAm{val: data}).await;
     ///     }
     ///     world_clone.exec_am_all(MyAm{val: buf[0] as usize}).await;

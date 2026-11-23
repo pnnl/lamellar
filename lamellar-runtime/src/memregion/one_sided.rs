@@ -499,7 +499,7 @@ impl LamellarAM for MemRegionDropWaitAm {
             while self.inner.remote_sent.load(Ordering::SeqCst) != 0
                 || self.inner.local_ref.load(Ordering::SeqCst) != 0
             {
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
             {
                 //drop the mrh_map lock before awaiting
@@ -533,7 +533,7 @@ impl LamellarAM for MemRegionDropWaitAm {
                     break;
                 }
             }
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         }
         // println!("leaving MemRegionDropWaitAm {:?}", self.inner);
     }
@@ -933,7 +933,7 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     // ///         unsafe {
     // ///             for elem in temp_buffer.iter(){
     // ///                 while *elem == lamellar::current_pe{
-    // ///                     async_std::task::sleep(Duration::from_millis(100)).await;
+    // ///                     async_io::Timer::after(Duration::from_millis(100)).await;
     // ///                 }
     // ///                 let num_pes = lamellar::num_pes;
     // ///                 assert_eq!(num_pes,*elem);

@@ -461,7 +461,7 @@ impl Mailbox {
                     st[5].fetch_add(1, Ordering::Relaxed);
                 }
                 self.drain_frees();
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
         }
     }
@@ -612,7 +612,7 @@ impl Mailbox {
                 Ok(alloc) => break alloc,
                 Err(_) => {
                     self.drain_frees();
-                    async_std::task::yield_now().await;
+                    crate::utils::yield_now().await;
                 }
             }
         };

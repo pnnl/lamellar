@@ -788,7 +788,7 @@ fn create_buf_ops(
                         let byte_len = res.len() * std::mem::size_of::<Result<#typeident,#typeident>>();
                         let mut mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                         while mem_region.is_err() {
-                            async_std::task::yield_now().await;
+                            __lamellar::yield_now().await;
                             mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                         }
                         let mem_region = mem_region.unwrap();
@@ -869,7 +869,7 @@ fn create_buf_ops(
                         let byte_len = res.len() * std::mem::size_of::<Result<#typeident,#typeident>>();
                         let mut mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                         while mem_region.is_err() {
-                            async_std::task::yield_now().await;
+                            __lamellar::yield_now().await;
                             mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                         }
                         let mem_region = mem_region.unwrap();
@@ -923,7 +923,7 @@ fn create_buf_ops(
                         let byte_len = res.len() * std::mem::size_of::<Result<#typeident,#typeident>>();
                         let mut mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                         while mem_region.is_err() {
-                            async_std::task::yield_now().await;
+                            __lamellar::yield_now().await;
                             mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                         }
                         let mem_region = mem_region.unwrap();
@@ -1007,7 +1007,7 @@ fn create_buf_ops(
                 let byte_len = res.len() * std::mem::size_of::<#typeident>();
                 let mut mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                 while mem_region.is_err() {
-                    async_std::task::yield_now().await;
+                    __lamellar::yield_now().await;
                     mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                 }
                 let mem_region = mem_region.unwrap();
@@ -1098,7 +1098,7 @@ fn create_buf_ops(
                 let byte_len = res.len() * std::mem::size_of::<#typeident>();
                 let mut mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                 while mem_region.is_err() {
-                    async_std::task::yield_now().await;
+                    __lamellar::yield_now().await;
                     mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                 }
                 let mem_region = mem_region.unwrap();
@@ -1156,7 +1156,7 @@ fn create_buf_ops(
                 let byte_len = res.len() * std::mem::size_of::<#typeident>();
                 let mut mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                 while mem_region.is_err() {
-                    async_std::task::yield_now().await;
+                    __lamellar::yield_now().await;
                     mem_region = self.data.team().try_alloc_one_sided_mem_region(byte_len);
                 }
                 let mem_region = mem_region.unwrap();

@@ -502,7 +502,7 @@ Commonly used variables include:
  - `LAMELLAR_EXECUTOR` - the executor used during execution. Note that if a executor is explicitly set in the world builder, this variable is ignored.
      - possible values
          - `lamellar` -- default, work stealing backend
-         - `async_std` -- alternative backend from async_std
+         - `smol` -- alternative backend built on the smol `async-executor` (the deprecated name `async_std` is still accepted)
          - `tokio` -- only available with the `tokio-executor` feature in which case it is the default executor
 
 Repository Organization 
@@ -589,7 +589,7 @@ HISTORY
   - reduced costly `Darc`/`Arc` clones in array iteration and request metadata paths for better hot-path performance
   - various optimizations and fixes
 - version 0.7.0
-  - add support for integration with various async executor backends including tokio and async-std
+  - add support for integration with various async executor backends including tokio and smol
   - 'handle' based api, allowing for 'spawn()'ing, 'block()'ing, and 'await'ing remote operations.
   - conversion from `Pin<Box<dyn Future>>` to concrete types for most remote operations.
   - improved execution time warning framework for potential deadlock, unexecuted remote operations, blocking calls in async code, etc.

@@ -179,7 +179,7 @@ impl ShmemOpt {
                     idle = 0;
                 }
             }
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         }
         let _ = active.compare_exchange(
             CmdQStatus::ShuttingDown as u8,

@@ -386,7 +386,7 @@ impl InnerCQ {
                 }
             }
             self.comm.thread_flush();
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         };
 
         // Phase 2: spawn separate task to poll send_buffer[dst * N + s] for Ready.
@@ -430,7 +430,7 @@ impl InnerCQ {
                     break;
                 }
                 comm.thread_flush();
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
         });
     }
@@ -470,7 +470,7 @@ impl InnerCQ {
                 }
             }
             self.comm.thread_flush();
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         };
 
         // Phase 2: spawn task polling send_buffer[dst * N + s].
@@ -532,7 +532,7 @@ impl InnerCQ {
                     break;
                 }
                 comm.thread_flush();
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
         });
     }
@@ -561,7 +561,7 @@ impl InnerCQ {
             self.pending_alloc.store(false, Ordering::SeqCst);
         } else {
             while self.pending_alloc.load(Ordering::Relaxed) {
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
         }
     }
@@ -599,7 +599,7 @@ impl InnerCQ {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Alloc {
                         self.comm.thread_flush();
-                        async_std::task::yield_now().await;
+                        crate::utils::yield_now().await;
                         if start.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
                             info!(
                                 "waiting to alloc from[{pe}]: {:?} {:?} {:?}",
@@ -637,7 +637,7 @@ impl InnerCQ {
                                 new_alloc = true;
                                 break;
                             }
-                        async_std::task::yield_now().await;
+                        crate::utils::yield_now().await;
                     }
                 } else {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
@@ -647,7 +647,7 @@ impl InnerCQ {
                                 new_alloc = true;
                                 break;
                             }
-                        async_std::task::yield_now().await;
+                        crate::utils::yield_now().await;
                     }
                 }
             }
@@ -924,8 +924,8 @@ impl CQPutSlots {
             // }
             self.cq.check_alloc(print).await;
             // print = false;
-            // async_std::task::yield_now().await;
-            async_std::task::sleep(std::time::Duration::from_millis(10)).await;
+            // crate::utils::yield_now().await;
+            async_io::Timer::after(std::time::Duration::from_millis(10)).await;
         }
     }
 
@@ -933,7 +933,7 @@ impl CQPutSlots {
         let mut panic = false;
         while self.scheduler.active(0) && !panic {
             panic = self.cq.check_panic();
-            async_std::task::sleep(std::time::Duration::from_millis(1000)).await;
+            async_io::Timer::after(std::time::Duration::from_millis(1000)).await;
         }
         if panic {
             warn!("received panic from other PE");
@@ -997,7 +997,7 @@ impl CQPutSlots {
                                     );
                                     self.cq.send_alloc(size + std::mem::size_of::<u64>()).await;
                                     self.cq.comm.thread_flush();
-                                    async_std::task::yield_now().await;
+                                    crate::utils::yield_now().await;
                                 }
                             }
                         };
@@ -1037,7 +1037,7 @@ impl CQPutSlots {
                                     timer = std::time::Instant::now();
                                 }
                                 cq.comm.thread_flush();
-                                async_std::task::yield_now().await;
+                                crate::utils::yield_now().await;
                             }
 
                             stats!(PE_RECVS[0][src].fetch_add(1, Ordering::SeqCst));
@@ -1057,7 +1057,7 @@ impl CQPutSlots {
             }
 
             comm.background_flush();
-            async_std::task::yield_now().await;
+            crate::utils::yield_now().await;
         }
         self.active
             .store(CmdQStatus::Finished as u8, Ordering::SeqCst);

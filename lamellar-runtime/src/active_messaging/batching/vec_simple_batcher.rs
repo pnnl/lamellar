@@ -136,7 +136,7 @@ impl VecSimpleBatcher {
                     );
                     timer = std::time::Instant::now();
                 }
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
             }
             if let Some(ready) = VecSimpleBatcher::take_batch(&slot, &header_bytes, batch_id) {
                 debug!(

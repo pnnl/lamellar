@@ -459,7 +459,7 @@ impl LamellarTeam {
     /// to direct the active message to a particular worker thread within this PE.
     /// The executor may choose to ignore this hint and schedule the active message on a different worker thread.
     /// The Lamellar executor will initially schedule the active message to the specified worker thread, but it may be stolen by another thread.
-    /// The Tokio and async-std executors ignore the thread hint and schedule the active message on any available worker thread.
+    /// The Tokio and smol executors ignore the thread hint and schedule the active message on any available worker thread.
     ///
     /// Execute an active message on a specific thread of the calling PE.
     ///
@@ -755,7 +755,7 @@ impl ActiveMessaging for Arc<LamellarTeam> {
         });
         // spawn_task dispatches each task onto the scheduler's own worker
         // pool before we block here, but block_in_place still matters: on
-        // tokio/async_std, calling block_on from inside a worker thread
+        // tokio/smol, calling block_on from inside a worker thread
         // occupies that worker until the join_all resolves, which can
         // starve the pool if all workers end up blocked here.
         scheduler.block_in_place(move || scheduler2.block_on(join_all(tasks)))
@@ -1817,7 +1817,7 @@ impl LamellarTeamRT {
                 orig_launched = self.team_counters.launched_req_cnt.load(Ordering::SeqCst);
                 world_orig_reqs = self.world_counters.send_req_cnt.load(Ordering::SeqCst);
                 world_orig_launched = self.world_counters.launched_req_cnt.load(Ordering::SeqCst);
-                async_std::task::yield_now().await;
+                crate::utils::yield_now().await;
                 if temp_now.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
                     println!(
                         "in team wait_all mype: {:?} cnt: {:?} {:?}",
@@ -1902,7 +1902,7 @@ impl LamellarTeamRT {
         });
         // spawn_task dispatches each task onto the scheduler's own worker
         // pool before we block here, but block_in_place still matters: on
-        // tokio/async_std, calling block_on from inside a worker thread
+        // tokio/smol, calling block_on from inside a worker thread
         // occupies that worker until the join_all resolves, which can
         // starve the pool if all workers end up blocked here.
         scheduler.block_in_place(move || scheduler2.block_on(join_all(tasks)))

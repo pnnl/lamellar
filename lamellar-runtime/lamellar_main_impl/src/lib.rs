@@ -48,7 +48,7 @@ fn config(explicit_backend: Option<&str>) -> LaunchConfig {
         println!("  --batcher <variant>    active-message batcher for the launched job [env: LAMELLAR_BATCHER]");
         println!("      available: simple (default), direct, team_am, vec_simple (experimental), vec_team_am (experimental)");
         println!("  --executor <variant>   executor used during execution for the launched job [env: LAMELLAR_EXECUTOR]");
-        println!("      available: lamellar (default), single_thread, async_std, tokio (if tokio-executor feature enabled)");
+        println!("      available: lamellar (default), single_thread, smol, tokio (if tokio-executor feature enabled)");
         println!("  --heap-size <bytes>    initial size of the RDMAable runtime memory pool [env: LAMELLAR_HEAP_SIZE]");
     };
     cfg.single_pe_default = quote! { ::lamellar::config().backend == "local" };

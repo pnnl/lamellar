@@ -561,19 +561,25 @@ impl LamellarWorldBuilder {
                 #[cfg(not(feature = "tokio-executor"))]
                 {
                     panic!(
-                        "[LAMELLAR WARNING]: tokio-executor selected but it is not enabled, either recompile lamellar with --features tokio-executor, or set LAMELLAR_EXECUTOR to one of 'lamellar' or 'async_std'"
+                        "[LAMELLAR WARNING]: tokio-executor selected but it is not enabled, either recompile lamellar with --features tokio-executor, or set LAMELLAR_EXECUTOR to one of 'lamellar' or 'smol'"
                     );
                 }
                 #[cfg(feature = "tokio-executor")]
                 ExecutorType::Tokio
             }
-            "async_std" => ExecutorType::AsyncStd,
+            "smol" => ExecutorType::Smol,
+            "async_std" => {
+                eprintln!(
+                    "[LAMELLAR WARNING]: the 'async_std' executor name is deprecated, please set LAMELLAR_EXECUTOR to 'smol' (selecting the smol executor)."
+                );
+                ExecutorType::Smol
+            }
             "lamellar" => ExecutorType::LamellarWorkStealing,
             "lamellar2" => ExecutorType::LamellarWorkStealing2,
             "lamellar3" => ExecutorType::LamellarWorkStealing3,
             "single_thread" => ExecutorType::SingleThread,
             _ => panic!(
-                "[LAMELLAR WARNING]: unexpected executor type, please set LAMELLAR_EXECUTOR to one of the following 'lamellar', 'single_thread', 'async_std', or (if tokio-executor feature is enabled) 'tokio'."
+                "[LAMELLAR WARNING]: unexpected executor type, please set LAMELLAR_EXECUTOR to one of the following 'lamellar', 'single_thread', 'smol', or (if tokio-executor feature is enabled) 'tokio'."
             ),
         };
 

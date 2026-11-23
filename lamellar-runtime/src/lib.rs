@@ -421,5 +421,3 @@ where
 {
     postcard::from_bytes(bytes).map_err(|e| anyhow::anyhow!("{}", e))
 }
-//#[doc(hidden)]
-pub use async_std;

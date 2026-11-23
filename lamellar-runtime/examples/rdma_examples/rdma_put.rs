@@ -52,7 +52,7 @@ fn main() {
             world.barrier();
             world.block_on(async {
                 while array_slice[ARRAY_LEN - 1] == my_pe as u8 {
-                    async_std::task::yield_now().await;
+                    ::lamellar::yield_now().await;
                 }
             }); // wait for put to show up
             println!("[{:?}] After {:?}", my_pe, array_slice);
@@ -79,7 +79,7 @@ fn main() {
             world.barrier();
             world.block_on(async {
                 while array_slice[ARRAY_LEN - 1] == my_pe as u8 {
-                    async_std::task::yield_now().await;
+                    ::lamellar::yield_now().await;
                 }
             }); // wait for put to show up
             println!("[{:?}] After {:?}", my_pe, array_slice);
@@ -115,7 +115,7 @@ fn main() {
         world.block_on(async {
             for i in 0..ARRAY_LEN {
                 while (i % num_pes) as u8 != array_slice[i] {
-                    async_std::task::yield_now().await;
+                    ::lamellar::yield_now().await;
                 }
             }
         });

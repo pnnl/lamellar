@@ -924,7 +924,7 @@ pub(crate) async fn create_serde_buf(
 ) -> SerializedData {
     let mut data = lamellae.serialize_header(header, size);
     while let Err(err) = data {
-        async_std::task::yield_now().await;
+        crate::utils::yield_now().await;
         match err.downcast_ref::<AllocError>() {
             Some(AllocError::OutOfMemoryError(_)) => {
                 lamellae.request_new_alloc(size * 2).await;

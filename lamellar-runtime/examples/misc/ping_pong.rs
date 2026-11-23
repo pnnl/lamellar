@@ -51,7 +51,7 @@ impl LamellarAm for RecvAm {
                     if self.finished.load(Ordering::SeqCst) != 0 {
                         break 'outer;
                     }
-                    async_std::task::yield_now().await;
+                    ::lamellar::yield_now().await;
                 }
 
                 idx_recv_slice[0] = usize::MAX;
@@ -81,7 +81,7 @@ impl LamellarAm for SendAm {
         {
             while buffers.is_none() {
                 buffers = self.buffers[self.remote_pe].lock().await.pop_front();
-                async_std::task::yield_now().await;
+                ::lamellar::yield_now().await;
             }
         }
         let buffer = buffers.unwrap();
@@ -127,7 +127,7 @@ impl LamellarAm for SendAm {
                     );
                     t_start = std::time::Instant::now();
                 }
-                async_std::task::yield_now().await;
+                ::lamellar::yield_now().await;
             }
             buffer.res_recv_buffer.sub_region(start..end).as_mut_slice()[0] = usize::MAX;
 

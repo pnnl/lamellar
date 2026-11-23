@@ -3,7 +3,7 @@
 /// To show this we implement two active messages where the "work" both messages
 /// perform is the sleep for some number of seconds.
 /// One active message uses std::thread::sleep which blocks the calling thread
-/// the other uses async_std::task::sleep which will not block the calling thread,
+/// the other uses async_io::Timer::after which will not block the calling thread,
 /// instead placing the task to the back of a work queue and processing the next one.
 /// For this example we recommend setting the LAMELLAR_THREADS envrionment variable to 1.
 /// E.g. export LAMELLAR_THREADS=1
@@ -50,7 +50,7 @@ impl LamellarAM for AsyncSleepAM {
             lamellar::current_pe
         );
         let timer = Instant::now();
-        async_std::task::sleep(Duration::from_secs(self.secs)).await;
+        async_io::Timer::after(Duration::from_secs(self.secs)).await;
         println!(
             "\tpe: {:?} actually slept for {:?}",
             lamellar::current_pe,
@@ -61,7 +61,7 @@ impl LamellarAM for AsyncSleepAM {
 
 /*
 * This example is indented to highlight the interoperability of Lamellar tasks with Rust async/await capabilities
-* to demonstrate the difference between std::sleep and async_std::sleep set the LAMELLAR_THREADS environment variable to 1
+* to demonstrate the difference between std::sleep and async_io::Timer::after set the LAMELLAR_THREADS environment variable to 1
 * LAMELLAR_THREADS=1 this forces on a single worker thread, meaning each tasks will be executed by that thread.
 * the async sleep will place the tasks back in the task pool while they are sleeping, the std sleep will block for the entire time
 */

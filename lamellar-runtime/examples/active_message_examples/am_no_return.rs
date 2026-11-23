@@ -44,7 +44,7 @@ fn test_am_no_return() {
 async fn test_am_no_return_async() {
     println!("This is a test async function for AmNoReturn");
     std::thread::sleep(std::time::Duration::from_millis(1));
-    async_std::task::yield_now().await;
+    ::lamellar::yield_now().await;
     std::thread::sleep(std::time::Duration::from_millis(2));
 }
 

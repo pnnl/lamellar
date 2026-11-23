@@ -88,7 +88,7 @@ async fn get_sub_mat(mat: &SubMatrix, sub_mat: &OneSidedMemoryRegion<f32>) {
     mat.mat.wait_all();
 
     // while sub_mat_slice[sub_mat.len() - 1].is_nan() {
-    //     async_std::task::yield_now().await;
+    //     ::lamellar::yield_now().await;
     //     // std::thread::yield_now();
     // }
 }
