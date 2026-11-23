@@ -840,7 +840,9 @@ unsafe extern "C" fn oob_collective(
             alloc.put_u8(*pe, 0, &one, false, false);
             // println!("PE[{}]: Done Putting done to PE: {}", params.my_pe, pe);
         }
-        // params.ucx_alloc.wait_all();
+        // These puts are non-blocking and unmanaged, and their source `one` is a stack array that is dropped when this
+        // function returns. Flush them first, so no put is still reading `one` after it is gone.
+        alloc.wait_rma();
     } else {
         let alloc = params.ucx_alloc.as_ref().unwrap();
         // println!("PE[{}]: Putting data to self", params.my_pe);
