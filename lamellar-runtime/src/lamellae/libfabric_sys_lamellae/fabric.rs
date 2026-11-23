@@ -444,7 +444,7 @@ impl CommGroup {
 
 #[derive(Clone)]
 pub(crate) enum LibfabricSysMem {
-    Mmap(Arc<memmap::MmapMut>),
+    Mmap(Arc<memmap2::MmapMut>),
     #[cfg(feature = "enable-on-node-shmem")]
     Shmem(Arc<ShmemSegment>),
 }
@@ -1744,7 +1744,7 @@ impl Ofi {
         trace!(target: "libfabric-sys", "Full Allocating aligned size: {} aligned", aligned_size);
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let (mem, mem_base_ptr) = {
-            let mmap = memmap::MmapOptions::new()
+            let mmap = memmap2::MmapOptions::new()
                 .len(aligned_size)
                 .map_anon()
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
@@ -1756,7 +1756,7 @@ impl Ofi {
         #[cfg(feature = "enable-on-node-shmem")]
         let (mem, mem_base_ptr, same_node_bases, same_node_segments) = if self.disable_on_node_shmem
         {
-            let mmap = memmap::MmapOptions::new()
+            let mmap = memmap2::MmapOptions::new()
                 .len(aligned_size)
                 .map_anon()
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
@@ -1876,7 +1876,7 @@ impl Ofi {
 
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let (mem, mem_base_ptr) = {
-            let mmap = memmap::MmapOptions::new()
+            let mmap = memmap2::MmapOptions::new()
                 .len(aligned_size)
                 .map_anon()
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
@@ -1890,7 +1890,7 @@ impl Ofi {
         // apart between PEs and hang the next world-wide allocation, so sub-allocations never use shared
         // memory: no same-node peers, and every access goes through the fabric.
         let (mem, mem_base_ptr, same_node_bases, same_node_segments) = {
-            let mmap = memmap::MmapOptions::new()
+            let mmap = memmap2::MmapOptions::new()
                 .len(aligned_size)
                 .map_anon()
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
