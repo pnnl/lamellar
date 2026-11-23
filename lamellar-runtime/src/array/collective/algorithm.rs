@@ -173,7 +173,9 @@ impl<T: Dist> AtomicArrayOpsForCollectiveOps<T> for GlobalLockArray<T> {
     }
 
     async fn batch_load(&self, pe: usize, _num_pes: usize, start: usize, count: usize) -> Vec<T> {
-        unsafe { <crate::UnsafeArray<T> as crate::array::rdma::private::LamellarRdmaGet<T>>::get_buffer_pe(&self.array, pe, start, count, crate::array::rdma::private::Sealed).await }
+        // `start` is an index into PE `pe`'s window of this (sub-)array; the sealed get takes an offset into that PE's
+        // whole allocation, so add where the window begins on `pe` (non-zero for a sub-array that starts part-way in).
+        unsafe { <crate::UnsafeArray<T> as crate::array::rdma::private::LamellarRdmaGet<T>>::get_buffer_pe(&self.array, pe, start + self.array.inner.local_start_index_for_pe(pe), count, crate::array::rdma::private::Sealed).await }
     }
 }
 

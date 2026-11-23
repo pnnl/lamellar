@@ -344,6 +344,10 @@ pub(crate) struct RegionCollective<T: Remote> {
     base: MemoryRegion<T>,
     // what the put/get algorithms read and write through; the whole allocation, with no sub-region offset
     region: CollSource<T>,
+    // The element index, in this PE's allocation, where the window the collectives are named in begins: 0 for a
+    // region or an array covering the whole allocation, and non-zero on the PEs where a sub-array starts part-way in.
+    // The `index` arguments below count from the window start; everything underneath works on the whole allocation.
+    shift: usize,
 }
 
 impl<T: Remote> RegionCollective<T> {
@@ -351,15 +355,29 @@ impl<T: Remote> RegionCollective<T> {
         Self {
             base,
             region: CollSource::Region(region),
+            shift: 0,
         }
     }
 
     /// The collectives of an `UnsafeArray`, over the array's region and team.
-    pub(crate) fn for_array(base: MemoryRegion<T>, source: ArrayRegionSource<T>) -> Self {
+    ///
+    /// `shift` is where the array's window on this PE begins in the PE's allocation (see
+    /// `UnsafeArrayInner::local_start_index_for_pe`); it is 0 unless the array is a sub-array.
+    pub(crate) fn for_array(
+        base: MemoryRegion<T>,
+        source: ArrayRegionSource<T>,
+        shift: usize,
+    ) -> Self {
         Self {
             base,
             region: CollSource::Array(source),
+            shift,
         }
+    }
+
+    // a window index as an index into this PE's whole allocation
+    fn at(&self, index: usize) -> usize {
+        self.shift + index
     }
 
     // `Some` when this operation should run as the put/get algorithms: the backend has no native implementation of
@@ -390,6 +408,7 @@ impl<T: Remote> RegionCollective<T> {
         len: usize,
         op: ReduceOp,
     ) -> CollectiveAllReduceOpHandle<T> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::AllReduce(op.clone())) else {
             return self.base.reduce_all(index, len, op);
         };
@@ -410,6 +429,7 @@ impl<T: Remote> RegionCollective<T> {
         op: ReduceOp,
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::AllReduce(op.clone())) else {
             return self.base.reduce_all_into_buffer(index, len, op, buffer);
         };
@@ -468,6 +488,7 @@ impl<T: Remote> RegionCollective<T> {
         len: usize,
         root_pe: usize,
     ) -> CollectiveReduceOpHandle<T> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::Reduce(op.clone())) else {
             return self.base.reduce(op, index, len, root_pe);
         };
@@ -488,6 +509,7 @@ impl<T: Remote> RegionCollective<T> {
         len: usize,
         root_or_buffer: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::Reduce(op.clone())) else {
             return self.base.reduce_into_buffer(op, index, len, root_or_buffer);
         };
@@ -511,6 +533,7 @@ impl<T: Remote> RegionCollective<T> {
     }
 
     pub(crate) fn gather_all(&self, index: usize, len: usize) -> CollectiveAllGatherOpHandle<T> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::AllGather) else {
             return self.base.gather_all(index, len);
         };
@@ -524,6 +547,7 @@ impl<T: Remote> RegionCollective<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllGatherIntoBufferOpHandle<T, B> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::AllGather) else {
             return self.base.gather_all_into_buffer(index, len, buffer);
         };
@@ -542,6 +566,7 @@ impl<T: Remote> RegionCollective<T> {
         len: usize,
         root_pe: usize,
     ) -> CollectiveGatherOpHandle<T> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::Gather) else {
             return self.base.gather(index, len, root_pe);
         };
@@ -555,6 +580,7 @@ impl<T: Remote> RegionCollective<T> {
         len: usize,
         root_or_buffer: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveGatherIntoBufferOpHandle<T, B> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::Gather) else {
             return self.base.gather_into_buffer(index, len, root_or_buffer);
         };
@@ -568,6 +594,7 @@ impl<T: Remote> RegionCollective<T> {
     }
 
     pub(crate) fn alltoall(&self, index: usize, len: usize) -> CollectiveAllToAllOpHandle<T> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::AllToAll) else {
             return self.base.alltoall(index, len);
         };
@@ -581,6 +608,7 @@ impl<T: Remote> RegionCollective<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllToAllIntoBufferOpHandle<T, B> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::AllToAll) else {
             return self.base.alltoall_into_buffer(index, len, buffer);
         };
@@ -598,6 +626,10 @@ impl<T: Remote> RegionCollective<T> {
         src_or_root_pe: BroadcastInput,
         len: usize,
     ) -> CollectiveBroadcastOpHandle<T> {
+        let src_or_root_pe = match src_or_root_pe {
+            BroadcastInput::Root(index) => BroadcastInput::Root(self.at(index)),
+            not_root => not_root,
+        };
         let Some(c) = self.manual_ctx(CollectiveOpKind::Broadcast) else {
             return self.base.broadcast(src_or_root_pe, len);
         };
@@ -615,6 +647,10 @@ impl<T: Remote> RegionCollective<T> {
         target: RootSrcOrLamellarBuffer<T, B>,
         len: usize,
     ) -> CollectiveBroadcastIntoBufferOpHandle<T, B> {
+        let target = match target {
+            RootSrcOrLamellarBuffer::Root(index) => RootSrcOrLamellarBuffer::Root(self.at(index)),
+            not_root => not_root,
+        };
         let Some(c) = self.manual_ctx(CollectiveOpKind::Broadcast) else {
             return self.base.broadcast_into_buffer(target, len);
         };
@@ -632,6 +668,10 @@ impl<T: Remote> RegionCollective<T> {
         src_or_pe: ScatterInput,
         len: usize,
     ) -> CollectiveScatterOpHandle<T> {
+        let src_or_pe = match src_or_pe {
+            ScatterInput::Root(index) => ScatterInput::Root(self.at(index)),
+            not_root => not_root,
+        };
         let Some(c) = self.manual_ctx(CollectiveOpKind::Scatter) else {
             return self.base.scatter(src_or_pe, len);
         };
@@ -649,6 +689,10 @@ impl<T: Remote> RegionCollective<T> {
         src_or_pe: ScatterInput,
         len: usize,
     ) -> CollectiveScatterIntoBufferOpHandle<T, B> {
+        let src_or_pe = match src_or_pe {
+            ScatterInput::Root(index) => ScatterInput::Root(self.at(index)),
+            not_root => not_root,
+        };
         let Some(c) = self.manual_ctx(CollectiveOpKind::Scatter) else {
             return self.base.scatter_into_buffer(result, src_or_pe, len);
         };
@@ -671,6 +715,7 @@ impl<T: Remote> RegionCollective<T> {
         index: usize,
         len: usize,
     ) -> CollectiveReduceScatterOpHandle<T> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::ReduceScatter(op.clone())) else {
             return self.base.reduce_scatter(op, index, len);
         };
@@ -696,6 +741,7 @@ impl<T: Remote> RegionCollective<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
+        let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::ReduceScatter(op.clone())) else {
             return self.base.reduce_scatter_into_buffer(op, index, len, buffer);
         };

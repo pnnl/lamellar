@@ -651,6 +651,7 @@ impl<T: Dist + 'static> UnsafeArray<T> {
             unsafe { data.mem_region.as_base::<T>() },
             // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
             ArrayRegionSource::new(unsafe { data.mem_region.as_base::<T>() }, data.team.clone()),
+            self.inner.local_start_index_for_pe(data.my_pe),
         )
     }
 
@@ -2392,45 +2393,42 @@ impl UnsafeArrayInner {
         self.num_elems_pe(self.data.my_pe)
     }
 
+    /// The element index, within PE `pe`'s local allocation, at which this (sub-)array's window on that PE
+    /// begins. It is 0 for an array that covers the whole allocation, and non-zero on the PEs where a sub-array
+    /// starts part-way into the PE's data. Per-PE offsets in the sub-array's local window (as used by the
+    /// collectives) must be shifted by this before they address the PE's physical allocation.
+    pub(crate) fn local_start_index_for_pe(&self, pe: usize) -> usize {
+        match self.distribution {
+            Distribution::Block => {
+                let start_pe = self
+                    .pe_for_dist_index(0)
+                    .expect("array len should be greater than 0"); //index is relative to inner
+                if pe == start_pe {
+                    //inner starts on this pe
+                    let global_start = self.global_start_index_for_pe(pe);
+                    self.offset - global_start
+                } else {
+                    0
+                }
+            }
+            Distribution::Cyclic => {
+                let num_pes = self.data.num_pes;
+                let global_index = self.offset;
+                global_index / num_pes + if pe >= global_index % num_pes { 0 } else { 1 }
+            }
+        }
+    }
+
     // //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) unsafe fn local_as_mut_slice(&self) -> &mut [u8] {
         // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
         let slice = unsafe { self.data.mem_region.as_casted_mut_slice::<u8>() }.expect(
             "memory doesnt exist on this pe (this should not happen for arrays currently)",
         );
-        // let len = self.size;
-        let my_pe = self.data.my_pe;
-        let num_pes = self.data.num_pes;
         let num_elems_local = self.num_elems_local();
-        match self.distribution {
-            Distribution::Block => {
-                let start_pe = self
-                    .pe_for_dist_index(0)
-                    .expect("array len should be greater than 0"); //index is relative to inner
-                                                                   // let end_pe = self.pe_for_dist_index(len-1).unwrap();
-                                                                   // println!("spe {:?} epe {:?}",start_pe,end_pe);
-                let start_index = if my_pe == start_pe {
-                    //inner starts on my pe
-                    let global_start = self.global_start_index_for_pe(my_pe);
-                    self.offset - global_start
-                } else {
-                    0
-                };
-                let end_index = start_index + num_elems_local;
-                &mut slice[start_index * self.elem_size..end_index * self.elem_size]
-            }
-            Distribution::Cyclic => {
-                let global_index = self.offset;
-                let start_index = global_index / num_pes
-                    + if my_pe >= global_index % num_pes {
-                        0
-                    } else {
-                        1
-                    };
-                let end_index = start_index + num_elems_local;
-                &mut slice[start_index * self.elem_size..end_index * self.elem_size]
-            }
-        }
+        let start_index = self.local_start_index_for_pe(self.data.my_pe);
+        let end_index = start_index + num_elems_local;
+        &mut slice[start_index * self.elem_size..end_index * self.elem_size]
     }
 
     // //#[tracing::instrument(skip_all, level = "debug")]
@@ -2442,37 +2440,9 @@ impl UnsafeArrayInner {
             self.data.mem_region.as_casted_mut_ptr::<u8>().expect(
                 "memory doesnt exist on this pe (this should not happen for arrays currently)",
             );
-        let my_pe = self.data.my_pe;
-        let num_pes = self.data.num_pes;
-        match self.distribution {
-            Distribution::Block => {
-                let start_pe = self
-                    .pe_for_dist_index(0)
-                    .expect("array len should be greater than 0"); //index is relative to inner
-                                                                   // let end_pe = self.pe_for_dist_index(len-1).unwrap();
-                                                                   // println!("spe {:?} epe {:?}",start_pe,end_pe);
-                let start_index = if my_pe == start_pe {
-                    //inner starts on my pe
-                    let global_start = self.global_start_index_for_pe(my_pe);
-                    self.offset - global_start
-                } else {
-                    0
-                };
-                // SAFETY: `start_index * elem_size` is within this PE's local allocation of the region.
-                unsafe { ptr.offset((start_index * self.elem_size) as isize) }
-            }
-            Distribution::Cyclic => {
-                let global_index = self.offset;
-                let start_index = global_index / num_pes
-                    + if my_pe >= global_index % num_pes {
-                        0
-                    } else {
-                        1
-                    };
-                // SAFETY: `start_index * elem_size` is within this PE's local allocation of the region.
-                unsafe { ptr.offset((start_index * self.elem_size) as isize) }
-            }
-        }
+        let start_index = self.local_start_index_for_pe(self.data.my_pe);
+        // SAFETY: `start_index * elem_size` is within this PE's local allocation of the region.
+        unsafe { ptr.offset((start_index * self.elem_size) as isize) }
     }
 
     pub(crate) fn barrier_handle(&self) -> BarrierHandle {

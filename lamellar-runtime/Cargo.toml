@@ -341,6 +341,10 @@ name = "one_sided_return_frames"
 path = "tests/memregion/one_sided_return_frames.rs"
 
 [[example]]
+name = "globallock_subarray_collective"
+path = "tests/array/collective/globallock_subarray_collective.rs"
+
+[[example]]
 name = "put_test"
 path = "tests/array/rdma/put_test.rs"
 
