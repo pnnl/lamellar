@@ -98,7 +98,7 @@ fn instrument_block_async(name: String, input: &mut syn::Block, generics: &[Stri
         };
         let expr: syn::Expr =
             syn::parse2(tokens).unwrap_or_else(|e| panic!("instrument_block_async: {}", e));
-        input.stmts = vec![syn::Stmt::Expr(expr)];
+        input.stmts = vec![syn::Stmt::Expr(expr, None)];
     } else {
         let mut new_stmts: Vec<syn::Stmt> = vec![];
         new_stmts.push(parse_quote! {
@@ -119,7 +119,7 @@ fn instrument_block_async(name: String, input: &mut syn::Block, generics: &[Stri
         };
         let expr: syn::Expr =
             syn::parse2(tokens).unwrap_or_else(|e| panic!("instrument_block_async: {}", e));
-        new_stmts.push(syn::Stmt::Expr(expr));
+        new_stmts.push(syn::Stmt::Expr(expr, None));
         input.stmts = new_stmts;
     }
 }
@@ -137,7 +137,7 @@ fn instrument_impl(input: &mut syn::ItemImpl) {
     if let Some(name) = type_name(&input.self_ty) {
         let generics = get_generics_list(&input.generics);
         for item in &mut input.items {
-            if let syn::ImplItem::Method(method) = item {
+            if let syn::ImplItem::Fn(method) = item {
                 let func_name = format!("{}::{}", name, method.sig.ident);
                 if method.sig.asyncness.is_some() {
                     instrument_block_async(func_name, &mut method.block, &generics);

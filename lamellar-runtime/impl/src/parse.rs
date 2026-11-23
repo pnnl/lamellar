@@ -1,4 +1,5 @@
-use proc_macro_error::{abort, abort_call_site};
+use proc_macro2::Span;
+use syn::spanned::Spanned;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream, Result};
 use syn::{Expr, ExprClosure, Ident, Token, TypePath};
@@ -57,17 +58,26 @@ impl Parse for ReductionArgs {
     fn parse(input: ParseStream) -> Result<Self> {
         let mut tys = vec![];
         let Ok(name) = input.parse() else {
-            abort_call_site!("register reduction expects a name as first argument");
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "register reduction expects a name as first argument",
+            ));
         };
         input.parse::<Token![,]>()?;
         let closure = match input.parse() {
             Ok(closure) => closure,
-            Err(_) => abort_call_site!(
-                "register reduction expects a closure of form: |a,b| {...} as second argument"
-            ),
+            Err(_) => {
+                return Err(syn::Error::new(
+                    Span::call_site(),
+                    "register reduction expects a closure of form: |a,b| {...} as second argument",
+                ));
+            }
         };
         if !input.peek(Token![,]) {
-            abort_call_site!("register reduction requires registering for at least one type");
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "register reduction requires registering for at least one type",
+            ));
         }
         while !input.is_empty() {
             let comma = input.parse::<Token![,]>()?;
@@ -76,10 +86,12 @@ impl Parse for ReductionArgs {
             }
             tys.push(match input.parse() {
                 Ok(ty) => ty,
-                Err(_e) => abort!(
-                    comma,
-                    "register reduction requires registering for at least one type"
-                ),
+                Err(_e) => {
+                    return Err(syn::Error::new(
+                        comma.span(),
+                        "register reduction requires registering for at least one type",
+                    ));
+                }
             })
         }
         Ok(ReductionArgs { name, closure, tys })

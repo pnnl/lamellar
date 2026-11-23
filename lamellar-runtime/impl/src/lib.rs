@@ -16,7 +16,6 @@ mod field_info;
 use am_data::derive_am_data;
 
 use proc_macro::TokenStream;
-use proc_macro_error::{abort, emit_error, proc_macro_error};
 use quote::{quote, quote_spanned, ToTokens};
 use syn::parse_macro_input;
 use syn::punctuated::Punctuated;
@@ -46,22 +45,25 @@ fn get_impl_associated_type(name: String, tys: &Vec<syn::ImplItem>) -> Option<sy
     None
 }
 
-fn get_return_of_method(name: String, tys: &Vec<syn::ImplItem>) -> Option<syn::Type> {
+fn get_return_of_method(
+    name: String,
+    tys: &Vec<syn::ImplItem>,
+) -> syn::Result<Option<syn::Type>> {
     for ty in tys {
         if let syn::ImplItem::Fn(item) = ty {
             if item.sig.asyncness.is_some() {
                 if item.sig.ident == name {
-                    return match item.sig.output.clone() {
+                    return Ok(match item.sig.output.clone() {
                         syn::ReturnType::Default => None,
                         syn::ReturnType::Type(_, item) => Some(*item),
-                    };
+                    });
                 }
             } else {
-                abort!(item.sig.fn_token.span(),"implementing lamellar::am expects the exec function to be async (e.g. 'async fn exec(...)')")
+                return Err(syn::Error::new(item.sig.fn_token.span(),"implementing lamellar::am expects the exec function to be async (e.g. 'async fn exec(...)')"));
             }
         }
     }
-    None
+    Ok(None)
 }
 
 fn get_impl_method(name: String, tys: &Vec<syn::ImplItem>) -> Option<syn::Block> {
@@ -75,7 +77,7 @@ fn get_impl_method(name: String, tys: &Vec<syn::ImplItem>) -> Option<syn::Block>
     None
 }
 
-fn get_expr(stmt: &syn::Stmt) -> Option<syn::Expr> {
+fn get_expr(stmt: &syn::Stmt) -> syn::Result<Option<syn::Expr>> {
     let expr = match stmt {
         syn::Stmt::Expr(expr, semi) => match expr.clone() {
             syn::Expr::Return(expr) => Some(*(expr.expr.unwrap())),
@@ -88,14 +90,14 @@ fn get_expr(stmt: &syn::Stmt) -> Option<syn::Expr> {
             }
         },
         syn::Stmt::Macro(mac) => {
-            abort!(mac.span(),"we currently do not support macros in return position, assign macro output to a variable, and return the variable");
+            return Err(syn::Error::new(mac.span(),"we currently do not support macros in return position, assign macro output to a variable, and return the variable"));
         }
         _ => {
             println!("something else!");
             None
         }
     };
-    expr
+    Ok(expr)
 }
 
 #[derive(Clone)]
@@ -160,7 +162,6 @@ fn check_for_am_group(args: &Punctuated<syn::Meta, Token![,]>) -> bool {
 }
 
 #[allow(non_snake_case)]
-#[proc_macro_error]
 #[proc_macro_attribute]
 pub fn AmData(args: TokenStream, input: TokenStream) -> TokenStream {
     let args =
@@ -169,7 +170,6 @@ pub fn AmData(args: TokenStream, input: TokenStream) -> TokenStream {
 }
 
 #[allow(non_snake_case)]
-#[proc_macro_error]
 #[proc_macro_attribute]
 pub fn AmLocalData(args: TokenStream, input: TokenStream) -> TokenStream {
     let args =
@@ -178,7 +178,6 @@ pub fn AmLocalData(args: TokenStream, input: TokenStream) -> TokenStream {
 }
 
 #[allow(non_snake_case)]
-#[proc_macro_error]
 #[proc_macro_attribute]
 pub fn AmGroupData(args: TokenStream, input: TokenStream) -> TokenStream {
     let args =
@@ -188,7 +187,6 @@ pub fn AmGroupData(args: TokenStream, input: TokenStream) -> TokenStream {
 
 //#[doc(hidden)]
 #[allow(non_snake_case)]
-#[proc_macro_error]
 #[proc_macro_attribute]
 pub fn AmDataRT(args: TokenStream, input: TokenStream) -> TokenStream {
     let args =
@@ -198,7 +196,6 @@ pub fn AmDataRT(args: TokenStream, input: TokenStream) -> TokenStream {
 
 //#[doc(hidden)]
 #[allow(non_snake_case)]
-#[proc_macro_error]
 #[proc_macro_attribute]
 pub fn AmLocalDataRT(args: TokenStream, input: TokenStream) -> TokenStream {
     let args =
@@ -226,6 +223,18 @@ fn parse_am(
     // println!("args: {:?}", args);
     let input: syn::Item = parse_macro_input!(input);
 
+    match parse_am_inner(args, input, local, rt) {
+        Ok(output) => output,
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+fn parse_am_inner(
+    args: Punctuated<syn::Meta, syn::Token![,]>,
+    input: syn::Item,
+    local: bool,
+    rt: bool,
+) -> syn::Result<TokenStream> {
     let lamellar = if rt {
         // quote::format_ident!("crate")
         quote! {crate}
@@ -252,23 +261,28 @@ fn parse_am(
 
     let output = match input.clone() {
         syn::Item::Impl(input) => {
-            let output = get_return_of_method("exec".to_string(), &input.items);
+            let output = get_return_of_method("exec".to_string(), &input.items)?;
             match output {
                 Some(output) => {
                     if let Some((return_am, return_output)) = get_return_am_return_type(&args) {
                         if return_am.to_string() != output.to_token_stream().to_string() {
-                            emit_error!(
+                            let mut err = syn::Error::new(
                                 return_am.span(),
-                                "am specified in attribute {} does not match return type {}",
-                                return_am,
-                                output.to_token_stream().to_string()
+                                format!(
+                                    "am specified in attribute {} does not match return type {}",
+                                    return_am,
+                                    output.to_token_stream().to_string()
+                                ),
                             );
-                            abort!(
+                            err.combine(syn::Error::new(
                                 output.span(),
-                                "am specified in attribute {} does not match return type {}",
-                                return_am,
-                                output.to_token_stream().to_string()
-                            );
+                                format!(
+                                    "am specified in attribute {} does not match return type {}",
+                                    return_am,
+                                    output.to_token_stream().to_string()
+                                ),
+                            ));
+                            return Err(err);
                         }
                         let mut impls = gen_am::generate_am(
                             &input,
@@ -277,7 +291,7 @@ fn parse_am(
                             &lamellar,
                             &am_data_header,
                             pod,
-                        );
+                        )?;
                         if !rt && !local && create_am_group {
                             impls.extend(gen_am_group::generate_am_group(
                                 &input,
@@ -296,7 +310,7 @@ fn parse_am(
                             &lamellar,
                             &am_data_header,
                             pod,
-                        );
+                        )?;
                         if !rt && !local && create_am_group {
                             impls.extend(gen_am_group::generate_am_group(
                                 &input,
@@ -318,7 +332,7 @@ fn parse_am(
                         &lamellar,
                         &am_data_header,
                         pod,
-                    );
+                    )?;
                     if !rt && !local && create_am_group {
                         impls.extend(gen_am_group::generate_am_group(
                             &input,
@@ -338,44 +352,38 @@ fn parse_am(
             output.into()
         }
     };
-    output
+    Ok(output)
 }
 
-#[proc_macro_error]
 #[proc_macro_attribute]
 pub fn am(args: TokenStream, input: TokenStream) -> TokenStream {
     parse_am(args, input, false, false, true)
 }
 
 //#[doc(hidden)]
-#[proc_macro_error]
 #[proc_macro_attribute]
 pub fn am_group(args: TokenStream, input: TokenStream) -> TokenStream {
     parse_am(args, input, false, false, false)
 }
 
-#[proc_macro_error]
 #[proc_macro_attribute]
 pub fn local_am(args: TokenStream, input: TokenStream) -> TokenStream {
     parse_am(args, input, true, false, false)
 }
 
 //#[doc(hidden)]
-#[proc_macro_error]
 #[proc_macro_attribute]
 pub fn rt_am(args: TokenStream, input: TokenStream) -> TokenStream {
     parse_am(args, input, false, true, false)
 }
 
 //#[doc(hidden)]
-#[proc_macro_error]
 #[proc_macro_attribute]
 pub fn rt_am_local(args: TokenStream, input: TokenStream) -> TokenStream {
     parse_am(args, input, true, true, false)
 }
 
 //#[doc(hidden)]
-#[proc_macro_error]
 #[proc_macro_derive(Dist)]
 pub fn derive_dist(input: TokenStream) -> TokenStream {
     let mut output = quote! {};
@@ -393,7 +401,6 @@ pub fn derive_dist(input: TokenStream) -> TokenStream {
     TokenStream::from(output)
 }
 
-#[proc_macro_error]
 #[proc_macro]
 pub fn register_reduction(item: TokenStream) -> TokenStream {
     array_reduce::__register_reduction(item)
@@ -450,7 +457,6 @@ pub fn register_reduction(item: TokenStream) -> TokenStream {
 
 ///
 /// This derive macro is intended to be used with the [macro@AmData] attribute macro to enable a user defined type to be used in ActiveMessages.
-#[proc_macro_error]
 #[proc_macro_derive(ArrayOps, attributes(array_ops))]
 pub fn derive_arrayops(input: TokenStream) -> TokenStream {
     array_ops::__derive_arrayops(input)
@@ -467,11 +473,11 @@ impl Parse for AmGroups {
         let am = if let Ok(syn::Type::Path(ty)) = input.parse() {
             ty.clone()
         } else {
-            abort!(input.span(),"typed_am_group expects the first argument to be Struct name if your active message e.g.
+            return Err(syn::Error::new(input.span(),"typed_am_group expects the first argument to be Struct name if your active message e.g.
             #[AmData]
             Struct MyAmStruct {}
             ...
-            typed_am_group!(MyAmStruct,...)");
+            typed_am_group!(MyAmStruct,...)"));
         };
         // println!("am: {:?}",am);
         input.parse::<Token![,]>()?;
@@ -485,10 +491,10 @@ impl Parse for AmGroups {
                 syn::Expr::Path(_) => expr.clone(),
                 syn::Expr::Reference(_) => expr.clone(),
                 syn::Expr::MethodCall(_) => expr.clone(),
-                _ => abort!(input.span(), team_error_msg),
+                _ => return Err(syn::Error::new(input.span(), team_error_msg)),
             }
         } else {
-            abort!(input.span(), team_error_msg);
+            return Err(syn::Error::new(input.span(), team_error_msg));
         };
         Ok(AmGroups { am, team })
     }
@@ -498,11 +504,10 @@ impl Parse for AmGroups {
 /// Data is returned in the same order as the AMs were added
 /// (You can think of this as similar to `Vec<T>`)
 /// This macro which expects two parameters, the first being the type (name) of the AM and the second being a reference to a lamellar team.
-#[proc_macro_error]
 #[proc_macro]
 pub fn typed_am_group(input: TokenStream) -> TokenStream {
     // println!("typed_am_group {:?}",input);
-    let am_group: AmGroups = syn::parse(input).unwrap();
+    let am_group: AmGroups = parse_macro_input!(input as AmGroups);
     let am_type = am_group.am;
     let team = am_group.team;
     quote! {

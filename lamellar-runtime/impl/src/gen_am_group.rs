@@ -561,7 +561,7 @@ fn create_am_group_remote(
     static_fields: &FieldInfo,
     lamellar: &proc_macro2::TokenStream,
     local: bool,
-) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
+) -> syn::Result<(proc_macro2::TokenStream, proc_macro2::TokenStream)> {
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     let am_group_name = get_am_group_name(&format_ident!("{}", name));
     let fields_as_vecs = fields.to_tokens_as_vecs();
@@ -569,8 +569,8 @@ fn create_am_group_remote(
         #static_fields
         #fields_as_vecs
     };
-    let mut am_group_ser = fields.ser_as_vecs();
-    am_group_ser.extend(static_fields.ser());
+    let mut am_group_ser = fields.ser_as_vecs()?;
+    am_group_ser.extend(static_fields.ser()?);
 
     // let mut am_group_des = fields.des_as_vecs();
     // am_group_des.extend(static_fields.des());
@@ -622,7 +622,7 @@ fn create_am_group_remote(
         }
     });
 
-    (
+    Ok((
         the_struct,
         quote! {
             impl #impl_generics #am_group_name #ty_generics #where_clause{
@@ -648,7 +648,7 @@ fn create_am_group_remote(
 
             #the_traits
         },
-    )
+    ))
 }
 
 pub(crate) fn create_am_group_structs(
@@ -662,7 +662,7 @@ pub(crate) fn create_am_group_structs(
     static_fields: &FieldInfo,
     lamellar: &proc_macro2::TokenStream,
     local: bool,
-) -> (proc_macro2::TokenStream, proc_macro2::TokenStream) {
+) -> syn::Result<(proc_macro2::TokenStream, proc_macro2::TokenStream)> {
     let am_group_user_struct = generate_am_group_user_struct(
         generics,
         vis,
@@ -681,9 +681,9 @@ pub(crate) fn create_am_group_structs(
         static_fields,
         lamellar,
         local,
-    );
+    )?;
 
-    (
+    Ok((
         quote! {
             #am_group_user_struct
             #am_group_remote
@@ -691,5 +691,5 @@ pub(crate) fn create_am_group_structs(
         quote! {
             #am_group_remote_traits
         },
-    )
+    ))
 }

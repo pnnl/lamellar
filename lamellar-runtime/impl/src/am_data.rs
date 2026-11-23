@@ -311,6 +311,20 @@ pub(crate) fn derive_am_data(
     rt: bool,
 ) -> TokenStream {
     let input: syn::Item = parse_macro_input!(input);
+    match derive_am_data_inner(input, args, lamellar, local, group, rt) {
+        Ok(output) => output,
+        Err(e) => e.to_compile_error().into(),
+    }
+}
+
+fn derive_am_data_inner(
+    input: syn::Item,
+    args: Punctuated<syn::Meta, syn::Token![,]>,
+    lamellar: proc_macro2::TokenStream,
+    local: bool,
+    group: bool,
+    rt: bool,
+) -> syn::Result<TokenStream> {
     let mut output = quote! {};
 
     if let syn::Item::Struct(mut data) = input {
@@ -343,8 +357,8 @@ pub(crate) fn derive_am_data(
         let mut full_ser = quote! {};
         // let mut full_des = quote! {};
         if !local {
-            full_ser.extend(fields.ser());
-            full_ser.extend(static_fields.ser());
+            full_ser.extend(fields.ser()?);
+            full_ser.extend(static_fields.ser()?);
             // full_des.extend(fields.des());
             // full_des.extend(static_fields.des());
         }
@@ -374,7 +388,7 @@ pub(crate) fn derive_am_data(
                 &static_fields,
                 &lamellar,
                 local,
-            )
+            )?
         } else {
             (quote! {}, quote! {})
         };
@@ -400,5 +414,5 @@ pub(crate) fn derive_am_data(
             });
         }
     }
-    TokenStream::from(output)
+    Ok(TokenStream::from(output))
 }

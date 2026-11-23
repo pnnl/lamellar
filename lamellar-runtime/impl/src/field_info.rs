@@ -1,4 +1,3 @@
-use proc_macro_error::abort;
 use quote::{format_ident, quote, quote_spanned, ToTokens};
 use syn::spanned::Spanned;
 // use syn::parse_quote;
@@ -16,7 +15,7 @@ impl FieldInfo {
         self.fields.push((field, darc_iter));
     }
 
-    pub(crate) fn ser(&self) -> proc_macro2::TokenStream {
+    pub(crate) fn ser(&self) -> syn::Result<proc_macro2::TokenStream> {
         let mut ser = quote! {};
         for (field, darc_iter) in &self.fields {
             match &field.ty {
@@ -33,18 +32,20 @@ impl FieldInfo {
                     ser.extend(self.ser_path(field, *darc_iter, false));
                 }
                 _ => {
-                    abort!(
+                    return Err(syn::Error::new(
                         field.span(),
-                        "unsupported type in Remote Active Message {:?}",
-                        field.ty
-                    );
+                        format!(
+                            "unsupported type in Remote Active Message {:?}",
+                            field.ty
+                        ),
+                    ));
                 }
             }
         }
-        ser
+        Ok(ser)
     }
 
-    pub(crate) fn ser_as_vecs(&self) -> proc_macro2::TokenStream {
+    pub(crate) fn ser_as_vecs(&self) -> syn::Result<proc_macro2::TokenStream> {
         let mut ser = quote! {};
         for (field, darc_iter) in &self.fields {
             match &field.ty {
@@ -61,15 +62,17 @@ impl FieldInfo {
                     ser.extend(self.ser_path(field, *darc_iter, true));
                 }
                 _ => {
-                    abort!(
+                    return Err(syn::Error::new(
                         field.span(),
-                        "unsupported type in Remote Active Message {:?}",
-                        field.ty
-                    );
+                        format!(
+                            "unsupported type in Remote Active Message {:?}",
+                            field.ty
+                        ),
+                    ));
                 }
             }
         }
-        ser
+        Ok(ser)
     }
 
     fn ser_path(

@@ -295,7 +295,7 @@ fn gen_am_body(
     ret_struct_name: &syn::Ident,
     lamellar: &proc_macro2::TokenStream,
     local: bool,
-) -> (proc_macro2::TokenStream, bool) {
+) -> syn::Result<(proc_macro2::TokenStream, bool)> {
     let mut exec_fn =
         get_impl_method("exec".to_string(), &input.items).expect("unable to extract exec body");
     // let func_span = exec_fn.span();
@@ -306,7 +306,7 @@ fn gen_am_body(
     let mut stmts = exec_fn.stmts;
 
     let (ret_statement, bytes_buf) = if let Some(stmt) = stmts.pop() {
-        gen_return_stmt(am_type, &stmt, ret_struct_name, lamellar, local)
+        gen_return_stmt(am_type, &stmt, ret_struct_name, lamellar, local)?
     } else {
         (
             quote! {#lamellar::active_messaging::LamellarReturn::Unit},
@@ -320,7 +320,7 @@ fn gen_am_body(
         });
     }
     am_body.extend(ret_statement);
-    (am_body, bytes_buf)
+    Ok((am_body, bytes_buf))
 }
 
 fn gen_return_stmt(
@@ -329,7 +329,7 @@ fn gen_return_stmt(
     ret_struct_name: &syn::Ident,
     lamellar: &proc_macro2::TokenStream,
     local: bool,
-) -> (proc_macro2::TokenStream, bool) {
+) -> syn::Result<(proc_macro2::TokenStream, bool)> {
     let mut byte_buf = false;
     let ret_stmt = match am_type {
         AmType::NoReturn => quote_spanned! {last_stmt.span()=>
@@ -337,7 +337,7 @@ fn gen_return_stmt(
             #lamellar::active_messaging::LamellarReturn::Unit
         },
         AmType::ReturnData(ret) => {
-            let last_expr = get_expr(last_stmt)
+            let last_expr = get_expr(last_stmt)?
                 .expect("failed to get exec return value (try removing the last \";\")");
             let last_expr =
                 quote_spanned! {last_stmt.span()=> let __lamellar_last_expr: #ret = #last_expr; };
@@ -372,7 +372,7 @@ fn gen_return_stmt(
             }
         }
         AmType::ReturnAm(ret, _) => {
-            let last_expr = get_expr(last_stmt)
+            let last_expr = get_expr(last_stmt)?
                 .expect("failed to get exec return value (try removing the last \";\")");
             let last_expr =
                 quote_spanned! {last_stmt.span()=> let __lamellar_last_expr: #ret = #last_expr; };
@@ -393,7 +393,7 @@ fn gen_return_stmt(
             }
         }
     };
-    (ret_stmt, byte_buf)
+    Ok((ret_stmt, byte_buf))
 }
 
 pub(crate) fn impl_return_struct(
@@ -454,14 +454,14 @@ pub(crate) fn generate_am(
     lamellar: &proc_macro2::TokenStream,
     am_data_header: &proc_macro2::TokenStream,
     pod: bool,
-) -> proc_macro::TokenStream {
+) -> syn::Result<proc_macro::TokenStream> {
     let name = type_name(&input.self_ty).expect("unable to find name");
     let orig_name = syn::Ident::new(&name, Span::call_site());
     let return_struct_name = quote::format_ident!("{}Result", orig_name);
 
     let generics = input.generics.clone();
 
-    let (am_body, bytes_buf) = gen_am_body(input, &am_type, &return_struct_name, lamellar, local);
+    let (am_body, bytes_buf) = gen_am_body(input, &am_type, &return_struct_name, lamellar, local)?;
 
     let (return_type, return_struct) = {
         match am_type {
@@ -517,9 +517,9 @@ pub(crate) fn generate_am(
     };
 
     if lamellar.to_string() == "crate" {
-        proc_macro::TokenStream::from(rt_expanded)
+        Ok(proc_macro::TokenStream::from(rt_expanded))
     } else {
-        proc_macro::TokenStream::from(user_expanded)
+        Ok(proc_macro::TokenStream::from(user_expanded))
     }
 }
 
