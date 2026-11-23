@@ -1273,7 +1273,7 @@ impl LamellarTeamRT {
         }
         self.mem_regions.write().clear();
         self.sub_teams.write().clear(); // not sure this is necessary or should be allowed? sub teams delete themselves from this map when dropped...
-        self.lamellae.comm().wait_all(); // need to wait on operations from all threads
+        self.lamellae.comm().quiesce(); // need to wait on operations from all threads, and on any collective still using the memory
         self.lamellae.comm().barrier();
         if self.panic.load(Ordering::SeqCst) == 0 {
             // what does it mean if we drop a parent team while a sub_team is valid?
@@ -1673,7 +1673,7 @@ impl LamellarTeamRT {
 
         self.lamellae.comm().wait_all(); // want to wait on operations from all threads
 
-        let mut temp_now = Instant::now();
+        let mut temp_now = crate::coarse_timer::CoarseTimer::new();
         let mut orig_reqs = self.team_counters.send_req_cnt.load(Ordering::SeqCst);
         let mut orig_launched = self.team_counters.launched_req_cnt.load(Ordering::SeqCst);
         let mut world_orig_reqs = self.world_counters.send_req_cnt.load(Ordering::SeqCst);
@@ -1719,7 +1719,7 @@ impl LamellarTeamRT {
                     if std::thread::current().id() == *crate::MAIN_THREAD {
                         self.scheduler.exec_task()
                     }; //mmight as well do useful work while we wait }
-                    if temp_now.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
+                    if temp_now.exceeded(config().deadlock_warning_timeout) {
                         debug!(
                             target: "counters",
                             mype = ?self.world_pe,
@@ -1737,7 +1737,6 @@ impl LamellarTeamRT {
                             "in team wait_all"
                         );
                         self.lamellae.wait_all_print();
-                        temp_now = Instant::now();
                     }
                 }
                 if self.team_counters.send_req_cnt.load(Ordering::SeqCst)
@@ -1788,7 +1787,7 @@ impl LamellarTeamRT {
     pub(crate) async fn await_all(&self) {
         // println!("await_all called on pe: {}", self.world_pe);
         self.lamellae.comm().wait_all(); //want to wait on operations from all threads
-        let mut temp_now = Instant::now();
+        let mut temp_now = crate::coarse_timer::CoarseTimer::new();
         let mut orig_reqs = self.team_counters.send_req_cnt.load(Ordering::SeqCst);
         let mut orig_launched = self.team_counters.launched_req_cnt.load(Ordering::SeqCst);
         let mut world_orig_reqs = self.world_counters.send_req_cnt.load(Ordering::SeqCst);
@@ -1818,14 +1817,13 @@ impl LamellarTeamRT {
                 world_orig_reqs = self.world_counters.send_req_cnt.load(Ordering::SeqCst);
                 world_orig_launched = self.world_counters.launched_req_cnt.load(Ordering::SeqCst);
                 crate::utils::yield_now().await;
-                if temp_now.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
+                if temp_now.exceeded(config().deadlock_warning_timeout) {
                     println!(
                         "in team wait_all mype: {:?} cnt: {:?} {:?}",
                         self.world_pe,
                         self.team_counters.send_req_cnt.load(Ordering::SeqCst),
                         self.team_counters.outstanding_reqs.load(Ordering::SeqCst),
                     );
-                    temp_now = Instant::now();
                 }
             }
             if self.team_counters.send_req_cnt.load(Ordering::SeqCst)

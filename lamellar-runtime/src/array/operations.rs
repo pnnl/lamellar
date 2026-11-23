@@ -31,6 +31,8 @@ pub use compare_exchange::{
     LocalCompareExchangeOps, LocalCompareExchangeOpsEpsilon, UnsafeCompareExchangeEpsilonOps,
     UnsafeCompareExchangeOps,
 };
+pub(crate) mod minmax;
+pub use minmax::{ElementMinMaxOps, LocalMinMaxOps, MinMaxOps, UnsafeMinMaxOps};
 pub(crate) mod read_only;
 pub use read_only::{LocalReadOnlyOps, ReadOnlyOps, UnsafeReadOnlyOps};
 pub(crate) mod shift;
@@ -112,6 +114,10 @@ pub enum ArrayOpCmd<T: AmDist> {
     FetchShl,
     Shr,
     FetchShr,
+    Min,
+    FetchMin,
+    Max,
+    FetchMax,
 }
 
 impl<T: Dist> From<ArrayOpCmd<T>> for ArrayOpCmd<Vec<u8>> {
@@ -160,6 +166,10 @@ impl<T: Dist> From<ArrayOpCmd<T>> for ArrayOpCmd<Vec<u8>> {
             ArrayOpCmd::FetchShl => ArrayOpCmd::FetchShl,
             ArrayOpCmd::Shr => ArrayOpCmd::Shr,
             ArrayOpCmd::FetchShr => ArrayOpCmd::FetchShr,
+            ArrayOpCmd::Min => ArrayOpCmd::Min,
+            ArrayOpCmd::FetchMin => ArrayOpCmd::FetchMin,
+            ArrayOpCmd::Max => ArrayOpCmd::Max,
+            ArrayOpCmd::FetchMax => ArrayOpCmd::FetchMax,
         }
     }
 }
@@ -201,6 +211,10 @@ impl<T: Dist> From<ArrayOpCmd<Vec<u8>>> for ArrayOpCmd<T> {
             ArrayOpCmd::FetchShl => ArrayOpCmd::FetchShl,
             ArrayOpCmd::Shr => ArrayOpCmd::Shr,
             ArrayOpCmd::FetchShr => ArrayOpCmd::FetchShr,
+            ArrayOpCmd::Min => ArrayOpCmd::Min,
+            ArrayOpCmd::FetchMin => ArrayOpCmd::FetchMin,
+            ArrayOpCmd::Max => ArrayOpCmd::Max,
+            ArrayOpCmd::FetchMax => ArrayOpCmd::FetchMax,
         }
     }
 }
@@ -242,6 +256,10 @@ impl<T: Dist> From<&ArrayOpCmd<Vec<u8>>> for ArrayOpCmd<T> {
             ArrayOpCmd::FetchShl => ArrayOpCmd::FetchShl,
             ArrayOpCmd::Shr => ArrayOpCmd::Shr,
             ArrayOpCmd::FetchShr => ArrayOpCmd::FetchShr,
+            ArrayOpCmd::Min => ArrayOpCmd::Min,
+            ArrayOpCmd::FetchMin => ArrayOpCmd::FetchMin,
+            ArrayOpCmd::Max => ArrayOpCmd::Max,
+            ArrayOpCmd::FetchMax => ArrayOpCmd::FetchMax,
         }
     }
 }
@@ -575,7 +593,7 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a [T] {
         } else {
             match config().batch_op_threads {
                 Some(n) => n,
-                None => std::cmp::max(1, config().threads / 4),
+                None => std::cmp::max(1, config().threads / 2),
             }
         };
         let num_per_batch = len / num;
@@ -635,7 +653,7 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a mut [T] {
         } else {
             match config().batch_op_threads {
                 Some(n) => n,
-                None => std::cmp::max(1, config().threads / 4),
+                None => std::cmp::max(1, config().threads / 2),
             }
         };
         let num_per_batch = len / num;
@@ -681,7 +699,7 @@ impl<'a, T: Dist> OpInput<'a, T> for Vec<T> {
         } else {
             match config().batch_op_threads {
                 Some(n) => n,
-                None => std::cmp::max(1, config().threads / 4),
+                None => std::cmp::max(1, config().threads / 2),
             }
         };
         let num_per_batch = len / num;
@@ -794,7 +812,7 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a LocalLockLocalData<T> {
             } else {
                 match config().batch_op_threads {
                     Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 4),
+                    None => std::cmp::max(1, config().threads / 2),
                 }
             };
             let num_per_batch = len / num;
@@ -834,7 +852,7 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a GlobalLockLocalData<T> {
             } else {
                 match config().batch_op_threads {
                     Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 4),
+                    None => std::cmp::max(1, config().threads / 2),
                 }
             };
             let num_per_batch = len / num;
@@ -910,7 +928,7 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__GenericAtomicLocalData<T> {
             } else {
                 match config().batch_op_threads {
                     Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 4),
+                    None => std::cmp::max(1, config().threads / 2),
                 }
             };
             let num_per_batch = len / num;
@@ -955,7 +973,7 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__NativeAtomicLocalData<T> {
             } else {
                 match config().batch_op_threads {
                     Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 4),
+                    None => std::cmp::max(1, config().threads / 2),
                 }
             };
             let num_per_batch = len / num;
@@ -1004,7 +1022,7 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__NetworkAtomicLocalData<T> {
             } else {
                 match config().batch_op_threads {
                     Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 4),
+                    None => std::cmp::max(1, config().threads / 2),
                 }
             };
             let num_per_batch = len / num;
@@ -1044,6 +1062,7 @@ pub trait ElementOps: Dist + Sized {}
 impl<T> ElementOps for T where T: Dist {}
 
 impl<T: ElementArithmeticOps> ArithmeticOps<T> for LamellarWriteArray<T> {}
+impl<T: ElementMinMaxOps> MinMaxOps<T> for LamellarWriteArray<T> {}
 
 macro_rules! local_ops_fn {
     ($function_name:ident,  $($param_name:ident: $param_type:ty),*) => {
@@ -1092,6 +1111,7 @@ macro_rules! impl_traits_for_type{
         impl ArrayOps for $type {}
         impl ElementArithmeticOps for $type {}
         impl ElementComparePartialEqOps for $type {}
+        impl ElementMinMaxOps for $type {}
        )*
     };
     (bitwise: $($type:ty),*) => {

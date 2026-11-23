@@ -222,7 +222,7 @@ impl VecTeamAmBatcher {
         let cur_stall_mark = self.stall_mark.clone();
         let header_bytes = Arc::clone(&self.header_bytes);
         self.executor.submit_io_task(async move {
-            let mut timer = std::time::Instant::now();
+            let mut timer = crate::coarse_timer::CoarseTimer::new();
             loop {
                 let cur = cur_stall_mark.load(Ordering::Acquire);
                 let size = slot.size.load(Ordering::SeqCst);
@@ -237,12 +237,11 @@ impl VecTeamAmBatcher {
                     break;
                 }
                 stall_mark = cur;
-                if timer.elapsed().as_secs_f32() > 10.0 {
+                if timer.exceeded(10.0) {
                     debug!(
                         "vec_team_am_batcher: waiting batch {} pe {} size {}",
                         batch_id, pe, size
                     );
-                    timer = std::time::Instant::now();
                 }
                 crate::utils::yield_now().await;
             }

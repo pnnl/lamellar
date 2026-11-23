@@ -52,7 +52,7 @@
 //! - `LAMELLAR_DROPPED_UNUSED_HANDLE_WARNING` - flag used to print warnings when users drop active message handles without awaiting, spawning, or blocking on them. Default:
 //! - `LAMELLAR_UNSPAWNED_TASK_WARNING` - flag used to print warnings when users attempt to call wait_all while there are tasks that have not been spawned. Default: true
 //! - `LAMELLAR_BARRIER_DISSEMINATION_FACTOR` - (Experimental) The dissemination factor for the n-way barrier, default: 2
-//! - `LAMELLAR_BATCH_OP_THREADS` - the number of threads used to initiate batched operations, defaults to 1/4 LAMELLAR_THREADS
+//! - `LAMELLAR_BATCH_OP_THREADS` - the number of threads used to initiate batched operations, defaults to 1/2 LAMELLAR_THREADS (it was 1/4, which left a single task packing a whole batch at 4 threads per PE)
 //! - `LAMELLAR_ARRAY_INDEX_SIZE` - specify static or dynamic array index size
 //!     - possible values
 //!         - `static` -- constant usize indices
@@ -66,6 +66,20 @@
 //!   not changed by this setting
 //! - `LAMELLAR_ROFI_DOMAIN` - the domain for the rofi backend (only used with the rofi backend), default: ""
 //! - `LAMELLAR_DISABLE_ON_NODE_SHMEM` - set to true or 1 to disable same-node shared-memory fast path (UCX/libfabric), default: false
+//! - `LAMELLAR_ON_NODE_SHM_BACKING` - how the same-node segments of the UCX/libfabric backends (and the plain `shmem` backend) are
+//!   backed, default: `xpmem` when lamellar was built with the `enable-xpmem` feature (on by default) and `/dev/xpmem` is usable on the
+//!   node, otherwise `posix` for each segment that fits (the segment size times the PEs of the node within three quarters of the
+//!   `/dev/shm` capacity) and `memfd` for the rest
+//!     - possible values
+//!         - `xpmem` -- every PE exports its own anonymous memory with xpmem and its same-node peers attach it
+//!         - `memfd` -- anonymous in-memory files, mapped by the peers through `/proc/<pid>/fd` (not limited by the size of `/dev/shm`)
+//!         - `posix` -- `shm_open` segments under `/dev/shm`
+//! - `LAMELLAR_SHMEM_LAYOUT` - the layout of the plain `shmem` backend's allocations, default: `perpe` (every PE owns a segment of its
+//!   own, in memfd memory, and the others attach it); `shared` puts the data of every PE of an allocation in one segment, which
+//!   is slower to first-touch (the page allocation of one shared file serializes). With `perpe`, `LAMELLAR_ON_NODE_SHM_BACKING=xpmem`
+//!   uses xpmem regions instead of memfd segments
+//! - `LAMELLAR_SHMEM_OPT_BACKING` - the backing of the `shmem-opt` backend's symmetric heap: `tmpfs` (default) or `xpmem`
+//!   (anonymous memory exported with xpmem; measured slower than tmpfs for bulk remote reads)
 //! - `LAMELLAR_CMD_QUEUE` - selects the command queue protocol variant
 //!     - possible values
 //!         - `batched` -- GET-based protocol that batches multiple outgoing commands into shared buffers before flushing
@@ -95,6 +109,12 @@ fn default_dissemination_factor() -> usize {
 /// progress lock (i.e. someone else is already progressing it).
 fn default_ucx_spin() -> usize {
     1000
+}
+
+/// `ucx_opt_lamellae`: largest blocking put, in bytes, that is preceded by a `ucp_worker_fence`. 8 covers the
+/// 8-byte flag and acknowledgement writes that a program issues after bulk data and a quiet, and nothing larger.
+fn default_ucx_fence_put_max() -> usize {
+    8
 }
 
 /// `ucx_opt_lamellae` D4: UCX workers (shards) per PE. Unset means `clamp(threads_per_pe, 1, 4)`:
@@ -165,9 +185,7 @@ pub fn available_backends() -> Vec<&'static str> {
         backends.push("ucx-opt");
     }
     backends.push("shmem");
-    if cfg!(feature = "enable-shmem-opt") {
-        backends.push("shmem-opt");
-    }
+    backends.push("shmem-opt");
     backends.push("local");
     backends
 }
@@ -320,6 +338,15 @@ pub struct Config {
     /// can't take the worker's progress lock, default: 1000
     #[serde(default = "default_ucx_spin")]
     pub ucx_spin: usize,
+
+    /// `ucx_opt_lamellae`: a blocking put of at most this many bytes is preceded by a `ucp_worker_fence`, so UCX
+    /// orders it after the puts issued before it. On InfiniBand with PCIe relaxed ordering (the UCX default on
+    /// many systems), a small flag write that follows bulk data to the same peer can otherwise become visible
+    /// first, even after a flush that returned. 0 turns the fence off. When this is above 0 and `UCX_FENCE_MODE`
+    /// is not set, the fence mode is set to `weak` (the interface-wide fence, which is cheap), because UCX's
+    /// default mode is a whole-worker flush. Default: 8
+    #[serde(default = "default_ucx_fence_put_max")]
+    pub ucx_fence_put_max: usize,
 
     /// `ucx_opt_lamellae` D4: UCX workers per PE. Data-path RDMA/atomic ops use worker
     /// `LAMELLAR_THREAD_ID % n`; barriers and key exchange stay on worker 0. Clamped to

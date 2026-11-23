@@ -45,7 +45,9 @@ use crate::{
 };
 
 #[cfg(feature = "enable-on-node-shmem")]
-use crate::lamellae::shmem_utils::{attach_shmem_segment, ShmemSegment};
+use crate::lamellae::shmem_utils::{
+    attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem, ShmemSegment,
+};
 
 use parking_lot::{Mutex, RwLock};
 use pmi::{pmi::Pmi, pmi::PmiBuilder};
@@ -372,6 +374,15 @@ impl CommGroup {
     //     }
     // }
 
+    /// Only this PE's puts and gets (the tx and rx counters), not collectives.
+    pub(crate) fn wait_rma(&self) -> Result<(), libfabric::error::Error> {
+        self.wait_for_tx_cntr()?;
+        trace!("wait_rma put done");
+        self.wait_for_rx_cntr()?;
+        trace!("wait_rma get done");
+        Ok(())
+    }
+
     pub(crate) fn wait_all(&self) -> Result<(), libfabric::error::Error> {
         trace!("wait_all");
         self.wait_for_tx_cntr()?;
@@ -427,6 +438,7 @@ impl CommGroup {
                         _ => return Err(err),
                     }
                 }
+                crate::lamellae::comm::blocking_progress();
                 std::thread::yield_now();
             }
 
@@ -686,6 +698,8 @@ impl Ofi {
                 }
             }
         }
+        #[cfg(feature = "enable-on-node-shmem")]
+        crate::lamellae::shmem_utils::set_pes_on_node(same_node_pes.iter().filter(|b| **b).count());
         #[cfg(feature = "enable-on-node-shmem")]
         let job_id = my_pmi.job_id();
 
@@ -1302,6 +1316,29 @@ impl Ofi {
         Ok(all_mem_info)
     }
 
+    /// A second, tiny allgather that hands every PE the `u64` token of every other PE (the xpmem segid; 0 = nothing).
+    /// `MemAddressInfo` has a fixed layout in the libfabric crate, so the token cannot ride in that slot.  Whether this is
+    /// called depends only on the `enable-xpmem` build feature and the (global) config, so all PEs call it together.
+    #[cfg(feature = "enable-xpmem")]
+    fn collective_exchange_tokens(
+        &self,
+        pes: &[usize],
+        token: u64,
+    ) -> Result<Vec<u64>, libfabric::error::Error> {
+        let mc = self.cached_mc_group(pes)?;
+        let cg = &self.comm_group;
+        let mut mine_arr = token.to_ne_bytes();
+        let mut mine: &mut [u8] = &mut mine_arr;
+        let mut all = vec![0u8; 8 * pes.len()];
+        cg.post_collective(true, || {
+            cg.ep.allgather(&mut mine, None, &mut all, None, &mc, CollectiveOptions::new())
+        })?;
+        Ok(all
+            .chunks_exact(8)
+            .map(|c| u64::from_ne_bytes(c.try_into().unwrap()))
+            .collect())
+    }
+
     // #[allow(dead_code)]
     // fn init_barrier(self: &Arc<Ofi>) -> FabricResult<()> {
     //     let mut coll_attr = CollectiveAttr::<()>::new();
@@ -1523,7 +1560,7 @@ impl Ofi {
         };
 
         #[cfg(feature = "enable-on-node-shmem")]
-        let (mem, mem_base_ptr, same_node_bases, same_node_segments) = if self.disable_on_node_shmem
+        let (mem, mem_base_ptr, mut same_node_bases, mut same_node_segments, token) = if self.disable_on_node_shmem
         {
             let mmap = memmap2::MmapOptions::new()
                 .len(aligned_size)
@@ -1539,6 +1576,24 @@ impl Ofi {
                 mem_base_ptr,
                 vec![None; self.num_pes],
                 vec![None; self.num_pes],
+                0u64,
+            )
+        } else if use_xpmem() {
+            // owner: anonymous 2 MiB aligned memory exported with xpmem_make BEFORE the MR exchange; the segid goes
+            // out in a second allgather and same-node peers attach after it
+            let (segment, token) = create_xpmem_segment(aligned_size);
+            let local_segment = Arc::new(segment);
+            let mem_base_ptr = local_segment.base_ptr();
+            let mut same_node_bases = vec![None; self.num_pes];
+            let mut same_node_segments = vec![None; self.num_pes];
+            same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
+            same_node_segments[self.my_pe] = Some(local_segment.clone());
+            (
+                LibfabricMem::Shmem(local_segment),
+                mem_base_ptr,
+                same_node_bases,
+                same_node_segments,
+                token,
             )
         } else {
             let alloc_id = LIBFABRIC_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
@@ -1571,8 +1626,11 @@ impl Ofi {
                 mem_base_ptr,
                 same_node_bases,
                 same_node_segments,
+                0u64,
             )
         };
+        #[cfg(not(feature = "enable-on-node-shmem"))]
+        let token = 0u64;
         let mem_slice = unsafe { std::slice::from_raw_parts_mut(mem_base_ptr, aligned_size) };
 
         let mr = self.register_mr(mem_slice)?;
@@ -1581,6 +1639,18 @@ impl Ofi {
         let remote_alloc_infos = self
             .collective_exchange_mr_info(&(0..self.num_pes).collect::<Vec<_>>(), mem_slice, &mr)
             .map_err(|e| AllocError::FabricAllocationError(e.c_err as i32))?;
+        // every PE of an enable-xpmem build takes part, whichever backing it ends up using
+        #[cfg(feature = "enable-xpmem")]
+        if !self.disable_on_node_shmem {
+            let tokens = self
+                .collective_exchange_tokens(&(0..self.num_pes).collect::<Vec<_>>(), token)
+                .map_err(|e| AllocError::FabricAllocationError(e.c_err as i32))?;
+            if use_xpmem() {
+                attach_xpmem_peers(&mut same_node_bases, &mut same_node_segments, &self.same_node_pes, &tokens, aligned_size, self.my_pe);
+            }
+        }
+        #[cfg(not(feature = "enable-xpmem"))]
+        let _ = token;
 
         let mcast_group = self
             .cached_mc_group(&(0..self.num_pes).collect::<Vec<_>>())
@@ -1779,7 +1849,13 @@ impl Ofi {
             .expect(&format!("Remote address not found for PE {}", pe))
     }
 
+    /// One-sided operations only (see [`CommGroup::wait_rma`]); does not wait for collectives.
     pub(crate) fn wait_all(&self) -> Result<(), libfabric::error::Error> {
+        self.comm_group.wait_rma()
+    }
+
+    /// Everything outstanding: one-sided operations and collectives.
+    pub(crate) fn quiesce(&self) -> Result<(), libfabric::error::Error> {
         self.comm_group.wait_all()
     }
 
@@ -1792,7 +1868,7 @@ impl Ofi {
     // }
 
     pub(crate) fn thread_wait(&self) -> Result<(), libfabric::error::Error> {
-        self.comm_group.wait_all()
+        self.comm_group.wait_rma()
     }
     pub(crate) fn try_wait(&self, my_cnt_val: &mut Option<usize>) {
         self.comm_group.try_wait(my_cnt_val)

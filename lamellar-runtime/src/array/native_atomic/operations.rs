@@ -68,6 +68,8 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NativeAtomicArray<T
 
 impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NativeAtomicArray<T> {}
 
+impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NativeAtomicArray<T> {}
+
 impl<T: ElementShiftOps + 'static> ShiftOps<T> for NativeAtomicArray<T> {}
 
 impl<T: ElementCompareEqOps + 'static> CompareExchangeOps<T> for NativeAtomicArray<T> {}
@@ -96,6 +98,8 @@ trait NativeAtomicOps<T, A> {
     unsafe fn local_fetch_bit_xor(&self, val: *const T, res: *mut T);
     unsafe fn local_fetch_shl(&self, val: *const T, res: *mut T);
     unsafe fn local_fetch_shr(&self, val: *const T, res: *mut T);
+    unsafe fn local_fetch_min(&self, val: *const T, res: *mut T);
+    unsafe fn local_fetch_max(&self, val: *const T, res: *mut T);
     unsafe fn local_compare_exchange(&self, val: *const T, res: *mut T, current: *const T) -> bool;
     unsafe fn local_compare_exchange_epsilon(
         &self,
@@ -234,6 +238,20 @@ macro_rules! ImplNativeAtomicOps {
                     new = old >> val_t;
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
+            }
+            unsafe fn local_fetch_min(&self, val: *const T,res: *mut T){
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
+                let old = self.fetch_min(val_t, Ordering::SeqCst);
+                // SAFETY: caller guarantees `res` is valid for writes of `T`; `T` is `$t` (selected by its `TypeId`), so the pointer cast is an identity.
+                unsafe { *res = *(&old as *const $t as *const T); }
+            }
+            unsafe fn local_fetch_max(&self, val: *const T,res: *mut T){
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
+                let old = self.fetch_max(val_t, Ordering::SeqCst);
+                // SAFETY: caller guarantees `res` is valid for writes of `T`; `T` is `$t` (selected by its `TypeId`), so the pointer cast is an identity.
                 unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_compare_exchange(&self, val: *const T,res: *mut T, current: *const T) -> bool {
@@ -503,6 +521,24 @@ impl<T: Dist + ElementBitWiseOps> LocalBitWiseOps<T> for __NativeAtomicLocalData
         fetch: bool,
     ) -> Option<Vec<T>> {
         local_op!(self, idx_vals, fetch, fetch_bit_xor)
+    }
+}
+
+impl<T: Dist + ElementMinMaxOps> LocalMinMaxOps<T> for __NativeAtomicLocalData<T> {
+    fn local_fetch_min(
+        &mut self,
+        idx_vals: impl Iterator<Item = (usize, T)>,
+        fetch: bool,
+    ) -> Option<Vec<T>> {
+        local_op!(self, idx_vals, fetch, fetch_min)
+    }
+
+    fn local_fetch_max(
+        &mut self,
+        idx_vals: impl Iterator<Item = (usize, T)>,
+        fetch: bool,
+    ) -> Option<Vec<T>> {
+        local_op!(self, idx_vals, fetch, fetch_max)
     }
 }
 

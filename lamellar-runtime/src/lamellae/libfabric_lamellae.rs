@@ -53,6 +53,8 @@ impl LamellaeInit for LibfabricBuilder {
         (self.my_pe, self.num_pes)
     }
     fn init_lamellae(&mut self, scheduler: Arc<Scheduler>) -> Arc<Lamellae> {
+        // blocking collective waits keep serving incoming messages when the PE has a single thread (see lamellae/comm.rs)
+        crate::lamellae::comm::install_blocking_progress(&scheduler);
         let libfabric = Libfabric::new(
             self.my_pe,
             self.num_pes,

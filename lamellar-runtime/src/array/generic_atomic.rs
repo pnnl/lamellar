@@ -343,7 +343,7 @@ impl<T: ElementBitWiseOps + 'static> GenericAtomicElement<T> {
     }
 }
 
-impl<T: ElementComparePartialEqOps> GenericAtomicElement<T> {
+impl<T: std::cmp::PartialOrd + Dist> GenericAtomicElement<T> {
     /// Atomically set the current value to the max of `val` and the current value, returning the previous value
     ///
     /// # Examples
@@ -866,7 +866,7 @@ impl<'a, T: ElementBitWiseOps + 'static> GenericAtomicElementRef<'a, T> {
     }
 }
 
-impl<'a, T: ElementComparePartialEqOps + 'static> GenericAtomicElementRef<'a, T> {
+impl<'a, T: std::cmp::PartialOrd + Dist + 'static> GenericAtomicElementRef<'a, T> {
     /// Atomically set the current value to the max of `val` and the current value, returning the previous value
     ///
     /// # Examples
@@ -1997,7 +1997,7 @@ impl<T: ElementBitWiseOps + 'static> LocalGenericAtomicElement<T> {
     }
 }
 
-impl<T: ElementComparePartialEqOps + 'static> LocalGenericAtomicElement<T> {
+impl<T: std::cmp::PartialOrd + Dist + 'static> LocalGenericAtomicElement<T> {
     /// Atomically set the current value to the max of `val` and the current value, returning the previous value
     ///
     /// # Examples

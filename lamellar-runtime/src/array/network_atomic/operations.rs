@@ -765,6 +765,220 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
     }
 }
 
+impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NetworkAtomicArray<T> {
+    fn min<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        if !self.op_support.min {
+            return self.array.initiate_op(
+                val,
+                index,
+                ArrayOpCmd::Min,
+                self.as_lamellar_byte_array(),
+            );
+        }
+        if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            let handle =
+                self.array
+                    .mem_region
+                    .atomic_op(self.array.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+            ArrayOpHandle {
+                array: self.clone().into(),
+                state: OpState::Network(handle),
+            }
+        } else {
+            panic!("invalid index");
+        }
+    }
+
+    fn blocking_min(&self, index: usize, val: T) {
+        if !self.op_support.min {
+            self.array
+                .initiate_op(val, index, ArrayOpCmd::Min, self.as_lamellar_byte_array())
+                .block();
+            return;
+        }
+        if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            self.array
+                .mem_region
+                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+        } else {
+            panic!("invalid index");
+        }
+    }
+
+    fn min_unmanaged(&self, index: usize, val: T) {
+        if !self.op_support.min {
+            let _ = self
+                .array
+                .initiate_op(val, index, ArrayOpCmd::Min, self.as_lamellar_byte_array())
+                .spawn();
+            return;
+        }
+        if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            self.array
+                .mem_region
+                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+        } else {
+            panic!("invalid index");
+        }
+    }
+
+    fn fetch_min<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if !self.op_support.fetch_min {
+            return self
+                .array
+                .initiate_batch_fetch_op_2(
+                    val,
+                    index,
+                    ArrayOpCmd::FetchMin,
+                    self.as_lamellar_byte_array(),
+                )
+                .into();
+        }
+        if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            let handle = self.array.mem_region.atomic_fetch_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::FetchMin(Box::pin(val)),
+            );
+            ArrayFetchOpHandle {
+                array: self.clone().into(),
+                state: FetchOpState::Network(handle),
+            }
+        } else {
+            panic!("invalid index");
+        }
+    }
+
+    fn blocking_fetch_min(&self, index: usize, val: T) -> T {
+        if !self.op_support.fetch_min {
+            return self
+                .array
+                .initiate_batch_fetch_op_2(
+                    val,
+                    index,
+                    ArrayOpCmd::FetchMin,
+                    self.as_lamellar_byte_array(),
+                )
+                .block()[0];
+        }
+        if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            self.array.mem_region.atomic_fetch_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::FetchMin(Box::pin(val)),
+            )
+        } else {
+            panic!("invalid index");
+        }
+    }
+
+    fn max<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
+        if !self.op_support.max {
+            return self.array.initiate_op(
+                val,
+                index,
+                ArrayOpCmd::Max,
+                self.as_lamellar_byte_array(),
+            );
+        }
+        if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            let handle =
+                self.array
+                    .mem_region
+                    .atomic_op(self.array.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+            ArrayOpHandle {
+                array: self.clone().into(),
+                state: OpState::Network(handle),
+            }
+        } else {
+            panic!("invalid index");
+        }
+    }
+
+    fn blocking_max(&self, index: usize, val: T) {
+        if !self.op_support.max {
+            self.array
+                .initiate_op(val, index, ArrayOpCmd::Max, self.as_lamellar_byte_array())
+                .block();
+            return;
+        }
+        if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            self.array
+                .mem_region
+                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+        } else {
+            panic!("invalid index");
+        }
+    }
+
+    fn max_unmanaged(&self, index: usize, val: T) {
+        if !self.op_support.max {
+            let _ = self
+                .array
+                .initiate_op(val, index, ArrayOpCmd::Max, self.as_lamellar_byte_array())
+                .spawn();
+            return;
+        }
+        if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            self.array
+                .mem_region
+                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+        } else {
+            panic!("invalid index");
+        }
+    }
+
+    fn fetch_max<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
+        if !self.op_support.fetch_max {
+            return self
+                .array
+                .initiate_batch_fetch_op_2(
+                    val,
+                    index,
+                    ArrayOpCmd::FetchMax,
+                    self.as_lamellar_byte_array(),
+                )
+                .into();
+        }
+        if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            let handle = self.array.mem_region.atomic_fetch_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::FetchMax(Box::pin(val)),
+            );
+            ArrayFetchOpHandle {
+                array: self.clone().into(),
+                state: FetchOpState::Network(handle),
+            }
+        } else {
+            panic!("invalid index");
+        }
+    }
+
+    fn blocking_fetch_max(&self, index: usize, val: T) -> T {
+        if !self.op_support.fetch_max {
+            return self
+                .array
+                .initiate_batch_fetch_op_2(
+                    val,
+                    index,
+                    ArrayOpCmd::FetchMax,
+                    self.as_lamellar_byte_array(),
+                )
+                .block()[0];
+        }
+        if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
+            self.array.mem_region.atomic_fetch_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::FetchMax(Box::pin(val)),
+            )
+        } else {
+            panic!("invalid index");
+        }
+    }
+}
+
 impl<T: ElementShiftOps + 'static> ShiftOps<T> for NetworkAtomicArray<T> {}
 
 impl<T: ElementCompareEqOps + 'static> CompareExchangeOps<T> for NetworkAtomicArray<T> {
@@ -840,6 +1054,8 @@ trait NetworkAtomicOps<T, A> {
     unsafe fn local_fetch_bit_xor(&self, val: *const T, res: *mut T);
     unsafe fn local_fetch_shl(&self, val: *const T, res: *mut T);
     unsafe fn local_fetch_shr(&self, val: *const T, res: *mut T);
+    unsafe fn local_fetch_min(&self, val: *const T, res: *mut T);
+    unsafe fn local_fetch_max(&self, val: *const T, res: *mut T);
     unsafe fn local_compare_exchange(&self, val: *const T, res: *mut T, current: *const T) -> bool;
     unsafe fn local_compare_exchange_epsilon(
         &self,
@@ -978,6 +1194,20 @@ macro_rules! ImplNetworkAtomicOps {
                     new = old >> val_t;
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
+                unsafe { *res = *(&old as *const $t as *const T); }
+            }
+            unsafe fn local_fetch_min(&self, val: *const T,res: *mut T){
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
+                let old = self.fetch_min(val_t, Ordering::SeqCst);
+                // SAFETY: caller guarantees `res` is valid for writes of `T`; `T` is `$t` (selected by its `TypeId`), so the pointer cast is an identity.
+                unsafe { *res = *(&old as *const $t as *const T); }
+            }
+            unsafe fn local_fetch_max(&self, val: *const T,res: *mut T){
+                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
+                let val_t = unsafe { *(val as *const $t) };
+                let old = self.fetch_max(val_t, Ordering::SeqCst);
+                // SAFETY: caller guarantees `res` is valid for writes of `T`; `T` is `$t` (selected by its `TypeId`), so the pointer cast is an identity.
                 unsafe { *res = *(&old as *const $t as *const T); }
             }
             unsafe fn local_compare_exchange(&self, val: *const T,res: *mut T, current: *const T) -> bool {
@@ -1253,6 +1483,24 @@ impl<T: Dist + ElementBitWiseOps> LocalBitWiseOps<T> for __NetworkAtomicLocalDat
         fetch: bool,
     ) -> Option<Vec<T>> {
         local_op!(self, idx_vals, fetch, fetch_bit_xor)
+    }
+}
+
+impl<T: Dist + ElementMinMaxOps> LocalMinMaxOps<T> for __NetworkAtomicLocalData<T> {
+    fn local_fetch_min(
+        &mut self,
+        idx_vals: impl Iterator<Item = (usize, T)>,
+        fetch: bool,
+    ) -> Option<Vec<T>> {
+        local_op!(self, idx_vals, fetch, fetch_min)
+    }
+
+    fn local_fetch_max(
+        &mut self,
+        idx_vals: impl Iterator<Item = (usize, T)>,
+        fetch: bool,
+    ) -> Option<Vec<T>> {
+        local_op!(self, idx_vals, fetch, fetch_max)
     }
 }
 

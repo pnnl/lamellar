@@ -186,7 +186,7 @@ macro_rules! wrapping_op {
 macro_rules! compare_exchange_op{
     ($A:ty, $B:ty, $self:ident, $val:ident) => { //used for swap -- can't fail
         {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             let slice = slice_as_atomic!($A,$B,slice);
             let val = as_type!($val,$A);
             let mut cur = slice[$self.local_index].load(Ordering::SeqCst);
@@ -199,7 +199,7 @@ macro_rules! compare_exchange_op{
     };
     ($A:ty, $B:ty, $self:ident, $old:ident, $val:ident) => { //used for compare_exchange -- can fail
         {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             let slice = slice_as_atomic!($A,$B,slice);
             let val = as_type!($val,$A);
             let old = as_type!($old,$A);
@@ -212,7 +212,7 @@ macro_rules! compare_exchange_op{
     };
     ($A:ty, $B:ty, $self:ident, $old:ident, $val:ident, $eps:ident ) => { //used for compare_exchange epsilon
         {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             let slice = slice_as_atomic!($A,$B,slice);
             let val = as_type!($val,$A);
             let old = as_type!($old,$A);
@@ -256,7 +256,7 @@ macro_rules! compare_exchange_op{
     // };
     ($A:ty, $B:ty, $self:ident, $val:ident, $op:tt ) => { //used for everything else --can't fail
         {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             let slice = slice_as_atomic!($A,$B,slice);
             let val = as_type!($val,$A);
             let mut cur = slice[$self.local_index].load(Ordering::SeqCst);
@@ -374,7 +374,7 @@ macro_rules! impl_add_sub_and_or_xor {
         //add,sub,and,or (returns value)
         // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             match $self.array.orig_t {
                 //deref to the original type
                 NetworkAtomicType::I8 => {
@@ -436,7 +436,7 @@ macro_rules! impl_store {
         //store
         // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             match $self.array.orig_t {
                 NetworkAtomicType::I8 => {
                     slice_as_atomic!(i8, AtomicI8, slice)[$self.local_index]
@@ -488,7 +488,7 @@ macro_rules! impl_load {
         //load
         // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             match $self.array.orig_t {
                 NetworkAtomicType::I8 => {
                     *(&(slice_as_atomic!(i8, AtomicI8, slice)[$self.local_index]
@@ -686,6 +686,13 @@ macro_rules! impl_compare_exchange_eps {
 pub struct NetworkAtomicElement<T: Remote> {
     array: NetworkAtomicArray<T>,
     local_index: usize,
+}
+
+impl<T: Dist> NetworkAtomicElement<T> {
+    #[inline]
+    fn __slice(&self) -> &mut [T] {
+        unsafe { self.array.__local_as_mut_slice() }
+    }
 }
 
 impl<T: Dist> From<NetworkAtomicElement<T>> for AtomicElement<T> {
@@ -945,7 +952,7 @@ impl<T: ElementBitWiseOps + 'static> NetworkAtomicElement<T> {
     }
 }
 
-impl<T: ElementComparePartialEqOps + 'static> NetworkAtomicElement<T> {
+impl<T: std::cmp::PartialOrd + Dist + 'static> NetworkAtomicElement<T> {
     /// Atomically sets the current value to the max of the current value and `val`, returning the old value.
     ///
     /// # Examples
@@ -1053,6 +1060,24 @@ impl<T: Dist + std::fmt::Debug> std::fmt::Debug for NetworkAtomicElement<T> {
 pub struct NetworkAtomicElementRef<'a, T: Remote> {
     pub(crate) array: &'a NetworkAtomicArray<T>,
     pub(crate) local_index: usize,
+    /// pointer and length of this PE's local slice of `array`, when the creator already has them (an `AtomicLocalData`
+    /// computes them once); otherwise each operation recomputes the slice from the array.
+    pub(crate) cache: Option<(*mut T, usize)>,
+}
+
+// SAFETY: `cache` points into the local memory of `array` (borrowed for 'a) and is only used for atomic accesses.
+unsafe impl<'a, T: Remote> Send for NetworkAtomicElementRef<'a, T> {}
+unsafe impl<'a, T: Remote> Sync for NetworkAtomicElementRef<'a, T> {}
+
+impl<'a, T: Dist> NetworkAtomicElementRef<'a, T> {
+    #[inline]
+    fn __slice(&self) -> &mut [T] {
+        match self.cache {
+            // SAFETY: the pointer/length were taken from `array`'s local slice, which lives as long as `array`
+            Some((ptr, len)) => unsafe { std::slice::from_raw_parts_mut(ptr, len) },
+            None => unsafe { self.array.__local_as_mut_slice() },
+        }
+    }
 }
 
 impl<'a, T: Dist> NetworkAtomicElementRef<'a, T> {
@@ -1094,7 +1119,7 @@ impl<'a, T: Dist> NetworkAtomicElementRef<'a, T> {
     }
 }
 
-impl<'a, T: ElementComparePartialEqOps + 'static> NetworkAtomicElementRef<'a, T> {
+impl<'a, T: std::cmp::PartialOrd + Dist + 'static> NetworkAtomicElementRef<'a, T> {
     pub fn fetch_max(&self, val: T) -> T {
         impl_add_sub_and_or_xor!(self, fetch_max, val)
     }
@@ -1229,6 +1254,7 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         NetworkAtomicElementRef {
             array: &self.array,
             local_index: index,
+            cache: None,
         }
     }
 
@@ -1237,6 +1263,7 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         Some(NetworkAtomicElementRef {
             array: &self.array,
             local_index: index,
+            cache: None,
         })
     }
 
@@ -1386,6 +1413,7 @@ impl<'a, T: Dist> Iterator for __NetworkAtomicLocalDataIter<'a, T> {
             Some(NetworkAtomicElementRef {
                 array: self.array,
                 local_index: index,
+                cache: None,
             })
         } else {
             None
@@ -1444,6 +1472,14 @@ impl<T: Dist> NetworkAtomicArray<T> {
             fetch_bit_xor: comm.atomic_op_avail::<T>(AtomicOp::BitXor(Box::pin(dummy_val))),
             bit_and: comm.atomic_op_avail::<T>(AtomicOp::BitAnd(Box::pin(dummy_val))),
             fetch_bit_and: comm.atomic_op_avail::<T>(AtomicOp::BitAnd(Box::pin(dummy_val))),
+            min: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::Min(Box::pin(dummy_val))),
+            fetch_min: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::FetchMin(Box::pin(dummy_val))),
+            max: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::Max(Box::pin(dummy_val))),
+            fetch_max: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::FetchMax(Box::pin(dummy_val))),
         }
     }
 
@@ -1475,9 +1511,21 @@ impl<T: Dist> NetworkAtomicArray<T> {
             Some(NetworkAtomicElementRef {
                 array: self,
                 local_index: index,
+                cache: None,
             })
         } else {
             None
+        }
+    }
+
+    /// An element reference that uses the caller's already computed local slice (`ptr`, `len`) instead of recomputing
+    /// it on every operation.  `index` must be below `len`.
+    pub(crate) fn get_element_ref_cached(&self, index: usize, ptr: *mut T, len: usize) -> NetworkAtomicElementRef<'_, T> {
+        debug_assert!(index < len);
+        NetworkAtomicElementRef {
+            array: self,
+            local_index: index,
+            cache: Some((ptr, len)),
         }
     }
 }

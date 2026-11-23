@@ -123,9 +123,22 @@ impl std::fmt::Debug for CmdMsg {
     }
 }
 
+/// The address of one peer's slot in the receive buffer, kept so that the receive loop can look at a slot's command byte without
+/// going through the lock and the `CommSlice` (whose dereference computes the allocation's address through a match on its
+/// backend).  The slot lives in the allocation `InnerCQ` owns for its whole life, and remote PEs write to it behind Rust's back
+/// anyway, so it is only ever read with a volatile load.
+struct SlotPtr(*const CmdMsg);
+unsafe impl Send for SlotPtr {}
+unsafe impl Sync for SlotPtr {}
+
 struct InnerCQ {
     send_buffer: Arc<Vec<Mutex<CommSlice<CmdMsg>>>>,
+    /// `send_busy[dst]` is true from the moment a message is posted in `send_buffer[dst]` until its Free ack has been cleaned
+    /// up.  The receive loop scans every peer on every pass, and with many PEs locking each of the send slots just to find
+    /// them clear dominated the time of a PE that is waiting for replies; this lets it skip them with one atomic load.
+    send_busy: Arc<Vec<AtomicBool>>,
     recv_buffer: Arc<Vec<RwLock<CommSlice<CmdMsg>>>>,
+    recv_slots: Arc<Vec<SlotPtr>>,
     alloc_buffer: Arc<Vec<Mutex<CommSlice<CmdMsg>>>>,
     panic_buffer: Arc<Mutex<CommSlice<CmdMsg>>>,
     release_cmd: Arc<Box<CmdMsg>>,
@@ -174,6 +187,7 @@ impl InnerCQ {
 
         let recv_buffer: CommSlice<CmdMsg> = recv_buffer_alloc.as_comm_slice();
         let mut recv_buffers = vec![];
+        let mut recv_slots = vec![];
         for (i, cmd) in recv_buffer.clone().iter_mut().enumerate() {
             (*cmd).daddr = 0;
             (*cmd).dsize = 0;
@@ -181,7 +195,9 @@ impl InnerCQ {
             (*cmd).cmd = Cmd::Clear;
             (*cmd).msg_hash = 0;
             (*cmd).calc_hash();
-            recv_buffers.push(RwLock::new(recv_buffer.sub_slice(i..=i)));
+            let slot = recv_buffer.sub_slice(i..=i);
+            recv_slots.push(SlotPtr(slot.usize_addr() as *const CmdMsg));
+            recv_buffers.push(RwLock::new(slot));
         }
         trace!("recv_buffer init {:?}", recv_buffer);
 
@@ -238,7 +254,9 @@ impl InnerCQ {
 
         InnerCQ {
             send_buffer: Arc::new(send_buffers),
+            send_busy: Arc::new((0..num_pes).map(|_| AtomicBool::new(false)).collect()),
             recv_buffer: Arc::new(recv_buffers),
+            recv_slots: Arc::new(recv_slots),
             alloc_buffer: Arc::new(alloc_buffers),
             panic_buffer: Arc::new(Mutex::new(panic_buffer)),
             release_cmd: Arc::new(release_cmd),
@@ -273,6 +291,14 @@ impl InnerCQ {
 
     //#[tracing::instrument(skip_all, level = "debug")]
     fn ready(&self, src: usize) -> Option<CmdMsg> {
+        // Almost every slot is empty on almost every pass: look at the command byte, before taking the lock, cloning the message and
+        // hashing it.  (A message that is still being written has an invalid hash
+        // and is handled below as before; one whose command is not yet visible is simply seen on the next pass.)
+        // SAFETY: the slot is inside the receive allocation owned by `self` (see `SlotPtr`); `cmd` is a `repr(u8)` enum.
+        let cmd_byte = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*self.recv_slots[src].0).cmd) as *const u8) };
+        if cmd_byte == Cmd::Clear as u8 {
+            return None;
+        }
         let mut recv_buffer = self.recv_buffer[src].write();
         let cmd = recv_buffer[0].clone();
         if cmd.check_hash() {
@@ -367,7 +393,7 @@ impl InnerCQ {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn cleanup_transfers(&self) {
         for dst in 0..self.num_pes {
-            if dst == self.my_pe {
+            if dst == self.my_pe || !self.send_busy[dst].load(Ordering::Acquire) {
                 continue;
             }
             if let Some(mut send_buf) = self.send_buffer[dst].try_lock()
@@ -380,6 +406,7 @@ impl InnerCQ {
                             .expect("failed to find local alloc from addr");
                     }
                     send_buf[0] = **self.clear_cmd;
+                    self.send_busy[dst].store(false, Ordering::Release);
                 }
         }
     }
@@ -389,19 +416,18 @@ impl InnerCQ {
         stats!(PE_SENDS[0][dst].fetch_add(1, Ordering::SeqCst));
         debug!("want to send data {:?} {:?} {:x}", data, dst, hash);
         let mut printed = false;
-        let mut stall_timer = std::time::Instant::now();
+        let mut stall_timer = crate::coarse_timer::CoarseTimer::new();
         loop {
             if self.active.load(Ordering::SeqCst) == CmdQStatus::Panic as u8 {
                 break;
             }
-            if stall_timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
+            if stall_timer.exceeded(config().deadlock_warning_timeout) {
                 warn!(
                     "send to dst({dst}) stalled waiting for its (only) slot -- sent_cnt: {:?} recv_cnt: {:?} slot: {:?}",
                     self.sent_cnt.load(Ordering::SeqCst),
                     self.recv_cnt.load(Ordering::SeqCst),
                     self.send_buffer[dst].lock_blocking()[0],
                 );
-                stall_timer = std::time::Instant::now();
             }
             {
                 let mut send_buf = self.send_buffer[dst].lock_blocking();
@@ -416,6 +442,7 @@ impl InnerCQ {
                             .expect("failed to find local alloc from addr");
                     }
                     send_buf[0] = **self.clear_cmd;
+                    self.send_busy[dst].store(false, Ordering::Release);
                 }
 
                 if send_buf[0].hash() == self.clear_cmd.hash() {
@@ -426,6 +453,8 @@ impl InnerCQ {
                     send_buf[0].msg_hash = hash;
                     send_buf[0].cmd = Cmd::Tx;
                     send_buf[0].calc_hash();
+                    // before the put: the Free ack can arrive as soon as the receiver sees the message
+                    self.send_busy[dst].store(true, Ordering::Release);
 
                     let recv_buffer = self.recv_buffer[self.my_pe].read();
                     stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
@@ -510,21 +539,20 @@ impl InnerCQ {
                 }
             }
 
-            let mut start = std::time::Instant::now();
+            let mut start = crate::coarse_timer::CoarseTimer::new();
             for pe in 0..self.num_pes {
                 if pe != self.my_pe {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Alloc {
                         self.comm.thread_flush();
                         crate::utils::yield_now().await;
-                        if start.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
+                        if start.exceeded(config().deadlock_warning_timeout) {
                             info!(
                                 "waiting to alloc from[{pe}]: {:?} {:?} {:?}",
                                 alloc_buf[0].cmd,
                                 alloc_buf.as_slice(),
                                 alloc_id,
                             );
-                            start = std::time::Instant::now();
                         }
                     }
                     info!(" pe {:?} ready to alloc {:?} {:?}", pe, alloc_id, min_size);
@@ -913,14 +941,13 @@ impl CQGet {
 
     //#[tracing::instrument(skip_all, level = "debug")]
     async fn alloc_task(&self) {
-        let mut timer = std::time::Instant::now();
+        let mut timer = crate::coarse_timer::CoarseTimer::new();
         let mut print = false;
         while self.scheduler.active(0)
             && self.active.load(Ordering::SeqCst) != CmdQStatus::Panic as u8
         {
-            if timer.elapsed().as_secs_f64() > 10.0 {
+            if timer.exceeded(10.0) {
                 trace!("alloc_task still running");
-                timer = std::time::Instant::now();
                 print = true;
             }
             self.cq.check_alloc(print).await;
@@ -947,18 +974,17 @@ impl CQGet {
         let comm = lamellae.comm();
         let num_pes = comm.num_pes();
         let my_pe = comm.my_pe();
-        let mut timer = std::time::Instant::now();
+        let mut timer = crate::coarse_timer::CoarseTimer::new();
         while self.active.load(Ordering::SeqCst) == CmdQStatus::Active as u8
             || !self.cq.empty().await
             || self.scheduler.active(0)
         {
-            if timer.elapsed().as_secs_f64() > 5.0 {
+            if timer.exceeded(5.0) {
                 trace!(
                     "recv_data still running -- cq empty? {:?}  scheduler active? {:?}",
                     self.cq.empty().await,
                     self.scheduler.active(0)
                 );
-                timer = std::time::Instant::now();
             }
             for src in 0..num_pes {
                 if src != my_pe

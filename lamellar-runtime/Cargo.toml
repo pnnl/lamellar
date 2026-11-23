@@ -30,6 +30,7 @@ lamellar-prof = { version = "0.2.0", path = "./lamellar-prof" }
 
 # --- HPC network/process-management backends (all optional, feature-gated) ---
 lamellar-ucc-sys = { version = "0.1.0", optional = true }
+lamellar-xpmem-sys = { version = "0.1.0", optional = true }
 lamellar-ucx-sys = { version = "0.1.0", optional = true }
 libfabric = { package = "lamellar-libfabric", version = "0.1.0", features = [
     # "use-async-std",
@@ -76,8 +77,8 @@ anyhow = "1.0.99"
 enum_dispatch = "0.3.8"
 envy = "0.4.2"
 indexmap = "2.11.1"                                                     #lamellar_alloc
-memmap2 = "0.9"
-page_size = "0.6.0"
+memmap2 = { version = "0.9", optional = true }
+page_size = { version = "0.6.0", optional = true }
 paste = "1.0.15"
 rand = "0.9.2"
 shared_memory = "0.12.4"
@@ -86,7 +87,7 @@ thiserror = { version = "2.0.16", optional = true }
 # --- codegen / reflection / diagnostics ---
 backtrace = { version = "0.3", optional = true }
 inventory = "0.3.21"
-libc = { version = "0.2.175", optional = true }
+libc = "0.2.175"
 tracing = "0.1.41"
 
 [dev-dependencies]
@@ -138,6 +139,7 @@ default = [
     "enable-lamellar-main",
     "vendored-libevent",
     "vendored-pmix",
+    "enable-xpmem",
 ]
 
 # --- launcher (lamellar_main / hpc_launch) ---
@@ -192,7 +194,7 @@ vendored-pmi = ["pmi/vendored"]
 # PKG_CONFIG_PATH or pointed to via PMIX_DIR/LIBEVENT_DIR:
 #   cargo build --no-default-features --features system-pmix-launcher
 # Kept in sync with `default` by hand — if `default`'s core set changes, update both.
-system-pmix-launcher = ["with-pmix", "enable-lamellar-main"]
+system-pmix-launcher = ["with-pmix", "enable-lamellar-main", "enable-xpmem"]
 
 # --- network backends ---
 rofi-c = []
@@ -202,7 +204,7 @@ rofi-c = []
 # only options). Vendoring PMIx here is controlled by the top-level
 # vendored-pmix feature (which pulls in rofisys?/vendored-pmix); omit it and
 # set PMIX_LIB_DIR/PMIX_INCLUDE_DIR to link a system PMIx instead.
-enable-rofi-c = ["dep:rofisys", "dep:libc", "libfabric"]
+enable-rofi-c = ["dep:rofisys", "libfabric"]
 enable-rofi-c-pmix = ["enable-rofi-c", "rofisys/pmix"]
 enable-rofi-c-shared = [
     "enable-rofi-c",
@@ -220,10 +222,10 @@ enable-rofi-c-cxi-pmix = ["enable-rofi-c-pmix", "rofi-cxi"]
 enable-rofi-c-shared-cxi = ["enable-rofi-c-shared", "rofi-cxi"]
 enable-rofi-c-shared-cxi-pmix = ["enable-rofi-c-shared-pmix", "rofi-cxi"]
 enable-rofi-rust = []
-enable-libfabric = ["libfabric", "pmi", "dep:libc"]
-enable-libfabric-sys = ["libfabric-sys", "pmi", "dep:libc"]
-enable-libfabric-sys-opt = ["libfabric-sys", "pmi", "dep:libc"]
-enable-shmem-opt = ["dep:libc"]
+enable-libfabric = ["libfabric", "pmi", "dep:memmap2", "dep:page_size"]
+enable-libfabric-sys = ["libfabric-sys", "pmi", "dep:memmap2", "dep:page_size"]
+enable-libfabric-sys-opt = ["libfabric-sys", "pmi", "dep:memmap2", "dep:page_size"]
+enable-xpmem = ["enable-on-node-shmem", "dep:lamellar-xpmem-sys"]
 enable-ucx = [
     "dep:lamellar-ucx-sys",
     "dep:lamellar-ucc-sys",
@@ -327,6 +329,7 @@ lamellar-libfabric-sys = { path = "../communication_frameworks/libfabric-sys" }
 lamellar-libfabric-src = { path = "../communication_frameworks/libfabric-src" }
 lamellar-ucx-sys = { path = "../communication_frameworks/lamellar-ucx-sys" }
 lamellar-ucc-sys = { path = "../communication_frameworks/lamellar-ucc-sys" }
+lamellar-xpmem-sys = { path = "../communication_frameworks/lamellar-xpmem-sys" }
 
 #[[test]]
 #name= "tests"
@@ -512,6 +515,26 @@ path = "tests/array/bitwise_ops/xor_test.rs"
 [[example]]
 name = "fetch_xor_test"
 path = "tests/array/bitwise_ops/fetch_xor_test.rs"
+
+[[example]]
+name = "min_test"
+path = "tests/array/minmax_ops/min_test.rs"
+
+[[example]]
+name = "fetch_min_test"
+path = "tests/array/minmax_ops/fetch_min_test.rs"
+
+[[example]]
+name = "max_test"
+path = "tests/array/minmax_ops/max_test.rs"
+
+[[example]]
+name = "fetch_max_test"
+path = "tests/array/minmax_ops/fetch_max_test.rs"
+
+[[example]]
+name = "minmax_random_test"
+path = "tests/array/minmax_ops/minmax_random_test.rs"
 
 [[example]]
 name = "load_store_test"

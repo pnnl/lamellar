@@ -47,7 +47,6 @@ use crate::lamellae::rofi_c_lamellae::comm::RofiCComm;
 use crate::lamellae::ucx_lamellae::comm::UcxComm;
 #[cfg(feature = "enable-ucx-opt")]
 use crate::lamellae::ucx_opt_lamellae::comm::UcxOptComm;
-#[cfg(feature = "enable-shmem-opt")]
 use crate::lamellae::shmem_opt_lamellae::comm::ShmemOptComm;
 use crate::lamellae::{
     collective::ReduceOp, local_lamellae::comm::LocalComm, shmem_lamellae::comm::ShmemComm,
@@ -100,7 +99,6 @@ pub(crate) enum Comm {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(RofiCComm),
     Shmem(ShmemComm),
-    #[cfg(feature = "enable-shmem-opt")]
     ShmemOpt(ShmemOptComm),
     Local(LocalComm),
 }
@@ -199,12 +197,50 @@ pub(crate) fn background_progress_due() -> bool {
     }
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     static LAST: AtomicU64 = AtomicU64::new(0);
+    // look at the clock on one call in eight only (this runs once per receive-loop iteration, every few microseconds)
+    static CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if CALLS.fetch_add(1, Ordering::Relaxed) & 7 != 0 {
+        return false;
+    }
     let now = START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64 + 1;
     if now.saturating_sub(LAST.load(Ordering::Relaxed)) < FLOOR_NS {
         return false;
     }
     LAST.store(now, Ordering::Relaxed);
     true
+}
+
+/// Called once per iteration of every blocking wait for a collective (UCC requests, libfabric collective counters).  With the
+/// single-thread executor a PE has one thread, so a PE spinning in a collective would never run the task that serves incoming
+/// messages, and a PE that is still waiting for an answer from it would never arrive at the collective (a deadlock in any
+/// program that enters a collective while a peer still needs this PE to answer a message).  The callback runs one scheduler
+/// task per spin so that the PE keeps serving; it is installed by [`install_blocking_progress`] and is a no-op otherwise.
+///
+/// The task it runs is whatever the executor picks next, on top of the waiting collective.  The blocking waits that such a
+/// task can reach (a Darc drop's barrier, one-sided completions) therefore must not wait for collectives: they use
+/// `wait_rma`, not `wait`.
+static BLOCKING_PROGRESS: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Install the blocking-wait callback for the single-thread executor (the other executors have other threads that serve
+/// messages while one thread waits).
+#[allow(dead_code)]
+pub(crate) fn install_blocking_progress(scheduler: &std::sync::Arc<crate::scheduler::Scheduler>) {
+    if crate::env_var::config().executor == "single_thread" {
+        let sched = std::sync::Arc::downgrade(scheduler);
+        let _ = BLOCKING_PROGRESS.set(Box::new(move || {
+            if let Some(s) = sched.upgrade() {
+                s.exec_task();
+            }
+        }));
+    }
+}
+
+#[inline]
+#[allow(dead_code)]
+pub(crate) fn blocking_progress() {
+    if let Some(f) = BLOCKING_PROGRESS.get() {
+        f();
+    }
 }
 
 #[enum_dispatch]
@@ -218,8 +254,16 @@ pub(crate) trait CommProgress {
     fn background_flush(&self) {
         self.thread_flush();
     }
+    /// Wait for this PE's outstanding one-sided operations (puts, gets, atomics).  On UCX this has always excluded
+    /// collectives; on the libfabric backends it now does too (it used to also drain collectives), so it is safe to call from a
+    /// task that runs while a collective wait is being served.
     fn wait_all(&self);
     fn thread_wait(&self) {
+        self.wait_all();
+    }
+    /// Wait for everything outstanding: one-sided operations AND collectives.  For shutdown, dropping a team and anything that
+    /// frees memory a collective may still be using.  Not for code that can run inside a collective wait.
+    fn quiesce(&self) {
         self.wait_all();
     }
     fn barrier(&self);

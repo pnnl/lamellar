@@ -49,6 +49,15 @@ fn configure_with(
         }
     }
 
+    // ofi_rxm without a shared receive queue keeps a private receive queue per connection
+    // (FI_OFI_RXM_MSG_RX_SIZE x FI_OFI_RXM_BUFFER_SIZE, 2 MiB by default), and every PE opens a connection to each PE it
+    // talks to: about 2 MiB of anonymous memory per remote PE per PE, which grows with the total number of PEs
+    // (9 GB per node for every node added at 64 PEs per node). A shared receive queue removes that growth and
+    // measured no performance difference. Set FI_OFI_RXM_USE_SRX=0 to get the previous behaviour.
+    if libfabric && get_env("FI_OFI_RXM_USE_SRX").is_none() {
+        command.env("FI_OFI_RXM_USE_SRX", "1");
+    }
+
     // UCX installs its hooks at load time. Only child env, before exec, can turn them off safely.
     let events = get_env("UCX_MEM_EVENTS");
     let hook_mode = get_env("UCX_MEM_MMAP_HOOK_MODE");
@@ -139,6 +148,7 @@ mod tests {
             );
             assert_eq!(value(&command, "UCX_MEM_EVENTS"), Some("no".into()));
             assert_eq!(value(&command, "FI_MR_CACHE_MAX_COUNT"), None);
+            assert_eq!(value(&command, "FI_OFI_RXM_USE_SRX"), Some("1".into()));
             assert_eq!(value(&command, "FI_UNIVERSE"), None);
             assert_eq!(value(&command, "FI_UNIVERSE_SIZE"), None);
         }
@@ -151,6 +161,7 @@ mod tests {
             let command = configured(backend, true, &[]);
             assert_eq!(value(&command, "UCX_MEM_EVENTS"), Some("no".into()));
             assert_eq!(value(&command, "FI_MR_CACHE_MAX_SIZE"), None);
+            assert_eq!(value(&command, "FI_OFI_RXM_USE_SRX"), None);
             let command = configured(backend, true, &[("UCX_MEM_EVENTS", "yes")]);
             assert_eq!(value(&command, "UCX_MEM_EVENTS"), Some("yes".into()));
             assert_eq!(value(&command, "FI_MR_CACHE_MAX_COUNT"), Some("0".into()));

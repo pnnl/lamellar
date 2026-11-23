@@ -14,8 +14,8 @@ impl UccOobAlloc for UcxOptAlloc {
         // SAFETY: as_mut_slice views this allocation's local bytes as u8; the OOB protocol is the only user of them while it runs.
         unsafe { self.as_mut_slice::<u8>() }
     }
-    fn wait(&self) {
-        UcxOptAlloc::wait(self)
+    fn wait_rma(&self) {
+        UcxOptAlloc::wait_rma(self)
     }
     unsafe fn put_u8(&self, pe: usize, offset: usize, src: &[u8], blocking: bool, managed: bool) {
         // SAFETY: the trait method's contract is forwarded unchanged to the UcxAlloc method (flags are this PE's local bytes; src/dst are live slices for the call).

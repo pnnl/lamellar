@@ -13,7 +13,8 @@ pub(crate) trait UccOobAlloc {
     fn num_pes(&self) -> usize;
     /// The allocation's local bytes, used as bootstrap flags and staging.
     unsafe fn flags_u8(&self) -> &mut [u8];
-    fn wait(&self);
+    /// Only this PE's outstanding one-sided operations (the bootstrap flags are puts), not collectives.
+    fn wait_rma(&self);
     /// Put `src` to `pe` at byte `offset`.
     unsafe fn put_u8(&self, pe: usize, offset: usize, src: &[u8], blocking: bool, managed: bool);
     /// Get from `pe` at byte `offset` into `dst`.
@@ -885,7 +886,7 @@ unsafe extern "C" fn oob_collective(
             // println!("PE[{}]: Waiting for PE: {}", params.my_pe, i);
             // SAFETY: flags_u8 returns the allocation's local bytes; this PE only reads the flag here while polling for root's peers to write it.
             while unsafe { alloc.flags_u8() }[i] == u8::MAX {
-                alloc.wait();
+                alloc.wait_rma();
                 std::thread::yield_now();
             }
             // println!("PE[{}]: Done Waiting for PE: {}", params.my_pe, i);
@@ -916,7 +917,10 @@ unsafe extern "C" fn oob_collective(
             unsafe { alloc.put_u8(*pe, 1, &dst_addr, true, false); }
             // println!("PE[{}]: Done data Putting  to PE: {}", params.my_pe, pe);
         }
-        // alloc.wait_all();
+        // `put_u8(.., blocking = true, managed = false)` returns once the source buffer is reusable (local completion), not once the data is
+        // visible at the target; at 512 PEs a "done" flag below overtook the data and a peer read the 0xFF fill (an address length of
+        // SIZE_MAX, "failed to allocate -512 bytes for addr storage"). Flush every worker so the data puts are complete before any flag.
+        alloc.wait_rma();
 
         for pe in params.pes.iter().skip(1) {
             // println!("PE[{}]: Putting done to PE: {}", params.my_pe, pe);
@@ -924,7 +928,9 @@ unsafe extern "C" fn oob_collective(
             unsafe { alloc.put_u8(*pe, 0, &one, false, false); }
             // println!("PE[{}]: Done Putting done to PE: {}", params.my_pe, pe);
         }
-        // params.ucx_alloc.wait_all();
+        // These puts are non-blocking and unmanaged, and their source `one` is a stack array that is dropped when this
+        // function returns. Flush them first, so no put is still reading `one` after it is gone.
+        alloc.wait_rma();
     } else {
         let alloc = params.ucx_alloc.as_ref().unwrap();
         // println!("PE[{}]: Putting data to self", params.my_pe);
@@ -939,7 +945,7 @@ unsafe extern "C" fn oob_collective(
         // println!("PE[{}]: Waiting data from root", params.my_pe);
         // SAFETY: only reads flag byte 0 of this PE's local bytes while polling for root's write.
         while unsafe { alloc.flags_u8() }[0] == u8::MAX {
-            alloc.wait();
+            alloc.wait_rma();
             std::thread::yield_now();
         }
         // println!("PE[{}]: Done waiting data from root", params.my_pe);

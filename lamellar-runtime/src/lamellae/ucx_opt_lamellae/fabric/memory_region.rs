@@ -31,6 +31,27 @@ impl RemoteAddressInfo {
     }
 }
 
+/// Bytes appended to the slot every PE writes in `exchange_key_pmi` / `exchange_key_alloc`: one `u64` token that the
+/// on-node shared-memory backing uses to hand a same-node peer what it needs to attach (the xpmem segid; 0 = nothing).
+/// A compile-time constant, so every PE uses the same slot size; zero (and no token at all) without `enable-on-node-shmem`.
+pub(crate) const SLOT_TOKEN_BYTES: usize = if cfg!(feature = "enable-on-node-shmem") { 8 } else { 0 };
+
+fn push_token(slot: &mut Vec<u8>, token: u64) {
+    if SLOT_TOKEN_BYTES > 0 {
+        slot.extend_from_slice(&token.to_ne_bytes());
+    }
+}
+
+/// Splits a received slot (`[addr][packed rkey][token]`) into the packed rkey and the token.
+fn split_slot(slot: &[u8]) -> (&[u8], u64) {
+    if SLOT_TOKEN_BYTES > 0 {
+        let (key, tok) = slot[8..].split_at(slot.len() - 8 - SLOT_TOKEN_BYTES);
+        (key, u64::from_ne_bytes(tok.try_into().unwrap()))
+    } else {
+        (&slot[8..], 0)
+    }
+}
+
 fn unpack_all(endpoints: &[Arc<Endpoint>], extra: &[Shard], pe: usize, buf: &[u8]) -> Arc<Vec<RKey>> {
     let mut v = Vec::with_capacity(1 + extra.len());
     v.push(RKey::unpack(&endpoints[pe], buf));
@@ -257,12 +278,14 @@ impl MemoryHandleInner {
         endpoints: &[Arc<Endpoint>],
         extra: &[Shard],
         pmi: &Arc<dyn Pmi>,
-    ) -> Result<Vec<Option<RemoteAddressInfo>>, Error> {
+        token: u64,
+    ) -> Result<(Vec<Option<RemoteAddressInfo>>, Vec<u64>), Error> {
         let rkey = self.pack();
         let mut address_and_key = self.addr.to_ne_bytes().to_vec();
         // println!("[exchange_key] address: {:x?}", address_and_key);
         // println!("[exchange_key] key: {:x?}", rkey.as_ref());
         address_and_key.extend_from_slice(rkey.as_ref());
+        push_token(&mut address_and_key, token);
         // println!("[exchange_key] address_and_key: {:x?}", address_and_key);
         let id = format!(
             "mem_region_address_{}",
@@ -273,18 +296,21 @@ impl MemoryHandleInner {
         pmi.exchange().unwrap();
 
         let mut all_rkeys = vec![None; pmi.ranks().len()];
+        let mut tokens = vec![0u64; pmi.ranks().len()];
         for pe in 0..pmi.ranks().len() {
             let res = pmi.get(&id, &pe).unwrap();
             // println!("[exchange_key] {pe}: remote address_and_key {:x?}", res);
             let remote_address = usize::from_ne_bytes(res[0..8].try_into().unwrap());
             // println!("[exchange_key] {pe}: remote_address: {:x}", remote_address);
-            let rkeys = unpack_all(endpoints, extra, pe, &res[8..]);
+            let (key, tok) = split_slot(&res);
+            let rkeys = unpack_all(endpoints, extra, pe, key);
+            tokens[pe] = tok;
             all_rkeys[pe] = Some(RemoteAddressInfo {
                 addr: remote_address,
                 rkeys,
             });
         }
-        Ok(all_rkeys)
+        Ok((all_rkeys, tokens))
     }
 
     pub(crate) fn exchange_key_sub_alloc(
@@ -320,7 +346,7 @@ impl MemoryHandleInner {
             };
         }
 
-        exchange_buffer.wait_all();
+        exchange_buffer.wait_rma();
         // println!("[exchange_key_alloc] ex_buff  {:?}", exchange_buffer.as_mut_slice::<u8>());
 
         barrier.sub_barrier(pes);
@@ -354,10 +380,12 @@ impl MemoryHandleInner {
         // pmi: &Arc<PmiX>,
         barrier: &UcxOptBarrier,
         exchange_buffer: &UcxOptAlloc,
-    ) -> Result<Vec<Option<RemoteAddressInfo>>, Error> {
+        token: u64,
+    ) -> Result<(Vec<Option<RemoteAddressInfo>>, Vec<u64>), Error> {
         let rkey = self.pack();
         let mut address_and_key = self.addr.to_ne_bytes().to_vec();
         address_and_key.extend_from_slice(rkey.as_ref());
+        push_token(&mut address_and_key, token);
         // let id = format!(
         //     "mem_region_address_{}",
         //     MEMREGION_CNT.fetch_add(1, Ordering::SeqCst)
@@ -378,18 +406,21 @@ impl MemoryHandleInner {
             };
         }
 
-        exchange_buffer.wait_all();
+        exchange_buffer.wait_rma();
         barrier.barrier();
         let ex_buff_slice = unsafe { exchange_buffer.as_mut_slice::<u8>() };
         // trace!(target: "ucx", "[exchange_key_alloc] ex_buff size: {}", ex_buff_slice.len());
         let mut all_rkeys = vec![None; exchange_buffer.num_pes];
+        let mut tokens = vec![0u64; exchange_buffer.num_pes];
         for pe in 0..exchange_buffer.num_pes {
             let res = ex_buff_slice[pe * address_and_key.len()..(pe + 1) * address_and_key.len()]
                 .to_vec();
             trace!(target: "ucx", "[exchange_key] {pe}: remote address_and_key {:x?}", res);
             let remote_address = usize::from_ne_bytes(res[0..8].try_into().unwrap());
             // println!("[exchange_key] {pe}: remote_address: {:x}", remote_address);
-            let rkeys = unpack_all(endpoints, extra, pe, &res[8..]);
+            let (key, tok) = split_slot(&res);
+            tokens[pe] = tok;
+            let rkeys = unpack_all(endpoints, extra, pe, key);
             if remote_address == 0 || rkeys[0].handle.is_null() {
                 panic!("PE {}: Received remote address 0 or null rkey handle, indicating an error in key exchange", pe);
             }
@@ -399,7 +430,7 @@ impl MemoryHandleInner {
             });
         }
         ex_buff_slice.fill(0);
-        Ok(all_rkeys)
+        Ok((all_rkeys, tokens))
     }
 }
 

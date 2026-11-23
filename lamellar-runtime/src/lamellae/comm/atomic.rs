@@ -1,4 +1,3 @@
-#[cfg(feature = "enable-shmem-opt")]
 use crate::lamellae::shmem_opt_lamellae::atomic::{ShmemOptAtomicCompareExchangeFuture, ShmemOptAtomicFetchFuture, ShmemOptAtomicFuture};
 #[cfg(feature = "enable-libfabric")]
 use crate::lamellae::libfabric_lamellae::atomic::{
@@ -147,7 +146,6 @@ pub(crate) enum AtomicOpFuture<T> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCAtomicFuture<T>),
     Shmem(#[pin] ShmemAtomicFuture<T>),
-    #[cfg(feature = "enable-shmem-opt")]
     ShmemOpt(#[pin] ShmemOptAtomicFuture<T>),
     Local(#[pin] LocalAtomicFuture<T>),
 }
@@ -169,7 +167,6 @@ impl<T: Remote> AtomicOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             AtomicOpFuture::RofiC(f) => f.block(),
             AtomicOpFuture::Shmem(f) => f.block(),
-            #[cfg(feature = "enable-shmem-opt")]
             AtomicOpFuture::ShmemOpt(f) => f.block(),
             AtomicOpFuture::Local(f) => f.block(),
         }
@@ -195,7 +192,6 @@ impl<T: Remote> AtomicOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             AtomicOpFuture::RofiC(f) => f.spawn(),
             AtomicOpFuture::Shmem(f) => f.spawn(),
-            #[cfg(feature = "enable-shmem-opt")]
             AtomicOpFuture::ShmemOpt(f) => f.spawn(),
             AtomicOpFuture::Local(f) => f.spawn(),
         }
@@ -221,7 +217,6 @@ impl<T: Remote> Future for AtomicOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             AtomicOpFutureProj::RofiC(f) => f.poll(cx),
             AtomicOpFutureProj::Shmem(f) => f.poll(cx),
-            #[cfg(feature = "enable-shmem-opt")]
             AtomicOpFutureProj::ShmemOpt(f) => f.poll(cx),
             AtomicOpFutureProj::Local(f) => f.poll(cx),
         }
@@ -255,7 +250,6 @@ pub(crate) enum AtomicFetchOpFuture<T> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCAtomicFetchFuture<T>),
     Shmem(#[pin] ShmemAtomicFetchFuture<T>),
-    #[cfg(feature = "enable-shmem-opt")]
     ShmemOpt(#[pin] ShmemOptAtomicFetchFuture<T>),
     Local(#[pin] LocalAtomicFetchFuture<T>),
 }
@@ -277,7 +271,6 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             AtomicFetchOpFuture::RofiC(f) => f.block(),
             AtomicFetchOpFuture::Shmem(f) => f.block(),
-            #[cfg(feature = "enable-shmem-opt")]
             AtomicFetchOpFuture::ShmemOpt(f) => f.block(),
             AtomicFetchOpFuture::Local(f) => f.block(),
         }
@@ -303,7 +296,6 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             AtomicFetchOpFuture::RofiC(f) => f.spawn(),
             AtomicFetchOpFuture::Shmem(f) => f.spawn(),
-            #[cfg(feature = "enable-shmem-opt")]
             AtomicFetchOpFuture::ShmemOpt(f) => f.spawn(),
             AtomicFetchOpFuture::Local(f) => f.spawn(),
         }
@@ -329,7 +321,6 @@ impl<T: Remote> Future for AtomicFetchOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             AtomicFetchOpFutureProj::RofiC(f) => f.poll(cx),
             AtomicFetchOpFutureProj::Shmem(f) => f.poll(cx),
-            #[cfg(feature = "enable-shmem-opt")]
             AtomicFetchOpFutureProj::ShmemOpt(f) => f.poll(cx),
             AtomicFetchOpFutureProj::Local(f) => f.poll(cx),
         }
@@ -365,7 +356,6 @@ pub(crate) enum AtomicCompareExchangeFuture<T> {
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCAtomicCompareExchangeFuture<T>),
     Shmem(#[pin] ShmemAtomicCompareExchangeFuture<T>),
-    #[cfg(feature = "enable-shmem-opt")]
     ShmemOpt(#[pin] ShmemOptAtomicCompareExchangeFuture<T>),
     Local(#[pin] LocalAtomicCompareExchangeFuture<T>),
 }
@@ -389,7 +379,6 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             AtomicCompareExchangeFuture::RofiC(f) => f.block(),
             AtomicCompareExchangeFuture::Shmem(f) => f.block(),
-            #[cfg(feature = "enable-shmem-opt")]
             AtomicCompareExchangeFuture::ShmemOpt(f) => f.block(),
             AtomicCompareExchangeFuture::Local(f) => f.block(),
         }
@@ -416,7 +405,6 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             AtomicCompareExchangeFuture::RofiC(f) => f.spawn(),
             AtomicCompareExchangeFuture::Shmem(f) => f.spawn(),
-            #[cfg(feature = "enable-shmem-opt")]
             AtomicCompareExchangeFuture::ShmemOpt(f) => f.spawn(),
             AtomicCompareExchangeFuture::Local(f) => f.spawn(),
         }
@@ -442,7 +430,6 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             AtomicCompareExchangeFutureProj::RofiC(f) => f.poll(cx),
             AtomicCompareExchangeFutureProj::Shmem(f) => f.poll(cx),
-            #[cfg(feature = "enable-shmem-opt")]
             AtomicCompareExchangeFutureProj::ShmemOpt(f) => f.poll(cx),
             AtomicCompareExchangeFutureProj::Local(f) => f.poll(cx),
         }
@@ -454,9 +441,7 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
 #[derive(Clone)]
 pub(crate) enum AtomicOp<T> {
     // Non-fetch operations
-    #[expect(dead_code)]
     Min(Pin<Box<T>>),
-    #[expect(dead_code)]
     Max(Pin<Box<T>>),
     Sum(Pin<Box<T>>),
     Sub(Pin<Box<T>>), // backends only expose a sum/add op, we expose subtraction via negating the value and using sum/add
@@ -878,8 +863,13 @@ unsafe fn typed_atomic_op<A: AsAtomic, T>(op: &AtomicOp<T>, dst: *const A) {
         AtomicOp::Cas => {
             panic!("Cas atomic op not supported in this context");
         }
-        AtomicOp::Min(_) | AtomicOp::Max(_) => {
-            panic!("Min/Max atomic ops not supported in this context");
+        AtomicOp::Min(val) => {
+            // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+            unsafe { A::fetch_min(dst.cast_mut(), **val) };
+        }
+        AtomicOp::Max(val) => {
+            // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, properly aligned `A` that is only accessed atomically-by-protocol (no conflicting non-atomic access) for the duration of the op.
+            unsafe { A::fetch_max(dst.cast_mut(), **val) };
         }
         AtomicOp::FetchMin(_)
         | AtomicOp::FetchMax(_)

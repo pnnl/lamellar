@@ -262,6 +262,7 @@ pub mod darc;
 // //#[doc(hidden)]
 pub use darc::prelude::*;
 mod lamellae;
+pub(crate) mod coarse_timer;
 mod lamellar_alloc;
 mod lamellar_arch;
 pub mod lamellar_env;
@@ -339,7 +340,7 @@ pub use lamellar_main::{
 };
 
 //#[doc(hidden)]
-pub use inventory;
+pub use ::inventory;
 
 // use std::sync::atomic::AtomicUsize;
 // use std::sync::atomic::Ordering::SeqCst;

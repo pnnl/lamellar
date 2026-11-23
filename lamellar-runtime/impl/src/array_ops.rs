@@ -164,6 +164,8 @@ fn create_buf_ops(
         fetch_shl,
         shr,
         fetch_shr,
+        fetch_min,
+        fetch_max,
     ) = if array_type == "NativeAtomicArray" {
         panic!("native atomics should be handled differently, this should never happen")
     } else if array_type == "ReadOnlyArray" {
@@ -186,6 +188,8 @@ fn create_buf_ops(
             quote! { panic!("fetch_shl not a valid op for Read Only Arrays"); }, //fetch_shl
             quote! { panic!("shr not a valid op for Read Only Arrays"); },       //shr
             quote! { panic!("fetch_shr not a valid op for Read Only Arrays"); }, //fetch_shr
+            quote! { panic!("fetch_min not a valid op for Read Only Arrays"); }, //fetch_min
+            quote! { panic!("fetch_max not a valid op for Read Only Arrays"); }, //fetch_max
         )
     } else {
         (
@@ -251,6 +255,12 @@ fn create_buf_ops(
             quote! {
                 res.push(slice[index]); slice[index] >>= val;
             }, //fetch_shr --we lock the index before this point so its actually atomic
+            quote! {
+                res.push(slice[index]); if val < slice[index] { slice[index] = val; }
+            }, //fetch_min --we lock the index before this point so its actually atomic
+            quote! {
+                res.push(slice[index]); if val > slice[index] { slice[index] = val; }
+            }, //fetch_max --we lock the index before this point so its actually atomic
         )
     };
     let (lock, slice) = if array_type == "GenericAtomicArray" {
@@ -338,6 +348,18 @@ fn create_buf_ops(
                         quote! {ArrayOpCmd::Xor},
                         &lock,
                         quote! {#lhs ^= val; },
+                    ));
+                }
+                OpType::MinMax => {
+                    match_stmts.extend(gen_fn(
+                        quote! {ArrayOpCmd::Min},
+                        &lock,
+                        quote! { if val < #lhs { #lhs = val; } },
+                    ));
+                    match_stmts.extend(gen_fn(
+                        quote! {ArrayOpCmd::Max},
+                        &lock,
+                        quote! { if val > #lhs { #lhs = val; } },
                     ));
                 }
                 OpType::Access => {
@@ -433,6 +455,18 @@ fn create_buf_ops(
                         quote! {ArrayOpCmd::FetchXor},
                         &lock,
                         fetch_xor.clone(),
+                    ));
+                }
+                OpType::MinMax => {
+                    match_stmts.extend(gen_fn(
+                        quote! {ArrayOpCmd::FetchMin},
+                        &lock,
+                        fetch_min.clone(),
+                    ));
+                    match_stmts.extend(gen_fn(
+                        quote! {ArrayOpCmd::FetchMax},
+                        &lock,
+                        fetch_max.clone(),
                     ));
                 }
                 OpType::Access => {
@@ -1200,6 +1234,7 @@ enum OpType {
     CompExEps,
     ReadOnly,
     Shift,
+    MinMax,
 }
 
 fn create_buffered_ops(
@@ -1334,8 +1369,18 @@ pub(crate) fn __derive_arrayops(input: TokenStream) -> TokenStream {
                     );
                     Ok(())
                 }
+                else if temp.path.is_ident("MinMax") {
+                    op_types.push(OpType::MinMax);
+                    element_wise_trait_impls.extend(
+                        quote! {
+                            impl __lamellar::ElementMinMaxOps for #the_type {}
+                        }
+                    );
+                    Ok(())
+                }
                 else if temp.path.is_ident("All") {
                     op_types.push(OpType::Arithmetic);
+                    op_types.push(OpType::MinMax);
                     op_types.push(OpType::CompEx);
                     op_types.push(OpType::CompExEps);
                     op_types.push(OpType::Bitwise);
@@ -1351,6 +1396,7 @@ pub(crate) fn __derive_arrayops(input: TokenStream) -> TokenStream {
                             impl __lamellar::ElementCompareEqOps for #the_type {}
                             impl __lamellar::ElementBitWiseOps for #the_type {}
                             impl __lamellar::ElementShiftOps for #the_type {}
+                            impl __lamellar::ElementMinMaxOps for #the_type {}
 
                             // impl __lamellar::ElementComparePartialEqOps for Option< #the_type > {} //see note above why we cant do this
                             // impl __lamellar::ElementCompareEqOps for Option< #the_type > {} //see note above why we cant do this
@@ -1360,9 +1406,9 @@ pub(crate) fn __derive_arrayops(input: TokenStream) -> TokenStream {
                     Ok(())
                 }
                 else {
-                    Err(temp.error("unexpected array op type, valid types are: Arithmetic, CompEx, CompExEps, Bitwise, Shift, All"))
+                    Err(temp.error("unexpected array op type, valid types are: Arithmetic, CompEx, CompExEps, Bitwise, Shift, MinMax, All"))
                 }
-                                // &_ => abort!(item, "unexpected array op type, valid types are: Arithmetic, CompEx, CompExEps, Bitwise, Shift, All"),
+                                // &_ => abort!(item, "unexpected array op type, valid types are: Arithmetic, CompEx, CompExEps, Bitwise, Shift, MinMax, All"),
                             // }
                 //         }
                 //     }

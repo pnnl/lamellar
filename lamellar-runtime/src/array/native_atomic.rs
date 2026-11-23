@@ -77,7 +77,7 @@ macro_rules! wrapping_op {
 macro_rules! compare_exchange_op{
     ($A:ty, $B:ty, $self:ident, $val:ident) => { //used for swap -- can't fail
         {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             let slice = slice_as_atomic!($A,$B,slice);
             let val = as_type!($val,$A);
             let mut cur = slice[$self.local_index].load(Ordering::SeqCst);
@@ -90,7 +90,7 @@ macro_rules! compare_exchange_op{
     };
     ($A:ty, $B:ty, $self:ident, $old:ident, $val:ident) => { //used for compare_exchange -- can fail
         {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             let slice = slice_as_atomic!($A,$B,slice);
             let val = as_type!($val,$A);
             let old = as_type!($old,$A);
@@ -103,7 +103,7 @@ macro_rules! compare_exchange_op{
     };
     ($A:ty, $B:ty, $self:ident, $old:ident, $val:ident, $eps:ident ) => { //used for compare_exchange epsilon
         {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             let slice = slice_as_atomic!($A,$B,slice);
             let val = as_type!($val,$A);
             let old = as_type!($old,$A);
@@ -132,7 +132,7 @@ macro_rules! compare_exchange_op{
     };
     // ($A:ty, $B:ty, $C:ty, $self:ident, $val:ident, $op:tt ) => { //used for shift --can't fail
     //     {
-    //         let slice = $self.array.__local_as_mut_slice();
+    //         let slice = $self.__slice();
     //         let slice = slice_as_atomic!($A,$B,slice);
     //         let val = $val;
     //         let mut cur = slice[$self.local_index].load(Ordering::SeqCst);
@@ -147,7 +147,7 @@ macro_rules! compare_exchange_op{
     // };
     ($A:ty, $B:ty, $self:ident, $val:ident, $op:tt ) => { //used for everything else --can't fail
         {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             let slice = slice_as_atomic!($A,$B,slice);
             let val = as_type!($val,$A);
             let mut cur = slice[$self.local_index].load(Ordering::SeqCst);
@@ -265,7 +265,7 @@ macro_rules! impl_add_sub_and_or_xor {
         //add,sub,and,or (returns value)
         // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             match $self.array.orig_t {
                 //deref to the original type
                 NativeAtomicType::I8 => {
@@ -327,7 +327,7 @@ macro_rules! impl_store {
         //store
         // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             match $self.array.orig_t {
                 NativeAtomicType::I8 => {
                     slice_as_atomic!(i8, AtomicI8, slice)[$self.local_index]
@@ -379,7 +379,7 @@ macro_rules! impl_load {
         //load
         // SAFETY: `orig_t` names the element's atomic integer type, so the pointer casts match its layout and access is atomic.
         unsafe {
-            let slice = $self.array.__local_as_mut_slice();
+            let slice = $self.__slice();
             match $self.array.orig_t {
                 NativeAtomicType::I8 => {
                     *(&(slice_as_atomic!(i8, AtomicI8, slice)[$self.local_index]
@@ -576,6 +576,14 @@ macro_rules! impl_compare_exchange_eps {
 pub struct NativeAtomicElement<T: Remote> {
     array: NativeAtomicArray<T>,
     local_index: usize,
+}
+
+impl<T: Dist> NativeAtomicElement<T> {
+    /// This PE's local slice of the array, as the shared element macros need it.
+    #[inline]
+    fn __slice(&self) -> &mut [T] {
+        unsafe { self.array.__local_as_mut_slice() }
+    }
 }
 
 impl<T: Dist> From<NativeAtomicElement<T>> for AtomicElement<T> {
@@ -849,7 +857,7 @@ impl<T: ElementBitWiseOps + 'static> NativeAtomicElement<T> {
     }
 }
 
-impl<T: ElementComparePartialEqOps + 'static> NativeAtomicElement<T> {
+impl<T: std::cmp::PartialOrd + Dist + 'static> NativeAtomicElement<T> {
     /// Atomically sets the current value to the max of the current value and `val`, returning the old value.
     ///
     /// # Examples
@@ -957,6 +965,41 @@ impl<T: Dist + std::fmt::Debug> std::fmt::Debug for NativeAtomicElement<T> {
 pub struct NativeAtomicElementRef<'a, T: Remote> {
     pub(crate) array: &'a NativeAtomicArray<T>,
     pub(crate) local_index: usize,
+    /// pointer and length of this PE's local slice of `array`, when the creator already has them (an `AtomicLocalData`
+    /// computes them once); otherwise each operation recomputes the slice from the array (a distribution-dependent
+    /// index computation with divisions).
+    ///
+    /// This cannot go stale: the slice is a function of the memory region (allocated once for the life of the array and
+    /// kept alive by the handle the cache was taken from), my_pe/num_pes, and the offset/size/distribution of the array
+    /// handle itself.  `use_distribution` and `sub_array` return new handles and never change an existing one, and a
+    /// conversion (`into_*`) waits for every outstanding handle to drop before it touches the memory.  Debug builds check
+    /// the cached value against a recomputation on every access.
+    pub(crate) cache: Option<(*mut T, usize)>,
+}
+
+// SAFETY: `cache` points into the local memory of `array` (borrowed for 'a) and is only used for atomic accesses.
+unsafe impl<'a, T: Remote> Send for NativeAtomicElementRef<'a, T> {}
+unsafe impl<'a, T: Remote> Sync for NativeAtomicElementRef<'a, T> {}
+
+impl<'a, T: Dist> NativeAtomicElementRef<'a, T> {
+    #[inline]
+    fn __slice(&self) -> &mut [T] {
+        match self.cache {
+            Some((ptr, len)) => {
+                #[cfg(debug_assertions)]
+                {
+                    let fresh = unsafe { self.array.__local_as_mut_slice() };
+                    debug_assert!(
+                        fresh.as_mut_ptr() == ptr && fresh.len() == len,
+                        "stale cached local slice in NativeAtomicElementRef"
+                    );
+                }
+                // SAFETY: the pointer/length were taken from `array`'s local slice, which lives as long as `array`
+                unsafe { std::slice::from_raw_parts_mut(ptr, len) }
+            }
+            None => unsafe { self.array.__local_as_mut_slice() },
+        }
+    }
 }
 
 impl<'a, T: Dist> NativeAtomicElementRef<'a, T> {
@@ -1010,7 +1053,7 @@ impl<'a, T: ElementBitWiseOps + 'static> NativeAtomicElementRef<'a, T> {
     }
 }
 
-impl<'a, T: ElementComparePartialEqOps + 'static> NativeAtomicElementRef<'a, T> {
+impl<'a, T: std::cmp::PartialOrd + Dist + 'static> NativeAtomicElementRef<'a, T> {
     pub fn fetch_max(&self, val: T) -> T {
         impl_add_sub_and_or_xor!(self, fetch_max, val)
     }
@@ -1131,6 +1174,7 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
         NativeAtomicElementRef {
             array: &self.array,
             local_index: index,
+            cache: None,
         }
     }
 
@@ -1139,6 +1183,7 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
         Some(NativeAtomicElementRef {
             array: &self.array,
             local_index: index,
+            cache: None,
         })
     }
 
@@ -1288,6 +1333,7 @@ impl<'a, T: Dist> Iterator for __NativeAtomicLocalDataIter<'a, T> {
             Some(NativeAtomicElementRef {
                 array: self.array,
                 local_index: index,
+                cache: None,
             })
         } else {
             None
@@ -1342,12 +1388,24 @@ impl<T: Dist> NativeAtomicArray<T> {
         }
     }
 
+    /// An element reference that uses the caller's already computed local slice (`ptr`, `len`) instead of recomputing
+    /// it on every operation.  `index` must be below `len`.
+    pub(crate) fn get_element_ref_cached(&self, index: usize, ptr: *mut T, len: usize) -> NativeAtomicElementRef<'_, T> {
+        debug_assert!(index < len);
+        NativeAtomicElementRef {
+            array: self,
+            local_index: index,
+            cache: Some((ptr, len)),
+        }
+    }
+
     pub(crate) fn get_element_ref(&self, index: usize) -> Option<NativeAtomicElementRef<'_, T>> {
         // SAFETY: only the slice length is read; no element data is accessed.
         if index < unsafe { self.__local_as_slice().len() } {
             Some(NativeAtomicElementRef {
                 array: self,
                 local_index: index,
+                cache: None,
             })
         } else {
             None

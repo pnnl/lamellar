@@ -116,8 +116,15 @@ impl<T> CommSlice<T> {
         self.inner_alloc.contains(&addr)
     }
 
-    pub(crate) fn wait(&self) {
-        self.inner_alloc.wait()
+    /// See [`CommAllocInner::wait_rma`].
+    pub(crate) fn wait_rma(&self) {
+        self.inner_alloc.wait_rma()
+    }
+
+    /// See [`CommAllocInner::wait_collectives`].
+    #[allow(dead_code)]
+    pub(crate) fn wait_collectives(&self) {
+        self.inner_alloc.wait_collectives()
     }
 
     // pub(crate) fn num_bytes(&self) -> usize {

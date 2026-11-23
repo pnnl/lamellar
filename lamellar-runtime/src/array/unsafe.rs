@@ -91,6 +91,18 @@ pub(crate) struct UnsafeAtomicOpSupport {
     pub(crate) fetch_bit_xor: bool,
     pub(crate) bit_and: bool,
     pub(crate) fetch_bit_and: bool,
+    pub(crate) min: bool,
+    pub(crate) fetch_min: bool,
+    pub(crate) max: bool,
+    pub(crate) fetch_max: bool,
+}
+
+/// Hardware (NIC / shared memory atomic) min/max is only used for integer element types:
+/// floats have NaN semantics (`val < stored`) that provider min/max ops do not guarantee,
+/// so floats always take the active message (CPU compare-and-replace) path.
+pub(crate) fn minmax_hw_type_ok<T: 'static>() -> bool {
+    let id = std::any::TypeId::of::<T>();
+    id != std::any::TypeId::of::<f32>() && id != std::any::TypeId::of::<f64>()
 }
 
 #[derive(crate::Deserialize, crate::Serialize, Clone, Copy, Debug, Default)]
@@ -429,6 +441,14 @@ impl<T: Dist + 'static> UnsafeArray<T> {
             fetch_bit_xor: comm.atomic_op_avail::<T>(AtomicOp::FetchBitXor(Box::pin(sample))),
             bit_and: comm.atomic_op_avail::<T>(AtomicOp::BitAnd(Box::pin(sample))),
             fetch_bit_and: comm.atomic_op_avail::<T>(AtomicOp::FetchBitAnd(Box::pin(sample))),
+            min: minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::Min(Box::pin(sample))),
+            fetch_min: minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::FetchMin(Box::pin(sample))),
+            max: minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::Max(Box::pin(sample))),
+            fetch_max: minmax_hw_type_ok::<T>()
+                && comm.atomic_op_avail::<T>(AtomicOp::FetchMax(Box::pin(sample))),
         }
     }
 
@@ -2331,6 +2351,15 @@ impl UnsafeArrayInner {
     }
 
     // //#[tracing::instrument(skip_all, level = "debug")]
+    /// Cheap upper bound on `max_pe num_elems_pe(pe)` (exact for full arrays).
+    pub(crate) fn max_num_elems_pe_bound(&self) -> usize {
+        let bound = match self.distribution {
+            Distribution::Block => self.orig_elem_per_pe + (self.orig_remaining_elems > 0) as usize,
+            Distribution::Cyclic => self.size.div_ceil(self.data.num_pes.max(1)),
+        };
+        std::cmp::min(bound, self.size)
+    }
+
     pub(crate) fn num_elems_pe(&self, pe: usize) -> usize {
         match self.distribution {
             Distribution::Block => {

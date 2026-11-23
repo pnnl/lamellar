@@ -42,6 +42,25 @@ use crate::{
     AsLamellarBuffer, BroadcastInput, LamellarBuffer, LamellarTask, Remote, ScatterInput,
 };
 
+/// Called once per iteration of every spin-wait in this file.  With the single-thread executor a PE has one thread, so a
+/// PE spinning in a collective would never run the task that serves incoming messages, and a slower PE waiting for an
+/// answer from it would never arrive at the collective.  `set_spin_progress` installs a callback that runs one scheduler
+/// task per spin so that the PE keeps serving; without a callback the spin just yields.
+static SPIN_PROGRESS: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+
+pub(crate) fn set_spin_progress(f: Box<dyn Fn() + Send + Sync>) {
+    let _ = SPIN_PROGRESS.set(f);
+}
+
+#[inline]
+fn spin_pause() {
+    match SPIN_PROGRESS.get() {
+        Some(f) => f(),
+        None => std::thread::yield_now(),
+    }
+}
+
+
 /// Every PE reduces all PEs' `len` elements into `out`, by reading its peers' data in place. Unlike `reduce_to_root`
 /// this needs no atomic operations, so it works for any element type `local_reduce` knows, floats included, and every PE
 /// folds the PEs in rank order, so all PEs get the same bits.
@@ -64,7 +83,7 @@ fn all_reduce_pull<T: Remote>(
     alloc.coll_set_index(me, index);
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < n {
-        std::thread::yield_now();
+        spin_pause();
     }
     for pe in 0..n {
         let addr = alloc.pe_base_offset_rel(pe) + alloc.coll_index(pe) * std::mem::size_of::<T>();
@@ -78,14 +97,14 @@ fn all_reduce_pull<T: Remote>(
     alloc.coll_inc_barrier();
     if me == 0 {
         while alloc.coll_get_barrier() < 2 * n {
-            std::thread::yield_now();
+            spin_pause();
         }
         before_return();
         alloc.coll_reset_barrier();
     } else {
         // our own `done` already put the counter above `n`, and only PE 0's reset brings it back below
         while alloc.coll_get_barrier() >= n {
-            std::thread::yield_now();
+            spin_pause();
         }
         before_return();
     }
@@ -107,7 +126,7 @@ fn reduce_to_root<T: Remote>(
         alloc.coll_inc_barrier();
 
         while alloc.coll_get_barrier() < alloc.num_pes() {
-            std::thread::yield_now();
+            spin_pause();
         }
 
         if let Some(result) = result {
@@ -116,7 +135,7 @@ fn reduce_to_root<T: Remote>(
         None
     } else {
         while alloc.coll_get_barrier() == 0 {
-            std::thread::yield_now();
+            spin_pause();
         }
 
         let remote_dst_address =
@@ -397,7 +416,7 @@ impl<T: Remote> ShmemCollectiveReduceFuture<T> {
                 );
                 self.alloc.coll_inc_barrier();
                 while self.alloc.coll_get_barrier() < 2 * self.alloc.num_pes() {
-                    std::thread::yield_now();
+                    spin_pause();
                 }
                 self.alloc.coll_reset_barrier();
                 my_slice.copy_from_slice(&to_replace);
@@ -406,12 +425,12 @@ impl<T: Remote> ShmemCollectiveReduceFuture<T> {
                 let _ =
                     reduce_to_root::<T>(*root, &self.alloc, None, self.index, self.len, &self.op);
                 while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
-                    std::thread::yield_now();
+                    spin_pause();
                 }
                 self.alloc.coll_inc_barrier();
 
                 while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
-                    std::thread::yield_now();
+                    spin_pause();
                 }
             }
         }
@@ -505,7 +524,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveReduceIntoBufferFuture<T,
                 );
                 self.alloc.coll_inc_barrier();
                 while self.alloc.coll_get_barrier() < 2 * self.alloc.num_pes() {
-                    std::thread::yield_now();
+                    spin_pause();
                 }
                 self.alloc.coll_reset_barrier();
                 my_slice.copy_from_slice(&to_replace);
@@ -514,12 +533,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveReduceIntoBufferFuture<T,
                 let _ =
                     reduce_to_root::<T>(*root, &self.alloc, None, self.index, self.len, &self.op);
                 while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
-                    std::thread::yield_now();
+                    spin_pause();
                 }
                 self.alloc.coll_inc_barrier();
 
                 while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
-                    std::thread::yield_now();
+                    spin_pause();
                 }
             }
         }
@@ -579,7 +598,7 @@ fn gather<T: Remote>(
     alloc.coll_set_index(alloc.my_alloc_pe, index);
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < alloc.num_pes() {
-        std::thread::yield_now();
+        spin_pause();
     }
 
     if let Some(result) = result {
@@ -596,12 +615,12 @@ fn gather<T: Remote>(
 
     if alloc.my_alloc_pe == root {
         while alloc.coll_get_barrier() < 2 * alloc.num_pes() {
-            std::thread::yield_now();
+            spin_pause();
         }
         alloc.coll_reset_barrier();
     } else {
         while alloc.coll_get_barrier() >= alloc.num_pes() {
-            std::thread::yield_now();
+            spin_pause();
         }
     }
 }
@@ -1042,11 +1061,11 @@ fn broadcast_root_side(alloc: &ShmemAlloc, root_index: usize, _len: usize) {
     alloc.coll_set_index(alloc.my_alloc_pe, root_index);
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < alloc.num_pes() {
-        std::thread::yield_now();
+        spin_pause();
     }
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < 2 * alloc.num_pes() {
-        std::thread::yield_now();
+        spin_pause();
     }
 
     alloc.coll_reset_barrier();
@@ -1059,7 +1078,7 @@ fn broadcast_non_root_side<T: Remote>(
     res: &mut [T],
 ) {
     while alloc.coll_get_barrier() == 0 {
-        std::thread::yield_now();
+        spin_pause();
     }
 
     let remote_src_address =
@@ -1070,12 +1089,12 @@ fn broadcast_non_root_side<T: Remote>(
     res.copy_from_slice(remote_src_slice);
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < alloc.num_pes() {
-        std::thread::yield_now();
+        spin_pause();
     }
     alloc.coll_inc_barrier();
 
     while alloc.coll_get_barrier() >= alloc.num_pes() {
-        std::thread::yield_now();
+        spin_pause();
     }
 }
 
@@ -1225,11 +1244,11 @@ fn scatter_root_side<T: Remote>(alloc: &ShmemAlloc, index: usize, len: usize, re
     alloc.coll_set_index(alloc.my_alloc_pe, index);
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < alloc.num_pes() {
-        std::thread::yield_now();
+        spin_pause();
     }
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < 2 * alloc.num_pes() {
-        std::thread::yield_now();
+        spin_pause();
     }
 
     alloc.coll_reset_barrier();
@@ -1242,7 +1261,7 @@ fn scatter_non_root_side<T: Remote>(
     res: &mut [T],
 ) {
     while alloc.coll_get_barrier() == 0 {
-        std::thread::yield_now();
+        spin_pause();
     }
 
     let remote_src_address =
@@ -1254,12 +1273,12 @@ fn scatter_non_root_side<T: Remote>(
     res.copy_from_slice(&remote_src_slice[alloc.my_alloc_pe * len..(alloc.my_alloc_pe + 1) * len]);
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < alloc.num_pes() {
-        std::thread::yield_now();
+        spin_pause();
     }
     alloc.coll_inc_barrier();
 
     while alloc.coll_get_barrier() >= alloc.num_pes() {
-        std::thread::yield_now();
+        spin_pause();
     }
 }
 
@@ -1433,14 +1452,14 @@ impl<T: Remote> ShmemCollectiveReduceScatterFuture<T> {
             self.alloc.coll_inc_barrier();
 
             while self.alloc.coll_get_barrier() != 2 * self.alloc.num_pes() {
-                std::thread::yield_now();
+                spin_pause();
             }
 
             self.alloc.coll_reset_barrier();
             my_slice.copy_from_slice(&to_replace);
         } else {
             while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
-                std::thread::yield_now();
+                spin_pause();
             }
 
             let remote_dst_slice = unsafe {
@@ -1453,7 +1472,7 @@ impl<T: Remote> ShmemCollectiveReduceScatterFuture<T> {
             );
             self.alloc.coll_inc_barrier();
             while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
-                std::thread::yield_now();
+                spin_pause();
             }
         }
         self.spawned = true;
@@ -1535,14 +1554,14 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveReduceScatterIntoBufferFu
             self.alloc.coll_inc_barrier();
 
             while self.alloc.coll_get_barrier() != 2 * self.alloc.num_pes() {
-                std::thread::yield_now();
+                spin_pause();
             }
 
             self.alloc.coll_reset_barrier();
             my_slice.copy_from_slice(&to_replace);
         } else {
             while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
-                std::thread::yield_now();
+                spin_pause();
             }
 
             let remote_dst_slice = unsafe {
@@ -1554,7 +1573,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveReduceScatterIntoBufferFu
             );
             self.alloc.coll_inc_barrier();
             while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
-                std::thread::yield_now();
+                spin_pause();
             }
         }
         self.spawned = true;

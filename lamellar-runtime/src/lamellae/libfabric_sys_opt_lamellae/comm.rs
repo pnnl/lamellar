@@ -109,6 +109,9 @@ impl CommProgress for LibfabricSysOptComm {
     fn thread_wait(&self) {
         self.ofi.thread_wait();
     }
+    fn quiesce(&self) {
+        self.ofi.quiesce();
+    }
     #[tracing::instrument(skip_all, level = "debug")]
     fn barrier(&self) {
         self.ofi.barrier().expect("error in libfabric-sys barrier");
@@ -146,7 +149,7 @@ impl Drop for LibfabricSysOptComm {
         trace!("dropping libfabric-sys comm");
         // staging blocks cached for reuse (or parked for an unmanaged operation) still count as allocated: complete
         // the operations in flight and give them back before checking for leaks
-        self.ofi.wait_all();
+        self.ofi.quiesce();
         self.ofi.staging_teardown();
         if self.mem_occupied() > 0 {
             println!(
@@ -185,7 +188,7 @@ impl Drop for LibfabricSysOptComm {
         // hang across ranks (confirmed live). Doing the one sync here, while the
         // already-proven-working hardware barrier is still available, removes the
         // need for that fallback entirely.
-        self.ofi.wait_all();
+        self.ofi.quiesce();
         let _ = self.ofi.barrier();
         self.ofi.clear_barrier();
         let _ = self.ofi.clear_allocs();
