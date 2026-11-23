@@ -426,7 +426,6 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Rea
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<UnsafeArray<T>> for ReadOnlyArray<T> {
     async fn async_from(array: UnsafeArray<T>) -> Self {
         // println!("readonly from UnsafeArray");

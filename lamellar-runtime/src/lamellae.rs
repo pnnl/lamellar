@@ -67,7 +67,6 @@ use ucx_lamellae::{Ucx, UcxBuilder};
 #[cfg(feature = "enable-ucx-opt")]
 use ucx_opt_lamellae::{UcxOpt, UcxOptBuilder};
 
-use async_trait::async_trait;
 use enum_dispatch::enum_dispatch;
 use std::sync::Arc;
 use zerocopy::TryFromBytes;
@@ -347,7 +346,6 @@ pub(crate) enum LamellaeBuilder {
     LocalBuilder,
 }
 
-#[async_trait]
 #[enum_dispatch]
 pub(crate) trait LamellaeInit {
     fn init_fabric(&mut self) -> (usize, usize); //(my_pe,num_pes)
@@ -371,7 +369,7 @@ pub(crate) trait Ser {
     ) -> Result<SerializedData, anyhow::Error>;
 }
 
-#[enum_dispatch(Ser, LamellaeUtil, LamellaeShutdown)]
+#[enum_dispatch(Ser, LamellaeShutdown)]
 #[derive(Debug)]
 pub(crate) enum Lamellae {
     #[cfg(feature = "enable-rofi-c")]
@@ -454,17 +452,15 @@ impl Lamellae {
     }
 }
 
-#[async_trait]
-#[enum_dispatch]
 pub(crate) trait LamellaeUtil: Send {
-    async fn send_to_pes_async(
+    fn send_to_pes_async(
         &self,
         pe: Option<usize>,
         team: Arc<LamellarArchRT>,
         data: SerializedData,
-    );
+    ) -> impl Future<Output = ()> + Send;
 
-    async fn send_vec_to_pe_async(&self, pe: usize, data: Vec<u8>);
+    fn send_vec_to_pe_async(&self, pe: usize, data: Vec<u8>) -> impl Future<Output = ()> + Send;
 
     // #[allow(dead_code)]
     // async fn send_vec_to_team_pes_async(
@@ -475,9 +471,100 @@ pub(crate) trait LamellaeUtil: Send {
     //     unimplemented!()
     // }
 
-    async fn request_new_alloc(&self, min_size: usize);
+    fn request_new_alloc(&self, min_size: usize) -> impl Future<Output = ()> + Send;
 
     fn available_to_send(&self, pe: usize) -> bool;
+}
+
+impl LamellaeUtil for Lamellae {
+    async fn send_to_pes_async(
+        &self,
+        pe: Option<usize>,
+        team: Arc<LamellarArchRT>,
+        data: SerializedData,
+    ) {
+        match self {
+            #[cfg(feature = "enable-rofi-c")]
+            Lamellae::RofiC(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            #[cfg(feature = "enable-libfabric-sys")]
+            Lamellae::LibfabricSys(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            #[cfg(feature = "enable-libfabric-sys-opt")]
+            Lamellae::LibfabricSysOpt(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            #[cfg(feature = "enable-libfabric")]
+            Lamellae::Libfabric(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            #[cfg(feature = "enable-ucx")]
+            Lamellae::Ucx(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            #[cfg(feature = "enable-ucx-opt")]
+            Lamellae::UcxOpt(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            Lamellae::Shmem(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            #[cfg(feature = "enable-shmem-opt")]
+            Lamellae::ShmemOpt(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            Lamellae::Local(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+        }
+    }
+
+    async fn send_vec_to_pe_async(&self, pe: usize, data: Vec<u8>) {
+        match self {
+            #[cfg(feature = "enable-rofi-c")]
+            Lamellae::RofiC(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            #[cfg(feature = "enable-libfabric-sys")]
+            Lamellae::LibfabricSys(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            #[cfg(feature = "enable-libfabric-sys-opt")]
+            Lamellae::LibfabricSysOpt(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            #[cfg(feature = "enable-libfabric")]
+            Lamellae::Libfabric(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            #[cfg(feature = "enable-ucx")]
+            Lamellae::Ucx(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            #[cfg(feature = "enable-ucx-opt")]
+            Lamellae::UcxOpt(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            Lamellae::Shmem(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            #[cfg(feature = "enable-shmem-opt")]
+            Lamellae::ShmemOpt(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            Lamellae::Local(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+        }
+    }
+
+    async fn request_new_alloc(&self, min_size: usize) {
+        match self {
+            #[cfg(feature = "enable-rofi-c")]
+            Lamellae::RofiC(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            #[cfg(feature = "enable-libfabric-sys")]
+            Lamellae::LibfabricSys(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            #[cfg(feature = "enable-libfabric-sys-opt")]
+            Lamellae::LibfabricSysOpt(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            #[cfg(feature = "enable-libfabric")]
+            Lamellae::Libfabric(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            #[cfg(feature = "enable-ucx")]
+            Lamellae::Ucx(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            #[cfg(feature = "enable-ucx-opt")]
+            Lamellae::UcxOpt(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            Lamellae::Shmem(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            #[cfg(feature = "enable-shmem-opt")]
+            Lamellae::ShmemOpt(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            Lamellae::Local(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+        }
+    }
+
+    fn available_to_send(&self, pe: usize) -> bool {
+        match self {
+            #[cfg(feature = "enable-rofi-c")]
+            Lamellae::RofiC(l) => LamellaeUtil::available_to_send(l, pe),
+            #[cfg(feature = "enable-libfabric-sys")]
+            Lamellae::LibfabricSys(l) => LamellaeUtil::available_to_send(l, pe),
+            #[cfg(feature = "enable-libfabric-sys-opt")]
+            Lamellae::LibfabricSysOpt(l) => LamellaeUtil::available_to_send(l, pe),
+            #[cfg(feature = "enable-libfabric")]
+            Lamellae::Libfabric(l) => LamellaeUtil::available_to_send(l, pe),
+            #[cfg(feature = "enable-ucx")]
+            Lamellae::Ucx(l) => LamellaeUtil::available_to_send(l, pe),
+            #[cfg(feature = "enable-ucx-opt")]
+            Lamellae::UcxOpt(l) => LamellaeUtil::available_to_send(l, pe),
+            Lamellae::Shmem(l) => LamellaeUtil::available_to_send(l, pe),
+            #[cfg(feature = "enable-shmem-opt")]
+            Lamellae::ShmemOpt(l) => LamellaeUtil::available_to_send(l, pe),
+            Lamellae::Local(l) => LamellaeUtil::available_to_send(l, pe),
+        }
+    }
 }
 
 /// The value the get-based command queues put in `CmdMsg::msg_hash`: a per-process sequence number.

@@ -74,7 +74,6 @@ use crate::scheduler::LamellarTask;
 use crate::{active_messaging::*, LamellarTeam, LamellarTeamRT};
 
 // use crate::Darc;
-use async_trait::async_trait;
 use enum_dispatch::enum_dispatch;
 // use parking_lot::Mutex;
 use std::collections::HashMap;
@@ -740,22 +739,19 @@ impl<T: Dist + ArrayOps> AsyncTeamFrom<(Vec<T>, Distribution)> for Vec<T> {
     }
 }
 
-#[async_trait]
 /// Provides the same abstraction as the `From` trait in the standard language, but with a `team` parameter so that lamellar memory regions can be allocated
 /// and to be used within an async context
 pub(crate) trait AsyncInto<T>: Sized {
-    async fn async_into(self) -> T;
+    fn async_into(self) -> impl Future<Output = T> + Send;
 }
 
-#[async_trait]
 /// Provides the same abstraction as the `From` trait in the standard language, but with a `team` parameter so that lamellar memory regions can be allocated
 /// and to be used within an async context
 pub(crate) trait AsyncFrom<T>: Sized {
-    async fn async_from(val: T) -> Self;
+    fn async_from(val: T) -> impl Future<Output = Self> + Send;
 }
 
 // AsyncFrom implies AsyncInto
-#[async_trait]
 impl<T, U> AsyncInto<U> for T
 where
     T: Send,
@@ -813,10 +809,9 @@ pub trait TeamInto<T: ?Sized> {
 }
 
 /// Provides the same abstraction as the `Into` trait in the standard language, but with a `team` parameter so that lamellar memory regions can be allocated to be used within an async context
-#[async_trait]
 pub trait AsyncTeamInto<T: ?Sized> {
     /// converts this type into the (usually inferred) input type
-    async fn team_into(self, team: &Arc<LamellarTeam>) -> T;
+    fn team_into(self, team: &Arc<LamellarTeam>) -> impl Future<Output = T> + Send;
 }
 
 /// Provides the same abstraction as the `TryInto` trait in the standard language, but with a `team` parameter so that lamellar memory regions can be allocated
@@ -834,7 +829,6 @@ where
     }
 }
 
-#[async_trait]
 impl<T: Send, U> AsyncTeamInto<U> for T
 where
     U: AsyncTeamFrom<T>,

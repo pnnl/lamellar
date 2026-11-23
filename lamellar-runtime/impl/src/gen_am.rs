@@ -49,7 +49,6 @@ pub(crate) fn impl_lamellar_am_trait(
 ) -> proc_macro2::TokenStream {
     let (impl_generics, ty_generics, where_clause) = generics.split_for_impl();
     quote! {
-        #[async_trait::async_trait]
         #[#lamellar::lamellar_prof::prof_all]
         impl #impl_generics #lamellar::active_messaging::LamellarAM for #am_name #ty_generics #where_clause {
             type Output = #ret_type;

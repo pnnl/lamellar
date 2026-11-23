@@ -20,7 +20,6 @@ use crate::{
 };
 use batching::*;
 
-use async_trait::async_trait;
 use futures_util::future::BoxFuture;
 use parking_lot::Mutex;
 use std::sync::atomic::AtomicBool;
@@ -427,7 +426,6 @@ impl AdaptiveBatcher {
     }
 }
 
-#[async_trait]
 impl Batcher for AdaptiveBatcher {
     async fn add_remote_am_to_batch(
         &self,

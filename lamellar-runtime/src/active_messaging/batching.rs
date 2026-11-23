@@ -35,7 +35,6 @@ use team_am_batcher::TeamAmBatcher;
 pub(crate) mod vec_team_am_batcher;
 use vec_team_am_batcher::VecTeamAmBatcher;
 
-use async_trait::async_trait;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
 pub(crate) enum StatCmd {
@@ -152,68 +151,88 @@ impl std::fmt::Debug for LamellarData {
     }
 }
 
-#[async_trait]
-pub(crate) trait Batcher {
-    async fn add_remote_am_to_batch(
+pub(crate) trait Batcher: Sync {
+    fn add_remote_am_to_batch(
         &self,
         req_data: ReqMetaData,
         am: LamellarArcAm,
         am_id: AmId,
         am_bytes: Vec<u8>,
         stall_mark: usize,
-    );
-    async fn add_return_am_to_batch(
+    ) -> impl Future<Output = ()> + Send;
+    fn add_return_am_to_batch(
         &self,
         req_data: ReqMetaData,
         am: LamellarArcAm,
         am_id: AmId,
         am_bytes: Vec<u8>,
         stall_mark: usize,
-    );
-    async fn add_data_am_to_batch(
+    ) -> impl Future<Output = ()> + Send;
+    fn add_data_am_to_batch(
         &self,
         req_data: ReqMetaData,
         darc_bytes: Vec<u8>,
         data_bytes: Vec<u8>,
         stall_mark: usize,
-    );
-    async fn add_unit_am_to_batch(&self, req_data: ReqMetaData, stall_mark: usize);
+    ) -> impl Future<Output = ()> + Send;
+    fn add_unit_am_to_batch(
+        &self,
+        req_data: ReqMetaData,
+        stall_mark: usize,
+    ) -> impl Future<Output = ()> + Send;
 
     // Bulk form used by stream dispatch for unit replies produced while draining one frame.
-    async fn add_units_to_batch(&self, reqs: Vec<ReqMetaData>, stall_mark: usize) {
-        for req_data in reqs {
-            self.add_unit_am_to_batch(req_data, stall_mark).await;
+    fn add_units_to_batch(
+        &self,
+        reqs: Vec<ReqMetaData>,
+        stall_mark: usize,
+    ) -> impl Future<Output = ()> + Send {
+        async move {
+            for req_data in reqs {
+                self.add_unit_am_to_batch(req_data, stall_mark).await;
+            }
         }
     }
 
-    async fn exec_batched_msg(
+    fn exec_batched_msg(
         &self,
         msg: Msg,
         ser_data: SerializedData,
         lamellae: &Arc<Lamellae>,
         ame: &RegisteredActiveMessages,
-    );
+    ) -> impl Future<Output = ()> + Send;
 
     // Single-message send: batcher owns the wire format for over-threshold AMs.
-    async fn send_am(
+    fn send_am(
         &self,
         req_data: ReqMetaData,
         am: LamellarArcAm,
         am_id: AmId,
         am_bytes: Vec<u8>,
         cmd: Cmd,
-    ) {
-        send_am_zerocopy(req_data, am, am_id, am_bytes, cmd).await;
+    ) -> impl Future<Output = ()> + Send {
+        async move {
+            send_am_zerocopy(req_data, am, am_id, am_bytes, cmd).await;
+        }
     }
-    async fn send_data_am(&self, req_data: ReqMetaData, darc_bytes: Vec<u8>, data_bytes: Vec<u8>) {
-        send_data_am_zerocopy(req_data, darc_bytes, data_bytes).await;
+    fn send_data_am(
+        &self,
+        req_data: ReqMetaData,
+        darc_bytes: Vec<u8>,
+        data_bytes: Vec<u8>,
+    ) -> impl Future<Output = ()> + Send {
+        async move {
+            send_data_am_zerocopy(req_data, darc_bytes, data_bytes).await;
+        }
     }
-    async fn send_unit_am(&self, req_data: ReqMetaData) {
-        send_unit_am_zerocopy(req_data).await;
+    fn send_unit_am(&self, req_data: ReqMetaData) -> impl Future<Output = ()> + Send {
+        async move {
+            send_unit_am_zerocopy(req_data).await;
+        }
     }
 
     // Single-message exec: called from exec_msg for Cmd::Am/ReturnAm/Data/Unit.
-    async fn exec_am(
+    fn exec_am(
         &self,
         src: usize,
         data: &[u8],
@@ -221,18 +240,22 @@ pub(crate) trait Batcher {
         lamellae: &Arc<Lamellae>,
         ame: &RegisteredActiveMessages,
         executor: &Arc<Executor>,
-    ) {
-        exec_am_zerocopy(src, data, i, lamellae, ame, executor).await;
+    ) -> impl Future<Output = ()> + Send {
+        async move {
+            exec_am_zerocopy(src, data, i, lamellae, ame, executor).await;
+        }
     }
-    async fn exec_return_am(
+    fn exec_return_am(
         &self,
         src: usize,
         data: &[u8],
         i: &mut usize,
         lamellae: &Arc<Lamellae>,
         ame: &RegisteredActiveMessages,
-    ) {
-        exec_return_am_zerocopy(src, data, i, lamellae, ame).await;
+    ) -> impl Future<Output = ()> + Send {
+        async move {
+            exec_return_am_zerocopy(src, data, i, lamellae, ame).await;
+        }
     }
     fn exec_data_am(&self, src: usize, data: &[u8], i: &mut usize, ame: &RegisteredActiveMessages) {
         exec_data_am_zerocopy(src, data, i, ame);
@@ -252,7 +275,6 @@ pub(crate) enum BatcherType {
     Adaptive(AdaptiveBatcher),
 }
 
-#[async_trait]
 impl Batcher for BatcherType {
     // //#[tracing::instrument(skip_all)]
     async fn add_remote_am_to_batch(

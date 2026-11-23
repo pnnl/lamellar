@@ -10,7 +10,6 @@ use batching::*;
 
 use tracing::trace;
 
-use async_trait::async_trait;
 use parking_lot::Mutex;
 use zerocopy::{IntoBytes, TryFromBytes};
 
@@ -221,7 +220,6 @@ pub(crate) struct TeamAmBatcher {
     executor: Arc<Executor>,
 }
 
-#[async_trait]
 impl Batcher for TeamAmBatcher {
     // //#[tracing::instrument(skip_all)]
     async fn add_remote_am_to_batch(

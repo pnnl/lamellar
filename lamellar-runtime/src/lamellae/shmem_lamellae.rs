@@ -14,7 +14,6 @@ use super::{
 use crate::{config, env_var::HeapMode, lamellar_arch::LamellarArchRT, scheduler::Scheduler};
 use comm::ShmemComm;
 
-use async_trait::async_trait;
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -147,7 +146,6 @@ impl LamellaeShutdown for Shmem {
     }
 }
 
-#[async_trait]
 impl LamellaeUtil for Shmem {
     async fn send_to_pes_async(
         &self,

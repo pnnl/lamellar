@@ -243,7 +243,6 @@ pub use ::tracing;
 pub use ::tracing::*;
 
 //#[doc(hidden)]
-pub use async_trait;
 
 //#[doc(hidden)]
 pub use futures_util;

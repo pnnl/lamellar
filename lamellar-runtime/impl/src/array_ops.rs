@@ -1394,7 +1394,6 @@ pub(crate) fn __derive_arrayops(input: TokenStream) -> TokenStream {
 
             use __lamellar::parking_lot::{Mutex,RwLock};
             // use __lamellar::tracing::*;
-            use __lamellar::async_trait;
             use __lamellar::inventory;
             use std::sync::Arc;
             use std::sync::atomic::{Ordering,AtomicBool,AtomicUsize};

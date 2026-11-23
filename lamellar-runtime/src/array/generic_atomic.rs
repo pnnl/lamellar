@@ -1353,7 +1353,6 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Gen
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<UnsafeArray<T>> for GenericAtomicArray<T> {
     async fn async_from(array: UnsafeArray<T>) -> Self {
         // println!("generic from unsafe array");

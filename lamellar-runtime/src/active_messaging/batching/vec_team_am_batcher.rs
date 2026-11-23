@@ -8,7 +8,6 @@ use crate::{
 };
 use batching::*;
 
-use async_trait::async_trait;
 use std::collections::HashMap;
 use tracing::debug;
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
@@ -352,7 +351,6 @@ impl VecTeamAmBatcher {
     }
 }
 
-#[async_trait]
 impl Batcher for VecTeamAmBatcher {
     async fn add_remote_am_to_batch(
         &self,

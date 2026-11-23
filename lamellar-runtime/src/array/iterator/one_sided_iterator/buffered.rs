@@ -4,7 +4,6 @@ use crate::memregion::OneSidedMemoryRegion;
 use std::collections::VecDeque;
 use std::ops::Deref;
 
-use async_trait::async_trait;
 // use futures_util::Future;
 use pin_project::pin_project;
 #[pin_project]

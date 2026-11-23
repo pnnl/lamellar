@@ -644,7 +644,6 @@ use crate::lamellar_team::{LamellarTeam, LamellarTeamRT};
 use crate::memregion::one_sided::NetMemRegionHandle;
 use crate::scheduler::{Executor, LamellarExecutor, LamellarTask, ReqId};
 
-use async_trait::async_trait;
 use futures_util::future::join_all;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -1089,12 +1088,11 @@ pub trait LocalAM: SyncSend {
 
 /// The trait representing an active message that can be executed remotely
 /// (AmDist is a blanket impl for serde::Serialize + serde::Deserialize + Sync + Send + 'static)
-#[async_trait]
 pub trait LamellarAM {
     /// The type of the output returned by the active message
     type Output: AmDist;
     /// The function representing the work done by the active message
-    async fn exec(self) -> Self::Output;
+    fn exec(self) -> impl Future<Output = Self::Output> + Send;
 }
 
 #[doc(hidden)]
@@ -1687,11 +1685,20 @@ pub trait ActiveMessaging {
         <<I as IntoIterator>::Item as Future>::Output: Send;
 }
 
-#[async_trait]
 pub(crate) trait ActiveMessageEngine {
-    async fn process_msg(self, am: Am, stall_mark: usize, immediate: bool);
+    fn process_msg(
+        self,
+        am: Am,
+        stall_mark: usize,
+        immediate: bool,
+    ) -> impl Future<Output = ()> + Send;
 
-    async fn exec_msg(self, msg: Msg, ser_data: SerializedData, lamellae: &Arc<Lamellae>);
+    fn exec_msg(
+        self,
+        msg: Msg,
+        ser_data: SerializedData,
+        lamellae: &Arc<Lamellae>,
+    ) -> impl Future<Output = ()> + Send;
 
     //#[tracing::instrument(skip_all, level = "debug")]
     fn get_team_and_world(

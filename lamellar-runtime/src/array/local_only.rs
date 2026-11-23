@@ -99,7 +99,6 @@ impl<T: Dist> From<UnsafeArray<T>> for LocalOnlyArray<T> {
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<UnsafeArray<T>> for LocalOnlyArray<T> {
     async fn async_from(array: UnsafeArray<T>) -> Self {
         array.await_on_outstanding(DarcMode::LocalOnlyArray).await;

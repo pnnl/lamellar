@@ -8,7 +8,6 @@ use crate::{
 };
 use batching::*;
 
-use async_trait::async_trait;
 use tracing::debug;
 use zerocopy::{FromBytes, IntoBytes};
 
@@ -195,7 +194,6 @@ impl VecSimpleBatcher {
     }
 }
 
-#[async_trait]
 impl Batcher for VecSimpleBatcher {
     async fn add_remote_am_to_batch(
         &self,

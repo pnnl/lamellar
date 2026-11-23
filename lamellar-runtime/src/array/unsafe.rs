@@ -1085,7 +1085,6 @@ impl<T: Dist + ArrayOps + Default> TeamFrom<(&Vec<T>, Distribution)> for UnsafeA
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<AtomicArray<T>> for UnsafeArray<T> {
     async fn async_from(array: AtomicArray<T>) -> Self {
         match array {
@@ -1096,7 +1095,6 @@ impl<T: Dist> AsyncFrom<AtomicArray<T>> for UnsafeArray<T> {
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<NativeAtomicArray<T>> for UnsafeArray<T> {
     async fn async_from(array: NativeAtomicArray<T>) -> Self {
         array
@@ -1107,7 +1105,6 @@ impl<T: Dist> AsyncFrom<NativeAtomicArray<T>> for UnsafeArray<T> {
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<GenericAtomicArray<T>> for UnsafeArray<T> {
     async fn async_from(array: GenericAtomicArray<T>) -> Self {
         array
@@ -1118,7 +1115,6 @@ impl<T: Dist> AsyncFrom<GenericAtomicArray<T>> for UnsafeArray<T> {
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<LocalLockArray<T>> for UnsafeArray<T> {
     async fn async_from(array: LocalLockArray<T>) -> Self {
         array
@@ -1129,7 +1125,6 @@ impl<T: Dist> AsyncFrom<LocalLockArray<T>> for UnsafeArray<T> {
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<GlobalLockArray<T>> for UnsafeArray<T> {
     async fn async_from(array: GlobalLockArray<T>) -> Self {
         array
@@ -1140,7 +1135,6 @@ impl<T: Dist> AsyncFrom<GlobalLockArray<T>> for UnsafeArray<T> {
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<ReadOnlyArray<T>> for UnsafeArray<T> {
     async fn async_from(array: ReadOnlyArray<T>) -> Self {
         array
@@ -1151,7 +1145,6 @@ impl<T: Dist> AsyncFrom<ReadOnlyArray<T>> for UnsafeArray<T> {
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<NetworkAtomicArray<T>> for UnsafeArray<T> {
     async fn async_from(array: NetworkAtomicArray<T>) -> Self {
         array

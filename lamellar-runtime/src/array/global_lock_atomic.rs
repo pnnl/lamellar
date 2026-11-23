@@ -848,7 +848,6 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Glo
     }
 }
 
-#[async_trait]
 impl<T: Dist> AsyncFrom<UnsafeArray<T>> for GlobalLockArray<T> {
     async fn async_from(array: UnsafeArray<T>) -> Self {
         // println!("GlobalLock from unsafe");

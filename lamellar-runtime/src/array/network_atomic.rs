@@ -1552,7 +1552,6 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Net
 }
 
 //#[doc(hidden)]
-#[async_trait]
 impl<T: Dist> AsyncFrom<UnsafeArray<T>> for NetworkAtomicArray<T> {
     async fn async_from(array: UnsafeArray<T>) -> Self {
         // println!("Network from unsafe");

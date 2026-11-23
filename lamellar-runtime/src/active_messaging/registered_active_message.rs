@@ -144,7 +144,6 @@ pub(crate) struct UnitHeader {
 }
 
 #[lamellar_prof::prof]
-#[async_trait]
 impl ActiveMessageEngine for RegisteredActiveMessages {
     //#[tracing::instrument(skip_all, level = "debug")]
     async fn process_msg(self, am: Am, stall_mark: usize, immediate: bool) {

@@ -8,7 +8,6 @@ use crate::{
 };
 use batching::*;
 
-use async_trait::async_trait;
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::LazyLock;
@@ -96,7 +95,6 @@ pub(crate) struct SimpleBatcher {
     executor: Arc<Executor>,
 }
 
-#[async_trait]
 impl Batcher for SimpleBatcher {
     // //#[tracing::instrument(skip_all)]
     async fn add_remote_am_to_batch(

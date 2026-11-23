@@ -1423,7 +1423,6 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Nat
 }
 
 //#[doc(hidden)]
-#[async_trait]
 impl<T: Dist> AsyncFrom<UnsafeArray<T>> for NativeAtomicArray<T> {
     async fn async_from(array: UnsafeArray<T>) -> Self {
         // println!("native from unsafe");

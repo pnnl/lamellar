@@ -11,7 +11,6 @@ use super::{
 use crate::{lamellar_arch::LamellarArchRT, scheduler::Scheduler};
 use comm::LocalComm;
 
-use async_trait::async_trait;
 use std::sync::Arc;
 
 pub(crate) struct LocalBuilder {
@@ -91,7 +90,6 @@ impl LamellaeShutdown for Local {
     fn force_deinit(&self) {}
 }
 
-#[async_trait]
 impl LamellaeUtil for Local {
     async fn send_to_pes_async(
         &self,

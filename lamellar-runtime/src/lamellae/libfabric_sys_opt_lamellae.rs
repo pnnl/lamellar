@@ -16,7 +16,6 @@ use crate::{
     lamellar_arch::LamellarArchRT, scheduler::Scheduler,
 };
 
-use async_trait::async_trait;
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -166,7 +165,6 @@ impl LamellaeShutdown for LibfabricSysOpt {
     }
 }
 
-#[async_trait]
 impl LamellaeUtil for LibfabricSysOpt {
     async fn send_to_pes_async(
         &self,

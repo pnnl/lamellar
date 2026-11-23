@@ -166,7 +166,6 @@ impl DirectBatcher {
 }
 
 #[lamellar_prof::prof]
-#[async_trait]
 impl Batcher for DirectBatcher {
     async fn add_remote_am_to_batch(
         &self,

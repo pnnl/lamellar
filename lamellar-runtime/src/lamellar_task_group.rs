@@ -1681,7 +1681,6 @@ impl LocalAM for AmGroupAm {
     type Output = Vec<Vec<u8>>;
 }
 
-#[async_trait::async_trait]
 impl LamellarAM for AmGroupAm {
     type Output = Vec<Vec<u8>>;
     async fn exec(self) -> Self::Output {
