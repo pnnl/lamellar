@@ -9,7 +9,7 @@ use tracing::trace;
 
 use async_task::{Builder, Runnable};
 use core_affinity::CoreId;
-use crossbeam::deque::{Injector, Stealer, Worker};
+use crossbeam_deque::{Injector, Stealer, Worker};
 use rand::distr::Uniform;
 use rand::prelude::*;
 use std::collections::HashMap;
@@ -148,7 +148,7 @@ impl WorkStealingThread {
 
 // #[derive(Debug)]
 // pub(crate) struct IoThread {
-//     io_inj: Arc<crossbeam::deque::Injector<Runnable<usize>>>,
+//     io_inj: Arc<crossbeam_deque::Injector<Runnable<usize>>>,
 //     io_q: Worker<Runnable<usize>>,
 //     status: Arc<AtomicU8>,
 //     panic: Arc<AtomicU8>,
@@ -519,7 +519,7 @@ impl WorkStealing2 {
 
         // let io_thread = IoThread {
         //     io_inj: self.io_inj.clone(),
-        //     io_q: crossbeam::deque::Worker::new_fifo(),
+        //     io_q: crossbeam_deque::Worker::new_fifo(),
         //     status: self.status.clone(),
         //     panic: self.panic.clone(),
         // };

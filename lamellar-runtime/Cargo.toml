@@ -45,7 +45,6 @@ rofisys = { version = "0.5.0", optional = true }
 # --- async runtime / executors ---
 async-global-executor = "2.4.1"
 async-lock = "3.4.1"
-async-recursion = "1.0.0"
 async-std = "1.13.2"
 async-task = "4.3.0"
 async-trait = "0.1.58"
@@ -56,7 +55,8 @@ tokio = { version = "1.47.1", features = ["full"], optional = true }
 
 # --- concurrency / sync primitives ---
 core_affinity = "0.8.3"
-crossbeam = "0.8.4"
+crossbeam-deque = "0.8.5"
+crossbeam-utils = "0.8.20"
 event-listener = { version = "5.4.2", optional = true }
 parking_lot = { version = "0.12.4", features = [
     "arc_lock",
@@ -74,7 +74,6 @@ zerocopy-derive = "0.8.48"
 
 # --- data structures / general utilities ---
 anyhow = "1.0.99"
-derive_more = { version = "1.0.0", features = ["add", "from", "into"] }
 enum_dispatch = "0.3.8"
 envy = "0.4.2"
 indexmap = "2.11.1"                                                     #lamellar_alloc

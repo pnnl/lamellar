@@ -22,7 +22,7 @@ use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crossbeam::utils::CachePadded;
+use crossbeam_utils::CachePadded;
 use tracing::{debug, trace};
 
 // MAP_FIXED_NOREPLACE (linux >= 4.17). Older kernels treat it as a hint, so the returned

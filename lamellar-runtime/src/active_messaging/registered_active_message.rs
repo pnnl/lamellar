@@ -11,7 +11,6 @@ use crate::{
     utils::stats,
 };
 
-use async_recursion::async_recursion;
 // use log::trace;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -528,7 +527,6 @@ impl RegisteredActiveMessages {
     }
 
     //we can remove this by cloning self and submitting to the executor
-    #[async_recursion]
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) async fn exec_local_am(
         &self,
@@ -560,7 +558,8 @@ impl RegisteredActiveMessages {
             }
             LamellarReturn::LocalAm(am) => {
                 // println!("[{:?}] local am am return", std::thread::current().id());
-                self.exec_local_am(req_data, am.as_local(), world.clone(), team.clone())
+                // an async fn can call itself when the recursive future is boxed
+                Box::pin(self.exec_local_am(req_data, am.as_local(), world.clone(), team.clone()))
                     .await;
             }
             LamellarReturn::Unit => {

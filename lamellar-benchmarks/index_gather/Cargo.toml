@@ -12,7 +12,6 @@ benchmark_record = { path = "../benchmark_record" }
 clap = { workspace = true }
 futures = { workspace = true }
 lamellar = { workspace = true }
-lazy_static = { workspace = true }
 parking_lot = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }

@@ -47,7 +47,6 @@ use crate::{
     Remote, Serialize,
 };
 
-use derive_more::{Add, Into, Sub};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
     Arc,
@@ -3976,8 +3975,6 @@ impl CommAllocRdma for CommAlloc {
 #[derive(
     Copy,
     Clone,
-    Add,
-    Sub,
     PartialEq,
     Eq,
     PartialOrd,
@@ -3990,6 +3987,20 @@ impl CommAllocRdma for CommAlloc {
     zerocopy_derive::Immutable,
 )]
 pub(crate) struct CommAllocAddr(pub(crate) usize);
+
+impl std::ops::Add for CommAllocAddr {
+    type Output = CommAllocAddr;
+    fn add(self, rhs: CommAllocAddr) -> CommAllocAddr {
+        CommAllocAddr(self.0 + rhs.0)
+    }
+}
+
+impl std::ops::Sub for CommAllocAddr {
+    type Output = CommAllocAddr;
+    fn sub(self, rhs: CommAllocAddr) -> CommAllocAddr {
+        CommAllocAddr(self.0 - rhs.0)
+    }
+}
 
 impl Into<usize> for &CommAllocAddr {
     fn into(self) -> usize {

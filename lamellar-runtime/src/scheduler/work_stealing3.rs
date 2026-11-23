@@ -21,7 +21,7 @@ use std::task::Poll;
 //, Weak};
 use std::thread;
 
-use crossbeam::deque::{Injector, Stealer, Worker};
+use crossbeam_deque::{Injector, Stealer, Worker};
 use thread_local::ThreadLocal;
 
 static WORK_Q: LazyLock<ThreadLocal<Worker<Runnable<usize>>>> = LazyLock::new(ThreadLocal::new);
@@ -371,10 +371,10 @@ impl WorkStealing3 {
     }
     // //#[tracing::instrument(skip_all)]
     fn init(&mut self) {
-        let mut work_workers: std::vec::Vec<crossbeam::deque::Worker<Runnable<usize>>> = vec![];
+        let mut work_workers: std::vec::Vec<crossbeam_deque::Worker<Runnable<usize>>> = vec![];
         for _i in 0..self.max_num_threads {
-            let work_worker: crossbeam::deque::Worker<Runnable<usize>> =
-                crossbeam::deque::Worker::new_fifo();
+            let work_worker: crossbeam_deque::Worker<Runnable<usize>> =
+                crossbeam_deque::Worker::new_fifo();
             self.work_stealers.push(work_worker.stealer());
             work_workers.push(work_worker);
         }

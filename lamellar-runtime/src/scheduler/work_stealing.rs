@@ -10,7 +10,7 @@ use crate::stats;
 
 use async_task::{Builder, Runnable};
 use core_affinity::CoreId;
-use crossbeam::deque::Worker;
+use crossbeam_deque::Worker;
 use rand::prelude::*;
 use std::collections::BTreeMap;
 use std::panic;
@@ -140,10 +140,10 @@ pub(crate) fn task_finished_to_string() -> String {
 
 #[derive(Debug)]
 pub(crate) struct WorkStealingThread {
-    thread_only_inj: Arc<crossbeam::deque::Injector<Runnable<usize>>>,
-    imm_inj: Arc<crossbeam::deque::Injector<Runnable<usize>>>,
-    work_inj: Arc<crossbeam::deque::Injector<Runnable<usize>>>,
-    work_stealers: Vec<crossbeam::deque::Stealer<Runnable<usize>>>,
+    thread_only_inj: Arc<crossbeam_deque::Injector<Runnable<usize>>>,
+    imm_inj: Arc<crossbeam_deque::Injector<Runnable<usize>>>,
+    work_inj: Arc<crossbeam_deque::Injector<Runnable<usize>>>,
+    work_stealers: Vec<crossbeam_deque::Stealer<Runnable<usize>>>,
     work_q: Worker<Runnable<usize>>,
     work_flag: Arc<AtomicU8>,
     status: Arc<AtomicU8>,
@@ -285,10 +285,10 @@ pub(crate) struct WorkStealing {
     orig_num_threads: usize,
     max_num_threads: usize,
     threads: Vec<thread::JoinHandle<()>>,
-    thread_injs: Vec<Arc<crossbeam::deque::Injector<Runnable<usize>>>>,
-    imm_inj: Arc<crossbeam::deque::Injector<Runnable<usize>>>,
-    work_inj: Arc<crossbeam::deque::Injector<Runnable<usize>>>,
-    work_stealers: Vec<crossbeam::deque::Stealer<Runnable<usize>>>,
+    thread_injs: Vec<Arc<crossbeam_deque::Injector<Runnable<usize>>>>,
+    imm_inj: Arc<crossbeam_deque::Injector<Runnable<usize>>>,
+    work_inj: Arc<crossbeam_deque::Injector<Runnable<usize>>>,
+    work_stealers: Vec<crossbeam_deque::Stealer<Runnable<usize>>>,
     work_flag: Arc<AtomicU8>,
     status: Arc<AtomicU8>,
     active_cnt: Arc<AtomicUsize>,
@@ -712,8 +712,8 @@ impl WorkStealing {
             max_num_threads: std::cmp::max(1, num_workers - 1), // the main thread does work during blocking_ons and wait_alls
             threads: Vec::new(),
             thread_injs: Vec::new(),
-            imm_inj: Arc::new(crossbeam::deque::Injector::new()),
-            work_inj: Arc::new(crossbeam::deque::Injector::new()),
+            imm_inj: Arc::new(crossbeam_deque::Injector::new()),
+            work_inj: Arc::new(crossbeam_deque::Injector::new()),
             work_stealers: Vec::new(),
             work_flag: Arc::new(AtomicU8::new(0)),
             status,
@@ -726,17 +726,17 @@ impl WorkStealing {
     }
     // //#[tracing::instrument(skip_all)]
     fn init(&mut self, core_ids: Arc<Vec<CoreId>>, my_pe: usize) {
-        let mut work_workers: std::vec::Vec<crossbeam::deque::Worker<Runnable<usize>>> = vec![];
+        let mut work_workers: std::vec::Vec<crossbeam_deque::Worker<Runnable<usize>>> = vec![];
         for _i in 0..self.max_num_threads {
-            let work_worker: crossbeam::deque::Worker<Runnable<usize>> =
-                crossbeam::deque::Worker::new_fifo();
+            let work_worker: crossbeam_deque::Worker<Runnable<usize>> =
+                crossbeam_deque::Worker::new_fifo();
             self.work_stealers.push(work_worker.stealer());
             work_workers.push(work_worker);
-            let thread_inj = Arc::new(crossbeam::deque::Injector::new());
+            let thread_inj = Arc::new(crossbeam_deque::Injector::new());
             self.thread_injs.push(thread_inj);
         }
         self.thread_injs
-            .push(Arc::new(crossbeam::deque::Injector::new()));
+            .push(Arc::new(crossbeam_deque::Injector::new()));
 
         let orig_hook = panic::take_hook();
         panic::set_hook(Box::new(move |panic_info| {

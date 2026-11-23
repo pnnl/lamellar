@@ -12,7 +12,6 @@ clap = { workspace = true }
 dhat = "0.3.3"
 futures = { workspace = true }
 lamellar = { workspace = true }
-lazy_static = { workspace = true }
 parking_lot = { workspace = true }
 rand = { workspace = true }
 serde = { workspace = true }
