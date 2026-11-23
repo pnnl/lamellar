@@ -428,10 +428,10 @@ impl Drop for MemRegionHandle {
     Copy,
     PartialEq,
     Eq,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
 )]
 struct MemRegionIdPair {
     id: usize,

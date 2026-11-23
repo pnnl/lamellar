@@ -1173,11 +1173,11 @@ impl std::fmt::Debug for Am {
     // bytemuck::CheckedBitPattern,
     // bytemuck::Zeroable,
     // bytemuck::NoUninit,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
-    zerocopy_derive::Unaligned,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
+    zerocopy::Unaligned,
 )]
 pub(crate) enum Cmd {
     #[default]
@@ -1205,10 +1205,10 @@ pub(crate) enum Cmd {
     Clone,
     Copy,
     Default,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
 )]
 pub(crate) struct Msg {
     pub(crate) src: u16,

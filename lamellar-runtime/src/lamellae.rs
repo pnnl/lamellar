@@ -191,10 +191,10 @@ impl Default for Backend {
     Copy,
     Debug,
     Default,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
 )]
 pub(crate) struct SerializeHeader {
     pub(crate) msg: Msg,

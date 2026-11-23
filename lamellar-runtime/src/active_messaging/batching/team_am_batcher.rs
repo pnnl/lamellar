@@ -43,10 +43,10 @@ type TeamMap = HashMap<TeamId, AmIdMap>;
     Debug,
     Copy,
     Clone,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
 )]
 struct BatchHeader {
     cnt: usize,
@@ -62,10 +62,10 @@ struct BatchHeader {
     Debug,
     Copy,
     Clone,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
 )]
 pub(crate) struct TeamHeader {
     pub(crate) team: TeamId,
@@ -80,10 +80,10 @@ pub(crate) struct TeamHeader {
     Debug,
     Copy,
     Clone,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
 )]
 struct BatchedAmHeader {
     am_cnt: usize,

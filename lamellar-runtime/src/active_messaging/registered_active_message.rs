@@ -98,10 +98,10 @@ pub(crate) const CMD_LEN: usize = std::mem::size_of::<Cmd>();
     Copy,
     Clone,
     Default,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
 )]
 pub(crate) struct AmHeader {
     pub(crate) req_id: ReqId,
@@ -117,10 +117,10 @@ pub(crate) struct AmHeader {
     serde::Deserialize,
     Default,
     Debug,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
 )]
 pub(crate) struct DataHeader {
     pub(crate) size: usize,
@@ -134,10 +134,10 @@ pub(crate) struct DataHeader {
     serde::Deserialize,
     Default,
     Debug,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
 )]
 pub(crate) struct UnitHeader {
     pub(crate) req_id: ReqId,

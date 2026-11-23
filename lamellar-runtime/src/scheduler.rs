@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use tracing::{debug, trace};
-use zerocopy_derive::*;
+use zerocopy::*;
 
 static LAMELLAR_THREAD_ID_COUNTER: AtomicUsize = AtomicUsize::new(0);
 thread_local! {

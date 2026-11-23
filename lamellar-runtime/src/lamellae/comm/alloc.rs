@@ -3981,10 +3981,10 @@ impl CommAllocRdma for CommAlloc {
     Ord,
     Serialize,
     Deserialize,
-    zerocopy_derive::IntoBytes,
-    zerocopy_derive::TryFromBytes,
-    zerocopy_derive::KnownLayout,
-    zerocopy_derive::Immutable,
+    zerocopy::IntoBytes,
+    zerocopy::TryFromBytes,
+    zerocopy::KnownLayout,
+    zerocopy::Immutable,
 )]
 pub(crate) struct CommAllocAddr(pub(crate) usize);
 

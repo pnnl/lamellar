@@ -70,7 +70,6 @@ postcard = { version = "1", features = ["alloc"] }
 serde = { version = "1.0.219", features = ["derive"] }
 serde_bytes = "0.11.17"
 zerocopy = { version = "0.8.48", features = ["derive"] }
-zerocopy-derive = "0.8.48"
 
 # --- data structures / general utilities ---
 anyhow = "1.0.99"
