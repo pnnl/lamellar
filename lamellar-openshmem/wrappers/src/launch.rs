@@ -160,6 +160,22 @@ fn spawn_local(o: &Opts, backend: &str) -> i32 {
     rc
 }
 
+/// Cores to give each PE under `srun`: the same default as under `prterun` (`OSHRUN_CORES_PER_PE`, else one core, or two with the
+/// progress thread), which is how OpenSHMEM programs are traditionally run. A PE that runs more threads than that sets
+/// `OSHRUN_CORES_PER_PE` itself.
+fn srun_cores_per_pe() -> usize {
+    prterun_cores_per_pe().parse::<usize>().ok().filter(|v| *v >= 1).unwrap_or(1)
+}
+
+/// `srun` flags that give every task its own cores, unless `OSHRUN_BIND=none`. Slurm ignores the `SRUN_CPUS_PER_TASK` and
+/// `SRUN_CPU_BIND` environment variables on some systems, so they are passed as flags.
+fn srun_binding_args(c: &mut Command) {
+    if env_nonempty("OSHRUN_BIND").as_deref() == Some("none") {
+        return;
+    }
+    c.arg(format!("--cpus-per-task={}", srun_cores_per_pe())).arg("--cpu-bind=cores");
+}
+
 fn prterun_cores_per_pe() -> String {
     env_nonempty("OSHRUN_CORES_PER_PE").unwrap_or_else(|| {
         // one core for the application thread, plus one for the optional progress thread
@@ -224,9 +240,14 @@ pub fn main() -> i32 {
         eprintln!("oshrun: SLURM_JOB_ID is set but srun was not found");
         return 1;
     }
-    if single {
+    // `OSHRUN_LAUNCHER` picks the launcher for every backend: `srun` (the default for the single-node backends, which need no
+    // launcher services), `srun-pmix` or `prterun` (the default for the network backends).
+    let requested = env_nonempty("OSHRUN_LAUNCHER");
+    if single && requested.as_deref().map_or(true, |l| l == "srun") {
         let mut c = Command::new("srun");
-        c.args(["--nodes=1", &format!("--ntasks={}", o.n), "--kill-on-bad-exit=1"])
+        c.args(["--nodes=1", &format!("--ntasks={}", o.n), "--kill-on-bad-exit=1"]);
+        srun_binding_args(&mut c);
+        c
             .args(["bash", "-c", "LAMELLAR_PE_ID=$SLURM_PROCID exec \"$@\"", "oshrun-task"])
             .args(&o.prog)
             .env("LAMELLAR_BACKEND", &backend)
@@ -235,7 +256,7 @@ pub fn main() -> i32 {
         return exec(c, "srun");
     }
 
-    let launcher = env_nonempty("OSHRUN_LAUNCHER").unwrap_or_else(|| {
+    let launcher = requested.unwrap_or_else(|| {
         let pmix = Command::new("srun")
             .arg("--mpi=list")
             .output()
@@ -253,7 +274,7 @@ pub fn main() -> i32 {
         }
     });
     match launcher.as_str() {
-        "srun-pmix" => {
+        "srun" | "srun-pmix" => {
             let mut c = Command::new("srun");
             c.arg("--mpi=pmix");
             if let Some(m) = o.nodes {
@@ -262,7 +283,9 @@ pub fn main() -> i32 {
             if let Some(p) = o.ppn {
                 c.arg(format!("--ntasks-per-node={p}"));
             }
-            c.arg(format!("--ntasks={}", o.n)).arg("--kill-on-bad-exit=1").args(&o.prog);
+            c.arg(format!("--ntasks={}", o.n)).arg("--kill-on-bad-exit=1");
+            srun_binding_args(&mut c);
+            c.args(&o.prog);
             exec(c, "srun")
         }
         "prterun" => {
