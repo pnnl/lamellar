@@ -44,6 +44,12 @@ pub trait ElementShiftOps: std::ops::ShlAssign + std::ops::ShrAssign + Dist + Si
 /// # Note
 /// For both single index and batched operations there are no guarantees to the order in which individual operations occur (an individal operation is guaranteed to be atomic though).
 ///
+/// # Integer overflow
+/// See the [array documentation](crate::array#integer-overflow) for the full rules. A shift on a [NativeAtomicArray] or
+/// [NetworkAtomicArray] is emulated with a compare-exchange loop that wraps, and masks the shift amount to the element's bit width
+/// (a left shift by 9 of a `u8` shifts by 1). On the other array types the element type's `<<=` and `>>=` are used, which panic
+/// when overflow checks are enabled and the shift amount is at least the bit width.
+///
 /// # Batched Types
 /// One type of batched operation can be performed
 /// ## One Value - Many Indicies
@@ -370,6 +376,12 @@ pub trait ShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
 ///
 /// # Note
 /// For both single index and batched operations there are no guarantees to the order in which individual operations occur
+///
+/// # Integer overflow
+/// See the [array documentation](crate::array#integer-overflow) for the full rules. A shift on a [NativeAtomicArray] or
+/// [NetworkAtomicArray] is emulated with a compare-exchange loop that wraps, and masks the shift amount to the element's bit width
+/// (a left shift by 9 of a `u8` shifts by 1). On the other array types the element type's `<<=` and `>>=` are used, which panic
+/// when overflow checks are enabled and the shift amount is at least the bit width.
 ///
 /// # Batched Types
 /// One type of batched operation can be performed

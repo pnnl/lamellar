@@ -27,6 +27,28 @@
 //! This means that as long as a single reference to an array exists anywhere in the distributed system, the data for the entire array will remain valid on every PE (even though a given PE may have dropped all its local references).
 //! While the compiler handles lifetimes within the context of a single PE, our distributed lifetime management relies on "garbage collecting active messages" to ensure all remote references have been accounted for.
 //!
+//! # Integer overflow
+//! What an arithmetic or shift operation does when the result does not fit in the element type depends on the array type.
+//! It follows the standard library: where `std` wraps, we wrap, and where it does not, we do not.
+//!  - [NativeAtomicArray] and [NetworkAtomicArray] hold the 8, 16, 32 and 64-bit integers and `isize`/`usize`, and update them with the
+//!    language's atomic types, whose `fetch_add` and `fetch_sub` wrap around on overflow in every build profile. Operations the
+//!    atomic types have no instruction for (`mul`, `shl`, `shr` and their `fetch_` forms) are emulated with a compare-exchange loop and
+//!    wrap as well, so these arrays give the same result with or without overflow checks. The wrapping shifts mask the shift amount
+//!    to the width of the element type, e.g. a left shift by 9 of a `u8` shifts by 1.
+//!  - [AtomicArray] element types that have no native atomic (the 128-bit integers, floats and your own types) use
+//!    [GenericAtomicArray], which, like [UnsafeArray], [LocalLockArray] and [GlobalLockArray], uses the element type's own operators
+//!    (`+=`, `*=`, `<<=`, ...). With overflow checks enabled (a debug build, or a profile that sets `overflow-checks = true`) an
+//!    overflow panics; in a release build it wraps. A shift only panics when the shift amount is at least the width of the type;
+//!    bits shifted out are discarded.
+//!  - Division and remainder (`div`, `rem` and their `fetch_` forms) never wrap on any array type: a zero divisor, and `MIN / -1` for
+//!    signed types, panic in every build profile.
+//!  - The [reductions][crate::array::LamellarArrayReduce] (`sum`, `prod`, ...) add and multiply with the element type's own operators on
+//!    every array type, atomic arrays included, so they panic on overflow when overflow checks are enabled even where `add` on the same
+//!    array would wrap.
+//!
+//! An operation that panics inside the runtime does so on the PE that owns the element, not on the PE that issued it, so choose element types and
+//! values that cannot overflow if you rely on the checked behavior.
+//!
 //! # Multiple array types
 //! We provide several array types, each with their own saftey gaurantees with respect to how data is accessed (further details can be found in the documentation for each type)
 //!  - [UnsafeArray]: No safety gaurantees - PEs are free to read/write to anywhere in the array with no access control

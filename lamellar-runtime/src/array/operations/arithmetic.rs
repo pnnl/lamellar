@@ -63,6 +63,13 @@ pub trait ElementArithmeticOps:
 /// # Note
 /// For both single index and batched operations there are no guarantees to the order in which individual operations occur (an individal operation is guaranteed to be atomic though).
 ///
+/// # Integer overflow
+/// See the [array documentation](crate::array#integer-overflow) for the full rules. On this trait: `add` and `sub` on a
+/// [NativeAtomicArray] or [NetworkAtomicArray] wrap on overflow in every build profile, `mul` is emulated with a compare-exchange loop
+/// that wraps too, and on the other array types the element type's operators are used, which panic on overflow when
+/// overflow checks are enabled and wrap otherwise. `div` and `rem` never wrap: a zero divisor, and `MIN / -1` for signed
+/// types, panic in every build profile.
+///
 /// # Batched Types
 /// Three types of batched operations can be performed
 /// ## One Value - Many Indicies
@@ -961,6 +968,13 @@ pub trait ArithmeticOps<T: Dist + ElementArithmeticOps>: private::LamellarArrayP
 ///
 /// # Note
 /// For both single index and batched operations there are no guarantees to the order in which individual operations occur.
+///
+/// # Integer overflow
+/// See the [array documentation](crate::array#integer-overflow) for the full rules. On this trait: `add` and `sub` on a
+/// [NativeAtomicArray] or [NetworkAtomicArray] wrap on overflow in every build profile, `mul` is emulated with a compare-exchange loop
+/// that wraps too, and on the other array types the element type's operators are used, which panic on overflow when
+/// overflow checks are enabled and wrap otherwise. `div` and `rem` never wrap: a zero divisor, and `MIN / -1` for signed
+/// types, panic in every build profile.
 ///
 /// # Batched Types
 /// Three types of batched operations can be performed
