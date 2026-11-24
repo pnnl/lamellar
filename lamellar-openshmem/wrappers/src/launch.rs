@@ -160,9 +160,8 @@ fn spawn_local(o: &Opts, backend: &str) -> i32 {
     rc
 }
 
-/// Cores to give each PE under `srun`: the same default as under `prterun` (`OSHRUN_CORES_PER_PE`, else one core, or two with the
-/// progress thread), which is how OpenSHMEM programs are traditionally run. A PE that runs more threads than that sets
-/// `OSHRUN_CORES_PER_PE` itself.
+/// Cores to give each PE under `srun`: the same default as under `prterun` (`OSHRUN_CORES_PER_PE`, else one core per executor
+/// thread, so one for the default `single_thread` executor, plus one for the progress thread).
 fn srun_cores_per_pe() -> usize {
     prterun_cores_per_pe().parse::<usize>().ok().filter(|v| *v >= 1).unwrap_or(1)
 }
@@ -176,13 +175,19 @@ fn srun_binding_args(c: &mut Command) {
     c.arg(format!("--cpus-per-task={}", srun_cores_per_pe())).arg("--cpu-bind=cores");
 }
 
+/// Cores each PE needs by default: one per executor thread (the shim's default `single_thread` executor runs one, a
+/// work-stealing executor runs `LAMELLAR_THREADS`), plus one for the optional progress thread.
 fn prterun_cores_per_pe() -> String {
     env_nonempty("OSHRUN_CORES_PER_PE").unwrap_or_else(|| {
-        // one core for the application thread, plus one for the optional progress thread
-        match env::var("SHMEM_PROGRESS_THREAD").as_deref() {
-            Ok("0") | Ok("") | Err(_) => "1".into(),
-            Ok(_) => "2".into(),
-        }
+        let threads = match env_nonempty("LAMELLAR_EXECUTOR").as_deref() {
+            None | Some("single_thread") => 1,
+            Some(_) => env_nonempty("LAMELLAR_THREADS").and_then(|t| t.parse::<usize>().ok()).filter(|t| *t >= 1).unwrap_or(1),
+        };
+        let progress = match env::var("SHMEM_PROGRESS_THREAD").as_deref() {
+            Ok("0") | Ok("") | Err(_) => 0,
+            Ok(_) => 1,
+        };
+        (threads + progress).to_string()
     })
 }
 

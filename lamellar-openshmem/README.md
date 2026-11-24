@@ -150,7 +150,7 @@ oshrun [-np N] [-N|--nodes M] [--pes-per-node P] prog [args...]
 * **Outside an allocation** the single-node backends start N local processes; other backends use `prterun`: the PRRTE
   bundled at `<prefix>/prrte` (next to `<prefix>/bin/oshrun`) when the library was installed with one (every prefix from
   `tools/build-static.sh`), otherwise one on `PATH`. Set `SHMEM_REQUIRE_ALLOCATION=1` to make `oshrun` refuse to run outside an allocation instead.
-* Each PE gets its own cores with `prterun` (`OSHRUN_CORES_PER_PE`, default 1, or 2 when the progress thread is on).
+* Each PE gets its own cores under `srun` and `prterun` (`OSHRUN_CORES_PER_PE`; default: one per executor thread, so 1 for the default `single_thread` executor, or `LAMELLAR_THREADS` with a work-stealing executor, plus 1 when the progress thread is on). `OSHRUN_BIND=none` disables binding.
 * `-np N` is `nodes * pes-per-node` when both are given; an inconsistent combination is rejected.
 
 ### Global and static data
