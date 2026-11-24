@@ -35,6 +35,16 @@ impl CommMem for LocalComm {
         })
     }
 
+    /// The local backend has one PE and plain memory, so caller-owned memory is already reachable: wrap it (never freed here).
+    fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<CommAlloc> {
+        let layout = std::alloc::Layout::from_size_align(len, 1).unwrap();
+        let alloc = Arc::new(LocalAlloc { ptr, layout });
+        self.allocs.lock().insert(ptr as usize, alloc.clone());
+        Ok(CommAlloc {
+            inner_alloc: Arc::new(CommAllocInner::LocalAlloc(alloc)),
+        })
+    }
+
     // //#[tracing::instrument(skip_all, level = "debug")]
     // fn free(&self, alloc: CommAlloc) {
     //     assert!(alloc.alloc_type == CommAllocType::Fabric);

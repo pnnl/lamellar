@@ -453,16 +453,38 @@ impl CommGroup {
     }
 }
 
+/// Memory owned by the program (e.g. its `.data`/`.bss`) that we only register with the fabric;
+/// it is never allocated or freed here. The allocation ref counts live in this struct instead of
+/// past the end of the range (which is where `Mmap`/`Shmem` allocations keep them).
+pub(crate) struct ExternalMem {
+    ptr: usize,
+    len: usize,
+    ref_cnts: [AtomicUsize; 2], // [fabric, runtime]
+}
+
 #[derive(Clone)]
 pub(crate) enum LibfabricSysMem {
     Mmap(Arc<memmap2::MmapMut>),
     #[cfg(feature = "enable-on-node-shmem")]
     Shmem(Arc<ShmemSegment>),
+    External(Arc<ExternalMem>),
 }
 
 impl LibfabricSysMem {
+    /// Address of the allocation ref count: `idx` 0 is the fabric count, 1 the runtime count.
+    /// Owned memory keeps them `offset` bytes into the allocation; external memory keeps them
+    /// beside it so nothing is written outside the registered range.
+    fn ref_cnt_ptr(&self, offset: usize, idx: usize) -> *const AtomicUsize {
+        match self {
+            LibfabricSysMem::External(ext) => &raw const ext.ref_cnts[idx],
+            // SAFETY: `offset` is the ref count's position inside the allocation this memory backs.
+            _ => unsafe { self.as_ptr().add(offset) as *const AtomicUsize },
+        }
+    }
+
     fn as_ptr(&self) -> *mut u8 {
         match self {
+            LibfabricSysMem::External(ext) => ext.ptr as *mut u8,
             LibfabricSysMem::Mmap(mem) => mem.as_ptr().cast_mut(),
             #[cfg(feature = "enable-on-node-shmem")]
             LibfabricSysMem::Shmem(segment) => segment.base_ptr(),
@@ -471,6 +493,7 @@ impl LibfabricSysMem {
 
     fn len(&self) -> usize {
         match self {
+            LibfabricSysMem::External(ext) => ext.len,
             LibfabricSysMem::Mmap(mem) => mem.len(),
             #[cfg(feature = "enable-on-node-shmem")]
             LibfabricSysMem::Shmem(segment) => segment.len(),
@@ -1776,6 +1799,74 @@ impl Ofi {
         Ok(())
     }
 
+    /// Collectively register `len` bytes at `ptr` (owned by the caller, never freed here) and exchange the per-PE base
+    /// addresses and keys. Every PE must call this in the same order; `ptr` may differ between PEs. Returned
+    /// offsets/addresses are relative to each PE's own `ptr`.
+    pub(crate) fn register_external(
+        self: &Arc<Ofi>,
+        ptr: *mut u8,
+        len: usize,
+    ) -> AllocResult<LibfabricSysAlloc> {
+        // SAFETY: the caller owns `ptr..ptr+len` and keeps it alive until the allocation is dropped.
+        let mem_slice = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
+        let mr_key = self.alloc_manager.next_key() as u64;
+        // SAFETY: `ptr..ptr+len` is valid memory owned by the caller; registration only records it.
+        let mr = unsafe {
+            let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
+            let ret = libfabric_sys::inlined_fi_mr_reg(
+                self.domain,
+                ptr.cast::<libc::c_void>(),
+                len,
+                (libfabric_sys::FI_READ
+                    | libfabric_sys::FI_WRITE
+                    | libfabric_sys::FI_REMOTE_READ
+                    | libfabric_sys::FI_REMOTE_WRITE) as u64,
+                0,
+                mr_key,
+                0,
+                mr.as_mut_ptr(),
+                std::ptr::null_mut(),
+            );
+            if ret != 0 {
+                return Err(AllocError::FabricAllocationError(-ret as i32));
+            }
+            mr.assume_init()
+        };
+
+        // SAFETY: `mr` was just registered on this domain.
+        unsafe { self.bind_and_enable_mr_if_required(mr)? };
+
+        let (remote_alloc_infos, _) = self.exchange_mr_info(
+            &(0..self.num_pes).collect::<Vec<_>>(),
+            mem_slice,
+            mr,
+            mr_key,
+            0,
+        );
+        let mem = LibfabricSysMem::External(Arc::new(ExternalMem {
+            ptr: ptr as usize,
+            len,
+            ref_cnts: [AtomicUsize::new(0), AtomicUsize::new(0)],
+        }));
+        let alloc = LibfabricSysAlloc::new(
+            self.clone(),
+            mem,
+            #[cfg(feature = "enable-on-node-shmem")]
+            Arc::new(vec![None; self.num_pes]),
+            #[cfg(feature = "enable-on-node-shmem")]
+            Arc::new(vec![None; self.num_pes]),
+            mr,
+            remote_alloc_infos,
+            len,
+            0, // no padding: the ref count is not stored in this memory
+            self.alloc_manager.clone(),
+            None, // no multicast group: external ranges are only targets of RMA/atomics
+        )
+        .map_err(|e| AllocError::FabricAllocationError(e))?;
+        self.alloc_manager.insert(alloc.clone());
+        Ok(alloc)
+    }
+
     fn full_alloc(
         self: &Arc<Ofi>,
         data_size: usize,
@@ -2539,7 +2630,7 @@ unsafe impl Sync for LibfabricSysAlloc {}
 impl std::fmt::Debug for LibfabricSysAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.mem.as_ptr().add(self.fabric_ref_cnt_offset).cast::<usize>())
+            AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .load(Ordering::SeqCst)
         };
 
@@ -2563,13 +2654,13 @@ impl std::fmt::Debug for LibfabricSysAlloc {
             &format_args!(
                 "{} ({:?}): {}",
                 self.fabric_ref_cnt_offset,
-                unsafe { self.mem.as_ptr().add(self.fabric_ref_cnt_offset) as *const AtomicUsize },
+                self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0),
                 fabric_ref_count
             ),
         );
         if let AllocTable::Runtime(_, _, _) = &self.alloc_table {
             let rt_ref_count = unsafe {
-                AtomicUsize::from_ptr(self.mem.as_ptr().add(self.rt_ref_cnt_offset).cast::<usize>())
+                AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
                     .load(Ordering::SeqCst)
             };
             let padding = decode_padding(rt_ref_count);
@@ -2579,7 +2670,7 @@ impl std::fmt::Debug for LibfabricSysAlloc {
                 &format_args!(
                     "{} ({:?}): {}, {}",
                     self.rt_ref_cnt_offset,
-                    unsafe { self.mem.as_ptr().add(self.rt_ref_cnt_offset) as *const AtomicUsize },
+                    self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1),
                     rt_ref_count,
                     padding,
                 ),
@@ -2596,7 +2687,7 @@ impl Clone for LibfabricSysAlloc {
             self.increment_rt_ref_count();
         }
         get_ref_count(unsafe {
-            AtomicUsize::from_ptr(self.mem.as_ptr().add(self.fabric_ref_cnt_offset).cast::<usize>())
+            AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
         });
         trace!(target: "libfabric-sys", "Cloned LibfabricSysAlloc: {:?}", self);
         Self {
@@ -2740,7 +2831,7 @@ impl LibfabricSysAlloc {
         };
 
         unsafe {
-            AtomicUsize::from_ptr(alloc.mem.as_ptr().add(alloc.fabric_ref_cnt_offset).cast::<usize>())
+            AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
         debug!(target: "libfabric-sys", "Created LibfabricSys allocation: {:?}", alloc);
@@ -2817,7 +2908,7 @@ impl LibfabricSysAlloc {
         };
 
         unsafe {
-            AtomicUsize::from_ptr(alloc.mem.as_ptr().add(alloc.rt_ref_cnt_offset).cast::<usize>())
+            AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
 
@@ -2838,7 +2929,7 @@ impl LibfabricSysAlloc {
             - std::mem::size_of::<AtomicUsize>();
 
         let encoded_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.mem.as_ptr().add(ref_cnt_offset).cast::<usize>()).load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(ref_cnt_offset, 1).cast_mut().cast::<usize>()).load(Ordering::SeqCst)
         };
         let (_rt_ref_cnt, padding) = decode_ref_count_and_padding(encoded_ref_count);
 
@@ -2861,7 +2952,7 @@ impl LibfabricSysAlloc {
             print: true,
         };
         get_ref_count(unsafe {
-            AtomicUsize::from_ptr(alloc.mem.as_ptr().add(alloc.fabric_ref_cnt_offset).cast::<usize>())
+            AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
         });
         debug!(target: "libfabric-sys", "Converted LibfabricSys alloc to rt-alloc: {:?}", alloc);
         Ok(alloc)
@@ -2920,24 +3011,24 @@ impl LibfabricSysAlloc {
 
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.mem.as_ptr().add(self.fabric_ref_cnt_offset).cast::<usize>()) };
+            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>()) };
         increment_ref_count(ref_count)
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.mem.as_ptr().add(self.fabric_ref_cnt_offset).cast::<usize>()) };
+            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>()) };
         decrement_ref_count(ref_count)
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.mem.as_ptr().add(self.rt_ref_cnt_offset).cast::<usize>()) };
+            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>()) };
         increment_ref_count(ref_count)
     }
     pub(crate) fn decrement_rt_ref_count(&self) -> usize {
         let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.mem.as_ptr().add(self.rt_ref_cnt_offset).cast::<usize>()) };
+            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>()) };
         decrement_ref_count(ref_count)
     }
 
