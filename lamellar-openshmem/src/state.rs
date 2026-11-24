@@ -14,8 +14,6 @@ use crate::sym::Sym;
 /// Default symmetric heap size (user-visible part), overridable with
 /// `SHMEM_SYMMETRIC_SIZE` (bytes).
 const DEFAULT_SYMMETRIC_SIZE: usize = 512 << 20;
-/// Lamellar's documented default for LAMELLAR_HEAP_SIZE.
-const DEFAULT_LAMELLAR_HEAP_SIZE: usize = 4 << 30;
 /// Slack in the pool for runtime-internal allocations (barrier/command-queue state, etc.).
 const RUNTIME_HEADROOM: usize = 256 << 20;
 
@@ -213,14 +211,18 @@ fn init_inner(requested: c_int) -> c_int {
     }
     let user_len = env_bytes("SHMEM_SYMMETRIC_SIZE", DEFAULT_SYMMETRIC_SIZE);
     // The symmetric region is carved from Lamellar's RDMAable pool, so the pool
-    // (LAMELLAR_HEAP_SIZE, default 4GB) must be larger than the region plus headroom
+    // (LAMELLAR_HEAP_SIZE) must be larger than the region plus headroom
     // for the runtime's own allocations. Must be set before the world is built.
     // With SHMEM_SYMMETRIC_VA the symmetric heap is mapped and registered by the shim itself (see canonical_region), so the
     // pool only has to hold the runtime's own allocations.
     let canonical = canonical_heap_address().is_some();
     let needed = if canonical { RUNTIME_HEADROOM } else { user_len + RUNTIME_HEADROOM + (1 << 20) };
-    if env_bytes("LAMELLAR_HEAP_SIZE", DEFAULT_LAMELLAR_HEAP_SIZE) < needed {
-        std::env::set_var("LAMELLAR_HEAP_SIZE", needed.to_string());
+    // Unless the user chose a pool size, it follows SHMEM_SYMMETRIC_SIZE: every PE on a node reserves and registers a pool, and
+    // Lamellar's own 4 GiB default made 64 PEs per node need ~5 GB each (~320 GB, more than a 251 GB node) and ran nodes out of memory.
+    match std::env::var_os("LAMELLAR_HEAP_SIZE") {
+        None => std::env::set_var("LAMELLAR_HEAP_SIZE", needed.to_string()),
+        Some(_) if env_bytes("LAMELLAR_HEAP_SIZE", needed) < needed => std::env::set_var("LAMELLAR_HEAP_SIZE", needed.to_string()),
+        Some(_) => {}
     }
     // The canonical range is claimed before the runtime picks its own mappings: the single-node lamellae place a window of
     // all PEs' regions at an address the PEs agree on, and at 32 PEs that window can cover the canonical address.

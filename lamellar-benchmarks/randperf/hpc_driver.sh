@@ -893,7 +893,7 @@ run_op_and_array_hpc() {
     if [[ "$fabric" == libfabric* || "$fabric" == rofi_c ]]; then envv+=(UCX_MEM_EVENTS=no); fwd+=(UCX_MEM_EVENTS); fi
   elif [[ "$osh" == "lamellar-openshmem" ]]; then
     # lamellar-openshmem: backend picked at run time; symmetric size must be plain bytes.
-    envv+=(LAMELLAR_BACKEND="$fabric" SHMEM_SYMMETRIC_SIZE=536870912)
+    envv+=(LAMELLAR_BACKEND="$fabric" SHMEM_SYMMETRIC_SIZE=536870912 LAMELLAR_HEAP_SIZE=1073741824)
     if [[ "$fabric" == libfabric* || "$fabric" == rofi_c ]]; then envv+=(UCX_MEM_EVENTS=no); fwd+=(UCX_MEM_EVENTS); fi
   fi
   local v

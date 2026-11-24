@@ -182,7 +182,7 @@ legacy.
 |---|---|---|
 | `LAMELLAR_BACKEND` / `SHMEM_BACKEND` | build default | Which lamellae to use at run time. |
 | `SHMEM_SYMMETRIC_SIZE` | 512 MiB | Size of the symmetric heap per PE, as a plain number of bytes (no unit suffixes). |
-| `LAMELLAR_HEAP_SIZE` | runtime default (4 GiB) | The RDMA-able pool the heap is carved from. Must exceed the symmetric heap plus headroom. |
+| `LAMELLAR_HEAP_SIZE` | `SHMEM_SYMMETRIC_SIZE` + 256 MiB headroom (the runtime default of 4 GiB is far too much with many PEs per node) | The RDMA-able pool the heap is carved from. Raised automatically when the symmetric heap plus headroom does not fit. |
 | `LAMELLAR_THREADS` | runtime default | Lamellar worker threads. |
 | `LAMELLAR_EXECUTOR` | `single_thread` (set by the shim) | Override the executor; the work-stealing one is `lamellar`. |
 | `SHMEM_PROGRESS_THREAD` | off | `1` starts a background progress thread (costs a core per PE). |
