@@ -1182,11 +1182,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put(array, index, data, Sealed) }
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put(array, index, data, Sealed) }
-            }
         }
     }
     /// # Safety
@@ -1208,13 +1203,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_unmanaged(
-                    array, index, data, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_unmanaged(
                     array, index, data, Sealed,
                 ) }
             }
@@ -1241,11 +1229,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer(array, index, buf, Sealed) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer(array, index, buf, Sealed) }
             }
         }
     }
@@ -1276,13 +1259,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                     array, index, buf, Sealed,
                 ) }
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_buffer_unmanaged(
-                    array, index, buf, Sealed,
-                ) }
-            }
         }
     }
     /// # Safety
@@ -1303,13 +1279,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe(
-                    array, pe, offset, data, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe(
                     array, pe, offset, data, Sealed,
                 ) }
             }
@@ -1334,13 +1303,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_unmanaged(
-                    array, pe, offset, data, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_unmanaged(
                     array, pe, offset, data, Sealed,
                 ) }
             }
@@ -1370,13 +1332,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer(
-                    array, pe, offset, buf, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer(
                     array, pe, offset, buf, Sealed,
                 ) }
             }
@@ -1410,13 +1365,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                     array, pe, offset, buf, Sealed,
                 ) }
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
-                    array, pe, offset, buf, Sealed,
-                ) }
-            }
         }
     }
     /// # Safety
@@ -1435,11 +1383,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all(array, offset, data, Sealed) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all(array, offset, data, Sealed) }
             }
         }
     }
@@ -1462,13 +1405,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all_unmanaged(
-                    array, offset, data, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all_unmanaged(
                     array, offset, data, Sealed,
                 ) }
             }
@@ -1497,13 +1433,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer(
-                    array, offset, buf, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer(
                     array, offset, buf, Sealed,
                 ) }
             }
@@ -1536,13 +1465,6 @@ impl<T: Dist> LamellarRdmaPut<T> for AtomicArray<T> {
                     array, offset, buf, Sealed,
                 ) }
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(
-                    array, offset, buf, Sealed,
-                ) }
-            }
         }
     }
 }
@@ -1565,11 +1487,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get(array, index, Sealed) }
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get(array, index, Sealed) }
-            }
         }
     }
 
@@ -1589,11 +1506,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get(array, index, Sealed) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get(array, index, Sealed) }
             }
         }
     }
@@ -1624,13 +1536,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                     array, index, num_elems, Sealed,
                 ) }
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer(
-                    array, index, num_elems, Sealed,
-                ) }
-            }
         }
     }
 
@@ -1652,13 +1557,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer(
-                    array, index, num_elems, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer(
                     array, index, num_elems, Sealed,
                 ) }
             }
@@ -1691,13 +1589,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                     array, index, data, Sealed,
                 ) }
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer(
-                    array, index, data, Sealed,
-                ) }
-            }
         }
     }
 
@@ -1724,13 +1615,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer(
-                    array, index, data, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer(
                     array, index, data, Sealed,
                 ) }
             }
@@ -1764,13 +1648,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                     array, index, data, Sealed,
                 ) }
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(
-                    array, index, data, Sealed,
-                ) }
-            }
         }
     }
 
@@ -1790,11 +1667,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_pe(array, pe, offset, Sealed) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_pe(array, pe, offset, Sealed) }
             }
         }
     }
@@ -1817,13 +1689,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_pe(
-                    array, pe, offset, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_pe(
                     array, pe, offset, Sealed,
                 ) }
             }
@@ -1857,13 +1722,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                     array, pe, offset, num_elems, Sealed,
                 ) }
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_buffer_pe(
-                    array, pe, offset, num_elems, Sealed,
-                ) }
-            }
         }
     }
 
@@ -1891,13 +1749,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
-                    array, pe, offset, num_elems, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
                     array, pe, offset, num_elems, Sealed,
                 ) }
             }
@@ -1931,13 +1782,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                     array, pe, offset, data, Sealed,
                 ) }
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_pe(
-                    array, pe, offset, data, Sealed,
-                ) }
-            }
         }
     }
 
@@ -1965,13 +1809,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
-                    array, pe, offset, data, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
                     array, pe, offset, data, Sealed,
                 ) }
             }
@@ -2003,13 +1840,6 @@ impl<T: Dist> LamellarRdmaGet<T> for AtomicArray<T> {
                 // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
                 // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
                 unsafe { <GenericAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
-                    array, pe, offset, data, Sealed,
-                ) }
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
-                // SAFETY: the caller upholds this operation's range/buffer/access/completion contract;
-                // dispatch preserves the selected variant and arguments without extending borrowed lifetimes.
-                unsafe { <NetworkAtomicArray<T> as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
                     array, pe, offset, data, Sealed,
                 ) }
             }

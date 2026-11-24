@@ -888,7 +888,6 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &AtomicLocalData<T> {
         match self.array.clone() {
             AtomicArray::GenericAtomicArray(a) => a.local_data().as_op_input(),
             AtomicArray::NativeAtomicArray(a) => a.local_data().as_op_input(),
-            AtomicArray::NetworkAtomicArray(a) => a.local_data().as_op_input(),
         }
     }
 }
@@ -899,7 +898,6 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for AtomicLocalData<T> {
         match self.array {
             AtomicArray::GenericAtomicArray(a) => a.local_data().as_op_input(),
             AtomicArray::NativeAtomicArray(a) => a.local_data().as_op_input(),
-            AtomicArray::NetworkAtomicArray(a) => a.local_data().as_op_input(),
         }
     }
 }

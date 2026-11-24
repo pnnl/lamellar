@@ -1,12 +1,11 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 mod handle;
-pub(crate) use handle::NetworkAtomicArrayHandle;
+pub use handle::NetworkAtomicArrayHandle;
 
 pub(crate) mod collective;
 pub(crate) mod iteration;
 pub(crate) mod operations;
 mod rdma;
-use crate::array::atomic::AtomicElement;
 use crate::array::native_atomic::NativeAtomicType;
 use crate::array::private::ArrayExecAm;
 use crate::array::r#unsafe::UnsafeAtomicOpSupport;
@@ -683,380 +682,6 @@ macro_rules! impl_compare_exchange_eps {
 }
 
 #[doc(hidden)]
-pub struct NetworkAtomicElement<T: Remote> {
-    array: NetworkAtomicArray<T>,
-    local_index: usize,
-}
-
-impl<T: Dist> NetworkAtomicElement<T> {
-    #[inline]
-    fn __slice(&self) -> &mut [T] {
-        unsafe { self.array.__local_as_mut_slice() }
-    }
-}
-
-impl<T: Dist> From<NetworkAtomicElement<T>> for AtomicElement<T> {
-    fn from(element: NetworkAtomicElement<T>) -> AtomicElement<T> {
-        AtomicElement::NetworkAtomicElement(element)
-    }
-}
-
-impl<T: Dist> NetworkAtomicElement<T> {
-    /// Returns the value of the atomic element.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let val = elem.load();
-    /// }
-    ///```
-    pub fn load(&self) -> T {
-        impl_load!(self)
-    }
-    /// Stores a value into the atomic element.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     elem.store(42);
-    /// }
-    ///```
-    pub fn store(&self, val: T) {
-        impl_store!(self, val);
-    }
-    /// Atomically replaces the current value with `val` and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.swap(42);
-    /// }
-    ///```
-    pub fn swap(&self, val: T) -> T {
-        impl_swap!(self, val)
-    }
-    /// Performs an atomic compare and exchange operation.
-    /// If the current value equals `old`, replaces it with `new` and returns `Ok(old)`.
-    /// Otherwise returns `Err(current)`.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let result = elem.compare_exchange(0, 42);
-    /// }
-    ///```
-    pub fn compare_exchange(&self, old: T, new: T) -> Result<T, T> {
-        impl_compare_exchange!(self, old, new)
-    }
-    /// Performs an atomic compare and exchange operation with an epsilon tolerance.
-    /// Succeeds if the absolute difference between the current value and `old` is less than `eps`.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let result = elem.compare_exchange_epsilon(0, 42, 1);
-    /// }
-    ///```
-    pub fn compare_exchange_epsilon(&self, old: T, new: T, eps: T) -> Result<T, T> {
-        impl_compare_exchange_eps!(self, old, new, eps)
-    }
-    /// Atomically adds `val` to the current value and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_add(5);
-    /// }
-    ///```
-    pub fn fetch_add(&self, val: T) -> T {
-        impl_add_sub_and_or_xor!(self, fetch_add, val)
-    }
-    /// Atomically subtracts `val` from the current value and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_sub(5);
-    /// }
-    ///```
-    pub fn fetch_sub(&self, val: T) -> T {
-        impl_add_sub_and_or_xor!(self, fetch_sub, val)
-    }
-    /// Atomically multiplies the current value by `val` and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_mul(2);
-    /// }
-    ///```
-    pub fn fetch_mul(&self, val: T) -> T {
-        impl_mul_div!(self, * , val)
-    }
-    /// Atomically divides the current value by `val` and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_div(2);
-    /// }
-    ///```
-    pub fn fetch_div(&self, val: T) -> T {
-        impl_mul_div!(self, /, val)
-    }
-    /// Atomically computes the remainder of the current value divided by `val` and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_rem(3);
-    /// }
-    ///```
-    pub fn fetch_rem(&self, val: T) -> T {
-        impl_mul_div!(self, %, val)
-    }
-    /// Atomically left-shifts the current value by `val` bits and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_shl(2);
-    /// }
-    ///```
-    pub fn fetch_shl(&self, val: T) -> T {
-        //result.0 is old value, result.1 is new value
-        impl_shift!(self, <<, val)
-    }
-    /// Atomically right-shifts the current value by `val` bits and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_shr(2);
-    /// }
-    ///```
-    pub fn fetch_shr(&self, val: T) -> T {
-        //result.0 is old value, result.1 is new value
-        impl_shift!(self, >>, val)
-    }
-}
-
-impl<T: ElementBitWiseOps + 'static> NetworkAtomicElement<T> {
-    /// Atomically performs a bitwise AND of the current value with `val` and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_and(0xFF);
-    /// }
-    ///```
-    pub fn fetch_and(&self, val: T) -> T {
-        impl_add_sub_and_or_xor!(self, fetch_and, val)
-    }
-    /// Atomically performs a bitwise OR of the current value with `val` and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_or(0x01);
-    /// }
-    ///```
-    pub fn fetch_or(&self, val: T) -> T {
-        impl_add_sub_and_or_xor!(self, fetch_or, val)
-    }
-    /// Atomically performs a bitwise XOR of the current value with `val` and returns the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_xor(0xFF);
-    /// }
-    ///```
-    pub fn fetch_xor(&self, val: T) -> T {
-        impl_add_sub_and_or_xor!(self, fetch_xor, val)
-    }
-}
-
-impl<T: std::cmp::PartialOrd + Dist + 'static> NetworkAtomicElement<T> {
-    /// Atomically sets the current value to the max of the current value and `val`, returning the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_max(10);
-    /// }
-    ///```
-    pub fn fetch_max(&self, val: T) -> T {
-        impl_add_sub_and_or_xor!(self, fetch_max, val)
-    }
-
-    /// Atomically sets the current value to the min of the current value and `val`, returning the old value.
-    ///
-    /// # Examples
-    ///```no_run
-    /// use lamellar::array::prelude::*;
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, 100, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(ref array) = array {
-    ///     let local_data = array.local_data();
-    ///     let elem = local_data.at(0);
-    ///     let old = elem.fetch_min(10);
-    /// }
-    ///```
-    pub fn fetch_min(&self, val: T) -> T {
-        impl_add_sub_and_or_xor!(self, fetch_min, val)
-    }
-}
-
-impl<T: Dist + ElementArithmeticOps> AddAssign<T> for NetworkAtomicElement<T> {
-    fn add_assign(&mut self, val: T) {
-        self.fetch_add(val);
-    }
-}
-
-impl<T: Dist + ElementArithmeticOps> SubAssign<T> for NetworkAtomicElement<T> {
-    fn sub_assign(&mut self, val: T) {
-        self.fetch_sub(val);
-    }
-}
-
-impl<T: Dist + ElementArithmeticOps> MulAssign<T> for NetworkAtomicElement<T> {
-    fn mul_assign(&mut self, val: T) {
-        self.fetch_mul(val);
-    }
-}
-
-impl<T: Dist + ElementArithmeticOps> DivAssign<T> for NetworkAtomicElement<T> {
-    fn div_assign(&mut self, val: T) {
-        self.fetch_div(val);
-    }
-}
-
-impl<T: Dist + ElementArithmeticOps> RemAssign<T> for NetworkAtomicElement<T> {
-    fn rem_assign(&mut self, val: T) {
-        self.fetch_rem(val);
-    }
-}
-
-impl<T: Dist + ElementBitWiseOps> BitAndAssign<T> for NetworkAtomicElement<T> {
-    fn bitand_assign(&mut self, val: T) {
-        self.fetch_and(val);
-    }
-}
-
-impl<T: Dist + ElementBitWiseOps> BitOrAssign<T> for NetworkAtomicElement<T> {
-    fn bitor_assign(&mut self, val: T) {
-        self.fetch_or(val);
-    }
-}
-
-impl<T: Dist + ElementBitWiseOps> BitXorAssign<T> for NetworkAtomicElement<T> {
-    fn bitxor_assign(&mut self, val: T) {
-        self.fetch_xor(val);
-    }
-}
-
-impl<T: Dist + ElementShiftOps> ShlAssign<T> for NetworkAtomicElement<T> {
-    fn shl_assign(&mut self, val: T) {
-        self.fetch_shl(val);
-    }
-}
-
-impl<T: Dist + ElementShiftOps> ShrAssign<T> for NetworkAtomicElement<T> {
-    fn shr_assign(&mut self, val: T) {
-        self.fetch_shr(val);
-    }
-}
-
-impl<T: Dist + std::fmt::Debug> std::fmt::Debug for NetworkAtomicElement<T> {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{:?}", self.load())
-    }
-}
-
-/// Borrowed reference to a single element of a [NetworkAtomicArray].
-/// Zero Darc clone/drop cost — holds a plain `&'a NetworkAtomicArray<T>`.
-#[doc(hidden)]
 pub struct NetworkAtomicElementRef<'a, T: Remote> {
     pub(crate) array: &'a NetworkAtomicArray<T>,
     pub(crate) local_index: usize,
@@ -1422,6 +1047,21 @@ impl<'a, T: Dist> Iterator for __NetworkAtomicLocalDataIter<'a, T> {
 }
 
 impl<T: Dist + ArrayOps + std::default::Default> NetworkAtomicArray<T> {
+    #[doc(alias = "Collective")]
+    /// Construct a new strict NetworkAtomicArray of `array_size` elements laid out with `distribution` on the PEs of `team`.
+    ///
+    /// Unlike [AtomicArray], every element update is performed by the NIC (including updates to elements owned by
+    /// the calling PE), so it stays coherent with remote NIC atomics. On backends whose atomics are executed by the
+    /// target CPU this behaves like any other atomic array. Operations the NIC has no atomic for are emulated with a
+    /// compare-and-swap loop (with a one-time warning), or panic if the NIC has no compare-and-swap for `T`.
+    pub fn new<U: Clone + Into<IntoLamellarTeam>>(
+        team: U,
+        array_size: usize,
+        distribution: Distribution,
+    ) -> NetworkAtomicArrayHandle<T> {
+        Self::new_internal(team, array_size, distribution)
+    }
+
     // Send + Copy  == Dist
     pub(crate) fn new_internal<U: Clone + Into<IntoLamellarTeam>>(
         team: U,
@@ -1452,6 +1092,44 @@ impl<T: Dist + ArrayOps + std::default::Default> NetworkAtomicArray<T> {
 
 #[doc(hidden)]
 impl<T: Dist> NetworkAtomicArray<T> {
+    /// Print, per operation, how this array performs it on the current backend.
+    pub fn print_network_atomic_avail(&self) {
+        use crate::lamellae::CommInfo;
+        let comm = self.array.inner.data.team.lamellae.comm();
+        let domain = comm.atomic_domain();
+        let ops = self.op_support;
+        let native = "[NIC atomic]";
+        let other = if domain.is_cpu_coherent() {
+            "[Comm: AM, Op: CPU atomic]"
+        } else if ops.cas {
+            "[emulated: NIC compare-and-swap loop]"
+        } else {
+            "[unsupported: panics]"
+        };
+        let pick = |b: bool| if b { native } else { other };
+        println!(
+            "[LAMELLAR ATOMIC] NetworkAtomicArray<{}> (atomic domain: {:?}):\n load={}\n store={}\n swap={}\n compare_exchange={}\n add={}\n sub={}\n fetch_add={}\n fetch_sub={}\n prod={}\n fetch_prod={}\n bit_or={}\n fetch_bit_or={}\n bit_xor={}\n fetch_bit_xor={}\n bit_and={}\n fetch_bit_and={}",
+            std::any::type_name::<T>(),
+            domain,
+            pick(ops.load),
+            pick(ops.store),
+            pick(ops.swap),
+            pick(ops.cas),
+            pick(ops.add),
+            pick(ops.add),
+            pick(ops.fetch_add),
+            pick(ops.fetch_add),
+            pick(ops.prod),
+            pick(ops.fetch_prod),
+            pick(ops.bit_or),
+            pick(ops.fetch_bit_or),
+            pick(ops.bit_xor),
+            pick(ops.fetch_bit_xor),
+            pick(ops.bit_and),
+            pick(ops.fetch_bit_and),
+        );
+    }
+
     pub(crate) fn detect_op_support(array: &UnsafeArray<T>) -> UnsafeAtomicOpSupport {
         let comm = array.inner.data.team.lamellae.comm();
         let dummy_val = array.dummy_val();
@@ -1491,42 +1169,6 @@ impl<T: Dist> NetworkAtomicArray<T> {
 
     pub fn network_type(&self) -> NetworkAtomicType {
         self.orig_t
-    }
-    pub(crate) fn get_element(&self, index: usize) -> Option<NetworkAtomicElement<T>> {
-        // SAFETY: only the slice length is read; no element data is accessed.
-        if index < unsafe { self.__local_as_slice().len() } {
-            //We are only directly accessing the local slice for its len
-            Some(NetworkAtomicElement {
-                array: self.clone(),
-                local_index: index,
-            })
-        } else {
-            None
-        }
-    }
-
-    pub(crate) fn get_element_ref(&self, index: usize) -> Option<NetworkAtomicElementRef<'_, T>> {
-        // SAFETY: only the slice length is read; no element data is accessed.
-        if index < unsafe { self.__local_as_slice().len() } {
-            Some(NetworkAtomicElementRef {
-                array: self,
-                local_index: index,
-                cache: None,
-            })
-        } else {
-            None
-        }
-    }
-
-    /// An element reference that uses the caller's already computed local slice (`ptr`, `len`) instead of recomputing
-    /// it on every operation.  `index` must be below `len`.
-    pub(crate) fn get_element_ref_cached(&self, index: usize, ptr: *mut T, len: usize) -> NetworkAtomicElementRef<'_, T> {
-        debug_assert!(index < len);
-        NetworkAtomicElementRef {
-            array: self,
-            local_index: index,
-            cache: Some((ptr, len)),
-        }
     }
 }
 
@@ -1584,6 +1226,14 @@ impl<T: Dist> NetworkAtomicArray<T> {
             launched: false,
             outstanding_future: Box::pin(self.async_into()),
         }
+    }
+
+    /// Convert this array into an [AtomicArray] (Native or Generic, whose updates are executed by the owning PE's CPU).
+    ///
+    /// # Collective Operation
+    /// Requires all PEs associated with the array to await/block the handle, otherwise deadlock will occur.
+    pub fn into_atomic(self) -> IntoAtomicArrayHandle<T> {
+        self.array.into_atomic()
     }
 
     pub fn into_read_only(self) -> IntoReadOnlyArrayHandle<T> {
@@ -1658,16 +1308,6 @@ impl From<__NetworkAtomicByteArray> for __NativeAtomicByteArray {
 }
 
 //#[doc(hidden)]
-impl<T: Dist> From<NetworkAtomicArray<T>> for __AtomicByteArray {
-    fn from(array: NetworkAtomicArray<T>) -> Self {
-        __AtomicByteArray::NetworkAtomicByteArray(__NetworkAtomicByteArray {
-            array: array.array.into(),
-            orig_t: array.orig_t,
-        })
-    }
-}
-
-//#[doc(hidden)]
 impl<T: Dist> From<__NetworkAtomicByteArray> for NetworkAtomicArray<T> {
     fn from(array: __NetworkAtomicByteArray) -> Self {
         let array: UnsafeArray<T> = array.array.into();
@@ -1686,30 +1326,6 @@ impl<T: Dist> From<&__NetworkAtomicByteArray> for NetworkAtomicArray<T> {
     }
 }
 impl<T: Dist> From<&mut __NetworkAtomicByteArray> for NetworkAtomicArray<T> {
-    fn from(array: &mut __NetworkAtomicByteArray) -> Self {
-        array.clone().into()
-    }
-}
-
-//#[doc(hidden)]
-impl<T: Dist> From<__NetworkAtomicByteArray> for AtomicArray<T> {
-    fn from(array: __NetworkAtomicByteArray) -> Self {
-        let array: UnsafeArray<T> = array.array.into();
-        NetworkAtomicArray {
-            orig_t: NetworkAtomicType::of::<T>(),
-            op_support: NetworkAtomicArray::<T>::detect_op_support(&array),
-            collective_support: NetworkAtomicArray::<T>::detect_collective_support(&array),
-            array,
-        }
-        .into()
-    }
-}
-impl<T: Dist> From<&__NetworkAtomicByteArray> for AtomicArray<T> {
-    fn from(array: &__NetworkAtomicByteArray) -> Self {
-        array.clone().into()
-    }
-}
-impl<T: Dist> From<&mut __NetworkAtomicByteArray> for AtomicArray<T> {
     fn from(array: &mut __NetworkAtomicByteArray) -> Self {
         array.clone().into()
     }

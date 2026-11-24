@@ -107,7 +107,7 @@ fn main() {
     println!("\n--- Hardware vs AM Timing (usize vs UsizeWrap) ---");
     let bench_len = num_pes * 2048;
     let iters = 2048 * 8;
-    let bench_usize = AtomicArray::<usize>::new(&world, bench_len, Distribution::Block).block();
+    let bench_usize = NetworkAtomicArray::<usize>::new(&world, bench_len, Distribution::Block).block();
     let bench_wrap = AtomicArray::<UsizeWrap>::new(&world, bench_len, Distribution::Block).block();
 
     if my_pe == 0 {

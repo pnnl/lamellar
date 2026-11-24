@@ -269,6 +269,36 @@ pub(crate) trait CommProgress {
     fn barrier(&self);
 }
 
+/// Which coherence domain a backend's remote atomics live in.
+///
+/// Remote atomics executed by the target CPU (software atomics, shared-memory backends) are coherent with
+/// CPU atomics. Atomics executed by the NIC (e.g. mlx5 `ATOMIC_HCA`) are only atomic with respect to other
+/// NIC atomics, so CPU atomics and NIC atomics must never be mixed on one word.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AtomicDomain {
+    /// Atomics are coherent with CPU atomics.
+    Cpu,
+    /// Atomics are performed by the device and are not coherent with CPU atomics.
+    DeviceOnly,
+    /// Not known; treated like `DeviceOnly` by code that needs strict coherence.
+    Unknown,
+}
+
+impl AtomicDomain {
+    pub(crate) fn is_cpu_coherent(&self) -> bool {
+        matches!(self, AtomicDomain::Cpu)
+    }
+}
+
+/// The atomic domain of the UCX backends: UCX performs device (NIC) atomics unless `UCX_ATOMIC_MODE=cpu`
+/// makes it execute all atomics as software atomics on the target CPU.
+pub(crate) fn ucx_atomic_domain() -> AtomicDomain {
+    match std::env::var("UCX_ATOMIC_MODE") {
+        Ok(mode) if mode.eq_ignore_ascii_case("cpu") => AtomicDomain::Cpu,
+        _ => AtomicDomain::DeviceOnly,
+    }
+}
+
 #[enum_dispatch]
 pub(crate) trait CommInfo {
     fn my_pe(&self) -> usize;
@@ -282,6 +312,10 @@ pub(crate) trait CommInfo {
         Self: Sized,
     {
         self.atomic_avail::<T>()
+    }
+    /// The coherence domain of this backend's remote atomics. Defaults to `Cpu`.
+    fn atomic_domain(&self) -> AtomicDomain {
+        AtomicDomain::Cpu
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool;
 

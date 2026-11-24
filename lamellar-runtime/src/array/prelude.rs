@@ -10,6 +10,7 @@ pub use crate::array::iterator::one_sided_iterator::{OneSidedIterator, OneSidedI
 pub use crate::array::iterator::{LamellarArrayIterators, LamellarArrayMutIterators, Schedule};
 pub use crate::array::local_lock_atomic::{handle::LocalLockArrayHandle, LocalLockArray};
 pub use crate::array::native_atomic::NativeAtomicArray;
+pub use crate::array::network_atomic::{NetworkAtomicArray, NetworkAtomicArrayHandle};
 pub use crate::array::operations::{
     AccessOps, ArithmeticOps, ArrayOps as _ArrayOps, BitWiseOps, CompareExchangeEpsilonOps,
     CompareExchangeOps, ElementArithmeticOps, ElementBitWiseOps, ElementCompareEqOps,

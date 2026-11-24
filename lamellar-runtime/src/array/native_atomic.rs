@@ -1467,6 +1467,14 @@ impl<T: Dist> NativeAtomicArray<T> {
         }
     }
 
+    /// Convert this array into a strict [NetworkAtomicArray], where every element update is performed by the NIC.
+    ///
+    /// # Collective Operation
+    /// Requires all PEs associated with the array to await/block the handle, otherwise deadlock will occur.
+    pub fn into_network_atomic(self) -> IntoNetworkAtomicArrayHandle<T> {
+        self.array.into_network_atomic()
+    }
+
     pub fn into_read_only(self) -> IntoReadOnlyArrayHandle<T> {
         // println!("native into_read_only");
         self.array.into_read_only()

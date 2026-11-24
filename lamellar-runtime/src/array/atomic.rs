@@ -16,11 +16,9 @@ use crate::array::generic_atomic::{
 use crate::array::iterator::distributed_iterator::DistIteratorLauncher;
 use crate::array::iterator::local_iterator::LocalIteratorLauncher;
 use crate::array::native_atomic::{NativeAtomicElement, NativeAtomicElementRef};
-use crate::array::network_atomic::{NetworkAtomicElement, NetworkAtomicElementRef};
 use crate::{Darc, array::*};
 // use crate::darc::{Darc, DarcMode};
 use crate::barrier::BarrierHandle;
-use crate::lamellae::comm::CommInfo;
 use crate::lamellar_team::IntoLamellarTeam;
 use crate::memregion::Dist;
 use crate::scheduler::LamellarTask;
@@ -61,7 +59,6 @@ pub enum AtomicElement<T: Dist> {
     GenericAtomicElement(GenericAtomicElement<T>),
     /// This variant represents a local generic atomic element that uses a mutex to provide thread-safe access for types that do not have native atomic support but are used in a local context.
     LocalGenericAtomicElement(LocalGenericAtomicElement<T>),
-    NetworkAtomicElement(NetworkAtomicElement<T>),
 }
 
 impl<T: Dist> AtomicElement<T> {
@@ -88,7 +85,6 @@ impl<T: Dist> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.load(),
             AtomicElement::GenericAtomicElement(array) => array.load(),
             AtomicElement::LocalGenericAtomicElement(array) => array.load(),
-            AtomicElement::NetworkAtomicElement(array) => array.load(),
         }
     }
 
@@ -115,7 +111,6 @@ impl<T: Dist> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.store(val),
             AtomicElement::GenericAtomicElement(array) => array.store(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.store(val),
-            AtomicElement::NetworkAtomicElement(array) => array.store(val),
         }
     }
 
@@ -142,7 +137,6 @@ impl<T: Dist> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.swap(val),
             AtomicElement::GenericAtomicElement(array) => array.swap(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.swap(val),
-            AtomicElement::NetworkAtomicElement(array) => array.swap(val),
         }
     }
 }
@@ -171,7 +165,6 @@ impl<T: ElementArithmeticOps> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fetch_add(val),
             AtomicElement::GenericAtomicElement(array) => array.fetch_add(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.fetch_add(val),
-            AtomicElement::NetworkAtomicElement(array) => array.fetch_add(val),
         }
     }
     /// Atomically subtracts `val` from the current value, returning the previous value
@@ -197,7 +190,6 @@ impl<T: ElementArithmeticOps> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fetch_sub(val),
             AtomicElement::GenericAtomicElement(array) => array.fetch_sub(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.fetch_sub(val),
-            AtomicElement::NetworkAtomicElement(array) => array.fetch_sub(val),
         }
     }
 
@@ -224,7 +216,6 @@ impl<T: ElementArithmeticOps> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fetch_mul(val),
             AtomicElement::GenericAtomicElement(array) => array.fetch_mul(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.fetch_mul(val),
-            AtomicElement::NetworkAtomicElement(array) => array.fetch_mul(val),
         }
     }
 
@@ -251,7 +242,6 @@ impl<T: ElementArithmeticOps> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fetch_div(val),
             AtomicElement::GenericAtomicElement(array) => array.fetch_div(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.fetch_div(val),
-            AtomicElement::NetworkAtomicElement(array) => array.fetch_div(val),
         }
     }
 }
@@ -279,7 +269,6 @@ impl<T: Dist + std::cmp::Eq> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.compare_exchange(current, new),
             AtomicElement::GenericAtomicElement(array) => array.compare_exchange(current, new),
             AtomicElement::LocalGenericAtomicElement(array) => array.compare_exchange(current, new),
-            AtomicElement::NetworkAtomicElement(array) => array.compare_exchange(current, new),
         }
     }
 }
@@ -321,9 +310,6 @@ impl<T: Dist + std::cmp::PartialEq + std::cmp::PartialOrd + std::ops::Sub<Output
             AtomicElement::LocalGenericAtomicElement(array) => {
                 array.compare_exchange_epsilon(current, new, eps)
             }
-            AtomicElement::NetworkAtomicElement(array) => {
-                array.compare_exchange_epsilon(current, new, eps)
-            }
         }
     }
 }
@@ -348,7 +334,6 @@ impl<T: ElementBitWiseOps + 'static> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fetch_and(val),
             AtomicElement::GenericAtomicElement(array) => array.fetch_and(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.fetch_and(val),
-            AtomicElement::NetworkAtomicElement(array) => array.fetch_and(val),
         }
     }
     /// Atomically performs a bitwise or of `val` and the current value, returning the previous value
@@ -370,7 +355,6 @@ impl<T: ElementBitWiseOps + 'static> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fetch_or(val),
             AtomicElement::GenericAtomicElement(array) => array.fetch_or(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.fetch_or(val),
-            AtomicElement::NetworkAtomicElement(array) => array.fetch_or(val),
         }
     }
 }
@@ -395,7 +379,6 @@ impl<T: ElementShiftOps + 'static> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fetch_shl(val),
             AtomicElement::GenericAtomicElement(array) => array.fetch_shl(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.fetch_shl(val),
-            AtomicElement::NetworkAtomicElement(array) => array.fetch_shl(val),
         }
     }
     /// Atomically performs a right shift of `val` bits with the current value, returning the previous value
@@ -417,7 +400,6 @@ impl<T: ElementShiftOps + 'static> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fetch_shr(val),
             AtomicElement::GenericAtomicElement(array) => array.fetch_shr(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.fetch_shr(val),
-            AtomicElement::NetworkAtomicElement(array) => array.fetch_shr(val),
         }
     }
 }
@@ -428,7 +410,6 @@ impl<T: Dist + ElementArithmeticOps> AddAssign<T> for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.add_assign(val),
             AtomicElement::GenericAtomicElement(array) => array.add_assign(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.add_assign(val),
-            AtomicElement::NetworkAtomicElement(array) => array.add_assign(val),
         }
     }
 }
@@ -439,7 +420,6 @@ impl<T: Dist + ElementArithmeticOps> SubAssign<T> for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.sub_assign(val),
             AtomicElement::GenericAtomicElement(array) => array.sub_assign(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.sub_assign(val),
-            AtomicElement::NetworkAtomicElement(array) => array.sub_assign(val),
         }
     }
 }
@@ -450,7 +430,6 @@ impl<T: Dist + ElementArithmeticOps> MulAssign<T> for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.mul_assign(val),
             AtomicElement::GenericAtomicElement(array) => array.mul_assign(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.mul_assign(val),
-            AtomicElement::NetworkAtomicElement(array) => array.mul_assign(val),
         }
     }
 }
@@ -461,7 +440,6 @@ impl<T: Dist + ElementArithmeticOps> DivAssign<T> for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.div_assign(val),
             AtomicElement::GenericAtomicElement(array) => array.div_assign(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.div_assign(val),
-            AtomicElement::NetworkAtomicElement(array) => array.div_assign(val),
         }
     }
 }
@@ -472,7 +450,6 @@ impl<T: Dist + ElementArithmeticOps> RemAssign<T> for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.rem_assign(val),
             AtomicElement::GenericAtomicElement(array) => array.rem_assign(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.rem_assign(val),
-            AtomicElement::NetworkAtomicElement(array) => array.rem_assign(val),
         }
     }
 }
@@ -483,7 +460,6 @@ impl<T: Dist + ElementBitWiseOps> BitAndAssign<T> for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.bitand_assign(val),
             AtomicElement::GenericAtomicElement(array) => array.bitand_assign(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.bitand_assign(val),
-            AtomicElement::NetworkAtomicElement(array) => array.bitand_assign(val),
         }
     }
 }
@@ -494,7 +470,6 @@ impl<T: Dist + ElementBitWiseOps> BitOrAssign<T> for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.bitor_assign(val),
             AtomicElement::GenericAtomicElement(array) => array.bitor_assign(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.bitor_assign(val),
-            AtomicElement::NetworkAtomicElement(array) => array.bitor_assign(val),
         }
     }
 }
@@ -505,7 +480,6 @@ impl<T: Dist + ElementBitWiseOps> BitXorAssign<T> for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.bitxor_assign(val),
             AtomicElement::GenericAtomicElement(array) => array.bitxor_assign(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.bitxor_assign(val),
-            AtomicElement::NetworkAtomicElement(array) => array.bitxor_assign(val),
         }
     }
 }
@@ -516,7 +490,6 @@ impl<T: Dist + ElementShiftOps> ShlAssign<T> for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.shl_assign(val),
             AtomicElement::GenericAtomicElement(array) => array.shl_assign(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.shl_assign(val),
-            AtomicElement::NetworkAtomicElement(array) => array.shl_assign(val),
         }
     }
 }
@@ -527,7 +500,6 @@ impl<T: Dist + ElementShiftOps> ShrAssign<T> for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.shr_assign(val),
             AtomicElement::GenericAtomicElement(array) => array.shr_assign(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.shr_assign(val),
-            AtomicElement::NetworkAtomicElement(array) => array.shr_assign(val),
         }
     }
 }
@@ -538,7 +510,6 @@ impl<T: Dist + std::fmt::Debug> std::fmt::Debug for AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fmt(f),
             AtomicElement::GenericAtomicElement(array) => array.fmt(f),
             AtomicElement::LocalGenericAtomicElement(array) => array.fmt(f),
-            AtomicElement::NetworkAtomicElement(array) => array.fmt(f),
         }
     }
 }
@@ -564,7 +535,6 @@ impl<T: ElementMinMaxOps + 'static> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fetch_min(val),
             AtomicElement::GenericAtomicElement(array) => array.fetch_min(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.fetch_min(val),
-            AtomicElement::NetworkAtomicElement(array) => array.fetch_min(val),
         }
     }
     /// Atomically sets the element to `val` if `val` is larger than the current value, returning the previous value
@@ -587,7 +557,6 @@ impl<T: ElementMinMaxOps + 'static> AtomicElement<T> {
             AtomicElement::NativeAtomicElement(array) => array.fetch_max(val),
             AtomicElement::GenericAtomicElement(array) => array.fetch_max(val),
             AtomicElement::LocalGenericAtomicElement(array) => array.fetch_max(val),
-            AtomicElement::NetworkAtomicElement(array) => array.fetch_max(val),
         }
     }
 }
@@ -597,7 +566,6 @@ impl<T: ElementMinMaxOps + 'static> AtomicElement<T> {
 pub enum AtomicElementRef<'a, T: Dist> {
     NativeAtomicElementRef(NativeAtomicElementRef<'a, T>),
     GenericAtomicElementRef(GenericAtomicElementRef<'a, T>),
-    NetworkAtomicElementRef(NetworkAtomicElementRef<'a, T>),
 }
 
 impl<'a, T: Dist> AtomicElementRef<'a, T> {
@@ -620,7 +588,6 @@ impl<'a, T: Dist> AtomicElementRef<'a, T> {
         match self {
             AtomicElementRef::NativeAtomicElementRef(e) => e.load(),
             AtomicElementRef::GenericAtomicElementRef(e) => e.load(),
-            AtomicElementRef::NetworkAtomicElementRef(e) => e.load(),
         }
     }
     /// Stores `val` into the element atomically.
@@ -639,7 +606,6 @@ impl<'a, T: Dist> AtomicElementRef<'a, T> {
         match self {
             AtomicElementRef::NativeAtomicElementRef(e) => e.store(val),
             AtomicElementRef::GenericAtomicElementRef(e) => e.store(val),
-            AtomicElementRef::NetworkAtomicElementRef(e) => e.store(val),
         }
     }
     /// Atomically stores `val` and returns the previous value.
@@ -658,7 +624,6 @@ impl<'a, T: Dist> AtomicElementRef<'a, T> {
         match self {
             AtomicElementRef::NativeAtomicElementRef(e) => e.swap(val),
             AtomicElementRef::GenericAtomicElementRef(e) => e.swap(val),
-            AtomicElementRef::NetworkAtomicElementRef(e) => e.swap(val),
         }
     }
 }
@@ -680,7 +645,6 @@ impl<'a, T: ElementArithmeticOps> AtomicElementRef<'a, T> {
         match self {
             AtomicElementRef::NativeAtomicElementRef(e) => e.fetch_add(val),
             AtomicElementRef::GenericAtomicElementRef(e) => e.fetch_add(val),
-            AtomicElementRef::NetworkAtomicElementRef(e) => e.fetch_add(val),
         }
     }
     /// Atomically subtracts `val` from the element and returns the previous value.
@@ -699,7 +663,6 @@ impl<'a, T: ElementArithmeticOps> AtomicElementRef<'a, T> {
         match self {
             AtomicElementRef::NativeAtomicElementRef(e) => e.fetch_sub(val),
             AtomicElementRef::GenericAtomicElementRef(e) => e.fetch_sub(val),
-            AtomicElementRef::NetworkAtomicElementRef(e) => e.fetch_sub(val),
         }
     }
 }
@@ -723,7 +686,6 @@ impl<'a, T: ElementMinMaxOps + 'static> AtomicElementRef<'a, T> {
         match self {
             AtomicElementRef::NativeAtomicElementRef(e) => e.fetch_min(val),
             AtomicElementRef::GenericAtomicElementRef(e) => e.fetch_min(val),
-            AtomicElementRef::NetworkAtomicElementRef(e) => e.fetch_min(val),
         }
     }
     /// Atomically sets the element to `val` if `val` is larger than the current value, returning the previous value.
@@ -744,7 +706,6 @@ impl<'a, T: ElementMinMaxOps + 'static> AtomicElementRef<'a, T> {
         match self {
             AtomicElementRef::NativeAtomicElementRef(e) => e.fetch_max(val),
             AtomicElementRef::GenericAtomicElementRef(e) => e.fetch_max(val),
-            AtomicElementRef::NetworkAtomicElementRef(e) => e.fetch_max(val),
         }
     }
 }
@@ -766,7 +727,6 @@ impl<'a, T: Dist + std::cmp::Eq> AtomicElementRef<'a, T> {
         match self {
             AtomicElementRef::NativeAtomicElementRef(e) => e.compare_exchange(current, new),
             AtomicElementRef::GenericAtomicElementRef(e) => e.compare_exchange(current, new),
-            AtomicElementRef::NetworkAtomicElementRef(e) => e.compare_exchange(current, new),
         }
     }
 }
@@ -776,7 +736,6 @@ impl<'a, T: Dist + std::fmt::Debug> std::fmt::Debug for AtomicElementRef<'a, T> 
         match self {
             AtomicElementRef::NativeAtomicElementRef(e) => e.fmt(f),
             AtomicElementRef::GenericAtomicElementRef(e) => e.fmt(f),
-            AtomicElementRef::NetworkAtomicElementRef(e) => e.fmt(f),
         }
     }
 }
@@ -800,8 +759,6 @@ pub enum AtomicArray<T: Dist> {
     NativeAtomicArray(NativeAtomicArray<T>),
     /// an array containing generic types, each protected by a mutex
     GenericAtomicArray(GenericAtomicArray<T>),
-    /// an array containing network accelerated atomic types
-    NetworkAtomicArray(NetworkAtomicArray<T>),
 }
 
 impl<T: Dist> DistIteratorLauncher for AtomicArray<T> {}
@@ -813,7 +770,6 @@ impl<T: Dist + 'static> crate::active_messaging::DarcSerde for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.ser(num_pes, darcs),
             AtomicArray::GenericAtomicArray(array) => array.ser(num_pes, darcs),
-            AtomicArray::NetworkAtomicArray(array) => array.ser(num_pes, darcs),
         }
     }
     // fn des(&self, cur_pe: Result<usize, crate::IdError>) {
@@ -830,14 +786,12 @@ impl<T: Dist> SubArray<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.sub_array(range).into(),
             AtomicArray::GenericAtomicArray(array) => array.sub_array(range).into(),
-            AtomicArray::NetworkAtomicArray(array) => array.sub_array(range).into(),
         }
     }
     fn global_index(&self, sub_index: usize) -> usize {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.global_index(sub_index).into(),
             AtomicArray::GenericAtomicArray(array) => array.global_index(sub_index).into(),
-            AtomicArray::NetworkAtomicArray(array) => array.global_index(sub_index).into(),
         }
     }
 }
@@ -853,7 +807,6 @@ impl<T: Dist> ActiveMessaging for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.exec_am_all(am),
             AtomicArray::GenericAtomicArray(array) => array.exec_am_all(am),
-            AtomicArray::NetworkAtomicArray(array) => array.exec_am_all(am),
         }
     }
     fn exec_am_pe<F>(&self, pe: usize, am: F) -> Self::SinglePeAmHandle<F::Output>
@@ -863,7 +816,6 @@ impl<T: Dist> ActiveMessaging for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.exec_am_pe(pe, am),
             AtomicArray::GenericAtomicArray(array) => array.exec_am_pe(pe, am),
-            AtomicArray::NetworkAtomicArray(array) => array.exec_am_pe(pe, am),
         }
     }
     fn exec_am_local<F>(&self, am: F) -> Self::LocalAmHandle<F::Output>
@@ -873,21 +825,18 @@ impl<T: Dist> ActiveMessaging for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.exec_am_local(am),
             AtomicArray::GenericAtomicArray(array) => array.exec_am_local(am),
-            AtomicArray::NetworkAtomicArray(array) => array.exec_am_local(am),
         }
     }
     fn wait_all(&self) {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.wait_all(),
             AtomicArray::GenericAtomicArray(array) => array.wait_all(),
-            AtomicArray::NetworkAtomicArray(array) => array.wait_all(),
         }
     }
     fn await_all(&self) -> impl Future<Output = ()> + Send {
         let fut: Pin<Box<dyn Future<Output = ()> + Send>> = match self {
             AtomicArray::NativeAtomicArray(array) => Box::pin(array.await_all()),
             AtomicArray::GenericAtomicArray(array) => Box::pin(array.await_all()),
-            AtomicArray::NetworkAtomicArray(array) => Box::pin(array.await_all()),
         };
         fut
     }
@@ -895,14 +844,12 @@ impl<T: Dist> ActiveMessaging for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.barrier(),
             AtomicArray::GenericAtomicArray(array) => array.barrier(),
-            AtomicArray::NetworkAtomicArray(array) => array.barrier(),
         }
     }
     fn async_barrier(&self) -> BarrierHandle {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.async_barrier(),
             AtomicArray::GenericAtomicArray(array) => array.async_barrier(),
-            AtomicArray::NetworkAtomicArray(array) => array.async_barrier(),
         }
     }
     fn spawn<F>(&self, f: F) -> LamellarTask<F::Output>
@@ -912,14 +859,12 @@ impl<T: Dist> ActiveMessaging for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.spawn(f),
             AtomicArray::GenericAtomicArray(array) => array.spawn(f),
-            AtomicArray::NetworkAtomicArray(array) => array.spawn(f),
         }
     }
     fn block_on<F: Future>(&self, f: F) -> F::Output {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.block_on(f),
             AtomicArray::GenericAtomicArray(array) => array.block_on(f),
-            AtomicArray::NetworkAtomicArray(array) => array.block_on(f),
         }
     }
     fn block_on_all<I>(&self, iter: I) -> Vec<<<I as IntoIterator>::Item as Future>::Output>
@@ -931,7 +876,6 @@ impl<T: Dist> ActiveMessaging for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.block_on_all(iter),
             AtomicArray::GenericAtomicArray(array) => array.block_on_all(iter),
-            AtomicArray::NetworkAtomicArray(array) => array.block_on_all(iter),
         }
     }
 }
@@ -948,7 +892,6 @@ impl<T: Dist> ActiveMessaging for AtomicArray<T> {
 pub enum __AtomicByteArray {
     NativeAtomicByteArray(__NativeAtomicByteArray),
     GenericAtomicByteArray(__GenericAtomicByteArray),
-    NetworkAtomicByteArray(__NetworkAtomicByteArray),
 }
 
 impl __AtomicByteArray {
@@ -960,9 +903,6 @@ impl __AtomicByteArray {
             __AtomicByteArray::GenericAtomicByteArray(array) => {
                 array.array.inner.data.inner().darc_rt_team()
             }
-            __AtomicByteArray::NetworkAtomicByteArray(array) => {
-                array.array.inner.data.inner().darc_rt_team()
-            }
         }
     }
 
@@ -970,7 +910,6 @@ impl __AtomicByteArray {
         match self {
             __AtomicByteArray::NativeAtomicByteArray(array) => array.array.inner.num_elems_local(),
             __AtomicByteArray::GenericAtomicByteArray(array) => array.array.inner.num_elems_local(),
-            __AtomicByteArray::NetworkAtomicByteArray(array) => array.array.inner.num_elems_local(),
         }
     }
 
@@ -981,7 +920,6 @@ impl __AtomicByteArray {
         match self {
             __AtomicByteArray::NativeAtomicByteArray(array) => array.array.inner.spawn(f),
             __AtomicByteArray::GenericAtomicByteArray(array) => array.array.inner.spawn(f),
-            __AtomicByteArray::NetworkAtomicByteArray(array) => array.array.inner.spawn(f),
         }
     }
 }
@@ -991,7 +929,6 @@ impl crate::active_messaging::DarcSerde for __AtomicByteArray {
         match self {
             __AtomicByteArray::NativeAtomicByteArray(array) => array.ser(num_pes, darcs),
             __AtomicByteArray::GenericAtomicByteArray(array) => array.ser(num_pes, darcs),
-            __AtomicByteArray::NetworkAtomicByteArray(array) => array.ser(num_pes, darcs),
         }
     }
 
@@ -1160,10 +1097,6 @@ impl<T: Dist + 'static> AtomicLocalData<T> {
     ///```
     pub fn at_ref(&self, index: usize) -> AtomicElementRef<'_, T> {
         match (self.cache, &self.array) {
-            (Some((ptr, len)), AtomicArray::NetworkAtomicArray(array)) => {
-                assert!(index < len, "AtomicLocalData index {index} out of bounds");
-                return AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref_cached(index, ptr, len));
-            }
             (Some((ptr, len)), AtomicArray::NativeAtomicArray(array)) => {
                 assert!(index < len, "AtomicLocalData index {index} out of bounds");
                 return AtomicElementRef::NativeAtomicElementRef(array.get_element_ref_cached(index, ptr, len));
@@ -1179,9 +1112,6 @@ impl<T: Dist + 'static> AtomicLocalData<T> {
     /// Like [`at_ref`](AtomicLocalData::at_ref), but returns `None` if `index` is out of bounds.
     pub fn get_ref(&self, index: usize) -> Option<AtomicElementRef<'_, T>> {
         match (self.cache, &self.array) {
-            (Some((ptr, len)), AtomicArray::NetworkAtomicArray(array)) => {
-                return (index < len).then(|| AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref_cached(index, ptr, len)));
-            }
             (Some((ptr, len)), AtomicArray::NativeAtomicArray(array)) => {
                 return (index < len).then(|| AtomicElementRef::NativeAtomicElementRef(array.get_element_ref_cached(index, ptr, len)));
             }
@@ -1212,35 +1142,6 @@ impl<T: Dist + ArrayOps + std::default::Default + 'static> AtomicArray<T> {
     ///```
     pub fn print_network_atomic_avail(&self) {
         match self {
-            AtomicArray::NetworkAtomicArray(array) => {
-                let ops = array.op_support;
-                let n_s = "[Comm: NIC RDMA, Op: NIC Atomic]";
-                let s = "[Comm: AM, Op: CPU atomic]";
-                println!(
-                    "[LAMELLAR ATOMIC] AtomicArray<{}> [CPU + NIC HW atomic support]:\n load={}\n store={}\n swap={}\n compare_exchange={}\n add={}\n sub={}\n fetch_add={}\n fetch_sub={}\n prod={}\n fetch_prod={}\n bit_or={}\n fetch_bit_or={}\n bit_xor={}\n fetch_bit_xor={}\n bit_and={}\n fetch_bit_and={}\n min={}\n fetch_min={}\n max={}\n fetch_max={}",
-                    type_name::<T>(),
-                    if ops.load { n_s } else { s },
-                    if ops.store { n_s } else { s },
-                    if ops.swap { n_s } else { s },
-                    if ops.cas { n_s } else { s },
-                    if ops.add { n_s } else { s },
-                    if ops.add { n_s } else { s }, // sub uses add capability
-                    if ops.fetch_add { n_s } else { s },
-                    if ops.fetch_add { n_s } else { s }, // fetch_sub uses fetch_add capability
-                    if ops.prod { n_s } else { s },
-                    if ops.fetch_prod { n_s } else { s },
-                    if ops.bit_or { n_s } else { s },
-                    if ops.fetch_bit_or { n_s } else { s },
-                    if ops.bit_xor { n_s } else { s },
-                    if ops.fetch_bit_xor { n_s } else { s },
-                    if ops.bit_and { n_s } else { s },
-                    if ops.fetch_bit_and { n_s } else { s },
-                    if ops.min { n_s } else { s },
-                    if ops.fetch_min { n_s } else { s },
-                    if ops.max { n_s } else { s },
-                    if ops.fetch_max { n_s } else { s },
-                );
-            }
             AtomicArray::NativeAtomicArray(_) => {
                 let s = "[Comm: AM, Op: CPU atomic]";
                 println!(
@@ -1277,9 +1178,7 @@ impl<T: Dist + ArrayOps + std::default::Default + 'static> AtomicArray<T> {
         distribution: Distribution,
     ) -> AtomicArrayHandle<T> {
         let team: Darc<LamellarTeamRT> = team.into().team.clone();
-        if team.lamellae.comm().atomic_avail::<T>() {
-            NetworkAtomicArray::new_internal(team, array_size, distribution).into()
-        } else if NATIVE_ATOMICS.contains(&TypeId::of::<T>()) {
+        if NATIVE_ATOMICS.contains(&TypeId::of::<T>()) {
             NativeAtomicArray::new_internal(team, array_size, distribution).into()
         } else {
             GenericAtomicArray::new(team, array_size, distribution).into()
@@ -1291,7 +1190,6 @@ impl<T: Dist + 'static> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => Some(array.get_element(index)?.into()),
             AtomicArray::GenericAtomicArray(array) => Some(array.get_element(index)?.into()),
-            AtomicArray::NetworkAtomicArray(array) => Some(array.get_element(index)?.into()),
         }
     }
 
@@ -1299,10 +1197,6 @@ impl<T: Dist + 'static> AtomicArray<T> {
     pub(crate) fn local_slice_cache(&self) -> Option<(*mut T, usize)> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                let slice = unsafe { array.__local_as_mut_slice() };
-                Some((slice.as_mut_ptr(), slice.len()))
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
                 let slice = unsafe { array.__local_as_mut_slice() };
                 Some((slice.as_mut_ptr(), slice.len()))
             }
@@ -1317,9 +1211,6 @@ impl<T: Dist + 'static> AtomicArray<T> {
             ),
             AtomicArray::GenericAtomicArray(array) => Some(
                 AtomicElementRef::GenericAtomicElementRef(array.get_element_ref(index)?),
-            ),
-            AtomicArray::NetworkAtomicArray(array) => Some(
-                AtomicElementRef::NetworkAtomicElementRef(array.get_element_ref(index)?),
             ),
         }
     }
@@ -1344,7 +1235,6 @@ impl<T: Dist> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.use_distribution(distribution).into(),
             AtomicArray::GenericAtomicArray(array) => array.use_distribution(distribution).into(),
-            AtomicArray::NetworkAtomicArray(array) => array.use_distribution(distribution).into(),
         }
     }
 
@@ -1409,8 +1299,6 @@ impl<T: Dist> AtomicArray<T> {
             AtomicArray::NativeAtomicArray(array) => unsafe { array.__local_as_slice() },
             // SAFETY: forwarded from this function's contract.
             AtomicArray::GenericAtomicArray(array) => unsafe { array.__local_as_slice() },
-            // SAFETY: forwarded from this function's contract.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.__local_as_slice() },
         }
     }
     #[doc(hidden)]
@@ -1424,8 +1312,6 @@ impl<T: Dist> AtomicArray<T> {
             AtomicArray::NativeAtomicArray(array) => unsafe { array.__local_as_mut_slice() },
             // SAFETY: forwarded from this function's contract.
             AtomicArray::GenericAtomicArray(array) => unsafe { array.__local_as_mut_slice() },
-            // SAFETY: forwarded from this function's contract.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.__local_as_mut_slice() },
         }
     }
 
@@ -1495,7 +1381,17 @@ impl<T: Dist> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.into_unsafe(),
             AtomicArray::GenericAtomicArray(array) => array.into_unsafe(),
-            AtomicArray::NetworkAtomicArray(array) => array.into_unsafe(),
+        }
+    }
+
+    /// Convert this array into a strict [NetworkAtomicArray], where every element update is performed by the NIC.
+    ///
+    /// # Collective Operation
+    /// Requires all PEs associated with the array to await/block the handle, otherwise deadlock will occur.
+    pub fn into_network_atomic(self) -> IntoNetworkAtomicArrayHandle<T> {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.into_network_atomic(),
+            AtomicArray::GenericAtomicArray(array) => array.into_network_atomic(),
         }
     }
     // pub fn into_local_only(self) -> LocalOnlyArray<T> {
@@ -1568,7 +1464,6 @@ impl<T: Dist> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.array.into_read_only(),
             AtomicArray::GenericAtomicArray(array) => array.array.into_read_only(),
-            AtomicArray::NetworkAtomicArray(array) => array.array.into_read_only(),
         }
     }
 
@@ -1634,7 +1529,6 @@ impl<T: Dist> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.array.into_local_lock(),
             AtomicArray::GenericAtomicArray(array) => array.array.into_local_lock(),
-            AtomicArray::NetworkAtomicArray(array) => array.array.into_local_lock(),
         }
     }
 
@@ -1700,7 +1594,6 @@ impl<T: Dist> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.array.into_global_lock(),
             AtomicArray::GenericAtomicArray(array) => array.array.into_global_lock(),
-            AtomicArray::NetworkAtomicArray(array) => array.array.into_global_lock(),
         }
     }
 }
@@ -1716,9 +1609,7 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Ato
 impl<T: Dist + 'static> AsyncFrom<UnsafeArray<T>> for AtomicArray<T> {
     async fn async_from(array: UnsafeArray<T>) -> Self {
         // println!("Converting from UnsafeArray to AtomicArray");
-        if array.inner.data.team.lamellae.comm().atomic_avail::<T>() {
-            NetworkAtomicArray::async_from(array).await.into()
-        } else if NATIVE_ATOMICS.contains(&TypeId::of::<T>()) {
+        if NATIVE_ATOMICS.contains(&TypeId::of::<T>()) {
             NativeAtomicArray::async_from(array).await.into()
         } else {
             GenericAtomicArray::async_from(array).await.into()
@@ -1731,7 +1622,6 @@ impl<T: Dist> From<AtomicArray<T>> for __AtomicByteArray {
         match array {
             AtomicArray::NativeAtomicArray(array) => array.into(),
             AtomicArray::GenericAtomicArray(array) => array.into(),
-            AtomicArray::NetworkAtomicArray(array) => array.into(),
         }
     }
 }
@@ -1741,7 +1631,6 @@ impl<T: Dist> From<AtomicArray<T>> for LamellarByteArray {
         match array {
             AtomicArray::NativeAtomicArray(array) => array.into(),
             AtomicArray::GenericAtomicArray(array) => array.into(),
-            AtomicArray::NetworkAtomicArray(array) => array.into(),
         }
     }
 }
@@ -1761,7 +1650,6 @@ impl<T: Dist> From<__AtomicByteArray> for AtomicArray<T> {
         match array {
             __AtomicByteArray::NativeAtomicByteArray(array) => array.into(),
             __AtomicByteArray::GenericAtomicByteArray(array) => array.into(),
-            __AtomicByteArray::NetworkAtomicByteArray(array) => array.into(),
         }
     }
 }
@@ -1771,7 +1659,6 @@ impl<T: Dist> From<&__AtomicByteArray> for AtomicArray<T> {
         match array {
             __AtomicByteArray::NativeAtomicByteArray(array) => array.into(),
             __AtomicByteArray::GenericAtomicByteArray(array) => array.into(),
-            __AtomicByteArray::NetworkAtomicByteArray(array) => array.into(),
         }
     }
 }
@@ -1781,7 +1668,6 @@ impl<T: Dist> From<&mut __AtomicByteArray> for AtomicArray<T> {
         match array {
             __AtomicByteArray::NativeAtomicByteArray(array) => array.into(),
             __AtomicByteArray::GenericAtomicByteArray(array) => array.into(),
-            __AtomicByteArray::NetworkAtomicByteArray(array) => array.into(),
         }
     }
 }
@@ -1836,7 +1722,6 @@ impl<T: Dist + AmDist + 'static> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.registered_reduce(reduction),
             AtomicArray::GenericAtomicArray(array) => array.registered_reduce(reduction),
-            AtomicArray::NetworkAtomicArray(array) => array.registered_reduce(reduction),
         }
     }
 }
@@ -1886,7 +1771,6 @@ impl<T: Dist + AmDist + ElementArithmeticOps + 'static> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.sum(),
             AtomicArray::GenericAtomicArray(array) => array.sum(),
-            AtomicArray::NetworkAtomicArray(array) => array.sum(),
         }
     }
 
@@ -1930,7 +1814,6 @@ impl<T: Dist + AmDist + ElementArithmeticOps + 'static> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.prod(),
             AtomicArray::GenericAtomicArray(array) => array.prod(),
-            AtomicArray::NetworkAtomicArray(array) => array.prod(),
         }
     }
 }
@@ -1972,7 +1855,6 @@ impl<T: Dist + AmDist + ElementComparePartialEqOps + 'static> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.max(),
             AtomicArray::GenericAtomicArray(array) => array.max(),
-            AtomicArray::NetworkAtomicArray(array) => array.max(),
         }
     }
 
@@ -2015,7 +1897,6 @@ impl<T: Dist + AmDist + ElementComparePartialEqOps + 'static> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.min(),
             AtomicArray::GenericAtomicArray(array) => array.min(),
-            AtomicArray::NetworkAtomicArray(array) => array.min(),
         }
     }
 }
@@ -2053,7 +1934,6 @@ impl<T: Dist + AmDist + ElementBitWiseOps + 'static> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.and(),
             AtomicArray::GenericAtomicArray(array) => array.and(),
-            AtomicArray::NetworkAtomicArray(array) => array.and(),
         }
     }
 
@@ -2089,7 +1969,6 @@ impl<T: Dist + AmDist + ElementBitWiseOps + 'static> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.or(),
             AtomicArray::GenericAtomicArray(array) => array.or(),
-            AtomicArray::NetworkAtomicArray(array) => array.or(),
         }
     }
 
@@ -2125,7 +2004,6 @@ impl<T: Dist + AmDist + ElementBitWiseOps + 'static> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.xor(),
             AtomicArray::GenericAtomicArray(array) => array.xor(),
-            AtomicArray::NetworkAtomicArray(array) => array.xor(),
         }
     }
 }
@@ -2155,7 +2033,6 @@ impl<T: Dist + std::fmt::Debug> AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.print(),
             AtomicArray::GenericAtomicArray(array) => array.print(),
-            AtomicArray::NetworkAtomicArray(array) => array.print(),
         }
     }
 }
@@ -2165,7 +2042,6 @@ impl<T: Dist + std::fmt::Debug> ArrayPrint<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.print(),
             AtomicArray::GenericAtomicArray(array) => array.print(),
-            AtomicArray::NetworkAtomicArray(array) => array.print(),
         }
     }
 }

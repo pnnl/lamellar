@@ -55,9 +55,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn sum_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            // SAFETY: the caller upholds the local-range, collective-order and access-exclusion requirements for
-            // the entire operation; dispatch preserves the array, range and returned handle's lifetime.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.sum_all(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.sum_all(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -92,9 +89,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn prod_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            // SAFETY: the caller upholds the local-range, collective-order and access-exclusion requirements for
-            // the entire operation; dispatch preserves the array, range and returned handle's lifetime.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.prod_all(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.prod_all(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -131,9 +125,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn max_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            // SAFETY: the caller upholds the local-range, collective-order and access-exclusion requirements for
-            // the entire operation; dispatch preserves the array, range and returned handle's lifetime.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.max_all(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.max_all(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -168,9 +159,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn min_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            // SAFETY: the caller upholds the local-range, collective-order and access-exclusion requirements for
-            // the entire operation; dispatch preserves the array, range and returned handle's lifetime.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.min_all(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.min_all(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -209,8 +197,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            // SAFETY: the caller upholds the range, ordering and access requirements; forwarding changes none.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_and_all(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_and_all(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -247,8 +233,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            // SAFETY: the caller upholds the range, ordering and access requirements; forwarding changes none.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_xor_all(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_xor_all(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -281,8 +265,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn bit_or_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
         match self {
-            // SAFETY: the caller upholds the range, ordering and access requirements; forwarding changes none.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_or_all(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_or_all(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -326,9 +308,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies disjoint valid ranges and excludes conflicting access until completion;
-            // dispatch transfers the same buffer and forwards the range unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.sum_all_into_buffer(index, len, buffer) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.sum_all_into_buffer(index, len, buffer) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -370,11 +349,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies disjoint valid ranges and excludes conflicting access until completion;
-            // dispatch transfers the same buffer and forwards the range unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.prod_all_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.prod_all_into_buffer(index, len, buffer) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -420,9 +394,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies disjoint valid ranges and excludes conflicting access until completion;
-            // dispatch transfers the same buffer and forwards the range unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.max_all_into_buffer(index, len, buffer) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.max_all_into_buffer(index, len, buffer) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -464,9 +435,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies disjoint valid ranges and excludes conflicting access until completion;
-            // dispatch transfers the same buffer and forwards the range unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.min_all_into_buffer(index, len, buffer) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.min_all_into_buffer(index, len, buffer) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -510,11 +478,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies valid disjoint input/output and excludes conflicting access through
-            // completion; forwarding preserves those ranges and transfers the buffer unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.bit_and_all_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.bit_and_all_into_buffer(index, len, buffer)
@@ -560,11 +523,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies valid disjoint input/output and excludes conflicting access through
-            // completion; forwarding preserves those ranges and transfers the buffer unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.bit_xor_all_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.bit_xor_all_into_buffer(index, len, buffer)
@@ -610,11 +568,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies valid disjoint input/output and excludes conflicting access through
-            // completion; forwarding preserves those ranges and transfers the buffer unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.bit_or_all_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.bit_or_all_into_buffer(index, len, buffer)
@@ -657,12 +610,9 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn sum_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
-        src_and_dst: LamellarBuffer<T, B>,
+        _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies compatible participation and exclusive initialized buffer access until
-            // completion; forwarding transfers the same input/output buffer unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.sum_all_in_place(src_and_dst) },
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -707,12 +657,9 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn max_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
-        src_and_dst: LamellarBuffer<T, B>,
+        _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies compatible participation and exclusive initialized buffer access until
-            // completion; forwarding transfers the same input/output buffer unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.max_all_in_place(src_and_dst) },
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -757,12 +704,9 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn min_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
-        src_and_dst: LamellarBuffer<T, B>,
+        _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies compatible participation and exclusive initialized buffer access until
-            // completion; forwarding transfers the same input/output buffer unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.min_all_in_place(src_and_dst) },
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -807,12 +751,9 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn prod_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
-        src_and_dst: LamellarBuffer<T, B>,
+        _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            // SAFETY: the caller supplies compatible participation and exclusive initialized buffer access until
-            // completion; forwarding transfers the same input/output buffer unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.prod_all_in_place(src_and_dst) },
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -859,12 +800,9 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn bit_and_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
-        src_and_dst: LamellarBuffer<T, B>,
+        _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible collective participation and exclusive initialized buffer
-            // access through completion; forwarding transfers the same input/output buffer unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_and_all_in_place(src_and_dst) },
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -902,12 +840,9 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn bit_xor_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
-        src_and_dst: LamellarBuffer<T, B>,
+        _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible collective participation and exclusive initialized buffer
-            // access through completion; forwarding transfers the same input/output buffer unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_xor_all_in_place(src_and_dst) },
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -945,12 +880,9 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn bit_or_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
-        src_and_dst: LamellarBuffer<T, B>,
+        _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible collective participation and exclusive initialized buffer
-            // access through completion; forwarding transfers the same input/output buffer unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_or_all_in_place(src_and_dst) },
             _ => {
                 todo!(
                     "collective reduce operations currently only supported on network atomic arrays"
@@ -992,9 +924,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid ranges/root, compatible participation and exclusive access
-            // through completion; forwarding preserves the root, range and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.sum_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.sum_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1033,9 +962,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid ranges/root, compatible participation and exclusive access
-            // through completion; forwarding preserves the root, range and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.prod_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.prod_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1076,9 +1002,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid ranges/root, compatible participation and exclusive access
-            // through completion; forwarding preserves the root, range and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.max_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.max_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1117,9 +1040,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid ranges/root, compatible participation and exclusive access
-            // through completion; forwarding preserves the root, range and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.min_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.min_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1160,9 +1080,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid ranges/root, compatible participation and exclusive access
-            // through completion; forwarding preserves the root, range and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_and_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_and_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1201,9 +1118,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid ranges/root, compatible participation and exclusive access
-            // through completion; forwarding preserves the root, range and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_xor_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_xor_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1242,9 +1156,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid ranges/root, compatible participation and exclusive access
-            // through completion; forwarding preserves the root, range and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_or_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_or_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1289,11 +1200,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible root selection, valid disjoint ranges and exclusion
-            // through completion; dispatch preserves participation and transfers the target unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.sum_at_pe_into_buffer(index, len, target)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.sum_at_pe_into_buffer(index, len, target)
@@ -1340,11 +1246,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible root selection, valid disjoint ranges and exclusion
-            // through completion; dispatch preserves participation and transfers the target unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.prod_at_pe_into_buffer(index, len, target)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.prod_at_pe_into_buffer(index, len, target)
@@ -1393,11 +1294,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible root selection, valid disjoint ranges and exclusion
-            // through completion; dispatch preserves participation and transfers the target unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.max_at_pe_into_buffer(index, len, target)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.max_at_pe_into_buffer(index, len, target)
@@ -1444,11 +1340,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible root selection, valid disjoint ranges and exclusion
-            // through completion; dispatch preserves participation and transfers the target unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.min_at_pe_into_buffer(index, len, target)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.min_at_pe_into_buffer(index, len, target)
@@ -1497,11 +1388,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible root selection, valid disjoint ranges and exclusion
-            // through completion; dispatch preserves participation and transfers the target unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.bit_and_at_pe_into_buffer(index, len, target)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.bit_and_at_pe_into_buffer(index, len, target)
@@ -1548,11 +1434,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible root selection, valid disjoint ranges and exclusion
-            // through completion; dispatch preserves participation and transfers the target unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.bit_xor_at_pe_into_buffer(index, len, target)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.bit_xor_at_pe_into_buffer(index, len, target)
@@ -1599,11 +1480,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible root selection, valid disjoint ranges and exclusion
-            // through completion; dispatch preserves participation and transfers the target unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.bit_or_at_pe_into_buffer(index, len, target)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.bit_or_at_pe_into_buffer(index, len, target)
@@ -1714,9 +1590,6 @@ impl<T: Dist + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn gather_all(&self, index: usize, len: usize) -> ArrayCollectiveAllGatherHandle<T> {
         match self {
-            // SAFETY: the caller supplies valid input and compatible participation through completion;
-            // forwarding preserves the selected array, range and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.gather_all(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.gather_all(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1758,11 +1631,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllGatherIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible participation, valid disjoint input/output and access
-            // exclusion until completion; forwarding transfers the buffer and range unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.gather_all_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.gather_all_into_buffer(index, len, buffer)
@@ -1806,9 +1674,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         pe: usize,
     ) -> ArrayCollectiveGatherHandle<T> {
         match self {
-            // SAFETY: the caller supplies valid ranges/root and compatible participation with no conflicting
-            // access until completion; dispatch forwards the same arguments and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.gather_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.gather_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1852,11 +1717,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         target: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveGatherIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees a consistent root, valid disjoint ranges and access exclusion
-            // through completion; dispatch preserves participation and transfers the target unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.gather_at_pe_into_buffer(index, len, target)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.gather_at_pe_into_buffer(index, len, target)
@@ -1896,9 +1756,6 @@ impl<T: Dist + Default> AtomicArray<T> {
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn alltoall(&self, index: usize, len: usize) -> ArrayCollectiveAllToAllHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid ranges, compatible participation and access exclusion;
-            // forwarding preserves the selected array, range and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.alltoall(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.alltoall(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1939,11 +1796,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllToAllIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible counts/order, valid disjoint ranges and access exclusion
-            // until completion; dispatch transfers the same buffer and forwards the range unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.alltoall_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.alltoall_into_buffer(index, len, buffer) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -1985,9 +1837,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveBroadcastHandle<T> {
         match self {
-            // SAFETY: the caller guarantees the root/source/count agreement and source validity through
-            // completion; forwarding preserves the role descriptor and returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.broadcast_from_pe(src_or_root_pe, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.broadcast_from_pe(src_or_root_pe, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -2027,11 +1876,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveBroadcastIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible roles/counts and valid disjoint source/output with
-            // access exclusion through completion; dispatch transfers the descriptor unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.broadcast_from_pe_into_buffer(target, len)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.broadcast_from_pe_into_buffer(target, len)
@@ -2075,9 +1919,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveScatterHandle<T> {
         match self {
-            // SAFETY: the caller guarantees compatible root/count roles and a valid complete source range
-            // without conflicting access until completion; forwarding leaves the descriptor unchanged.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.scatter_from_pe(src_or_root_pe, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.scatter_from_pe(src_or_root_pe, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -2119,11 +1960,6 @@ impl<T: Dist + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveScatterIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible root/count roles, valid disjoint source/output and
-            // access exclusion through completion; dispatch transfers the same buffer and descriptor.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.scatter_from_pe_into_buffer(buf, src_or_root_pe, len)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.scatter_from_pe_into_buffer(buf, src_or_root_pe, len)
@@ -2167,9 +2003,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid divisible ranges, compatible participation and input
-            // exclusion through completion; dispatch preserves range and the returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.sum_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.sum_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -2207,9 +2040,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid divisible ranges, compatible participation and input
-            // exclusion through completion; dispatch preserves range and the returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.prod_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.prod_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -2249,9 +2079,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid divisible ranges, compatible participation and input
-            // exclusion through completion; dispatch preserves range and the returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.max_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.max_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -2289,9 +2116,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid divisible ranges, compatible participation and input
-            // exclusion through completion; dispatch preserves range and the returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.min_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.min_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -2331,9 +2155,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid divisible ranges, compatible participation and input
-            // exclusion through completion; dispatch preserves range and the returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_and_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_and_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -2371,9 +2192,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid divisible ranges, compatible participation and input
-            // exclusion through completion; dispatch preserves range and the returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_xor_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_xor_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -2411,9 +2229,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
         match self {
-            // SAFETY: the caller guarantees valid divisible ranges, compatible participation and input
-            // exclusion through completion; dispatch preserves range and the returned operation.
-            AtomicArray::NetworkAtomicArray(array) => unsafe { array.bit_or_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_or_scatter(index, len) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
@@ -2456,11 +2271,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible counts/order, valid disjoint input/output and access
-            // exclusion until completion; forwarding preserves the range and transfers the same buffer.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.sum_scatter_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.sum_scatter_into_buffer(index, len, buffer)
@@ -2506,11 +2316,6 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible counts/order, valid disjoint input/output and access
-            // exclusion until completion; forwarding preserves the range and transfers the same buffer.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.prod_scatter_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.prod_scatter_into_buffer(index, len, buffer)
@@ -2558,11 +2363,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible counts/order, valid disjoint input/output and access
-            // exclusion until completion; forwarding preserves the range and transfers the same buffer.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.max_scatter_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.max_scatter_into_buffer(index, len, buffer)
@@ -2608,11 +2408,6 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible counts/order, valid disjoint input/output and access
-            // exclusion until completion; forwarding preserves the range and transfers the same buffer.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.min_scatter_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.min_scatter_into_buffer(index, len, buffer)
@@ -2660,11 +2455,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible counts/order, valid disjoint input/output and access
-            // exclusion until completion; forwarding preserves the range and transfers the same buffer.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.bit_and_scatter_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.bit_and_scatter_into_buffer(index, len, buffer)
@@ -2710,11 +2500,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible counts/order, valid disjoint input/output and access
-            // exclusion until completion; forwarding preserves the range and transfers the same buffer.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.bit_xor_scatter_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.bit_xor_scatter_into_buffer(index, len, buffer)
@@ -2760,11 +2545,6 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
         match self {
-            // SAFETY: the caller guarantees compatible counts/order, valid disjoint input/output and access
-            // exclusion until completion; forwarding preserves the range and transfers the same buffer.
-            AtomicArray::NetworkAtomicArray(array) => unsafe {
-                array.bit_or_scatter_into_buffer(index, len, buffer)
-            },
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe {
                 array.bit_or_scatter_into_buffer(index, len, buffer)

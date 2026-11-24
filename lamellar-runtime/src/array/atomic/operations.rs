@@ -7,14 +7,12 @@ impl<T: ElementOps + 'static> ReadOnlyOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.load(index),
             AtomicArray::GenericAtomicArray(array) => array.load(index),
-            AtomicArray::NetworkAtomicArray(array) => array.load(index),
         }
     }
     fn blocking_load(&self, index: usize) -> T {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_load(index),
             AtomicArray::GenericAtomicArray(array) => array.blocking_load(index),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_load(index),
         }
     }
 }
@@ -24,7 +22,6 @@ impl<T: ElementOps + 'static> AccessOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.store(index, val),
             AtomicArray::GenericAtomicArray(array) => array.store(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.store(index, val),
         }
     }
 
@@ -32,7 +29,6 @@ impl<T: ElementOps + 'static> AccessOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_store(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_store(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_store(index, val),
         }
     }
 
@@ -40,7 +36,6 @@ impl<T: ElementOps + 'static> AccessOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.store_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.store_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.store_unmanaged(index, val),
         }
     }
 
@@ -48,14 +43,12 @@ impl<T: ElementOps + 'static> AccessOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.swap(index, val),
             AtomicArray::GenericAtomicArray(array) => array.swap(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.swap(index, val),
         }
     }
     fn blocking_swap(&self, index: usize, val: T) -> T {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_swap(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_swap(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_swap(index, val),
         }
     }
 }
@@ -65,7 +58,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.add(index, val),
             AtomicArray::GenericAtomicArray(array) => array.add(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.add(index, val),
         }
     }
 
@@ -73,7 +65,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_add(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_add(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_add(index, val),
         }
     }
 
@@ -81,7 +72,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.add_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.add_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.add_unmanaged(index, val),
         }
     }
 
@@ -89,7 +79,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.fetch_add(index, val),
             AtomicArray::GenericAtomicArray(array) => array.fetch_add(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.fetch_add(index, val),
         }
     }
 
@@ -97,7 +86,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_add(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_add(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_add(index, val),
         }
     }
 
@@ -105,7 +93,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.sub(index, val),
             AtomicArray::GenericAtomicArray(array) => array.sub(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.sub(index, val),
         }
     }
 
@@ -113,7 +100,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_sub(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_sub(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_sub(index, val),
         }
     }
 
@@ -121,7 +107,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.sub_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.sub_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.sub_unmanaged(index, val),
         }
     }
 
@@ -129,7 +114,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.fetch_sub(index, val),
             AtomicArray::GenericAtomicArray(array) => array.fetch_sub(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.fetch_sub(index, val),
         }
     }
 
@@ -137,7 +121,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_sub(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_sub(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_sub(index, val),
         }
     }
 
@@ -145,7 +128,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.mul(index, val),
             AtomicArray::GenericAtomicArray(array) => array.mul(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.mul(index, val),
         }
     }
 
@@ -153,7 +135,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_mul(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_mul(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_mul(index, val),
         }
     }
 
@@ -161,7 +142,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.mul_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.mul_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.mul_unmanaged(index, val),
         }
     }
 
@@ -169,7 +149,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.fetch_mul(index, val),
             AtomicArray::GenericAtomicArray(array) => array.fetch_mul(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.fetch_mul(index, val),
         }
     }
 
@@ -177,7 +156,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_mul(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_mul(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_mul(index, val),
         }
     }
 
@@ -185,7 +163,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.div(index, val),
             AtomicArray::GenericAtomicArray(array) => array.div(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.div(index, val),
         }
     }
 
@@ -193,7 +170,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_div(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_div(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_div(index, val),
         }
     }
 
@@ -201,7 +177,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.div_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.div_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.div_unmanaged(index, val),
         }
     }
 
@@ -209,7 +184,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.fetch_div(index, val),
             AtomicArray::GenericAtomicArray(array) => array.fetch_div(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.fetch_div(index, val),
         }
     }
 
@@ -217,7 +191,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_div(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_div(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_div(index, val),
         }
     }
 
@@ -225,7 +198,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.rem(index, val),
             AtomicArray::GenericAtomicArray(array) => array.rem(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.rem(index, val),
         }
     }
 
@@ -233,7 +205,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_rem(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_rem(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_rem(index, val),
         }
     }
 
@@ -241,7 +212,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.rem_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.rem_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.rem_unmanaged(index, val),
         }
     }
 
@@ -249,7 +219,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.fetch_rem(index, val),
             AtomicArray::GenericAtomicArray(array) => array.fetch_rem(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.fetch_rem(index, val),
         }
     }
 
@@ -257,7 +226,6 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_rem(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_rem(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_rem(index, val),
         }
     }
 }
@@ -267,7 +235,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.bit_and(index, val),
             AtomicArray::GenericAtomicArray(array) => array.bit_and(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.bit_and(index, val),
         }
     }
 
@@ -275,7 +242,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_bit_and(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_bit_and(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_bit_and(index, val),
         }
     }
 
@@ -283,7 +249,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.bit_and_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.bit_and_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.bit_and_unmanaged(index, val),
         }
     }
 
@@ -291,7 +256,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.fetch_bit_and(index, val),
             AtomicArray::GenericAtomicArray(array) => array.fetch_bit_and(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.fetch_bit_and(index, val),
         }
     }
 
@@ -299,7 +263,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_bit_and(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_bit_and(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_bit_and(index, val),
         }
     }
 
@@ -307,7 +270,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.bit_or(index, val),
             AtomicArray::GenericAtomicArray(array) => array.bit_or(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.bit_or(index, val),
         }
     }
 
@@ -315,7 +277,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_bit_or(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_bit_or(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_bit_or(index, val),
         }
     }
 
@@ -323,7 +284,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.bit_or_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.bit_or_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.bit_or_unmanaged(index, val),
         }
     }
 
@@ -331,7 +291,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.fetch_bit_or(index, val),
             AtomicArray::GenericAtomicArray(array) => array.fetch_bit_or(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.fetch_bit_or(index, val),
         }
     }
 
@@ -339,7 +298,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_bit_or(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_bit_or(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_bit_or(index, val),
         }
     }
 
@@ -347,7 +305,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.bit_xor(index, val),
             AtomicArray::GenericAtomicArray(array) => array.bit_xor(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.bit_xor(index, val),
         }
     }
 
@@ -355,7 +312,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_bit_xor(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_bit_xor(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_bit_xor(index, val),
         }
     }
 
@@ -363,7 +319,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.bit_xor_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.bit_xor_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.bit_xor_unmanaged(index, val),
         }
     }
 
@@ -371,7 +326,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.fetch_bit_xor(index, val),
             AtomicArray::GenericAtomicArray(array) => array.fetch_bit_xor(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.fetch_bit_xor(index, val),
         }
     }
 
@@ -379,7 +333,6 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_bit_xor(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_bit_xor(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_bit_xor(index, val),
         }
     }
 }
@@ -389,7 +342,6 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.min(index, val),
             AtomicArray::GenericAtomicArray(array) => array.min(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.min(index, val),
         }
     }
 
@@ -397,7 +349,6 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_min(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_min(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_min(index, val),
         }
     }
 
@@ -405,7 +356,6 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.min_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.min_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.min_unmanaged(index, val),
         }
     }
 
@@ -413,7 +363,6 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.fetch_min(index, val),
             AtomicArray::GenericAtomicArray(array) => array.fetch_min(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.fetch_min(index, val),
         }
     }
 
@@ -421,7 +370,6 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_min(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_min(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_min(index, val),
         }
     }
 
@@ -429,7 +377,6 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.max(index, val),
             AtomicArray::GenericAtomicArray(array) => array.max(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.max(index, val),
         }
     }
 
@@ -437,7 +384,6 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_max(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_max(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_max(index, val),
         }
     }
 
@@ -445,7 +391,6 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.max_unmanaged(index, val),
             AtomicArray::GenericAtomicArray(array) => array.max_unmanaged(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.max_unmanaged(index, val),
         }
     }
 
@@ -453,7 +398,6 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.fetch_max(index, val),
             AtomicArray::GenericAtomicArray(array) => array.fetch_max(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.fetch_max(index, val),
         }
     }
 
@@ -461,7 +405,6 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for AtomicArray<T> {
         match self {
             AtomicArray::NativeAtomicArray(array) => array.blocking_fetch_max(index, val),
             AtomicArray::GenericAtomicArray(array) => array.blocking_fetch_max(index, val),
-            AtomicArray::NetworkAtomicArray(array) => array.blocking_fetch_max(index, val),
         }
     }
 }
@@ -473,7 +416,6 @@ impl<T: ElementCompareEqOps + 'static> CompareExchangeOps<T> for AtomicArray<T> 
         match self {
             AtomicArray::NativeAtomicArray(array) => array.compare_exchange(index, current, new),
             AtomicArray::GenericAtomicArray(array) => array.compare_exchange(index, current, new),
-            AtomicArray::NetworkAtomicArray(array) => array.compare_exchange(index, current, new),
         }
     }
 
@@ -483,9 +425,6 @@ impl<T: ElementCompareEqOps + 'static> CompareExchangeOps<T> for AtomicArray<T> 
                 array.blocking_compare_exchange(index, current, new)
             }
             AtomicArray::GenericAtomicArray(array) => {
-                array.blocking_compare_exchange(index, current, new)
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
                 array.blocking_compare_exchange(index, current, new)
             }
         }
@@ -507,9 +446,6 @@ impl<T: ElementComparePartialEqOps + 'static> CompareExchangeEpsilonOps<T> for A
             AtomicArray::GenericAtomicArray(array) => {
                 array.compare_exchange_epsilon(index, current, new, eps)
             }
-            AtomicArray::NetworkAtomicArray(array) => {
-                array.compare_exchange_epsilon(index, current, new, eps)
-            }
         }
     }
 
@@ -525,9 +461,6 @@ impl<T: ElementComparePartialEqOps + 'static> CompareExchangeEpsilonOps<T> for A
                 array.blocking_compare_exchange_epsilon(index, current, new, eps)
             }
             AtomicArray::GenericAtomicArray(array) => {
-                array.blocking_compare_exchange_epsilon(index, current, new, eps)
-            }
-            AtomicArray::NetworkAtomicArray(array) => {
                 array.blocking_compare_exchange_epsilon(index, current, new, eps)
             }
         }

@@ -29,7 +29,6 @@ impl<T: Dist> InnerArray for AtomicArray<T> {
         match &self {
             AtomicArray::NativeAtomicArray(a) => a.as_inner(),
             AtomicArray::GenericAtomicArray(a) => a.as_inner(),
-            AtomicArray::NetworkAtomicArray(a) => a.as_inner(),
         }
     }
 }
@@ -500,14 +499,6 @@ fn next_atomic_element<T: Dist>(
         }
         AtomicArray::GenericAtomicArray(arr) => {
             AtomicDistIterElement::Generic(unsafe { generic_element_at(arr, local_i) })
-        }
-        AtomicArray::NetworkAtomicArray(arr) => {
-            let value = unsafe { arr.local_as_ptr().add(local_i) };
-            AtomicDistIterElement::Network(NetworkAtomicDistIterElement {
-                value,
-                orig_t: arr.orig_t,
-                _marker: std::marker::PhantomData,
-            })
         }
     }
 }

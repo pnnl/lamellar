@@ -320,7 +320,7 @@ pub(crate) mod native_atomic;
 pub use native_atomic::{NativeAtomicArray, __NativeAtomicByteArray, __NativeAtomicLocalData};
 
 pub(crate) mod network_atomic;
-pub use network_atomic::{NetworkAtomicArray, __NetworkAtomicByteArray, __NetworkAtomicLocalData};
+pub use network_atomic::{NetworkAtomicArray, NetworkAtomicArrayHandle, __NetworkAtomicByteArray, __NetworkAtomicLocalData};
 
 pub(crate) mod local_lock_atomic;
 pub use local_lock_atomic::{
@@ -1017,9 +1017,6 @@ impl LamellarByteArray {
                 AtomicArray::GenericAtomicArray(array) => {
                     __LamellarLocalData::GenericAtomic(array.local_data())
                 }
-                AtomicArray::NetworkAtomicArray(array) => {
-                    __LamellarLocalData::NetworkAtomic(array.local_data())
-                }
             },
             LamellarByteArray::NativeAtomicArray(array) => {
                 __LamellarLocalData::NativeAtomic(NativeAtomicArray::from(array).local_data())
@@ -1053,9 +1050,6 @@ impl LamellarByteArray {
                 }
                 AtomicArray::GenericAtomicArray(ref mut array) => {
                     __LamellarMutLocalData::GenericAtomic(array.mut_local_data())
-                }
-                AtomicArray::NetworkAtomicArray(ref mut array) => {
-                    __LamellarMutLocalData::NetworkAtomic(array.mut_local_data())
                 }
             },
             LamellarByteArray::NativeAtomicArray(array) => {
@@ -1548,7 +1542,7 @@ pub trait InnerArray: Sized {
 pub(crate) mod private {
     use crate::array::{
         rdma::private::LamellarRdmaGet, AtomicArray, GenericAtomicArray, LamellarByteArray,
-        LamellarReadArray, LamellarWriteArray, NativeAtomicArray, NetworkAtomicArray, UnsafeArray,
+        LamellarReadArray, LamellarWriteArray, NativeAtomicArray, UnsafeArray,
     };
     use crate::memregion::Dist;
     use crate::LamellarTeamRT;

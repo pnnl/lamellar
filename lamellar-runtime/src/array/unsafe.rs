@@ -1007,6 +1007,18 @@ impl<T: Dist + 'static> UnsafeArray<T> {
             outstanding_future: Box::pin(self.async_into()),
         }
     }
+
+    /// Convert this array into a strict [NetworkAtomicArray], where every element update is performed by the NIC.
+    ///
+    /// # Collective Operation
+    /// Requires all PEs associated with the array to await/block the handle, otherwise deadlock will occur.
+    pub fn into_network_atomic(self) -> IntoNetworkAtomicArrayHandle<T> {
+        IntoNetworkAtomicArrayHandle {
+            team: self.team_rt(),
+            launched: false,
+            outstanding_future: Box::pin(self.async_into()),
+        }
+    }
 }
 
 impl<T: Dist + ArrayOps + Default> TeamFrom<(Vec<T>, Distribution)> for UnsafeArray<T> {
@@ -1110,7 +1122,6 @@ impl<T: Dist> AsyncFrom<AtomicArray<T>> for UnsafeArray<T> {
         match array {
             AtomicArray::NativeAtomicArray(array) => UnsafeArray::<T>::async_from(array).await,
             AtomicArray::GenericAtomicArray(array) => UnsafeArray::<T>::async_from(array).await,
-            AtomicArray::NetworkAtomicArray(array) => UnsafeArray::<T>::async_from(array).await,
         }
     }
 }
