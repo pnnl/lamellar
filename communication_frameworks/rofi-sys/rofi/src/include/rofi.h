@@ -69,6 +69,7 @@ int rofi_send(unsigned int, void *, size_t, unsigned long);
 int rofi_recv(void *, size_t, unsigned long);
 int rofi_alloc(size_t, unsigned long, void **);
 int rofi_sub_alloc(size_t, unsigned long, void **, uint64_t *, uint64_t);
+int rofi_register_external(void *, size_t, unsigned long);
 int rofi_release(void *);
 int rofi_sub_release(void *, uint64_t *, uint64_t);
 void rofi_barrier(void);

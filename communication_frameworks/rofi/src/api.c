@@ -390,6 +390,35 @@ err:
 }
 
 /**
+ * @brief ROFI registration of memory the caller owns
+ *
+ * This function registers \p size bytes at \p addr (memory the caller allocated or that is part of the program image,
+ * for example its data and bss segments) so that other compute nodes can reach it with RDMA. This function will block
+ * until all processes in the job have also called it, in the same order. The address may differ between processes: each
+ * process passes its own, and remote addresses are translated with `rofi_get_remote_addr()`. ROFI never allocates, moves
+ * or frees the memory; `rofi_release()` on \p addr only deregisters it.
+ *
+ * @param[in] addr start of the memory to register
+ * @param[in] size size of the memory in bytes (not rounded up)
+ * @param[in] flags (not used at this time)
+ * @return 0 on success, -1 on failure
+ *
+ * \b blocking: yes (collective accross all PEs)
+ * \b thread-safe: yes
+ *
+ */
+int rofi_register_external(void *addr, size_t size, unsigned long flags) {
+    DEBUG_MSG("REGISTER EXTERNAL addr %p size %lu flags 0x%lx", addr, size, flags);
+
+    if (!addr || !size) {
+        ERR_MSG("Invalid external memory region (%p, %lu)", addr, size);
+        return -1;
+    }
+
+    return rofi_register_external_internal(addr, size, flags);
+}
+
+/**
  * @brief ROFI Memory Region subset allocation
  *
  * This function allocates a memory region of \p size bytes and registers it to be accessible

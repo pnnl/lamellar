@@ -275,6 +275,22 @@ void *rofi_alloc_internal(size_t size, unsigned long flags) {
     return mr->start;
 }
 
+int rofi_register_external_internal(void *addr, size_t size, unsigned long flags) {
+    rofi_mr_desc *mr = mr_add_external(&rofi, addr, size, flags);
+    if (!mr) {
+        ERR_MSG("Error registering external memory (%p, %lu bytes). Aborting!", addr, (unsigned long)size);
+        return -1;
+    }
+
+    if (rofi_transport_exchange_mr_info(&rofi, mr)) {
+        ERR_MSG("Error exchanging memory region info. Aborting!");
+        mr_rm(&rofi, addr);
+        return -1;
+    }
+
+    return 0;
+}
+
 void *rofi_sub_alloc_internal(size_t size, unsigned long flags, uint64_t *pes, uint64_t num_pes) {
     rofi_mr_desc *mr = mr_add(&rofi, size, flags);
     if (!mr) {

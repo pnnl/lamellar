@@ -152,6 +152,7 @@ int rofi_send_internal(unsigned int, void *, size_t, unsigned long);
 int rofi_recv_internal(void *, size_t, unsigned long);
 void *rofi_alloc_internal(size_t, unsigned long);
 void *rofi_sub_alloc_internal(size_t, unsigned long, uint64_t *, uint64_t);
+int rofi_register_external_internal(void *, size_t, unsigned long);
 int rofi_release_internal(void *);
 int rofi_sub_release_internal(void *, uint64_t *, uint64_t);
 int rofi_wait_internal(void);

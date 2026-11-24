@@ -101,6 +101,24 @@ impl RofiC {
         regions.push(alloc_info.clone());
         Ok(alloc_info)
     }
+    /// Collectively registers `len` bytes at `ptr` (memory the caller owns and never frees through here), exchanging the PEs'
+    /// addresses and keys. Every PE calls this in the same order; `ptr` may differ between PEs.
+    pub(crate) fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<RofiCAlloc> {
+        crate::lamellae::rofi_c_lamellae::rofi::rofi_c_register_external(ptr, len)?;
+        let alloc = RofiCAlloc::new_external(
+            ptr,
+            len,
+            self.my_pe,
+            self.num_pes,
+            AllocTable::Fabric(self.mem_regions.clone()),
+            self.wait_flag.clone(),
+            self.wait_cnt_cur.clone(),
+            self.wait_cnt_fin.clone(),
+        );
+        let mut regions = self.mem_regions.lock().unwrap();
+        regions.push(alloc.clone());
+        Ok(alloc)
+    }
     pub(crate) fn get_alloc_from_start_addr(&self, addr: CommAllocAddr) -> AllocResult<RofiCAlloc> {
         let regions = self.mem_regions.lock().unwrap();
         for a in regions.iter() {
@@ -242,14 +260,14 @@ pub(crate) struct RofiCAlloc {
     wait_cnt_fin: Arc<AtomicUsize>,
     /// The PEs (world ids, in team order) the allocation spans, `None` when it spans all of them. Collectives run over this.
     team: Option<Arc<Vec<usize>>>,
+    /// The fabric reference count of an allocation over memory the caller owns (`Rofi::register_external`). Such memory cannot
+    /// hold the count the way the memory ROFI allocates does, so it lives here, shared by every clone.
+    ext_ref_cnt: Option<Arc<AtomicUsize>>,
 }
 
 impl std::fmt::Debug for RofiCAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let fabric_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.base_data.add(self.fabric_ref_cnt_offset).cast::<usize>())
-                .load(Ordering::SeqCst)
-        };
+        let fabric_ref_count = self.fabric_ref_cnt().load(Ordering::SeqCst);
         let mut temp = f.debug_struct("RofiCAlloc");
         temp.field(
             "sub_data",
@@ -330,6 +348,7 @@ impl Clone for RofiCAlloc {
             wait_cnt_cur: self.wait_cnt_cur.clone(),
             wait_cnt_fin: self.wait_cnt_fin.clone(),
             team: self.team.clone(),
+            ext_ref_cnt: self.ext_ref_cnt.clone(),
         }
     }
 }
@@ -378,6 +397,7 @@ impl RofiCAlloc {
             wait_cnt_cur,
             wait_cnt_fin,
             team,
+            ext_ref_cnt: None,
         };
 
         // initialize ref count: 1 with padding
@@ -389,6 +409,37 @@ impl RofiCAlloc {
 
         trace!(target: "rofi", "RofiCAlloc::new base={:p} base_bytes={} sub={:p} sub_bytes={} padding={} my_pe={} num_pes={}", base_data, base_data_num_bytes, sub_data, base_data_num_bytes, padding, my_pe, num_pes);
         Ok(alloc)
+    }
+
+    /// An allocation over `len` bytes at `base_data` that the caller owns and ROFI has registered (`rofi_c_register_external`).
+    /// Nothing is stored in the memory: the reference count lives in the allocation, and releasing the last reference only
+    /// deregisters the region.
+    pub(crate) fn new_external(
+        base_data: *mut u8,
+        len: usize,
+        my_pe: usize,
+        num_pes: usize,
+        alloc_table: AllocTable,
+        wait_flag: Arc<AtomicBool>,
+        wait_cnt_cur: Arc<AtomicUsize>,
+        wait_cnt_fin: Arc<AtomicUsize>,
+    ) -> RofiCAlloc {
+        RofiCAlloc {
+            base_data,
+            base_data_num_bytes: len,
+            sub_data: base_data,
+            sub_data_num_bytes: len,
+            my_pe,
+            num_pes,
+            fabric_ref_cnt_offset: 0,
+            rt_ref_cnt_offset: 0,
+            alloc_table,
+            wait_flag,
+            wait_cnt_cur,
+            wait_cnt_fin,
+            team: None,
+            ext_ref_cnt: Some(Arc::new(AtomicUsize::new(encode_ref_count_and_padding(1, 0)))),
+        }
     }
 
     pub(crate) fn num_bytes(&self) -> usize {
@@ -456,6 +507,7 @@ impl RofiCAlloc {
             wait_cnt_cur: self.wait_cnt_cur.clone(),
             wait_cnt_fin: self.wait_cnt_fin.clone(),
             team: self.team.clone(),
+            ext_ref_cnt: self.ext_ref_cnt.clone(),
         };
         trace!(target: "rofi", "RofiCAlloc::sub_alloc created sub base={:p} sub={:p} bytes={}", alloc.base_data, alloc.sub_data, alloc.sub_data_num_bytes);
         Ok(alloc)
@@ -506,6 +558,7 @@ impl RofiCAlloc {
             wait_cnt_cur: self.wait_cnt_cur.clone(),
             wait_cnt_fin: self.wait_cnt_fin.clone(),
             team: self.team.clone(),
+            ext_ref_cnt: self.ext_ref_cnt.clone(),
         };
         unsafe {
             AtomicUsize::from_ptr(alloc.base_data.add(alloc.rt_ref_cnt_offset).cast::<usize>())
@@ -543,6 +596,7 @@ impl RofiCAlloc {
             wait_cnt_cur: self.wait_cnt_cur.clone(),
             wait_cnt_fin: self.wait_cnt_fin.clone(),
             team: self.team.clone(),
+            ext_ref_cnt: self.ext_ref_cnt.clone(),
         };
 
         trace!(target: "rofi", "RofiCAlloc::as_rt_alloc base={:p} sub={:p} new_sub_bytes={} rt_ref_offset={}", alloc.base_data, alloc.sub_data, alloc.sub_data_num_bytes, alloc.rt_ref_cnt_offset);
@@ -561,16 +615,25 @@ impl RofiCAlloc {
         }
     }
 
+    /// The fabric reference count: in the memory right after the data for memory ROFI allocated, or the shared counter of an
+    /// allocation over memory the caller owns.
+    fn fabric_ref_cnt(&self) -> &AtomicUsize {
+        match &self.ext_ref_cnt {
+            Some(cnt) => cnt,
+            // SAFETY: ROFI-allocated memory holds an `AtomicUsize` at `fabric_ref_cnt_offset` (written by `new`), valid for as
+            // long as any clone of this allocation exists.
+            None => unsafe {
+                AtomicUsize::from_ptr(self.base_data.add(self.fabric_ref_cnt_offset).cast::<usize>())
+            },
+        }
+    }
+
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.base_data.add(self.fabric_ref_cnt_offset).cast::<usize>()) };
-        increment_ref_count(ref_count)
+        increment_ref_count(self.fabric_ref_cnt())
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.base_data.add(self.fabric_ref_cnt_offset).cast::<usize>()) };
-        decrement_ref_count(ref_count)
+        decrement_ref_count(self.fabric_ref_cnt())
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {

@@ -58,6 +58,7 @@ rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t size, unsigned long mode) {
         goto err;
     }
 
+    el->external = 0;
     el->iov = (struct fi_rma_iov *)calloc(1, rofi->desc.nodes * sizeof(struct fi_rma_iov));
     if (!(el->iov)) {
         ERR_MSG("Error allocating memory for remote memory region keys. Aborting!");
@@ -141,6 +142,86 @@ err:
     ;
 }
 
+/* Register memory the caller owns (for example the data and bss segments, or a buffer from another allocator) so that
+ * other PEs can address it. Unlike mr_add nothing is mapped: the region keeps the caller's address and size, and
+ * mr_rm / mr_free only deregister it. The size is not rounded up to a page, since that would run past the caller's mapping. */
+rofi_mr_desc *mr_add_external(rofi_transport_t *rofi, void *addr, size_t size, unsigned long mode) {
+    rofi_mr_desc *el, *tmp;
+    int err;
+
+    if (!addr || !size) {
+        ERR_MSG("Invalid external memory region (%p, %lu bytes)", addr, (unsigned long)size);
+        return NULL;
+    }
+
+    el = malloc(sizeof(rofi_mr_desc));
+    if (!el) {
+        ERR_MSG("Error allocating memory for memory region descriptor. Aborting!");
+        return NULL;
+    }
+    el->external = 1;
+
+    el->iov = (struct fi_rma_iov *)calloc(1, rofi->desc.nodes * sizeof(struct fi_rma_iov));
+    if (!(el->iov)) {
+        ERR_MSG("Error allocating memory for remote memory region keys. Aborting!");
+        free(el);
+        return NULL;
+    }
+
+    pthread_rwlock_wrlock(&rofi->mr_lock);
+    HASH_FIND_PTR(mr_tab, &addr, tmp);
+    if (tmp) {
+        ERR_MSG("Memory region %p is already registered", addr);
+        goto err_lock;
+    }
+
+    err = fi_mr_reg(rofi->domain, addr, size,
+                    FI_READ | FI_WRITE | FI_REMOTE_READ | FI_REMOTE_WRITE,
+                    0, mr_next_key, 0x0,
+                    &(el->fid), &(el->ctx));
+    if (err != FI_SUCCESS) {
+        ERR_MSG("Error creating OFI memory region for external memory (%d). Aborting.", err);
+        goto err_lock;
+    }
+
+#ifdef __OFI_PROV_CXI__
+    err = fi_mr_bind(el->fid, &(rofi->ep->fid), 0);
+    if (err != FI_SUCCESS) {
+        ERR_MSG("Error binding OFI MR (%d). Aborting.", err);
+        goto err_mr;
+    }
+    err = fi_mr_enable(el->fid);
+    if (err != FI_SUCCESS) {
+        ERR_MSG("Error enabling OFI MR (%d). Aborting.", err);
+        goto err_mr;
+    }
+#endif
+
+    el->start = addr;
+    el->size = size;
+    el->mode = mode;
+    el->mr_key = fi_mr_key(el->fid);
+    el->mr_desc = fi_mr_desc(el->fid);
+    HASH_ADD_PTR(mr_tab, start, el);
+
+    mr_next_key++;
+    DEBUG_MSG("\t Added external memory region: ADDR=%p size=0x%lx mode=%u key=0x%lx desc=%p",
+              el->start, el->size, el->mode, el->mr_key, el->mr_desc);
+
+    pthread_rwlock_unlock(&rofi->mr_lock);
+    return el;
+
+#ifdef __OFI_PROV_CXI__
+err_mr:
+    fi_close((struct fid *)el->fid);
+#endif
+err_lock:
+    pthread_rwlock_unlock(&rofi->mr_lock);
+    free(el->iov);
+    free(el);
+    return NULL;
+}
+
 rofi_mr_desc *mr_get(rofi_transport_t *rofi, const void *addr) {
     rofi_mr_desc *el = NULL;
     rofi_mr_desc *tmp = NULL;
@@ -192,7 +273,8 @@ int mr_rm(rofi_transport_t *rofi, void *addr) {
             DEBUG_MSG("Removing memory region %p size 0x%lx", el->start, el->size);
             HASH_DEL(mr_tab, el);
             fi_close((struct fid *)el->fid);
-            munmap(el->start, el->size);
+            if (!el->external)
+                munmap(el->start, el->size);
             free(el->iov);
             free(el);
             goto out;
@@ -215,7 +297,8 @@ int mr_free(rofi_transport_t *rofi) {
                   el->start, el->size, el->mode);
         HASH_DEL(mr_tab, el);
         fi_close((struct fid *)el->fid);
-        munmap(el->start, el->size);
+        if (!el->external)
+            munmap(el->start, el->size);
         free(el->iov);
         free(el);
     }

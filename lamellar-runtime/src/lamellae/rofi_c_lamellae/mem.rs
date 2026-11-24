@@ -40,6 +40,13 @@ impl CommMem for RofiCComm {
         Ok(comm_alloc)
     }
 
+    fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<CommAlloc> {
+        let inner_alloc = self.rofi_c.register_external(ptr, len)?;
+        Ok(CommAlloc {
+            inner_alloc: Arc::new(CommAllocInner::RofiCAlloc(inner_alloc)),
+        })
+    }
+
     //#[tracing::instrument(skip(self), level = "debug")]
     fn rt_alloc(&self, size: usize, align: usize) -> AllocResult<CommAlloc> {
         // add space for ref count

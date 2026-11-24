@@ -72,6 +72,18 @@ pub(crate) fn rofi_c_alloc(size: usize, alloc: AllocationType) -> AllocResult<*m
     Ok(base_ptr)
 }
 
+/// Collectively registers `len` bytes at `ptr` (memory this process owns, for example its data and bss segments) with ROFI so
+/// other PEs can reach them, and exchanges each PE's address and key. `ptr` may differ between PEs. ROFI never maps or frees
+/// the memory: `rofi_c_release` of `ptr` only deregisters it.
+pub(crate) fn rofi_c_register_external(ptr: *mut u8, len: usize) -> AllocResult<()> {
+    // SAFETY: `ptr..ptr+len` is memory the caller owns and keeps alive until the registration is released.
+    let ret = unsafe { rofisys::rofi_register_external(ptr.cast::<std::ffi::c_void>(), len, 0x0) };
+    if ret != 0 {
+        return Err(AllocError::FabricAllocationError(ret));
+    }
+    Ok(())
+}
+
 #[allow(dead_code)]
 pub(crate) fn rofi_c_release(addr: usize) {
     let base_ptr = addr as *mut u8;
