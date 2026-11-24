@@ -8,6 +8,12 @@ static BUILT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 /// dir for a given `cargo test --profile <profile>` invocation. Walking up from
 /// our own exe path recovers that profile name with no env var required.
 pub fn profile() -> String {
+    // A runner that built everything itself says which profile that was. Walking up from the exe only works when the
+    // test binary sits in `target/<profile>/deps`; with cargo's `build-dir` set elsewhere it does not, and the walk
+    // returns a hash directory name.
+    if let Some(p) = std::env::var_os("LAMELLAR_TEST_PROFILE") {
+        return p.to_string_lossy().into_owned();
+    }
     let exe = std::env::current_exe().expect("failed to get current exe path");
     exe.ancestors()
         .nth(2)
@@ -79,13 +85,9 @@ pub fn ensure_example_built(name: &str) {
     // does not protect that reliably, and two builds writing the same artifacts leave one of them without its
     // `.rlib`. A runner that has already built every example sets this, and then nothing is built from in here.
     if std::env::var_os("LAMELLAR_TEST_EXAMPLES_PREBUILT").is_some() {
-        let exe = std::env::current_exe().expect("failed to get current exe path");
-        let built = exe
-            .ancestors()
-            .nth(2)
-            .map(|profile_dir| profile_dir.join("examples").join(name))
-            .filter(|path| path.exists());
-        match built {
+        // The tests launch examples as `./target/<profile>/examples/<name>` from the crate root, so look there.
+        let built = std::path::Path::new("target").join(profile()).join("examples").join(name);
+        match built.exists().then_some(()) {
             Some(_) => return,
             None => panic!(
                 "LAMELLAR_TEST_EXAMPLES_PREBUILT is set but example `{name}` has not been built for profile `{}`",
