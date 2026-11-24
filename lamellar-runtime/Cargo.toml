@@ -1186,3 +1186,7 @@ path = "examples/array_examples/network_atomic_matrix.rs"
 [[example]]
 name = "network_atomic_unsupported"
 path = "examples/array_examples/network_atomic_unsupported.rs"
+
+[[example]]
+name = "register_external"
+path = "examples/misc/register_external.rs"
