@@ -49,6 +49,26 @@
 //! An operation that panics inside the runtime does so on the PE that owns the element, not on the PE that issued it, so choose element types and
 //! values that cannot overflow if you rely on the checked behavior.
 //!
+//! # Atomic coherence
+//! Two atomic operations on one word exclude each other only if they run in the same *domain*. Atomics executed by a CPU
+//! (the owner PE's, for every [AtomicArray] operation) are coherent with each other on every backend. Atomics executed by
+//! a network device are, on some hardware, coherent only with other device atomics: a Mellanox ConnectX reports
+//! `ATOMIC_HCA`, and UCX uses device atomics by default over InfiniBand. A CPU atomic and a device atomic on the same word
+//! then lose updates. The runtime detects the domain of the backend at startup (the device's `atomic_cap`, `UCX_ATOMIC_MODE`
+//! and `UCX_TLS` for the UCX backends, the selected provider for the libfabric backends).
+//!  - [AtomicArray] runs every operation on the owner PE as a CPU atomic (or under a lock), so it is always coherent. Do not
+//!    update its words with the memory-region atomic API, which is a device atomic on some backends.
+//!  - [NetworkAtomicArray] keeps every update in one domain. On a backend with device-only atomics, every element update
+//!    goes through the device, including updates of elements the calling PE owns, batched operations, and the element
+//!    accessors of `local_data()`; this is much slower than an `AtomicArray`, and the first batched operation prints a
+//!    warning. An operation the device has no atomic for is emulated with a compare-and-swap loop on the device, and an
+//!    operation with neither panics when it is issued, on the calling PE. On backends whose atomics are CPU-coherent it
+//!    behaves like an `AtomicArray`, and creating one on a backend with no device atomics prints a warning.
+//!    `print_network_atomic_avail` lists, for one array, which of the three each operation gets.
+//!  - Plain writes are in no atomic domain: `put` and `put_buffer`, operations on an [UnsafeArray] element owned by the
+//!    calling PE (a plain local update), and the slices returned by the `local_data` family are not atomic with respect to
+//!    CPU atomics or device atomics. Do not write to words that other PEs update atomically.
+//!
 //! # Multiple array types
 //! We provide several array types, each with their own saftey gaurantees with respect to how data is accessed (further details can be found in the documentation for each type)
 //!  - [UnsafeArray]: No safety gaurantees - PEs are free to read/write to anywhere in the array with no access control

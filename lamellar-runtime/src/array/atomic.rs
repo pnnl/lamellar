@@ -1122,16 +1122,15 @@ impl<T: Dist + 'static> AtomicLocalData<T> {
 }
 
 impl<T: Dist + ArrayOps + std::default::Default + 'static> AtomicArray<T> {
-    /// Prints a summary of which atomic operations on this array are backed by NIC hardware atomics
-    /// vs. software (CPU atomic or Active Message) fallbacks.
+    /// Prints how the atomic operations on this array are performed.
     ///
-    /// Useful for diagnosing performance: NIC-backed atomics avoid round-trip Active Messages,
-    /// while software fallbacks incur higher latency.
+    /// An `AtomicArray` always executes its operations on the PE that owns the element, as CPU atomics (a
+    /// [NativeAtomicArray]) or under a per-element lock (a [GenericAtomicArray]), so every operation is listed as
+    /// `[Comm: AM, Op: CPU atomic]`. Updates are therefore always coherent with each other, on every backend.
     ///
-    /// # Output format
-    /// Each operation is listed with either:
-    /// - `[Comm: NIC RDMA, Op: NIC Atomic]` — the NIC handles the operation natively
-    /// - `[Comm: AM, Op: CPU atomic]` — the operation is performed via an Active Message on the target PE
+    /// To see which operations the NIC performs natively (and which it emulates or cannot do), use
+    /// [`NetworkAtomicArray::print_network_atomic_avail`], which lists each operation as a NIC atomic, an emulation
+    /// with a NIC compare-and-swap loop, an owner-side CPU atomic (on backends whose atomics are CPU-coherent), or unsupported.
     ///
     /// # Examples
     ///```no_run

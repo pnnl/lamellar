@@ -883,6 +883,16 @@ impl<'a, T: Dist + std::fmt::Debug> std::fmt::Debug for NetworkAtomicElementRef<
 /// Generally any operation on this array type will be performed via an internal runtime Active Message, i.e. direct RDMA operations are not allowed
 ///
 /// You should not be directly interacting with this type, rather you should be operating on an [AtomicArray][crate::array::AtomicArray].
+/// A distributed array of integers whose every update is an atomic of one domain, chosen to match the backend.
+///
+/// On a backend whose network device executes atomics that are not coherent with CPU atomics (see
+/// [atomic coherence](crate::array#atomic-coherence)), a plain [AtomicArray](crate::array::AtomicArray) must run its
+/// operations on the owner PE as CPU atomics, which cannot be mixed with the device atomics that other code may use on the
+/// same words. A `NetworkAtomicArray` instead sends all of its element updates through the device, so that device
+/// atomics issued by other PEs (or by the direct memory-region atomic API) stay correct. On backends whose atomics are
+/// CPU-coherent it behaves like an `AtomicArray`.
+///
+/// Create one with [`NetworkAtomicArray::new`], or convert with `into_network_atomic()`; convert back with `into_atomic()`.
 // #[derive(Debug)]
 #[derive(crate::Deserialize, crate::Serialize, Clone, Debug)]
 #[serde(bound = "T: Dist")]

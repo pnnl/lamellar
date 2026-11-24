@@ -3,6 +3,15 @@
 //! These memory region APIs provide the functionality to perform RDMA operations on the shared memory segments, and are at the core
 //! of how the Runtime communicates in a distributed environment (or using shared memory when using the `shmem` backend).
 //!
+//! # Atomic coherence
+//! The `atomic_*` methods of the shared memory regions are executed by the backend's transport: by the network device on
+//! the UCX backends over InfiniBand, by the target CPU on the libfabric, shared-memory and local backends. Where the device
+//! executes them, they are atomic only with respect to other device atomics, and not with respect to CPU atomics or plain
+//! stores to the same word (a `put`, or a write through the region's local slice); mixing them loses updates. Keep every
+//! update of a given word in one mechanism, or use an [AtomicArray][crate::array::AtomicArray] or a
+//! [NetworkAtomicArray][crate::array::NetworkAtomicArray], which do (see the
+//! [array documentation](crate::array#atomic-coherence)).
+//!
 //! # Warning
 //! This is a low-level module, unless you are very comfortable/confident in low level distributed memory (and even then) it is highly recommended you use the [LamellarArrays][crate::array] and [Active Messaging][crate::active_messaging] interfaces to perform distributed communications and computation.
 #![deny(unsafe_op_in_unsafe_fn)]
