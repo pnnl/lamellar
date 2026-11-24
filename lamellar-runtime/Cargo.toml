@@ -1178,3 +1178,11 @@ path = "examples/hello_world/hello_world_array.rs"
 [[example]]
 name = "hello_world_array_iteration"
 path = "examples/hello_world/hello_world_array_iteration.rs"
+
+[[example]]
+name = "network_atomic_matrix"
+path = "examples/array_examples/network_atomic_matrix.rs"
+
+[[example]]
+name = "network_atomic_unsupported"
+path = "examples/array_examples/network_atomic_unsupported.rs"
