@@ -32,8 +32,9 @@ prrte-src = { path = "$repo/process_management/prrte-src" }
 
 [workspace]
 TOML
-(cd "$work" && ${CARGO:-cargo} build --release ${CARGOFLAGS:-} --target-dir "$work/target")
-newest() { ls -dt "$work"/target/release/build/$1 2>/dev/null | while read -r d; do [ -e "$d/$2" ] && { echo "$d"; break; }; done; }
+(cd "$work" && CARGO_BUILD_BUILD_DIR="$work/target" ${CARGO:-cargo} build --release ${CARGOFLAGS:-} --target-dir "$work/target")
+# both cargo build-dir layouts: build/<crate>-<hash> and build/<crate>/<hash>
+newest() { ls -dt "$work"/target/release/build/$1 "$work"/target/release/build/${1/-\*\//\/*\/} 2>/dev/null | while read -r d; do [ -e "$d/$2" ] && { echo "$d"; break; }; done; }
 prrte="$(newest 'prrte-sys-*/out' bin/prterun)"; pmix="$(newest 'pmix-sys-*/out' include/pmix.h)"
 [ -n "$prrte" ] && [ -n "$pmix" ] || { echo "stage-prrte: could not find the PRRTE/PMIx install dirs under $work" >&2; exit 1; }
 rm -rf "$stage/prrte" "$stage/pmix"; cp -a "$prrte" "$stage/prrte"; cp -a "$pmix" "$stage/pmix"
