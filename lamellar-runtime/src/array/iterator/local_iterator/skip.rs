@@ -69,7 +69,7 @@ where
     }
     fn elems(&self, in_elems: usize) -> usize {
         let in_elems = self.iter.elems(in_elems);
-        std::cmp::max(0, in_elems - self.skip_count)
+        in_elems.saturating_sub(self.skip_count)
     }
 
     fn advance_index(&mut self, count: usize) {
