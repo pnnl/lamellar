@@ -306,7 +306,8 @@ pub(crate) enum AtomicDomain {
             feature = "enable-libfabric-sys",
             feature = "enable-libfabric-sys-opt",
             feature = "enable-ucx",
-            feature = "enable-ucx-opt"
+            feature = "enable-ucx-opt",
+            feature = "enable-rofi-c"
         )),
         allow(dead_code)
     )]

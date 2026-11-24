@@ -119,6 +119,9 @@ impl CommInfo for RofiCComm {
     fn atomic_op_avail<T: 'static>(&self, op: AtomicOp<T>) -> bool {
         self.rofi_c.atomic_op_avail(&op)
     }
+    fn atomic_domain(&self) -> crate::lamellae::AtomicDomain {
+        crate::lamellae::rofi_c_lamellae::rofi::rofi_c_atomic_domain()
+    }
     // Native collectives come from libfabric through ROFI (see `rofi_c_lamellae/collective.rs`); what the provider does not
     // implement for `op` and `T` is false here, which sends region and array collectives to the put/get algorithms.
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {

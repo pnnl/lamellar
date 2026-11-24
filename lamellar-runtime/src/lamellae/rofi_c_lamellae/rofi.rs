@@ -318,6 +318,42 @@ fn operand_ptr<T: Copy + 'static>(op: &mut AtomicOp<T>) -> *const T {
     }
 }
 
+/// The atomic domain ROFI's atomics live in, from the provider ROFI was compiled for.
+///
+/// ROFI opens a reliable-datagram endpoint (`FI_EP_RDM`). On `verbs` that is `verbs;ofi_rxm`: rxm executes the atomics on the
+/// target CPU, so they are coherent with CPU atomics (checked against the other libfabric backends, see
+/// `atomic_domain::libfabric_atomic_domain`). On `cxi` (HPE Slingshot) the atomics are performed by the NIC, and nothing
+/// establishes that they are coherent with CPU atomics, so the domain is unknown, which callers treat as device-only.
+pub(crate) fn rofi_c_atomic_domain() -> crate::lamellae::AtomicDomain {
+    static DOMAIN: std::sync::OnceLock<crate::lamellae::AtomicDomain> = std::sync::OnceLock::new();
+    *DOMAIN.get_or_init(|| {
+        // SAFETY: `rofi_compiled_provider` returns a pointer to a static NUL-terminated string.
+        let provider = unsafe { std::ffi::CStr::from_ptr(rofisys::rofi_compiled_provider()) };
+        domain_for_rofi_provider(&provider.to_string_lossy())
+    })
+}
+
+fn domain_for_rofi_provider(provider: &str) -> crate::lamellae::AtomicDomain {
+    use crate::lamellae::AtomicDomain;
+    match provider {
+        "verbs" => AtomicDomain::Cpu,
+        _ => AtomicDomain::Unknown,
+    }
+}
+
+#[cfg(test)]
+mod domain_tests {
+    use super::domain_for_rofi_provider;
+    use crate::lamellae::AtomicDomain;
+
+    #[test]
+    fn verbs_is_cpu_coherent_and_other_providers_are_unknown() {
+        assert_eq!(domain_for_rofi_provider("verbs"), AtomicDomain::Cpu);
+        assert_eq!(domain_for_rofi_provider("cxi"), AtomicDomain::Unknown);
+        assert_eq!(domain_for_rofi_provider("something-new"), AtomicDomain::Unknown);
+    }
+}
+
 pub(crate) fn rofi_c_atomic_avail<T: 'static>() -> bool {
     (unsafe { rofisys::rofi_has_atomics() != 0 }) && get_rofi_c_dt::<T>().is_some()
 }
