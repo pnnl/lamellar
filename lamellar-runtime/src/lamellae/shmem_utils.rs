@@ -366,6 +366,17 @@ pub(crate) fn attach_memfd_segment(
     attach_memfd(job_id, size, align, id, header, create)
 }
 
+/// Bytes between the segment's header word and its data, so that the data starts at a multiple of `align`.
+///
+/// Segments are mapped at a page boundary, so the data address is `header + padding` past an address that is a multiple
+/// of every power-of-two alignment up to the page size. (The padding used to be `header % align`, which gives the right
+/// answer only for alignments up to 16.)
+fn header_padding(align: usize) -> usize {
+    let header = std::mem::size_of::<usize>();
+    let align = align.max(1);
+    (align - header % align) % align
+}
+
 fn attach_memfd(
     job_id: usize,
     size: usize,
@@ -374,7 +385,7 @@ fn attach_memfd(
     header: usize,
     create: bool,
 ) -> ShmemSegment {
-    let padding = std::mem::size_of::<usize>() % align;
+    let padding = header_padding(align);
     let total = std::mem::size_of::<usize>() + padding + size;
     let key = format!("lamellar_{}_{}_{}", job_id, total, id);
     let side = PathBuf::from(format!("/dev/shm/{key}.memfd"));
@@ -459,7 +470,7 @@ fn attach_posix(
     header: usize,
     create: bool,
 ) -> ShmemSegment {
-    let padding = std::mem::size_of::<usize>() % align;
+    let padding = header_padding(align);
     let shmem_size = std::mem::size_of::<usize>() + padding + size;
     let shmem_id =
         "lamellar_".to_owned() + &job_id.to_string() + "_" + &shmem_size.to_string() + "_" + id;
@@ -538,5 +549,28 @@ pub(crate) fn attach_xpmem_peers(
             bases[pe] = Some(segment.base_ptr() as usize);
             segments[pe] = Some(std::sync::Arc::new(segment));
         }
+    }
+}
+
+#[cfg(test)]
+mod header_padding_tests {
+    use super::header_padding;
+
+    #[test]
+    fn data_starts_at_a_multiple_of_the_alignment() {
+        let header = std::mem::size_of::<usize>();
+        for align in [1usize, 2, 4, 8, 16, 32, 64, 128, 256, 4096] {
+            let padding = header_padding(align);
+            assert_eq!((header + padding) % align, 0, "align {align}");
+            assert!(padding < align.max(1), "align {align}: padding {padding} wastes a whole alignment unit");
+        }
+    }
+
+    #[test]
+    fn small_alignments_need_no_padding() {
+        assert_eq!(header_padding(1), 0);
+        assert_eq!(header_padding(8), 0);
+        assert_eq!(header_padding(16), 8);
+        assert_eq!(header_padding(64), 56);
     }
 }
