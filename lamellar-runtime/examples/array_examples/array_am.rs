@@ -145,7 +145,10 @@ fn main() {
     world.barrier();
 
     if my_pe == 0 {
-        let sum = unsafe { array.sum().block() };
+        // `array.sum()` adds in the element type, and the u8 elements here (mostly 255) would overflow it; like
+        // `Iterator::sum`, it panics when overflow checks are on. Fetch the data and add in a wider type instead.
+        let data = unsafe { array.get_buffer(0, ARRAY_LEN).block() };
+        let sum: u64 = data.iter().map(|&x| u64::from(x)).sum();
         println!("sum: {:?}", sum);
         println!("------------------------------------------------------------");
     }
