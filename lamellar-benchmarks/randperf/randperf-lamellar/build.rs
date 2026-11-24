@@ -11,7 +11,8 @@ fn main() {
 
     for env_var in std::env::vars() {
         // println!("cargo:warning={:?}={:?}", env_var.0, env_var.1);
-        if env_var.0.starts_with("DEP_") {
+        // DEP_<crate>_<key> variables carry arbitrary metadata, not only paths: only a directory can be a library root
+        if env_var.0.starts_with("DEP_") && std::path::Path::new(&env_var.1).is_dir() {
             
             println!("cargo:rustc-link-search={}/lib", env_var.1);
             println!("cargo:rustc-link-arg=-Wl,-rpath,{}/lib", env_var.1);

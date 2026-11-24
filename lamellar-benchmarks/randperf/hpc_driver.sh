@@ -799,7 +799,7 @@ resolve_ompi_prterun() {
       [[ -x "$p" ]] || continue
       [[ -n "$hash" && "$p" == */"$hash"/* ]] && { echo "$p"; return; }
       [[ -n "$first" ]] || first="$p"
-    done < <(grep -aoE '/[^[:space:][:cntrl:]]*/prrte-sys-[0-9a-f]+/out/bin/prterun' "$bin" | sort -u)
+    done < <(grep -aoE '/[^[:space:][:cntrl:]]*/prrte-sys[-/][0-9a-f]+/out/bin/prterun' "$bin" | sort -u)
   fi
   [[ -n "$first" ]] && { echo "$first"; return; }
   [[ -x "$BIN_DIR/runtime/prrte/bin/prterun" ]] && { echo "$BIN_DIR/runtime/prrte/bin/prterun"; return; }
@@ -1010,7 +1010,7 @@ if [[ -n "$SAVE" ]]; then
 fi
 
 ops=($OPS_LIST)
-runtimes=(shmem lamellar)
+runtimes=(${RANDPERF_RUNTIMES:-shmem lamellar})   # RANDPERF_RUNTIMES="lamellar" or "shmem" runs one leg only
 atomics=()
 for _a in $ARRAYS_LIST; do
   if [[ "$_a" == atomic ]]; then atomics+=("-atomic"); else atomics+=(""); fi

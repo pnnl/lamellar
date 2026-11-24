@@ -39,7 +39,7 @@ def find_prterun(bin_dir):
         if not os.path.isfile(b) or "ompi" in name or name.endswith((".sha256", ".provenance")):
             continue
         with open(b, "rb") as fh:
-            for m in re.finditer(rb"(/[^\0\s]*/prrte-sys-[0-9a-f]+/out/bin/prterun)", fh.read()):
+            for m in re.finditer(rb"(/[^\0\s]*/prrte-sys[-/][0-9a-f]+/out/bin/prterun)", fh.read()):
                 p = m.group(1).decode()
                 if os.path.exists(p):
                     found[p] = os.path.getmtime(p)
@@ -54,7 +54,7 @@ def stage_prrte(prterun, dest):
             merge(os.path.join(out, sub), os.path.join(dest, sub))
     pmix = None                                        # PMIx's own files: the pmix-sys directory the launcher's RUNPATH names
     for line in subprocess.check_output(["readelf", "-d", prterun], universal_newlines=True).splitlines():
-        m = re.search(r"(/\S*/pmix-sys-[0-9a-f]+/out)/lib", line)
+        m = re.search(r"(/\S*/pmix-sys[-/][0-9a-f]+/out)/lib", line)
         if m:
             pmix = m.group(1)
             break
