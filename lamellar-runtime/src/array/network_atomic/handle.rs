@@ -39,8 +39,10 @@ impl<T: Dist + ArrayOps + 'static> Future for NetworkAtomicArrayHandle<T> {
         self.launched = true;
         let mut this = self.project();
         let array = ready!(this.creation_future.as_mut().poll(cx));
+        let op_support = NetworkAtomicArray::detect_op_support(&array);
+        NetworkAtomicArray::warn_if_no_nic_atomics(&array, &op_support);
         Poll::Ready(NetworkAtomicArray {
-            op_support: NetworkAtomicArray::detect_op_support(&array),
+            op_support,
             collective_support: NetworkAtomicArray::detect_collective_support(&array),
             array,
             orig_t: NetworkAtomicType::of::<T>(),

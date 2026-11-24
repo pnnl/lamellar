@@ -382,6 +382,9 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         op: ArrayOpCmd<T>,
         byte_array: LamellarByteArray,
     ) -> VecDeque<(AmHandle<()>, Vec<usize>)> {
+        if let LamellarByteArray::NetworkAtomicArray(_) = &byte_array {
+            crate::array::network_atomic::operations::check_network_atomic_cmd(self, &op);
+        }
         let (indices, i_len) = index.as_op_input();
         let (vals, v_len) = val.as_op_input();
 
@@ -453,6 +456,9 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         op: ArrayOpCmd<T>,
         byte_array: LamellarByteArray,
     ) -> ArrayFetchBatchOpHandle<T> {
+        if let LamellarByteArray::NetworkAtomicArray(_) = &byte_array {
+            crate::array::network_atomic::operations::check_network_atomic_cmd(self, &op);
+        }
         let (indices, i_len) = index.as_op_input();
         let (vals, v_len) = val.as_op_input();
         let max_local_size = self.inner.max_num_elems_pe_bound();
@@ -525,6 +531,9 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         op: ArrayOpCmd<T>,
         byte_array: LamellarByteArray,
     ) -> ArrayResultBatchOpHandle<T> {
+        if let LamellarByteArray::NetworkAtomicArray(_) = &byte_array {
+            crate::array::network_atomic::operations::check_network_atomic_cmd(self, &op);
+        }
         let (indices, i_len) = index.as_op_input();
         let (vals, v_len) = val.as_op_input();
         let max_local_size = self.inner.max_num_elems_pe_bound();

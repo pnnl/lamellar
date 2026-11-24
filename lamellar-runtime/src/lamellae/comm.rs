@@ -1,5 +1,13 @@
 pub(crate) mod alloc;
 pub(crate) mod atomic;
+#[cfg(any(
+    feature = "enable-libfabric",
+    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-sys-opt",
+    feature = "enable-ucx",
+    feature = "enable-ucx-opt"
+))]
+pub(crate) mod atomic_domain;
 pub(crate) mod collective;
 pub(crate) mod error;
 #[cfg(any(
@@ -279,8 +287,29 @@ pub(crate) enum AtomicDomain {
     /// Atomics are coherent with CPU atomics.
     Cpu,
     /// Atomics are performed by the device and are not coherent with CPU atomics.
+    #[cfg_attr(
+        not(any(
+            feature = "enable-libfabric",
+            feature = "enable-libfabric-sys",
+            feature = "enable-libfabric-sys-opt",
+            feature = "enable-ucx",
+            feature = "enable-ucx-opt"
+        )),
+        allow(dead_code)
+    )]
     DeviceOnly,
-    /// Not known; treated like `DeviceOnly` by code that needs strict coherence.
+    /// Not known (the node's devices could not be queried, or the provider is not one we know); treated like
+    /// `DeviceOnly` by code that needs strict coherence.
+    #[cfg_attr(
+        not(any(
+            feature = "enable-libfabric",
+            feature = "enable-libfabric-sys",
+            feature = "enable-libfabric-sys-opt",
+            feature = "enable-ucx",
+            feature = "enable-ucx-opt"
+        )),
+        allow(dead_code)
+    )]
     Unknown,
 }
 
@@ -290,14 +319,14 @@ impl AtomicDomain {
     }
 }
 
-/// The atomic domain of the UCX backends: UCX performs device (NIC) atomics unless `UCX_ATOMIC_MODE=cpu`
-/// makes it execute all atomics as software atomics on the target CPU.
-pub(crate) fn ucx_atomic_domain() -> AtomicDomain {
-    match std::env::var("UCX_ATOMIC_MODE") {
-        Ok(mode) if mode.eq_ignore_ascii_case("cpu") => AtomicDomain::Cpu,
-        _ => AtomicDomain::DeviceOnly,
-    }
-}
+#[cfg(any(feature = "enable-ucx", feature = "enable-ucx-opt"))]
+pub(crate) use atomic_domain::ucx_atomic_domain;
+#[cfg(any(
+    feature = "enable-libfabric",
+    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-sys-opt"
+))]
+pub(crate) use atomic_domain::{libfabric_atomic_domain, record_libfabric_provider};
 
 #[enum_dispatch]
 pub(crate) trait CommInfo {

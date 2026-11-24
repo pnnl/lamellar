@@ -10,6 +10,9 @@ use crate::array::native_atomic::NativeAtomicType;
 use crate::array::private::ArrayExecAm;
 use crate::array::r#unsafe::UnsafeAtomicOpSupport;
 use crate::array::r#unsafe::UnsafeCollectiveSupport;
+use crate::array::network_atomic::operations::{
+    LocalOpKind, nic_element_compare_exchange, nic_element_compare_exchange_epsilon, nic_element_op,
+};
 use crate::array::r#unsafe::__UnsafeByteArray;
 use crate::array::*;
 use crate::barrier::BarrierHandle;
@@ -707,60 +710,113 @@ impl<'a, T: Dist> NetworkAtomicElementRef<'a, T> {
 
 impl<'a, T: Dist> NetworkAtomicElementRef<'a, T> {
     pub fn load(&self) -> T {
+        if self.array.uses_nic() {
+            // SAFETY: `T: Dist` is plain data for which the all-zero bit pattern is valid.
+            return nic_element_op(self.array, self.local_index, LocalOpKind::Load, unsafe { std::mem::zeroed() });
+        }
         impl_load!(self)
     }
     pub fn store(&self, val: T) {
+        if self.array.uses_nic() {
+            nic_element_op(self.array, self.local_index, LocalOpKind::Store, val);
+            return;
+        }
         impl_store!(self, val);
     }
     pub fn swap(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::Swap, val);
+        }
         impl_swap!(self, val)
     }
     pub fn compare_exchange(&self, old: T, new: T) -> Result<T, T> {
+        if self.array.uses_nic() {
+            return nic_element_compare_exchange(self.array, self.local_index, old, new);
+        }
         impl_compare_exchange!(self, old, new)
     }
     pub fn compare_exchange_epsilon(&self, old: T, new: T, eps: T) -> Result<T, T> {
+        if self.array.uses_nic() {
+            return nic_element_compare_exchange_epsilon(self.array, self.local_index, old, new, eps);
+        }
         impl_compare_exchange_eps!(self, old, new, eps)
     }
     pub fn fetch_add(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchAdd, val);
+        }
         impl_add_sub_and_or_xor!(self, fetch_add, val)
     }
     pub fn fetch_sub(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchSub, val);
+        }
         impl_add_sub_and_or_xor!(self, fetch_sub, val)
     }
     pub fn fetch_mul(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchMul, val);
+        }
         impl_mul_div!(self, *, val)
     }
     pub fn fetch_div(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchDiv, val);
+        }
         impl_mul_div!(self, /, val)
     }
     pub fn fetch_rem(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchRem, val);
+        }
         impl_mul_div!(self, %, val)
     }
     pub fn fetch_shl(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchShl, val);
+        }
         impl_shift!(self, <<, val)
     }
     pub fn fetch_shr(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchShr, val);
+        }
         impl_shift!(self, >>, val)
     }
 }
 
 impl<'a, T: std::cmp::PartialOrd + Dist + 'static> NetworkAtomicElementRef<'a, T> {
     pub fn fetch_max(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchMax, val);
+        }
         impl_add_sub_and_or_xor!(self, fetch_max, val)
     }
     pub fn fetch_min(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchMin, val);
+        }
         impl_add_sub_and_or_xor!(self, fetch_min, val)
     }
 }
 
 impl<'a, T: ElementBitWiseOps + 'static> NetworkAtomicElementRef<'a, T> {
     pub fn fetch_and(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchBitAnd, val);
+        }
         impl_add_sub_and_or_xor!(self, fetch_and, val)
     }
     pub fn fetch_or(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchBitOr, val);
+        }
         impl_add_sub_and_or_xor!(self, fetch_or, val)
     }
     pub fn fetch_xor(&self, val: T) -> T {
+        if self.array.uses_nic() {
+            return nic_element_op(self.array, self.local_index, LocalOpKind::FetchBitXor, val);
+        }
         impl_add_sub_and_or_xor!(self, fetch_xor, val)
     }
 }
@@ -1094,40 +1150,64 @@ impl<T: Dist + ArrayOps + std::default::Default> NetworkAtomicArray<T> {
 impl<T: Dist> NetworkAtomicArray<T> {
     /// Print, per operation, how this array performs it on the current backend.
     pub fn print_network_atomic_avail(&self) {
+        use crate::array::network_atomic::operations::{LocalOpKind, OpSupport};
         use crate::lamellae::CommInfo;
         let comm = self.array.inner.data.team.lamellae.comm();
         let domain = comm.atomic_domain();
-        let ops = self.op_support;
-        let native = "[NIC atomic]";
-        let other = if domain.is_cpu_coherent() {
-            "[Comm: AM, Op: CPU atomic]"
-        } else if ops.cas {
-            "[emulated: NIC compare-and-swap loop]"
-        } else {
-            "[unsupported: panics]"
-        };
-        let pick = |b: bool| if b { native } else { other };
         println!(
-            "[LAMELLAR ATOMIC] NetworkAtomicArray<{}> (atomic domain: {:?}):\n load={}\n store={}\n swap={}\n compare_exchange={}\n add={}\n sub={}\n fetch_add={}\n fetch_sub={}\n prod={}\n fetch_prod={}\n bit_or={}\n fetch_bit_or={}\n bit_xor={}\n fetch_bit_xor={}\n bit_and={}\n fetch_bit_and={}",
+            "[LAMELLAR ATOMIC] NetworkAtomicArray<{}> (atomic domain: {:?}, {} lamellae):",
             std::any::type_name::<T>(),
             domain,
-            pick(ops.load),
-            pick(ops.store),
-            pick(ops.swap),
-            pick(ops.cas),
-            pick(ops.add),
-            pick(ops.add),
-            pick(ops.fetch_add),
-            pick(ops.fetch_add),
-            pick(ops.prod),
-            pick(ops.fetch_prod),
-            pick(ops.bit_or),
-            pick(ops.fetch_bit_or),
-            pick(ops.bit_xor),
-            pick(ops.fetch_bit_xor),
-            pick(ops.bit_and),
-            pick(ops.fetch_bit_and),
+            format!("{:?}", comm.backend())
         );
+        let ops = [
+            ("load", LocalOpKind::Load),
+            ("store", LocalOpKind::Store),
+            ("swap", LocalOpKind::Swap),
+            ("add / fetch_add", LocalOpKind::FetchAdd),
+            ("sub / fetch_sub", LocalOpKind::FetchSub),
+            ("mul / fetch_mul", LocalOpKind::FetchMul),
+            ("div / fetch_div", LocalOpKind::FetchDiv),
+            ("rem / fetch_rem", LocalOpKind::FetchRem),
+            ("bit_and / fetch_bit_and", LocalOpKind::FetchBitAnd),
+            ("bit_or / fetch_bit_or", LocalOpKind::FetchBitOr),
+            ("bit_xor / fetch_bit_xor", LocalOpKind::FetchBitXor),
+            ("shl / fetch_shl", LocalOpKind::FetchShl),
+            ("shr / fetch_shr", LocalOpKind::FetchShr),
+            ("min / fetch_min", LocalOpKind::FetchMin),
+            ("max / fetch_max", LocalOpKind::FetchMax),
+        ];
+        for (name, kind) in ops {
+            let how = match (kind.support(&self.op_support), domain.is_cpu_coherent()) {
+                (OpSupport::Native, _) => "[NIC atomic]",
+                (_, true) => "[Comm: AM, Op: CPU atomic]",
+                (OpSupport::EmulatedViaCas, false) => "[emulated: NIC compare-and-swap loop]",
+                (OpSupport::Unsupported, false) => "[unsupported: panics when the operation is issued]",
+            };
+            println!(" {name}={how}");
+        }
+        let cas = match (self.op_support.cas, domain.is_cpu_coherent()) {
+            (true, _) => "[NIC atomic]",
+            (false, true) => "[Comm: AM, Op: CPU atomic]",
+            (false, false) => "[unsupported: panics when the operation is issued]",
+        };
+        println!(" compare_exchange / compare_exchange_epsilon={cas}");
+    }
+
+    /// Warns, once per process, when this array was created on a backend that has no NIC atomics at all (the shared-memory
+    /// and local backends, or a transport without atomic support): every operation then runs as an owner-side CPU atomic,
+    /// exactly as on an `AtomicArray`, so a `NetworkAtomicArray` brings nothing there.
+    pub(crate) fn warn_if_no_nic_atomics(array: &UnsafeArray<T>, op_support: &UnsafeAtomicOpSupport) {
+        if op_support.fetch_add || op_support.cas || op_support.load {
+            return;
+        }
+        let lamellae = format!("{:?}", array.inner.data.team.lamellae.comm().backend());
+        crate::array::network_atomic::operations::warn_once(format!("network-atomic-none-{lamellae}"), || {
+            format!(
+                "A `NetworkAtomicArray` was created with the `{lamellae}` lamellae, which has no NIC atomics. Its \
+                 operations run as owner-side CPU atomics, the same as an `AtomicArray`; use `AtomicArray` here."
+            )
+        });
     }
 
     pub(crate) fn detect_op_support(array: &UnsafeArray<T>) -> UnsafeAtomicOpSupport {
@@ -1257,6 +1337,7 @@ impl<T: Dist> AsyncFrom<UnsafeArray<T>> for NetworkAtomicArray<T> {
             .await_on_outstanding(DarcMode::NetworkAtomicArray)
             .await;
         let op_support = Self::detect_op_support(&array);
+        Self::warn_if_no_nic_atomics(&array, &op_support);
         let collective_support = Self::detect_collective_support(&array);
         NetworkAtomicArray {
             array: array,

@@ -875,6 +875,11 @@ impl OptOfi {
                 eprintln!("No libfabric \"verbs\" provider available (domain={domain:?})");
                 Err(FabricError::InitError(libfabric_sys::FI_ENODATA))?;
             }
+            // `curr_info` is a non-null entry of the list returned by `fi_getinfo`, whose provider name is a valid C string.
+            crate::lamellae::record_libfabric_provider(
+                &std::ffi::CStr::from_ptr((*curr_info).fabric_attr.as_ref().unwrap().prov_name)
+                    .to_string_lossy(),
+            );
             let ret: *mut libfabric_sys::fi_info = libfabric_sys::fi_dupinfo(curr_info);
             libfabric_sys::fi_freeinfo(hints);
             libfabric_sys::fi_freeinfo(info);

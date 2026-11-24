@@ -767,6 +767,7 @@ impl Ofi {
                 "Error! No provider with name {:?} / domain {:?} was found",
                 provider, domain
             ));
+        crate::lamellae::record_libfabric_provider(info_entry.fabric_attr().prov_name());
         //trace!("Using provider: {:?}", info_entry);
 
         let fabric = FabricBuilder::new()

@@ -1111,6 +1111,72 @@ pub(crate) enum LocalOpKind {
     FetchMax,
 }
 
+/// How a `NetworkAtomicArray` operation executes on a backend whose atomics are in the device domain.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpSupport {
+    /// The NIC has an atomic for this operation and element type.
+    Native,
+    /// No NIC atomic, but the operation is built from the NIC's compare-and-swap in a retry loop.
+    EmulatedViaCas,
+    /// Neither: the operation cannot be performed coherently on this backend.
+    Unsupported,
+}
+
+impl LocalOpKind {
+    /// The op a command executes as, or `None` for commands that are not atomic read-modify-write operations.
+    pub(crate) fn from_cmd<T: AmDist>(cmd: &ArrayOpCmd<T>) -> Option<LocalOpKind> {
+        Some(match cmd {
+            ArrayOpCmd::Add | ArrayOpCmd::FetchAdd => LocalOpKind::FetchAdd,
+            ArrayOpCmd::Sub | ArrayOpCmd::FetchSub => LocalOpKind::FetchSub,
+            ArrayOpCmd::Mul | ArrayOpCmd::FetchMul => LocalOpKind::FetchMul,
+            ArrayOpCmd::Div | ArrayOpCmd::FetchDiv => LocalOpKind::FetchDiv,
+            ArrayOpCmd::Rem | ArrayOpCmd::FetchRem => LocalOpKind::FetchRem,
+            ArrayOpCmd::And | ArrayOpCmd::FetchAnd => LocalOpKind::FetchBitAnd,
+            ArrayOpCmd::Or | ArrayOpCmd::FetchOr => LocalOpKind::FetchBitOr,
+            ArrayOpCmd::Xor | ArrayOpCmd::FetchXor => LocalOpKind::FetchBitXor,
+            ArrayOpCmd::Shl | ArrayOpCmd::FetchShl => LocalOpKind::FetchShl,
+            ArrayOpCmd::Shr | ArrayOpCmd::FetchShr => LocalOpKind::FetchShr,
+            ArrayOpCmd::Min | ArrayOpCmd::FetchMin => LocalOpKind::FetchMin,
+            ArrayOpCmd::Max | ArrayOpCmd::FetchMax => LocalOpKind::FetchMax,
+            ArrayOpCmd::Store => LocalOpKind::Store,
+            ArrayOpCmd::Load => LocalOpKind::Load,
+            ArrayOpCmd::Swap => LocalOpKind::Swap,
+            ArrayOpCmd::Put
+            | ArrayOpCmd::Get
+            | ArrayOpCmd::CompareExchange(_)
+            | ArrayOpCmd::CompareExchangeEps(_, _) => return None,
+        })
+    }
+
+    /// Whether the backend described by `sup` has a NIC atomic for this operation, can emulate it with a NIC
+    /// compare-and-swap, or neither. Only meaningful when the backend's atomic domain is not CPU-coherent.
+    pub(crate) fn support(self, sup: &UnsafeAtomicOpSupport) -> OpSupport {
+        let native = match self {
+            LocalOpKind::Load => sup.load,
+            LocalOpKind::Store => sup.store,
+            LocalOpKind::Swap => sup.swap,
+            LocalOpKind::FetchAdd | LocalOpKind::FetchSub => sup.fetch_add,
+            LocalOpKind::FetchMul => sup.fetch_prod,
+            LocalOpKind::FetchBitAnd => sup.fetch_bit_and,
+            LocalOpKind::FetchBitOr => sup.fetch_bit_or,
+            LocalOpKind::FetchBitXor => sup.fetch_bit_xor,
+            LocalOpKind::FetchMin => sup.fetch_min,
+            LocalOpKind::FetchMax => sup.fetch_max,
+            LocalOpKind::FetchDiv
+            | LocalOpKind::FetchRem
+            | LocalOpKind::FetchShl
+            | LocalOpKind::FetchShr => false,
+        };
+        if native {
+            OpSupport::Native
+        } else if sup.cas {
+            OpSupport::EmulatedViaCas
+        } else {
+            OpSupport::Unsupported
+        }
+    }
+}
+
 impl LocalOpKind {
     pub(crate) fn from_name(name: &str) -> LocalOpKind {
         match name {
@@ -1134,8 +1200,38 @@ impl LocalOpKind {
     }
 }
 
+/// Called on the issuing PE before an operation on a `NetworkAtomicArray` is sent anywhere. On a backend whose atomics are
+/// in the device domain, an operation with neither a NIC atomic nor a compare-and-swap emulation cannot be done
+/// coherently, so it panics here, at the call, instead of on the owner PE inside an active message.
+pub(crate) fn check_network_atomic_cmd<T: Dist + AmDist + 'static>(
+    array: &UnsafeArray<T>,
+    cmd: &ArrayOpCmd<T>,
+) {
+    use crate::lamellae::CommInfo;
+    let comm = array.inner.data.team.lamellae.comm();
+    if comm.atomic_domain().is_cpu_coherent() {
+        return;
+    }
+    let sup = NetworkAtomicArray::<T>::detect_op_support(array);
+    let supported = match cmd {
+        ArrayOpCmd::CompareExchange(_) | ArrayOpCmd::CompareExchangeEps(_, _) => sup.cas,
+        other => match LocalOpKind::from_cmd(other) {
+            Some(kind) => kind.support(&sup) != OpSupport::Unsupported,
+            None => true,
+        },
+    };
+    if !supported {
+        let name = match cmd {
+            ArrayOpCmd::CompareExchange(_) => "compare_exchange".to_string(),
+            ArrayOpCmd::CompareExchangeEps(_, _) => "compare_exchange_epsilon".to_string(),
+            other => format!("{:?}", LocalOpKind::from_cmd(other).expect("a read-modify-write op")),
+        };
+        nic_unsupported_panic(&format!("{:?}", comm.backend()), &name, std::any::type_name::<T>());
+    }
+}
+
 /// Print `msg` the first time `key` is seen in this process.
-fn warn_once(key: String, msg: impl FnOnce() -> String) {
+pub(crate) fn warn_once(key: String, msg: impl FnOnce() -> String) {
     #[cfg(not(feature = "disable-runtime-warnings"))]
     {
         use std::collections::HashSet;
@@ -1172,7 +1268,7 @@ fn nic_emulation_warning(op: LocalOpKind, ty: &str) {
     });
 }
 
-fn nic_unsupported_panic(lamellae: &str, op: &str, ty: &str) -> ! {
+pub(crate) fn nic_unsupported_panic(lamellae: &str, op: &str, ty: &str) -> ! {
     panic!(
         "You are using the `{lamellae}` lamellae with device atomics. The operation `{op}` on `{ty}` has no native \
          NIC atomic (and no CAS emulation). Either run with `UCX_ATOMIC_MODE=cpu` (UCX then performs ALL atomics as \
@@ -1519,21 +1615,25 @@ ImplNetworkAtomicOps!(i32, AtomicI32);
 ImplNetworkAtomicOps!(i64, AtomicI64);
 ImplNetworkAtomicOps!(isize, AtomicIsize);
 
+impl<T: Dist> NetworkAtomicArray<T> {
+    /// True when this array's element updates must go through the NIC even for elements this PE owns, because the
+    /// backend's atomics are not coherent with CPU atomics.
+    pub(crate) fn uses_nic(&self) -> bool {
+        use crate::lamellae::CommInfo;
+        !self.array.inner.data.team.lamellae.comm().atomic_domain().is_cpu_coherent()
+    }
+
+    /// A view of the whole local segment, for the NIC leaf functions.
+    fn nic_local_data(&self) -> __NetworkAtomicLocalData<T> {
+        __NetworkAtomicLocalData { array: self.clone(), start_index: 0, end_index: 0 }
+    }
+}
+
 impl<T: Dist> __NetworkAtomicLocalData<T> {
     /// True when this array's element updates must go through the NIC even for our own PE, because the
     /// backend's atomics are not coherent with CPU atomics.
     fn use_nic(&self) -> bool {
-        use crate::lamellae::CommInfo;
-        !self
-            .array
-            .array
-            .inner
-            .data
-            .team
-            .lamellae
-            .comm()
-            .atomic_domain()
-            .is_cpu_coherent()
+        self.array.uses_nic()
     }
 
     fn nic_lamellae_name(&self) -> String {
@@ -1676,6 +1776,104 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
             })
             .collect()
     }
+}
+
+/// Runs `$body` with `$A` bound to the atomic integer type that matches `$T`.
+macro_rules! nic_by_type {
+    ($T:ty, |$A:ident| $body:expr) => {{
+        let t = std::any::TypeId::of::<$T>();
+        if t == std::any::TypeId::of::<i8>() {
+            type $A = AtomicI8;
+            $body
+        } else if t == std::any::TypeId::of::<i16>() {
+            type $A = AtomicI16;
+            $body
+        } else if t == std::any::TypeId::of::<i32>() {
+            type $A = AtomicI32;
+            $body
+        } else if t == std::any::TypeId::of::<i64>() {
+            type $A = AtomicI64;
+            $body
+        } else if t == std::any::TypeId::of::<isize>() {
+            type $A = AtomicIsize;
+            $body
+        } else if t == std::any::TypeId::of::<u8>() {
+            type $A = AtomicU8;
+            $body
+        } else if t == std::any::TypeId::of::<u16>() {
+            type $A = AtomicU16;
+            $body
+        } else if t == std::any::TypeId::of::<u32>() {
+            type $A = AtomicU32;
+            $body
+        } else if t == std::any::TypeId::of::<u64>() {
+            type $A = AtomicU64;
+            $body
+        } else if t == std::any::TypeId::of::<usize>() {
+            type $A = AtomicUsize;
+            $body
+        } else {
+            panic!("invalid Network atomic type!");
+        }
+    }};
+}
+
+/// Performs `kind` on the local element `i` of `array` as a blocking NIC atomic, and returns the old value. Used by the
+/// element accessors (`local_data().at(i)`) when the backend's atomics are not coherent with CPU atomics: a CPU atomic on
+/// the word would not be atomic with respect to the NIC atomics other PEs issue on it.
+pub(crate) fn nic_element_op<T: Dist>(array: &NetworkAtomicArray<T>, i: usize, kind: LocalOpKind, val: T) -> T {
+    let data = array.nic_local_data();
+    nic_by_type!(T, |A| {
+        let mut res = val;
+        // SAFETY: `val` and `res` are live locals of type `T`, `T` is the integer type `A` wraps, and `i` is an element of
+        // this PE's segment (the caller got it from `at`).
+        unsafe { <A as NetworkAtomicOps<T, A>>::nic_local(&data, i, kind, &raw const val, &raw mut res) };
+        res
+    })
+}
+
+/// `compare_exchange` on the local element `i` of `array` as a blocking NIC atomic (see [`nic_element_op`]).
+pub(crate) fn nic_element_compare_exchange<T: Dist>(
+    array: &NetworkAtomicArray<T>,
+    i: usize,
+    current: T,
+    new: T,
+) -> Result<T, T> {
+    let data = array.nic_local_data();
+    nic_by_type!(T, |A| {
+        let mut res = new;
+        // SAFETY: as in `nic_element_op`; `current` and `new` are live locals of type `T`.
+        let ok = unsafe {
+            <A as NetworkAtomicOps<T, A>>::nic_compare_exchange(&data, i, &raw const new, &raw mut res, &raw const current)
+        };
+        if ok { Ok(res) } else { Err(res) }
+    })
+}
+
+/// `compare_exchange_epsilon` on the local element `i` of `array` as a blocking NIC atomic (see [`nic_element_op`]).
+pub(crate) fn nic_element_compare_exchange_epsilon<T: Dist>(
+    array: &NetworkAtomicArray<T>,
+    i: usize,
+    current: T,
+    new: T,
+    eps: T,
+) -> Result<T, T> {
+    let data = array.nic_local_data();
+    nic_by_type!(T, |A| {
+        let mut res = new;
+        // SAFETY: as in `nic_element_op`; `current`, `new` and `eps` are live locals of type `T`.
+        let ok = unsafe {
+            <A as NetworkAtomicOps<T, A>>::nic_compare_exchange_epsilon(
+                &data,
+                i,
+                &raw const new,
+                &raw mut res,
+                &raw const current,
+                &raw const eps,
+            )
+        };
+        if ok { Ok(res) } else { Err(res) }
+    })
 }
 
 macro_rules! local_op {

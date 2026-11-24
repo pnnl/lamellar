@@ -127,6 +127,9 @@ impl CommInfo for LibfabricSysComm {
     fn atomic_avail<T: 'static>(&self) -> bool {
         self.ofi.atomic_avail::<T>()
     }
+    fn atomic_domain(&self) -> crate::lamellae::AtomicDomain {
+        crate::lamellae::libfabric_atomic_domain()
+    }
     fn atomic_op_avail<T: 'static>(&self, op: AtomicOp<T>) -> bool {
         self.ofi.atomic_op_avail::<T>(op)
     }
