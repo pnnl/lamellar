@@ -297,6 +297,8 @@ impl UcxOptWorld {
 
         let my_pe = my_pmi.rank();
         let num_pes = my_pmi.ranks().len();
+        // which PEs share this node, so the executor threads of co-located PEs do not all pin to the same cores
+        crate::scheduler::placement::record_node_pes(my_pmi.ranks_on_node(my_pmi.node()).into_iter().map(|pe| pe as usize).collect());
         #[cfg(feature = "enable-on-node-shmem")]
         let disable_on_node_shmem = config().disable_on_node_shmem.unwrap_or(false);
         #[cfg(feature = "enable-on-node-shmem")]

@@ -711,6 +711,10 @@ impl LamellarWorldBuilder {
 
         // timer = std::time::Instant::now();
         let (my_pe, num_pes) = lamellae_builder.init_fabric();
+        if matches!(self.primary_lamellae, Backend::Local | Backend::Shmem | Backend::ShmemOpt) {
+            // the single-node backends keep every PE on this node
+            crate::scheduler::placement::record_node_pes((0..num_pes).collect());
+        }
         trace!("lamellae fabric initited");
         // println!("{:?}: init_fabric", timer.elapsed());
 

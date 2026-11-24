@@ -68,7 +68,7 @@ impl WorkStealingThread {
         worker: WorkStealingThread,
         active_cnt: Arc<AtomicUsize>,
         // num_tasks: Arc<AtomicUsize>,
-        id: CoreId,
+        id: Option<CoreId>,
     ) -> thread::JoinHandle<()> {
         let builder = thread::Builder::new().name("worker_thread".into());
         builder
@@ -82,7 +82,9 @@ impl WorkStealingThread {
                 //     worker.global_injs.len(),
                 //     worker.group_queue.stealers.len()
                 // );
-                core_affinity::set_for_current(id);
+                if let Some(id) = id {
+                    core_affinity::set_for_current(id);
+                }
                 active_cnt.fetch_add(1, Ordering::SeqCst);
                 let mut rng = rand::rng();
                 let global_inj_dist = Uniform::new(0, worker.global_injs.len())
@@ -403,6 +405,7 @@ impl WorkStealing2 {
         num_workers: usize,
         status: Arc<AtomicU8>,
         panic: Arc<AtomicU8>,
+        my_pe: usize,
     ) -> WorkStealing2 {
         // println!("new work stealing queue");
         let num_workers = std::cmp::max(1, num_workers - 1);
@@ -435,11 +438,11 @@ impl WorkStealing2 {
             cur_inj: Arc::new(AtomicU8::new(0)),
             inj_map: HashMap::new(),
         };
-        ws.init();
+        ws.init(my_pe);
         ws
     }
     // //#[tracing::instrument(skip_all)]
-    fn init(&mut self) {
+    fn init(&mut self, my_pe: usize) {
         let mut num_groups = self.max_num_threads / self.num_threads_per_group;
         if !self.max_num_threads.is_multiple_of(self.num_threads_per_group) {
             num_groups += 1;
@@ -462,12 +465,7 @@ impl WorkStealing2 {
             orig_hook(panic_info);
             process::exit(1);
         }));
-        let core_ids = match core_affinity::get_core_ids() {
-            Some(core_ids) => core_ids,
-            None => {
-                vec![core_affinity::CoreId { id: 0 }]
-            }
-        };
+        let core_ids = crate::scheduler::placement::core_ids_for(my_pe);
         // println!("core_ids: {:?}",core_ids);
 
         // println!(
@@ -509,7 +507,7 @@ impl WorkStealing2 {
                 let thread = WorkStealingThread::run(
                     worker,
                     self.active_cnt.clone(),
-                    core_ids[thread_cnt % core_ids.len()],
+                    core_ids.get(thread_cnt % core_ids.len().max(1)).copied(),
                 );
                 thread_cnt += 1;
                 self.inj_map.insert(thread.thread().id(), group_id);

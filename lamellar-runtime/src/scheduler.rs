@@ -45,6 +45,7 @@ thread_local! {
     pub static LAMELLAR_THREAD_ID: usize = LAMELLAR_THREAD_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
 }
 
+pub(crate) mod placement;
 pub(crate) mod work_stealing;
 use work_stealing::WorkStealing;
 
@@ -751,16 +752,16 @@ impl Scheduler {
                 WorkStealing::new(num_workers, status.clone(), panic.clone(), my_pe).into()
             }
             ExecutorType::LamellarWorkStealing2 => {
-                WorkStealing2::new(num_workers, status.clone(), panic.clone()).into()
+                WorkStealing2::new(num_workers, status.clone(), panic.clone(), my_pe).into()
             }
             ExecutorType::LamellarWorkStealing3 => {
-                WorkStealing3::new(num_workers, status.clone(), panic.clone()).into()
+                WorkStealing3::new(num_workers, status.clone(), panic.clone(), my_pe).into()
             }
             ExecutorType::Smol => SmolRt::new(num_workers).into(),
 
             #[cfg(feature = "tokio-executor")]
             ExecutorType::Tokio => TokioRt::new(num_workers).into(),
-            ExecutorType::SingleThread => SingleThread::new().into(),
+            ExecutorType::SingleThread => SingleThread::new(my_pe).into(),
         });
 
         // auto: the stream ring only exists on shmem-opt, everything else gets adaptive

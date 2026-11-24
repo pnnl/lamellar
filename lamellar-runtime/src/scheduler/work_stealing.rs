@@ -166,7 +166,7 @@ impl WorkStealingThread {
                 let tid = LAMELLAR_THREAD_ID.with(|tid| *tid);
                 // let log_name= format!("lamellar_log-pe-{}-thread-{}-", my_pe, tid);
                 // file_per_thread_logger::initialize(&log_name);
-                let id = ids[tid % ids.len()];
+                let id = ids.get(tid % ids.len().max(1)).copied();
                 trace!(
                     "WorkStealing Worker thread running {:?} core: {:?} tid: {:?}",
                     std::thread::current().id(),
@@ -174,7 +174,9 @@ impl WorkStealingThread {
                     tid
                 );
                 let _span = trace_span!("WorkStealingThread::run");
-                core_affinity::set_for_current(id);
+                if let Some(id) = id {
+                    core_affinity::set_for_current(id);
+                }
                 active_cnt.fetch_add(1, Ordering::SeqCst);
                 let mut rng = rand::rng();
                 let t = rand::distr::Uniform::try_from(0..worker.work_stealers.len()).expect("error getting uniform distribution");
@@ -691,15 +693,12 @@ impl WorkStealing {
         panic: Arc<AtomicU8>,
         my_pe: usize,
     ) -> WorkStealing {
-        let core_ids = match core_affinity::get_core_ids() {
-            Some(core_ids) => core_ids,
-            None => {
-                vec![core_affinity::CoreId { id: 0 }]
-            }
-        };
+        let core_ids = crate::scheduler::placement::core_ids_for(my_pe);
         let tid = LAMELLAR_THREAD_ID.with(|tid| *tid);
-        let id = core_ids[tid % core_ids.len()];
-        core_affinity::set_for_current(id);
+        let id = core_ids.get(tid % core_ids.len().max(1)).copied();
+        if let Some(id) = id {
+            core_affinity::set_for_current(id);
+        }
         trace!(
             "WorkStealing Main thread running {:?} core: {:?} tid: {:?}",
             std::thread::current().id(),

@@ -787,6 +787,8 @@ impl OptOfi {
         })?);
 
         let num_pes = my_pmi.ranks().len();
+        // which PEs share this node, so the executor threads of co-located PEs do not all pin to the same cores
+        crate::scheduler::placement::record_node_pes(my_pmi.ranks_on_node(my_pmi.node()).into_iter().map(|pe| pe as usize).collect());
         // PMI (and the caller) may already have started threads. Environment defaults belong to the launcher,
         // before child exec; fabric initialization only validates the cache configuration (see comm::ofi_mr_cache).
         crate::lamellae::comm::ofi_mr_cache::configure_mr_cache_monitor(my_pmi.rank());

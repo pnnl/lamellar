@@ -17,7 +17,9 @@ pub(crate) struct SingleThread {
 }
 
 impl SingleThread {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(my_pe: usize) -> Self {
+        // the world is built on the thread that later runs this executor: when other PEs share the node, give it a core of its own
+        crate::scheduler::placement::pin_current_thread_if_shared(my_pe);
         let queue = Arc::new(Mutex::new(VecDeque::new()));
         Self { queue }
     }
