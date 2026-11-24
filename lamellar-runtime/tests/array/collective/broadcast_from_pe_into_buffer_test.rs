@@ -1,7 +1,31 @@
 use lamellar::array::prelude::*;
 use lamellar::memregion::prelude::*;
 
-fn initialize_mem_region<T: Dist + std::ops::AddAssign>(
+/// Fill values for the memory regions: adding the increment wraps for the integer types (an 8-bit element cannot
+/// count to 128 or beyond), exactly like the `i as $t` the tests compare against.
+trait WrappingFill: Copy {
+    fn wrapping_fill_add(self, inc: Self) -> Self;
+}
+macro_rules! impl_wrapping_fill {
+    (ints $($t:ty),*) => {$(
+        impl WrappingFill for $t {
+            fn wrapping_fill_add(self, inc: Self) -> Self {
+                self.wrapping_add(inc)
+            }
+        }
+    )*};
+    (floats $($t:ty),*) => {$(
+        impl WrappingFill for $t {
+            fn wrapping_fill_add(self, inc: Self) -> Self {
+                self + inc
+            }
+        }
+    )*};
+}
+impl_wrapping_fill!(ints u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+impl_wrapping_fill!(floats f32, f64);
+
+fn initialize_mem_region<T: Dist + WrappingFill>(
     memregion: &SharedMemoryRegion<T>,
     init_val: T,
     inc_val: T,
@@ -10,7 +34,7 @@ fn initialize_mem_region<T: Dist + std::ops::AddAssign>(
         let mut i = init_val;
         for elem in memregion.as_mut_slice() {
             *elem = i;
-            i += inc_val;
+            i = i.wrapping_fill_add(inc_val);
         }
     }
 }

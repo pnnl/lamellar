@@ -92,6 +92,18 @@ macro_rules! add_test{
                 50 as $t
             };
 
+            // every PE adds its own power of 100 so the final value identifies who contributed; that total has to fit in the
+            // element type (an 8-bit element cannot hold it, and adding past the end of the type panics when overflow
+            // checks are on), so skip the types it does not fit
+            let expected_total: f64 = (0..num_pes).map(|pe| 10f64.powi(2 * pe as i32) * pe_max_val as f64).sum();
+            if expected_total > <$t>::MAX as f64 {
+                if my_pe == 0 {
+                    println!("skipping {}: the expected total {} does not fit in the element type", stringify!($t), expected_total);
+                }
+                array.barrier();
+                return;
+            }
+
             // let max_val = pe_max_val * num_pes as $t;
             let mut max_val = 0 as $t;
             for pe in 0..num_pes{

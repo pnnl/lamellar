@@ -94,6 +94,15 @@ macro_rules! sub_test {
             .into(); //convert into abstract LamellarArray, distributed len is total_len
 
         let pe_max_val: $t = 100 as $t;
+        // the array starts at `pe_max_val * num_pes`, which has to fit in the element type (an 8-bit element holds it
+        // for at most 2 PEs); skip the types it does not fit rather than overflow
+        if (100 * num_pes) as f64 > <$t>::MAX as f64 {
+            if _my_pe == 0 {
+                println!("skipping {}: {} does not fit in the element type", stringify!($t), 100 * num_pes);
+            }
+            array.barrier();
+            return;
+        }
         let max_val = pe_max_val * num_pes as $t;
         let init_val = max_val as $t;
         #[allow(unused)]
