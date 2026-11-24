@@ -7,7 +7,6 @@ rust-version.workspace = true
 
 [dependencies]
 async-lock = "3.3.0"
-async-std = { workspace = true }
 benchmark_record = { path = "../benchmark_record" }
 clap = { workspace = true }
 futures = { workspace = true }

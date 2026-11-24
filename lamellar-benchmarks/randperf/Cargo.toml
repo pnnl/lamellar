@@ -52,6 +52,7 @@ lamellar-libfabric = { path = "../../communication_frameworks/libfabric" }
 lamellar-libfabric-sys = { path = "../../communication_frameworks/libfabric-sys" }
 lamellar-libfabric-src = { path = "../../communication_frameworks/libfabric-src" }
 lamellar-ucx-sys = { path = "../../communication_frameworks/lamellar-ucx-sys" }
+lamellar-xpmem-sys = { path = "../../communication_frameworks/lamellar-xpmem-sys" }
 lamellar-ucc-sys = { path = "../../communication_frameworks/lamellar-ucc-sys" }
 
 [profile.release]

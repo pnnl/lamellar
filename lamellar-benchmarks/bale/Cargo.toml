@@ -10,6 +10,10 @@ members = [
     "triangle_count",
 ]
 
+[workspace.package]
+edition = "2024"
+rust-version = "1.100"
+
 [workspace.dependencies]
 lamellar = { version = "0.8.0", features = [
     "enable-ucx",
@@ -21,11 +25,10 @@ lamellar = { version = "0.8.0", features = [
     "with-salloc",
     "runtime-warnings-panic",
 ] } #lamellar = { path = "../../lamellar-runtime-junction", features = [
-async-std = "1.12.0"
 clap = { version = "4.3.4", features = ["derive", "env"] }
 futures = "0.3"
 parking_lot = { version = "0.12" }
-rand = "0.6"
+rand = { version = "0.9.2", features = ["small_rng"] }
 serde = { version = "1.0", features = ["derive"] }
 
 
@@ -50,6 +53,7 @@ lamellar-libfabric = { path = "../../communication_frameworks/libfabric" }
 lamellar-libfabric-sys = { path = "../../communication_frameworks/libfabric-sys" }
 lamellar-libfabric-src = { path = "../../communication_frameworks/libfabric-src" }
 lamellar-ucx-sys = { path = "../../communication_frameworks/lamellar-ucx-sys" }
+lamellar-xpmem-sys = { path = "../../communication_frameworks/lamellar-xpmem-sys" }
 lamellar-ucc-sys = { path = "../../communication_frameworks/lamellar-ucc-sys" }
 
 
