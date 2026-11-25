@@ -32,17 +32,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes, Distribution::Block).block();
     ///
-    ///     if my_pe == 0 {
-    ///         for i in 0..array.len() {
-    ///             array.put(i, my_pe).block();
-    ///         }
+    /// if my_pe == 0 {
+    ///     for i in 0..array.len() {
+    ///         array.put(i, my_pe).block();
     ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     pub fn put(&self, index: usize, data: T) -> ArrayRdmaPutHandle<T> {
         // SAFETY: no caller obligation is needed: the value is passed by value, the sealed implementation maps the
@@ -68,17 +66,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes, Distribution::Block).block();
     ///
-    ///     if my_pe == 0 {
-    ///         for i in 0..array.len() {
-    ///             array.put_unmanaged(i, my_pe);
-    ///         }
+    /// if my_pe == 0 {
+    ///     for i in 0..array.len() {
+    ///         array.put_unmanaged(i, my_pe);
     ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     pub fn put_unmanaged(&self, index: usize, data: T) {
         // SAFETY: no caller obligation is needed: the value is passed by value, the sealed implementation maps the
@@ -112,17 +108,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     let src = world.alloc_one_sided_mem_region::<usize>(10);
-    ///     unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// let src = world.alloc_one_sided_mem_region::<usize>(10);
+    /// unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
     ///
-    ///     if my_pe == 0 {
-    ///         unsafe { array.put_buffer(0, &src).block(); }
-    ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
+    /// if my_pe == 0 {
+    ///     unsafe { array.put_buffer(0, &src).block(); }
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     pub unsafe fn put_buffer<U: Into<MemregionRdmaInput<T>>>(
         &self,
@@ -156,17 +150,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     let src = world.alloc_one_sided_mem_region::<usize>(10);
-    ///     unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// let src = world.alloc_one_sided_mem_region::<usize>(10);
+    /// unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
     ///
-    ///     if my_pe == 0 {
-    ///         unsafe { array.put_buffer_unmanaged(0, &src); }
-    ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
+    /// if my_pe == 0 {
+    ///     unsafe { array.put_buffer_unmanaged(0, &src); }
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     pub unsafe fn put_buffer_unmanaged<U: Into<MemregionRdmaInput<T>>>(
         &self,
@@ -196,15 +188,13 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
     ///
-    ///     if my_pe == 0 && num_pes > 1 {
-    ///         array.put_pe(1, 0, 42).block();
-    ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
+    /// if my_pe == 0 && num_pes > 1 {
+    ///     array.put_pe(1, 0, 42).block();
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     ///
     /// # Panics
@@ -232,15 +222,13 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
     ///
-    ///     if my_pe == 0 && num_pes > 1 {
-    ///         array.put_pe_unmanaged(1, 0, 42);
-    ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
+    /// if my_pe == 0 && num_pes > 1 {
+    ///     array.put_pe_unmanaged(1, 0, 42);
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     ///
     /// # Panics
@@ -278,17 +266,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     let src = world.alloc_one_sided_mem_region::<usize>(5);
-    ///     unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// let src = world.alloc_one_sided_mem_region::<usize>(5);
+    /// unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
     ///
-    ///     if my_pe == 0 && num_pes > 1 {
-    ///         unsafe { array.put_pe_buffer(1, 0, &src).block(); }
-    ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
+    /// if my_pe == 0 && num_pes > 1 {
+    ///     unsafe { array.put_pe_buffer(1, 0, &src).block(); }
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     ///
     /// # Panics
@@ -326,17 +312,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     let src = world.alloc_one_sided_mem_region::<usize>(5);
-    ///     unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// let src = world.alloc_one_sided_mem_region::<usize>(5);
+    /// unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
     ///
-    ///     if my_pe == 0 && num_pes > 1 {
-    ///         unsafe { array.put_pe_buffer_unmanaged(1, 0, &src); }
-    ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
+    /// if my_pe == 0 && num_pes > 1 {
+    ///     unsafe { array.put_pe_buffer_unmanaged(1, 0, &src); }
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     ///
     /// # Panics
@@ -372,15 +356,13 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
     ///
-    ///     if my_pe == 0 {
-    ///         array.put_all(0, 42).block();
-    ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
+    /// if my_pe == 0 {
+    ///     array.put_all(0, 42).block();
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     ///
     /// # Panics
@@ -408,15 +390,13 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
     ///
-    ///     if my_pe == 0 {
-    ///         array.put_all_unmanaged(0, 42);
-    ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
+    /// if my_pe == 0 {
+    ///     array.put_all_unmanaged(0, 42);
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     ///
     /// # Panics
@@ -453,17 +433,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     let src = world.alloc_one_sided_mem_region::<usize>(5);
-    ///     unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// let src = world.alloc_one_sided_mem_region::<usize>(5);
+    /// unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
     ///
-    ///     if my_pe == 0 {
-    ///         unsafe { array.put_all_buffer(0, &src).block(); }
-    ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
+    /// if my_pe == 0 {
+    ///     unsafe { array.put_all_buffer(0, &src).block(); }
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     ///
     /// # Panics
@@ -500,17 +478,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     let src = world.alloc_one_sided_mem_region::<usize>(5);
-    ///     unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// let src = world.alloc_one_sided_mem_region::<usize>(5);
+    /// unsafe { for elem in src.as_mut_slice() { *elem = my_pe; } }
     ///
-    ///     if my_pe == 0 {
-    ///         unsafe { array.put_all_buffer_unmanaged(0, &src); }
-    ///     }
-    ///     array.wait_all();
-    ///     array.barrier();
+    /// if my_pe == 0 {
+    ///     unsafe { array.put_all_buffer_unmanaged(0, &src); }
     /// }
+    /// array.wait_all();
+    /// array.barrier();
     ///```
     ///
     /// # Panics
@@ -545,14 +521,12 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let val = array.get(0).block();
-    ///     println!("PE{my_pe} got array[0] = {val}");
-    /// }
+    /// let val = array.get(0).block();
+    /// println!("PE{my_pe} got array[0] = {val}");
     ///```
     pub fn get(&self, index: usize) -> ArrayRdmaGetHandle<T> {
         // SAFETY: no caller obligation is needed: the value is passed by value, the sealed implementation maps the
@@ -578,14 +552,12 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let val = array.blocking_get(0);
-    ///     println!("PE{my_pe} got array[0] = {val}");
-    /// }
+    /// let val = array.blocking_get(0);
+    /// println!("PE{my_pe} got array[0] = {val}");
     ///```
     pub fn blocking_get(&self, index: usize) -> T {
         // SAFETY: no caller obligation is needed: the value is passed by value, the sealed implementation maps the
@@ -616,14 +588,12 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let data = unsafe { array.get_buffer(0, 10).block() };
-    ///     println!("PE{my_pe} first 10 elements: {:?}", data);
-    /// }
+    /// let data = unsafe { array.get_buffer(0, 10).block() };
+    /// println!("PE{my_pe} first 10 elements: {:?}", data);
     ///```
     pub unsafe fn get_buffer(&self, index: usize, num_elems: usize) -> ArrayRdmaGetBufferHandle<T> {
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
@@ -653,14 +623,12 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let data = unsafe { array.blocking_get_buffer(0, 10) };
-    ///     println!("PE{my_pe} first 10 elements: {:?}", data);
-    /// }
+    /// let data = unsafe { array.blocking_get_buffer(0, 10) };
+    /// println!("PE{my_pe} first 10 elements: {:?}", data);
     ///```
     pub unsafe fn blocking_get_buffer(&self, index: usize, num_elems: usize) -> Vec<T> {
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
@@ -694,18 +662,16 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let dst: Vec<usize> = vec![0usize; 10];
-    ///     let mut buf = LamellarBuffer::from_vec(&world, dst);
-    ///     let handle = buf.split_off(0);
-    ///     unsafe { array.get_into_buffer(0, handle).block() };
-    ///     let result = buf.try_unwrap().expect("no other references exist");
-    ///     println!("PE{my_pe} first 10 elements: {:?}", result);
-    /// }
+    /// let dst: Vec<usize> = vec![0usize; 10];
+    /// let mut buf = LamellarBuffer::from_vec(&world, dst);
+    /// let handle = buf.split_off(0);
+    /// unsafe { array.get_into_buffer(0, handle).block() };
+    /// let result = buf.try_unwrap().expect("no other references exist");
+    /// println!("PE{my_pe} first 10 elements: {:?}", result);
     ///```
     pub unsafe fn get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
@@ -742,15 +708,13 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let dst: Vec<usize> = vec![0usize; 10];
-    ///     let buf = LamellarBuffer::from_vec(&world, dst);
-    ///     unsafe { array.blocking_get_into_buffer(0, buf); }
-    /// }
+    /// let dst: Vec<usize> = vec![0usize; 10];
+    /// let buf = LamellarBuffer::from_vec(&world, dst);
+    /// unsafe { array.blocking_get_into_buffer(0, buf); }
     ///```
     pub unsafe fn blocking_get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
@@ -785,17 +749,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let dst: Vec<usize> = vec![0usize; 10];
-    ///     let buf = LamellarBuffer::from_vec(&world, dst);
-    ///     unsafe { array.get_into_buffer_unmanaged(0, buf); }
-    ///     world.wait_all();
-    ///     world.barrier();
-    /// }
+    /// let dst: Vec<usize> = vec![0usize; 10];
+    /// let buf = LamellarBuffer::from_vec(&world, dst);
+    /// unsafe { array.get_into_buffer_unmanaged(0, buf); }
+    /// world.wait_all();
+    /// world.barrier();
     ///```
     pub unsafe fn get_into_buffer_unmanaged<B: AsLamellarBuffer<T>>(
         &self,
@@ -825,14 +787,12 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let val = array.get_pe(0, 0).block();
-    ///     println!("PE{my_pe} read PE0[0] = {val}");
-    /// }
+    /// let val = array.get_pe(0, 0).block();
+    /// println!("PE{my_pe} read PE0[0] = {val}");
     ///```
     ///
     /// # Panics
@@ -863,14 +823,12 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let val = array.blocking_get_pe(0, 0);
-    ///     println!("PE{my_pe} read PE0[0] = {val}");
-    /// }
+    /// let val = array.blocking_get_pe(0, 0);
+    /// println!("PE{my_pe} read PE0[0] = {val}");
     ///```
     ///
     /// # Panics
@@ -905,14 +863,12 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let data = unsafe { array.get_buffer_pe(0, 0, 5).block() };
-    ///     println!("PE{my_pe} PE0 data[0..5]: {:?}", data);
-    /// }
+    /// let data = unsafe { array.get_buffer_pe(0, 0, 5).block() };
+    /// println!("PE{my_pe} PE0 data[0..5]: {:?}", data);
     ///```
     ///
     /// # Panics
@@ -952,14 +908,12 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let data = unsafe { array.blocking_get_buffer_pe(0, 0, 5) };
-    ///     println!("PE{my_pe} PE0 data[0..5]: {:?}", data);
-    /// }
+    /// let data = unsafe { array.blocking_get_buffer_pe(0, 0, 5) };
+    /// println!("PE{my_pe} PE0 data[0..5]: {:?}", data);
     ///```
     ///
     /// # Panics
@@ -1003,16 +957,14 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let dst = world.alloc_one_sided_mem_region::<usize>(5);
-    ///     let buf = unsafe { LamellarBuffer::from_one_sided_memory_region(dst.clone()) };
-    ///     unsafe { array.get_into_buffer_pe(0, 0, buf).block(); }
-    ///     println!("PE{my_pe} PE0 data[0..5]: {:?}", unsafe { dst.as_slice() });
-    /// }
+    /// let dst = world.alloc_one_sided_mem_region::<usize>(5);
+    /// let buf = unsafe { LamellarBuffer::from_one_sided_memory_region(dst.clone()) };
+    /// unsafe { array.get_into_buffer_pe(0, 0, buf).block(); }
+    /// println!("PE{my_pe} PE0 data[0..5]: {:?}", unsafe { dst.as_slice() });
     ///```
     ///
     /// # Panics
@@ -1056,16 +1008,14 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let dst = world.alloc_one_sided_mem_region::<usize>(5);
-    ///     let buf = unsafe { LamellarBuffer::from_one_sided_memory_region(dst.clone()) };
-    ///     unsafe { array.blocking_get_into_buffer_pe(0, 0, buf); }
-    ///     println!("PE{my_pe} PE0 data[0..5]: {:?}", unsafe { dst.as_slice() });
-    /// }
+    /// let dst = world.alloc_one_sided_mem_region::<usize>(5);
+    /// let buf = unsafe { LamellarBuffer::from_one_sided_memory_region(dst.clone()) };
+    /// unsafe { array.blocking_get_into_buffer_pe(0, 0, buf); }
+    /// println!("PE{my_pe} PE0 data[0..5]: {:?}", unsafe { dst.as_slice() });
     ///```
     ///
     /// # Panics
@@ -1107,17 +1057,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// let my_pe = world.my_pe();
     /// let num_pes = world.num_pes();
     ///
-    /// let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
-    /// if let AtomicArray::NetworkAtomicArray(array) = array {
-    ///     array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
-    ///     array.barrier();
+    /// let array: NetworkAtomicArray<usize> = NetworkAtomicArray::new(&world, num_pes * 10, Distribution::Block).block();
+    /// array.dist_iter_mut().enumerate().for_each(|(i, elem)| elem.store(i)).block();
+    /// array.barrier();
     ///
-    ///     let dst: Vec<usize> = vec![0usize; 5];
-    ///     let buf = LamellarBuffer::from_vec(&world, dst);
-    ///     unsafe { array.get_into_buffer_unmanaged_pe(0, 0, buf); }
-    ///     world.wait_all();
-    ///     world.barrier();
-    /// }
+    /// let dst: Vec<usize> = vec![0usize; 5];
+    /// let buf = LamellarBuffer::from_vec(&world, dst);
+    /// unsafe { array.get_into_buffer_unmanaged_pe(0, 0, buf); }
+    /// world.wait_all();
+    /// world.barrier();
     ///```
     ///
     /// # Panics

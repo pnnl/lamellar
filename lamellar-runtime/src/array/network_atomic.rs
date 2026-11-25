@@ -940,22 +940,39 @@ pub struct __NetworkAtomicLocalDataIter<'a, T: Dist> {
 }
 
 impl<T: Dist> __NetworkAtomicLocalData<T> {
+    /// The element at the PE-local `index`. Operations on the returned reference are performed by the NIC when the
+    /// backend's atomic domain requires it (the same reference type `at_ref` returns).
+    ///
+    /// # Panics
+    /// Panics if `index` is out of bounds.
     #[doc(hidden)]
     pub fn at(&self, index: usize) -> NetworkAtomicElementRef<'_, T> {
-        NetworkAtomicElementRef {
-            array: &self.array,
-            local_index: index,
-            cache: None,
-        }
+        let Some(val) = self.get_ref(index) else {
+            panic!("__NetworkAtomicLocalData index {index} out of bounds");
+        };
+        val
     }
 
+    /// Same as [`at`](Self::at); the name `AtomicArray`'s local data uses for a reference to an element.
     #[doc(hidden)]
-    pub fn get_mut(&self, index: usize) -> Option<NetworkAtomicElementRef<'_, T>> {
-        Some(NetworkAtomicElementRef {
+    pub fn at_ref(&self, index: usize) -> NetworkAtomicElementRef<'_, T> {
+        self.at(index)
+    }
+
+    /// Like [`at_ref`](Self::at_ref), but returns `None` if `index` is out of bounds. There is no cached CPU fast path:
+    /// every operation on the reference goes through the array's atomic-domain dispatch.
+    #[doc(hidden)]
+    pub fn get_ref(&self, index: usize) -> Option<NetworkAtomicElementRef<'_, T>> {
+        (index < self.array.num_elems_local()).then(|| NetworkAtomicElementRef {
             array: &self.array,
             local_index: index,
             cache: None,
         })
+    }
+
+    #[doc(hidden)]
+    pub fn get_mut(&self, index: usize) -> Option<NetworkAtomicElementRef<'_, T>> {
+        self.get_ref(index)
     }
 
     #[doc(hidden)]
@@ -1329,6 +1346,22 @@ impl<T: Dist> NetworkAtomicArray<T> {
     pub fn into_read_only(self) -> IntoReadOnlyArrayHandle<T> {
         // println!("Network into_read_only");
         self.array.into_read_only()
+    }
+
+    /// Convert this array into a [LocalLockArray], like every other array type can.
+    ///
+    /// # Collective Operation
+    /// Requires all PEs associated with the array to await/block the handle, otherwise deadlock will occur.
+    pub fn into_local_lock(self) -> IntoLocalLockArrayHandle<T> {
+        self.array.into_local_lock()
+    }
+
+    /// Convert this array into a [GlobalLockArray], like every other array type can.
+    ///
+    /// # Collective Operation
+    /// Requires all PEs associated with the array to await/block the handle, otherwise deadlock will occur.
+    pub fn into_global_lock(self) -> IntoGlobalLockArrayHandle<T> {
+        self.array.into_global_lock()
     }
 }
 

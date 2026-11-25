@@ -1080,6 +1080,16 @@ impl<T: Dist + 'static> LocalIterator for NetworkAtomicLocalIter<T> {
     }
 }
 
+impl<T: Dist + 'static> IndexedLocalIterator for NetworkAtomicLocalIter<T> {
+    fn iterator_index(&self, index: usize) -> Option<usize> {
+        if index < self.data.num_elems_local() {
+            Some(index)
+        } else {
+            None
+        }
+    }
+}
+
 impl<T: Dist> LamellarArrayIterators<T> for NetworkAtomicArray<T> {
     type DistIter = NetworkAtomicDistIter<T>;
     type LocalIter = NetworkAtomicLocalIter<T>;
