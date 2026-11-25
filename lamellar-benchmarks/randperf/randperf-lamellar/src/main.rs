@@ -194,6 +194,79 @@ where
 }
 
 
+// Single-element operations through the NIC atomics (AtomicArray stopped using them when the NetworkAtomicArray split merged).
+struct XNetworkAtomicArray<T>
+where
+    T: Dist,
+{
+    array: NetworkAtomicArray<T>,
+    context: Vec<LamellarTask<()>>,
+}
+
+impl<T> TestArray for XNetworkAtomicArray<T>
+where
+    T: Dist + ArrayOps + Default,
+{
+    type Item = T;
+    type World = LamellarWorldLocal;
+
+    fn xlen(&self) -> usize {
+        self.array.len()
+    }
+
+    // Create cyclic array of type Item and the given size/PE.
+    fn xnew(world: &Self::World, size_per_pes: usize) -> Self {
+        let num_pes = world.num_pes();
+        XNetworkAtomicArray {
+            array: NetworkAtomicArray::<T>::new(&world.inner, size_per_pes * num_pes, Distribution::Cyclic)
+                .block(),
+            context: Vec::new(),
+        }
+    }
+
+    fn run_on_local<F>(self, f: F) -> Self
+    where
+        F: FnOnce(&mut [Self::Item]),
+    {
+        // Same structure as XAtomicArray.
+        let mut start = Instant::now();
+        let tmp = self.array.into_local_lock().block();
+        start = Instant::now();
+        let mut local = tmp.write_local_data().block();
+        f(&mut *local);
+        drop(local);
+        start = Instant::now();
+        let array = tmp.into_network_atomic().block();
+        eprintln!(
+            "run_on_local into_network_atomic time: {}",
+            start.elapsed().as_secs_f64()
+        );
+        XNetworkAtomicArray {
+            array,
+            context: self.context,
+        }
+    }
+
+    fn xget(&self, index: usize) -> Self::Item {
+        // self.array.get(index).block()
+        unsafe { self.array.blocking_get(index) }
+    }
+
+    fn xput(&mut self, index: usize, val: Self::Item) {
+        unsafe { self.array.put_unmanaged(index, val) };
+    }
+
+    fn xswap(&self, index: usize, val: Self::Item) -> Self::Item {
+        // self.array.swap(index, val).block()
+        unsafe { self.array.blocking_swap(index, val) }
+    }
+
+    fn fence(&mut self) {
+        self.array.wait_all();
+    }
+}
+
+
 ////////////////////////////////////////////////////////////////////////
 // MAIN
 //////////////////////////////////////////////////////////////////////////
@@ -227,6 +300,7 @@ enum OpType {
 enum ArrayType {
     Lamellar,
     LamellarAtomic,
+    LamellarNetworkAtomic,
 }
 
 fn launch_test<Array>(args: &Args) -> Result<()>
@@ -263,6 +337,7 @@ fn main() -> Result<()> {
     match args.array_type {
         ArrayType::Lamellar => launch_test::<XUnsafeArray<TestType>>(&args)?,
         ArrayType::LamellarAtomic => launch_test::<XAtomicArray<TestType>>(&args)?,
+        ArrayType::LamellarNetworkAtomic => launch_test::<XNetworkAtomicArray<TestType>>(&args)?,
     }
 
     Ok(())

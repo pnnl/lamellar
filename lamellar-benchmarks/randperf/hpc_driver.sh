@@ -54,7 +54,8 @@ Options:
                             PRRTE_BIN_DIR is set; nothing is looked up in the build directory.
   --iters N                RANDPERF_ITERS for each run (default 25; use fewer to smoke test)
   --ops "put get swap"     Operations to run (default all three); with --arrays this selects single rows
-  --arrays "plain atomic"  Array types to run (default both); "atomic" = the atomic-array variants
+  --arrays "plain atomic"  Array types to run (default plain and atomic); "atomic" = the atomic-array variants, "network-atomic" = the
+                           Lamellar NetworkAtomicArray (single-element ops through the NIC atomics; the OpenSHMEM leg skips it)
   --run-timeout MIN        Kill a single run that takes longer than MIN minutes (default 20, 0 = no limit) and record it as failed.
                             Without it one hung run holds the whole job until the Slurm time limit.
   --init-retries N         Retry a run at most N times (default 1) when it died in OpenSHMEM start-up
@@ -157,7 +158,7 @@ if [[ -z "$OSH" ]]; then echo "--osh is required (sos|ompi|lamellar-openshmem|no
 case "$OSH" in sos|ompi|lamellar-openshmem|none) ;; *) echo "--osh must be sos, ompi, lamellar-openshmem or none" >&2; exit 1 ;; esac
 if [[ -z "$NODES" ]]; then echo "--nodes is required" >&2; exit 1; fi
 for _o in $OPS_LIST; do case "$_o" in put|get|swap) ;; *) echo "--ops: unknown op '$_o' (put get swap)" >&2; exit 1 ;; esac; done
-for _a in $ARRAYS_LIST; do case "$_a" in plain|atomic) ;; *) echo "--arrays: unknown array type '$_a' (plain atomic)" >&2; exit 1 ;; esac; done
+for _a in $ARRAYS_LIST; do case "$_a" in plain|atomic|network-atomic) ;; *) echo "--arrays: unknown array type '$_a' (plain atomic network-atomic)" >&2; exit 1 ;; esac; done
 if [[ ( "$FABRIC" == shmem || "$FABRIC" == shmem-opt ) && "$NODES" != "1" ]]; then
   echo "--fabric $FABRIC is single node only (use --nodes 1)" >&2; exit 1
 fi
@@ -1013,7 +1014,7 @@ ops=($OPS_LIST)
 runtimes=(${RANDPERF_RUNTIMES:-shmem lamellar})   # RANDPERF_RUNTIMES="lamellar" or "shmem" runs one leg only
 atomics=()
 for _a in $ARRAYS_LIST; do
-  if [[ "$_a" == atomic ]]; then atomics+=("-atomic"); else atomics+=(""); fi
+  case "$_a" in atomic) atomics+=("-atomic") ;; network-atomic) atomics+=("-network-atomic") ;; *) atomics+=("") ;; esac
 done
 
 n_saved=0; n_skipped=0; n_failed=0; failed_rows=()
@@ -1058,6 +1059,8 @@ for n in $NS_LIST; do
       fi
 
       for at in "${atomics[@]}"; do
+        # network-atomic is a Lamellar array (NetworkAtomicArray: single-element ops through the NIC atomics); the OpenSHMEM leg has no such row
+        if [[ "$rt" == "shmem" && "$at" == "-network-atomic" ]]; then continue; fi
         # Open MPI OSHMEM has no atomic put row: its shmem_atomic_set issues ucp_atomic_op_nbx(UCP_ATOMIC_OP_SWAP) with no reply buffer,
         # which UCX 1.20 sends as the non-fetching amo64/post protocol; the transport answers "Unsupported operation" and UCX aborts
         # the process ("'abort' is not implemented for protocol amo64/post"). It runs with UCX_PROTO_ENABLE=n, but that would change
