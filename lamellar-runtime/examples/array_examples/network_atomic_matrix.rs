@@ -207,7 +207,12 @@ where
                 self.array.add_unmanaged(i, T::n(1));
             }
             for j in 0..local.len() {
-                let _ = local.at(j).fetch_add(T::n(1));
+                // all three accessors hand out the same reference type, so all must go through the device
+                let _ = match j % 3 {
+                    0 => local.at(j).fetch_add(T::n(1)),
+                    1 => local.at_ref(j).fetch_add(T::n(1)),
+                    _ => local.get_ref(j).expect("index in bounds").fetch_add(T::n(1)),
+                };
             }
         }
         self.array.wait_all();
