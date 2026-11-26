@@ -40,6 +40,17 @@ fn archive_is_pic(archive: &std::path::Path, scratch: &std::path::Path) -> bool 
     }
 }
 
+/// Whether the static archive references zlib (`inflate`/`deflate`), which a PMIx configured with zlib does. If `nm` cannot run,
+/// assume it does: linking `-lz` where it is not needed is harmless on a machine that has zlib.
+fn archive_needs_zlib(archive: &std::path::Path) -> bool {
+    match std::process::Command::new("nm").arg("-u").arg(archive).output() {
+        Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .any(|l| l.contains("inflate") || l.contains("deflate")),
+        _ => true,
+    }
+}
+
 fn env_inner(name: &str) -> Option<String> {
     let var = std::env::var(name);
     println!("cargo::rerun-if-env-changed={name}");
@@ -277,16 +288,13 @@ fn main() {
     println!("cargo::rustc-link-lib={}=pmix", pmix_link_kind);
     println!("cargo::rustc-link-search=native={}", artifacts.0.display());
     println!("cargo::rustc-link-arg=-Wl,-rpath,{}", artifacts.0.display());
-    // PMIx's configure auto-detects zlib via pkg-config when present and,
-    // if so, compiles in the compress_zlib PSEC/modex codepath. A shared
-    // libpmix.so would record libz as DT_NEEDED and the dynamic linker
-    // resolves it transitively; a static libpmix.a does not, so an
-    // unrelated consumer binary fails to link with undefined
-    // inflate/deflate symbols unless something adds -lz explicitly. zlib
-    // itself is essentially always available as a system shared library,
-    // so link it dynamically here rather than vendoring it.
+    // The vendored PMIx is built without zlib. A system libpmix.a can have been built with it: it then references
+    // inflate/deflate, a shared libpmix.so would record libz as DT_NEEDED, but a static archive does not, so a consumer
+    // fails to link unless -lz is added. Add it only when the archive needs it.
     if pmix_link_kind == "static" {
-        println!("cargo::rustc-link-lib=dylib=z");
+        if archive_needs_zlib(&pmix_a) {
+            println!("cargo::rustc-link-lib=dylib=z");
+        }
         // External static archives do not carry DT_NEEDED dependencies. Honor
         // explicit dependency prefixes for the final Rust link as well as the
         // metadata consumed by ROFI/PRRTE. Vendor builds already emit these above.

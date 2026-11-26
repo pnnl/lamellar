@@ -381,10 +381,14 @@ impl Build {
             // explicitly adds -lmunge itself. Disabled explicitly instead,
             // since the vendored static build's whole point is not
             // depending on what happens to be installed on the build
-            // machine. zlib is left auto-detected (optional modex/topology
-            // compression) -- pmix-sys's build.rs adds the corresponding
-            // -lz explicitly for the static-link case.
-            .without("munge", None);
+            // machine. zlib (and zlib-ng) are disabled for the same reason: PMIx
+            // only uses them to compress large modex/topology blobs, which is
+            // optional, and a static libpmix.a that references inflate/deflate
+            // makes every consumer add -lz (the OpenSHMEM static-link test did
+            // not, and a build host without zlib headers built a different PMIx).
+            .without("munge", None)
+            .without("zlib", None)
+            .without("zlibng", None);
         if let Some(dir) = lib_event_dir.as_ref() {
             pmix_build.with("libevent", Some(dir));
         }
