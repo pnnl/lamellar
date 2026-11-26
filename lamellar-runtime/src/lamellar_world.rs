@@ -721,8 +721,9 @@ impl LamellarWorldBuilder {
             self.primary_lamellae,
             Backend::Local | Backend::ShmemDistEmu | Backend::Shmem
         ) {
-            // the single-node backends keep every PE on this node
+            // the single-node backends keep every PE on this node, and have no network adapter to be placed near
             crate::scheduler::placement::record_node_pes((0..num_pes).collect());
+            crate::scheduler::placement::record_single_node_backend();
         }
         trace!("lamellae fabric initited");
         // println!("{:?}: init_fabric", timer.elapsed());

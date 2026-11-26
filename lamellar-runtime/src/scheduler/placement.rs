@@ -8,11 +8,22 @@
 //!
 //! So when the PE can see every core the job has and other PEs share the node, it takes its own slice of them: PE `r` of `n` on
 //! the node gets the `r`-th `1/n` of the allowed cores. Nothing is assumed about how the user launched the job.
+//!
+//! On the network backends the node's cores are first rotated so that PE 0's slice starts at the NUMA domain of the network adapter
+//! (read from `/sys/class/infiniband/*/device/numa_node`; `LAMELLAR_NIC_NUMA=<n>` names it instead), not at core 0, which can be on
+//! the far socket. That is the default (`LAMELLAR_NIC_NEAR=rotate`); the single-node backends have no adapter and keep the plain
+//! split, and `LAMELLAR_NIC_NEAR=0` restores the plain split everywhere. The other values, below, are for experiments.
 
 use core_affinity::CoreId;
 use std::sync::OnceLock;
 
 static NODE_PES: OnceLock<Vec<usize>> = OnceLock::new();
+static SINGLE_NODE_BACKEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The backend keeps every PE on one node and has no network adapter, so the NIC-aware default placement does not apply.
+pub(crate) fn record_single_node_backend() {
+    SINGLE_NODE_BACKEND.store(true, std::sync::atomic::Ordering::Relaxed);
+}
 
 /// Records which PEs share this node (world PE ids, any order). The backends call this once PMI (or the launcher environment)
 /// has told them; the first call wins.
@@ -93,6 +104,9 @@ enum NicNear {
     /// the whole node, one core from each NUMA domain in turn, alternating between the adapter's socket (nearest domain first) and
     /// the other socket, so neighbouring PEs share neither an L3 slice, a memory controller nor a socket (`LAMELLAR_NIC_NEAR=spread-node`)
     SpreadNode,
+    /// the even split of the whole node (each PE a block of consecutive cores), with the node's cores rotated so that PE 0's block
+    /// starts at the adapter's NUMA domain instead of at core 0 (`LAMELLAR_NIC_NEAR=rotate`, the default on the network backends)
+    Rotate,
 }
 
 fn nic_near_mode() -> Option<NicNear> {
@@ -100,8 +114,30 @@ fn nic_near_mode() -> Option<NicNear> {
         Ok("1") | Ok("true") | Ok("on") | Ok("yes") | Ok("domain") => Some(NicNear::Domain),
         Ok("spread") => Some(NicNear::Spread),
         Ok("spread-node") => Some(NicNear::SpreadNode),
-        _ => None,
+        Ok("rotate") => Some(NicNear::Rotate),
+        Ok("0") | Ok("false") | Ok("off") | Ok("no") | Ok("none") => None,
+        // unset: the default, `rotate`, on the backends that have a network adapter to be near
+        _ => (!SINGLE_NODE_BACKEND.load(std::sync::atomic::Ordering::Relaxed)).then_some(NicNear::Rotate),
     }
+}
+
+/// `allowed` (sorted core ids) rotated so that it starts at the first core that is in `first_domain`; unchanged when no core is.
+pub(crate) fn rotate_to_domain(allowed: &[usize], first_domain: &[usize]) -> Vec<usize> {
+    match allowed.iter().position(|c| first_domain.contains(c)) {
+        Some(at) => {
+            let mut rotated = allowed.to_vec();
+            rotated.rotate_left(at);
+            rotated
+        }
+        None => allowed.to_vec(),
+    }
+}
+
+/// The allowed cores in node order, rotated to start at the adapter's own NUMA domain. `None` when the topology cannot be read.
+fn cores_rotated_to_nic(allowed: &[usize]) -> Option<Vec<usize>> {
+    let nic = nic_numa_node()?;
+    let domain = parse_cpulist(&read_sys(&format!("/sys/devices/system/node/node{nic}/cpulist"))?);
+    (!domain.is_empty()).then(|| rotate_to_domain(allowed, &domain))
 }
 
 fn nic_near_enabled() -> bool {
@@ -380,7 +416,21 @@ pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
     let (rank, size) = node_rank_and_size(my_pe);
     let job = job_cores(allowed.len());
     // a PE the launcher confined to fewer cores than the job owns keeps them, NIC-near or not
-    let (policy, chosen): (&str, Vec<usize>) = if nic_near_enabled() && allowed.len() >= job {
+    let (policy, chosen): (&str, Vec<usize>) = if nic_near_mode() == Some(NicNear::Rotate)
+        && allowed.len() >= job
+    {
+        match cores_rotated_to_nic(&allowed) {
+            Some(rotated) => (
+                "nic-rotate (even split starting at the adapter's NUMA domain)",
+                core_slice(&rotated, rank, size, job),
+            ),
+            None => (
+                "nic-rotate (topology unreadable, even split)",
+                core_slice(&allowed, rank, size, job),
+            ),
+        }
+    } else if nic_near_enabled() && allowed.len() >= job && nic_near_mode() != Some(NicNear::Rotate)
+    {
         match cores_nearest_nic(&allowed) {
             Some(ranked) => ("nic-near", near_slice(&ranked, rank, threads_per_pe())),
             None => (
@@ -408,10 +458,13 @@ pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
     chosen.into_iter().map(|id| CoreId { id }).collect()
 }
 
-/// Pins the calling thread to the first core of this PE's share when other PEs use the node (always with NIC-near placement, so
-/// that a lone PE also sits next to the adapter). A PE alone on its node is otherwise left to the OS scheduler.
+/// Pins the calling thread to the first core of this PE's share when other PEs use the node (always with the NIC-near modes that
+/// hand out cores one by one, so that a lone PE also sits next to the adapter). A PE alone on its node is otherwise left to the OS
+/// scheduler, and so is a lone PE with `rotate`: its share is the whole node, and pinning its main thread to one core would pin
+/// every helper thread it spawns afterwards (the PMIx, UCX and async-io threads inherit the mask) to that same core.
 pub(crate) fn pin_current_thread_if_shared(my_pe: usize) {
-    if !shares_node(my_pe) && !nic_near_enabled() {
+    let pins_lone_pe = nic_near_enabled() && nic_near_mode() != Some(NicNear::Rotate);
+    if !shares_node(my_pe) && !pins_lone_pe {
         return;
     }
     if let Some(core) = core_ids_for(my_pe).first() {
@@ -479,6 +532,35 @@ mod tests {
             vec![0, 1, 2, 3, 8, 10, 11]
         );
         assert!(super::parse_cpulist("").is_empty());
+    }
+
+    #[test]
+    fn rotation_starts_the_split_at_the_adapters_domain_and_wraps() {
+        // a 16-core node of four 4-core domains whose adapter is on the third domain (cores 8-11)
+        let node: Vec<usize> = (0..16).collect();
+        let rotated = super::rotate_to_domain(&node, &[8, 9, 10, 11]);
+        assert_eq!(rotated[..6], [8, 9, 10, 11, 12, 13]);
+        assert_eq!(rotated[12..], [4, 5, 6, 7]);
+        // PE 0 of 4 starts on the adapter's domain; the last PE wraps round to the cores before it
+        assert_eq!(super::core_slice(&rotated, 0, 4, 16), vec![8, 9, 10, 11]);
+        assert_eq!(super::core_slice(&rotated, 3, 4, 16), vec![4, 5, 6, 7]);
+        // every core is still used exactly once
+        let mut all: Vec<usize> = (0..4).flat_map(|r| super::core_slice(&rotated, r, 4, 16)).collect();
+        all.sort();
+        assert_eq!(all, node);
+        // an adapter domain outside the allowed cores, or an adapter on the first domain, leaves the order alone
+        assert_eq!(super::rotate_to_domain(&node, &[40, 41]), node);
+        assert_eq!(super::rotate_to_domain(&node, &[0, 1, 2, 3]), node);
+        // a launcher that allows only some cores: the rotation starts at the first allowed core of the domain
+        assert_eq!(super::rotate_to_domain(&[2, 3, 9, 10], &[8, 9, 10, 11]), vec![9, 10, 2, 3]);
+    }
+
+    #[test]
+    fn rotate_is_the_default_where_there_is_an_adapter() {
+        if std::env::var_os("LAMELLAR_NIC_NEAR").is_some() {
+            return; // the environment of this run chooses a mode itself
+        }
+        assert_eq!(super::nic_near_mode(), Some(super::NicNear::Rotate));
     }
 
     #[test]
