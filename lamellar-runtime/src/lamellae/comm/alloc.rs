@@ -16,9 +16,9 @@ use crate::lamellae::collective::{
 };
 #[cfg(feature = "enable-libfabric-safe-basic")]
 use crate::lamellae::libfabric_safe_basic_lamellae::fabric::{LibfabricSafeBasicAlloc, OneSidedLibfabricSafeBasicAlloc};
-#[cfg(feature = "enable-libfabric-sys")]
-use crate::lamellae::libfabric_sys_lamellae::fabric::{
-    LibfabricSysAlloc, OneSidedLibfabricSysAlloc,
+#[cfg(feature = "enable-libfabric-basic")]
+use crate::lamellae::libfabric_basic_lamellae::fabric::{
+    LibfabricBasicAlloc, OneSidedLibfabricBasicAlloc,
 };
 #[cfg(feature = "enable-libfabric-sys-opt")]
 use crate::lamellae::libfabric_sys_opt_lamellae::fabric::{
@@ -63,7 +63,7 @@ pub(crate) fn encode_ref_count_and_padding(ref_count: usize, padding: usize) -> 
 
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
-    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-basic",
     feature = "enable-libfabric-sys-opt"
 ))]
 pub(crate) fn decode_ref_count_and_padding(encoded: usize) -> (usize, usize) {
@@ -96,7 +96,7 @@ pub(crate) fn decrement_ref_count(counter: &AtomicUsize) -> usize {
 
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
-    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-basic",
     feature = "enable-libfabric-sys-opt"
 ))]
 pub(crate) fn get_ref_count(counter: &AtomicUsize) -> usize {
@@ -140,14 +140,14 @@ pub(crate) enum CommAllocInner {
     ShmemOptExternAlloc(ShmemOptExternAlloc),
     OneSidedShmemAlloc(OneSidedShmemAlloc),
     OneSidedShmemOptAlloc(OneSidedShmemOptAlloc),
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSysAlloc(LibfabricSysAlloc),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasicAlloc(LibfabricBasicAlloc),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOptAlloc(LibfabricSysOptAlloc),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasicAlloc(LibfabricSafeBasicAlloc),
-    #[cfg(feature = "enable-libfabric-sys")]
-    OneSidedLibfabricSysAlloc(OneSidedLibfabricSysAlloc),
+    #[cfg(feature = "enable-libfabric-basic")]
+    OneSidedLibfabricBasicAlloc(OneSidedLibfabricBasicAlloc),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     OneSidedLibfabricSysOptAlloc(OneSidedLibfabricSysOptAlloc),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -229,12 +229,12 @@ impl CommAllocInner {
             CommAllocInner::OneSidedUcxAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-ucx-opt")]
             CommAllocInner::OneSidedUcxOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocAddr(inner_alloc.start())
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -257,13 +257,13 @@ impl CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(_inner_alloc) => {
                 panic!("OneSidedShmemOptAlloc cannot be leaked")
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => inner_alloc.leak(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => inner_alloc.leak(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => inner_alloc.leak(),
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(_inner_alloc) => {
-                panic!("OneSidedLibfabricSysAlloc cannot be leaked")
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(_inner_alloc) => {
+                panic!("OneSidedLibfabricBasicAlloc cannot be leaked")
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::OneSidedLibfabricSysOptAlloc(_inner_alloc) => {
@@ -328,12 +328,12 @@ impl CommAllocInner {
             CommAllocInner::ShmemOptExternAlloc(inner_alloc) => inner_alloc.num_bytes(),
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => inner_alloc.num_bytes(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => inner_alloc.num_bytes(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::OneSidedLibfabricSysOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -389,8 +389,8 @@ impl CommAllocInner {
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
             ),
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => CommAllocInner::LibfabricSysAlloc(
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => CommAllocInner::LibfabricBasicAlloc(
                 inner_alloc
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
@@ -403,9 +403,9 @@ impl CommAllocInner {
                         .expect("Invalid sub allocation"),
                 )
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
-                CommAllocInner::OneSidedLibfabricSysAlloc(
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
+                CommAllocInner::OneSidedLibfabricBasicAlloc(
                     inner_alloc
                         .sub_alloc(offset, size)
                         .expect("Invalid sub allocation"),
@@ -497,16 +497,16 @@ impl CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.alloc.wait();
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -622,16 +622,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -701,16 +701,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -775,16 +775,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -855,16 +855,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -933,16 +933,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1012,16 +1012,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1085,16 +1085,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1164,16 +1164,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1241,16 +1241,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1321,16 +1321,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1395,16 +1395,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1476,16 +1476,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1555,16 +1555,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1635,16 +1635,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1714,16 +1714,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1792,16 +1792,16 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1875,16 +1875,16 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -1954,16 +1954,16 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -2027,16 +2027,16 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -2106,16 +2106,16 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -2179,16 +2179,16 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -2259,16 +2259,16 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -2338,16 +2338,16 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -2423,8 +2423,8 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -2435,8 +2435,8 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -2503,8 +2503,8 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -2515,8 +2515,8 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::OneSidedLibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-sys-opt")]
@@ -2595,8 +2595,8 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_all(scheduler, counters, index, len, op)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.reduce_all(scheduler, counters, index, len, op)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -2661,8 +2661,8 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_into_buffer(scheduler, counters, index, len, op, buffer)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_into_buffer(scheduler, counters, index, len, op, buffer)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -2725,8 +2725,8 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_in_place(scheduler, counters, src_and_dst, op)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_in_place(scheduler, counters, src_and_dst, op)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -2798,8 +2798,8 @@ impl CommAllocCollectiveReduce for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.reduce(scheduler, counters, op, index, len, root_pe)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.reduce(scheduler, counters, op, index, len, root_pe)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -2863,8 +2863,8 @@ impl CommAllocCollectiveReduce for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_into_buffer(scheduler, counters, op, index, len, root_or_buffer)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.reduce_into_buffer(scheduler, counters, op, index, len, root_or_buffer)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -2971,8 +2971,8 @@ impl CommAllocCollectiveAllGather for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.gather_all(scheduler, counters, index, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.gather_all(scheduler, counters, index, len)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3035,8 +3035,8 @@ impl CommAllocCollectiveAllGather for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.gather_all_into_buffer(scheduler, counters, index, len, buffer)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.gather_all_into_buffer(scheduler, counters, index, len, buffer)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3102,8 +3102,8 @@ impl CommAllocCollectiveGather for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.gather(scheduler, counters, index, len, root_pe)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.gather(scheduler, counters, index, len, root_pe)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3166,8 +3166,8 @@ impl CommAllocCollectiveGather for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.gather_into_buffer(scheduler, counters, index, len, root_or_buffer)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.gather_into_buffer(scheduler, counters, index, len, root_or_buffer)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3233,8 +3233,8 @@ impl CommAllocCollectiveAllToAll for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.alltoall(scheduler, counters, index, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.alltoall(scheduler, counters, index, len)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3298,8 +3298,8 @@ impl CommAllocCollectiveAllToAll for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.alltoall_into_buffer(scheduler, counters, index, len, buffer)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.alltoall_into_buffer(scheduler, counters, index, len, buffer)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3356,8 +3356,8 @@ impl CommAllocCollectiveBroadcast for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.broadcast(scheduler, counters, src_or_root_pe, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.broadcast(scheduler, counters, src_or_root_pe, len)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3419,8 +3419,8 @@ impl CommAllocCollectiveBroadcast for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.broadcast_into_buffer(scheduler, counters, root_or_buffer, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.broadcast_into_buffer(scheduler, counters, root_or_buffer, len)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3485,8 +3485,8 @@ impl CommAllocCollectiveScatter for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.scatter(scheduler, counters, src_or_root_pe, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.scatter(scheduler, counters, src_or_root_pe, len)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3550,8 +3550,8 @@ impl CommAllocCollectiveScatter for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.scatter_into_buffer(scheduler, counters, buf, src_or_root_pe, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.scatter_into_buffer(scheduler, counters, buf, src_or_root_pe, len)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3617,8 +3617,8 @@ impl CommAllocCollectiveReduceScatter for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter(scheduler, counters, op, index, len)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter(scheduler, counters, op, index, len)
             }
             #[cfg(feature = "enable-rofi-c")]
@@ -3682,8 +3682,8 @@ impl CommAllocCollectiveReduceScatter for CommAllocInner {
             CommAllocInner::LibfabricSysOptAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter_into_buffer(scheduler, counters, op, index, len, buffer)
             }
-            #[cfg(feature = "enable-libfabric-sys")]
-            CommAllocInner::LibfabricSysAlloc(inner_alloc) => {
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter_into_buffer(scheduler, counters, op, index, len, buffer)
             }
             #[cfg(feature = "enable-rofi-c")]

@@ -128,7 +128,7 @@ impl Ticket {
     }
 
     /// Self-driven: takes `comm_group.lock` blocking (same pattern as the baseline
-    /// `libfabric_sys_lamellae`'s `wait_for_cntr`) and calls `progress()` itself until this
+    /// `libfabric_basic_lamellae`'s `wait_for_cntr`) and calls `progress()` itself until this
     /// ticket completes. No cross-thread wake needed — this thread is the one making progress.
     pub(crate) fn block(&self, ofi: &OptOfi) {
         let _guard = ofi.comm_group.lock.lock();
@@ -739,7 +739,7 @@ pub(crate) struct OptOfi {
     /// Whether the provider supports `FI_ALLGATHER` (probed once at startup via
     /// `fi_query_collective`). When true, `exchange_mr_info` uses the OFI collective
     /// path (`collective_exchange_mr_info`); otherwise it falls back to PMI
-    /// (`manual_exchange_mr_info`). Mirrors `libfabric_sys_lamellae::Ofi::mr_exchange_via_collective`.
+    /// (`manual_exchange_mr_info`). Mirrors `libfabric_basic_lamellae::Ofi::mr_exchange_via_collective`.
     mr_exchange_via_collective: bool,
     /// Multicast groups used by `collective_exchange_mr_info` and by every allocation's
     /// `mcast_group`, one per distinct PE set, joined on first use and reused after. Must be cached: the
@@ -1206,7 +1206,7 @@ impl OptOfi {
             barrier_impl: RwLock::new(BarrierImpl::Pmi(my_pmi.clone())),
         };
 
-        // Probed like `libfabric_sys_lamellae`. The PMI fallback is expensive here: every
+        // Probed like `libfabric_basic_lamellae`. The PMI fallback is expensive here: every
         // `PMIx_Commit` re-sends every `mr_info_{N}` key this process ever put, so per-alloc
         // cost grows with the number of allocations made so far. Verbs (via the coll peer
         // provider) does support FI_ALLGATHER; earlier hangs on this path came from issuing
@@ -1693,7 +1693,7 @@ impl OptOfi {
     }
 
     /// Dispatches to the OFI collective (`FI_ALLGATHER`) path when the provider
-    /// supports it, else the PMI fallback. Mirrors `libfabric_sys_lamellae::Ofi::exchange_mr_info`.
+    /// supports it, else the PMI fallback. Mirrors `libfabric_basic_lamellae::Ofi::exchange_mr_info`.
     fn exchange_mr_info(
         &self,
         pes: &[usize],
@@ -2170,7 +2170,7 @@ impl OptOfi {
             )
         } else {
             let alloc_id = LIBFABRIC_SYS_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
-            let shmem_id = format!("libfabric_sys_alloc_{}_pe_{}", alloc_id, self.my_pe);
+            let shmem_id = format!("libfabric_basic_alloc_{}_pe_{}", alloc_id, self.my_pe);
             let local_segment = Arc::new(attach_shmem_segment(
                 self.job_id,
                 aligned_size,
@@ -3011,7 +3011,7 @@ fn build_same_node_segments(
         if !same_node_pes.get(*pe).copied().unwrap_or(false) || *pe == my_pe {
             continue;
         }
-        let shmem_id = format!("libfabric_sys_alloc_{}_pe_{}", alloc_id, pe);
+        let shmem_id = format!("libfabric_basic_alloc_{}_pe_{}", alloc_id, pe);
         let segment = attach_shmem_segment(job_id, size, align, &shmem_id, alloc_id, false);
         bases[*pe] = Some(segment.base_ptr() as usize);
         segments[*pe] = Some(Arc::new(segment));
@@ -4748,11 +4748,11 @@ impl From<OneSidedLibfabricSysOptAlloc> for CommAlloc {
     }
 }
 
-// Identical impl also exists in libfabric_sys_lamellae/fabric.rs -- gated out
+// Identical impl also exists in libfabric_basic_lamellae/fabric.rs -- gated out
 // here when that backend is also enabled to avoid an E0119 conflicting-impl
-// error when both `enable-libfabric-sys` and `enable-libfabric-sys-opt` are
+// error when both `enable-libfabric-basic` and `enable-libfabric-sys-opt` are
 // compiled in together (both wrap the same `libfabric_sys::fi_op` type).
-#[cfg(not(feature = "enable-libfabric-sys"))]
+#[cfg(not(feature = "enable-libfabric-basic"))]
 impl From<&ReduceOp> for libfabric_sys::fi_op {
     fn from(op: &ReduceOp) -> Self {
         match op {
@@ -4770,7 +4770,7 @@ impl From<&ReduceOp> for libfabric_sys::fi_op {
     }
 }
 
-#[cfg(not(feature = "enable-libfabric-sys"))]
+#[cfg(not(feature = "enable-libfabric-basic"))]
 impl From<&ReduceOp> for &libfabric_sys::fi_op {
     fn from(op: &ReduceOp) -> Self {
         match op {

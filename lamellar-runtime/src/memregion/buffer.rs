@@ -661,7 +661,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
 
     #[cfg(any(
         feature = "enable-libfabric-safe-basic",
-        feature = "enable-libfabric-sys",
+        feature = "enable-libfabric-basic",
         feature = "enable-libfabric-sys-opt",
         feature = "enable-ucx",
         feature = "enable-ucx-opt"

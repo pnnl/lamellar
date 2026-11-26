@@ -3,10 +3,10 @@ use crate::lamellae::shmem_opt_lamellae::rdma::{ShmemOptFuture, ShmemOptGetBuffe
 use crate::lamellae::libfabric_safe_basic_lamellae::rdma::{
     LibfabricSafeBasicGetBufferFuture, LibfabricSafeBasicGetFuture, LibfabricSafeBasicGetIntoBufferFuture, LibfabricSafeBasicPutFuture,
 };
-#[cfg(feature = "enable-libfabric-sys")]
-use crate::lamellae::libfabric_sys_lamellae::rdma::{
-    LibfabricSysGetBufferFuture, LibfabricSysGetFuture, LibfabricSysGetIntoBufferFuture,
-    LibfabricSysPutFuture,
+#[cfg(feature = "enable-libfabric-basic")]
+use crate::lamellae::libfabric_basic_lamellae::rdma::{
+    LibfabricBasicGetBufferFuture, LibfabricBasicGetFuture, LibfabricBasicGetIntoBufferFuture,
+    LibfabricBasicPutFuture,
 };
 #[cfg(feature = "enable-libfabric-sys-opt")]
 use crate::lamellae::libfabric_sys_opt_lamellae::rdma::{
@@ -75,8 +75,8 @@ pub struct RdmaHandle<T: Remote> {
 
 #[pin_project(project = RdmaPutFutureProj)]
 pub(crate) enum RdmaPutFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysPutFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicPutFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptPutFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -97,8 +97,8 @@ impl<T: Remote> RdmaHandle<T> {
     /// This method will block the calling thread until the associated Array RDMA Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaPutFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaPutFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaPutFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -122,8 +122,8 @@ impl<T: Remote> RdmaHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaPutFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaPutFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaPutFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -147,8 +147,8 @@ impl<T: Remote> Future for RdmaHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaPutFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaPutFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaPutFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -179,8 +179,8 @@ pub struct RdmaGetHandle<T: Remote> {
 
 #[pin_project(project = RdmaGetFutureProj)]
 pub(crate) enum RdmaGetFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysGetFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicGetFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptGetFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -200,8 +200,8 @@ impl<T: Remote> RdmaGetHandle<T> {
     /// This method will block the calling thread until the associated Array RDMA Operation completes
     pub fn block(self) -> T {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaGetFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaGetFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaGetFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -225,8 +225,8 @@ impl<T: Remote> RdmaGetHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<T> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaGetFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaGetFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaGetFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -250,8 +250,8 @@ impl<T: Remote> Future for RdmaGetHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaGetFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaGetFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaGetFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -282,8 +282,8 @@ pub struct RdmaGetBufferHandle<T: Remote> {
 
 #[pin_project(project = RdmaGetBufFutureProj)]
 pub(crate) enum RdmaGetBufferFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysGetBufferFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicGetBufferFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptGetBufferFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -303,8 +303,8 @@ impl<T: Remote> RdmaGetBufferHandle<T> {
     /// This method will block the calling thread until the associated Array RDMA Operation completes
     pub fn block(self) -> Vec<T> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaGetBufferFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaGetBufferFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaGetBufferFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -328,8 +328,8 @@ impl<T: Remote> RdmaGetBufferHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<Vec<T>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaGetBufferFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaGetBufferFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaGetBufferFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -353,8 +353,8 @@ impl<T: Remote> Future for RdmaGetBufferHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaGetBufFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaGetBufFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaGetBufFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -385,8 +385,8 @@ pub struct RdmaGetIntoBufferHandle<T: Remote, B: AsLamellarBuffer<T>> {
 
 #[pin_project(project = RdmaGetIntoBufferFutureProj)]
 pub(crate) enum RdmaGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysGetIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicGetIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptGetIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -407,8 +407,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RdmaGetIntoBufferHandle<T, B> {
     /// This method will block the calling thread until the associated Array RDMA Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaGetIntoBufferFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaGetIntoBufferFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaGetIntoBufferFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -432,8 +432,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RdmaGetIntoBufferHandle<T, B> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaGetIntoBufferFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaGetIntoBufferFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaGetIntoBufferFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -457,8 +457,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for RdmaGetIntoBufferHandle<T, B>
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            RdmaGetIntoBufferFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            RdmaGetIntoBufferFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             RdmaGetIntoBufferFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]

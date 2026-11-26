@@ -3,10 +3,10 @@ use crate::lamellae::shmem_opt_lamellae::atomic::{ShmemOptAtomicCompareExchangeF
 use crate::lamellae::libfabric_safe_basic_lamellae::atomic::{
     LibfabricSafeBasicAtomicCompareExchangeFuture, LibfabricSafeBasicAtomicFetchFuture, LibfabricSafeBasicAtomicFuture,
 };
-#[cfg(feature = "enable-libfabric-sys")]
-use crate::lamellae::libfabric_sys_lamellae::atomic::{
-    LibfabricSysAtomicCompareExchangeFuture, LibfabricSysAtomicFetchFuture,
-    LibfabricSysAtomicFuture,
+#[cfg(feature = "enable-libfabric-basic")]
+use crate::lamellae::libfabric_basic_lamellae::atomic::{
+    LibfabricBasicAtomicCompareExchangeFuture, LibfabricBasicAtomicFetchFuture,
+    LibfabricBasicAtomicFuture,
 };
 #[cfg(feature = "enable-libfabric-sys-opt")]
 use crate::lamellae::libfabric_sys_opt_lamellae::atomic::{
@@ -133,8 +133,8 @@ pub struct AtomicOpHandle<T> {
 
 #[pin_project(project = AtomicOpFutureProj)]
 pub(crate) enum AtomicOpFuture<T> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysAtomicFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicAtomicFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptAtomicFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -154,8 +154,8 @@ impl<T: Remote> AtomicOpHandle<T> {
     /// This method will block the calling thread until the associated Array AtomicOp Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            AtomicOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            AtomicOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -179,8 +179,8 @@ impl<T: Remote> AtomicOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            AtomicOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            AtomicOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -204,8 +204,8 @@ impl<T: Remote> Future for AtomicOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            AtomicOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            AtomicOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -237,8 +237,8 @@ pub struct AtomicFetchOpHandle<T> {
 
 #[pin_project(project = AtomicFetchOpFutureProj)]
 pub(crate) enum AtomicFetchOpFuture<T> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysAtomicFetchFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicAtomicFetchFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptAtomicFetchFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -258,8 +258,8 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) -> T {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            AtomicFetchOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            AtomicFetchOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicFetchOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -283,8 +283,8 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<T> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            AtomicFetchOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            AtomicFetchOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicFetchOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -308,8 +308,8 @@ impl<T: Remote> Future for AtomicFetchOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            AtomicFetchOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            AtomicFetchOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicFetchOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -343,8 +343,8 @@ pub struct AtomicCompareExchangeOpHandle<T> {
 
 #[pin_project(project = AtomicCompareExchangeFutureProj)]
 pub(crate) enum AtomicCompareExchangeFuture<T> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysAtomicCompareExchangeFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicAtomicCompareExchangeFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptAtomicCompareExchangeFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -366,8 +366,8 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
     /// Returns `Ok(previous_value)` if the exchange succeeded, or `Err(current_value)` if it failed.
     pub fn block(self) -> Result<T, T> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            AtomicCompareExchangeFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            AtomicCompareExchangeFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicCompareExchangeFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -392,8 +392,8 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<Result<T, T>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            AtomicCompareExchangeFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            AtomicCompareExchangeFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicCompareExchangeFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -417,8 +417,8 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            AtomicCompareExchangeFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            AtomicCompareExchangeFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicCompareExchangeFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -494,7 +494,7 @@ impl<T> std::fmt::Debug for AtomicOp<T> {
 impl<T> AtomicOp<T> {
     #[cfg(any(
         feature = "enable-libfabric-safe-basic",
-        feature = "enable-libfabric-sys",
+        feature = "enable-libfabric-basic",
         feature = "enable-libfabric-sys-opt",
     ))]
     pub(crate) fn src(&self) -> *const T {

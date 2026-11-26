@@ -245,7 +245,7 @@ LAMELLAR_BACKEND=shmem cargo run --profile release --features '<feature-list>' -
 
 Example (uses `enable-ucx`, `enable-libfabric-safe-basic*`, `enable-rofi-c`, and `tokio-executor` features together, launching 2 PEs, 4 threads each):
 ```
-cargo run --profile release --features 'enable-ucx,enable-libfabric-safe-basic,enable-libfabric-sys,enable-rofi-c,tokio-executor' --example load_store_test -- AtomicArray Block f32 128 -- --map-by node:PE=4 --np 2
+cargo run --profile release --features 'enable-ucx,enable-libfabric-safe-basic,enable-libfabric-basic,enable-rofi-c,tokio-executor' --example load_store_test -- AtomicArray Block f32 128 -- --map-by node:PE=4 --np 2
 ```
 
 ### Consistent PE flags (`--pes` / `--pes-per-node`)

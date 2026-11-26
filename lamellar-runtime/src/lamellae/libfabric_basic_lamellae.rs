@@ -12,7 +12,7 @@ use super::{
     SerializedData, SERIALIZE_HEADER_LEN,
 };
 use crate::{
-    config, env_var::HeapMode, lamellae::libfabric_sys_lamellae::comm::LibfabricSysComm,
+    config, env_var::HeapMode, lamellae::libfabric_basic_lamellae::comm::LibfabricBasicComm,
     lamellar_arch::LamellarArchRT, scheduler::Scheduler,
 };
 
@@ -23,14 +23,14 @@ use std::sync::Arc;
 use tracing::trace;
 use zerocopy::IntoBytes;
 
-pub(crate) struct LibfabricSysBuilder {
+pub(crate) struct LibfabricBasicBuilder {
     my_pe: usize,
     num_pes: usize,
-    libfabric_sys_comm: Arc<Comm>,
+    libfabric_basic_comm: Arc<Comm>,
 }
 
-impl LibfabricSysBuilder {
-    pub(crate) fn new(provider: &str, domain: &str) -> LibfabricSysBuilder {
+impl LibfabricBasicBuilder {
+    pub(crate) fn new(provider: &str, domain: &str) -> LibfabricBasicBuilder {
         let provider = if !provider.is_empty() {
             Some(provider)
         } else {
@@ -41,37 +41,37 @@ impl LibfabricSysBuilder {
         } else {
             None
         };
-        let libfabric_sys_comm: Arc<Comm> =
-            Arc::new(LibfabricSysComm::new(provider, domain).into());
-        LibfabricSysBuilder {
-            my_pe: libfabric_sys_comm.my_pe(),
-            num_pes: libfabric_sys_comm.num_pes(),
-            libfabric_sys_comm: libfabric_sys_comm,
+        let libfabric_basic_comm: Arc<Comm> =
+            Arc::new(LibfabricBasicComm::new(provider, domain).into());
+        LibfabricBasicBuilder {
+            my_pe: libfabric_basic_comm.my_pe(),
+            num_pes: libfabric_basic_comm.num_pes(),
+            libfabric_basic_comm: libfabric_basic_comm,
         }
     }
 }
 
-impl LamellaeInit for LibfabricSysBuilder {
+impl LamellaeInit for LibfabricBasicBuilder {
     fn init_fabric(&mut self) -> (usize, usize) {
         (self.my_pe, self.num_pes)
     }
     fn init_lamellae(&mut self, scheduler: Arc<Scheduler>) -> Arc<Lamellae> {
         // blocking collective waits keep serving incoming messages when the PE has a single thread (see lamellae/comm.rs)
         crate::lamellae::comm::install_blocking_progress(&scheduler);
-        let libfabric_sys = LibfabricSys::new(
+        let libfabric_sys = LibfabricBasic::new(
             self.my_pe,
             self.num_pes,
-            self.libfabric_sys_comm.clone(),
+            self.libfabric_basic_comm.clone(),
             scheduler.clone(),
         );
         trace!("created new libfabric_sys instance");
         let cq = libfabric_sys.cq();
         trace!("created command queue for libfabric_sys");
-        let libfabric_sys = Arc::new(Lamellae::LibfabricSys(libfabric_sys));
-        let libfabric_sys_clone = libfabric_sys.clone();
+        let libfabric_sys = Arc::new(Lamellae::LibfabricBasic(libfabric_sys));
+        let libfabric_basic_clone = libfabric_sys.clone();
         let cq_clone = cq.clone();
         scheduler.submit_task(async move {
-            cq_clone.recv_data(libfabric_sys_clone.clone()).await;
+            cq_clone.recv_data(libfabric_basic_clone.clone()).await;
         });
 
         let cq_clone = cq.clone();
@@ -86,40 +86,40 @@ impl LamellaeInit for LibfabricSysBuilder {
     }
 }
 
-pub(crate) struct LibfabricSys {
+pub(crate) struct LibfabricBasic {
     my_pe: usize,
     num_pes: usize,
-    libfabric_sys_comm: Arc<Comm>,
+    libfabric_basic_comm: Arc<Comm>,
     active: Arc<AtomicU8>,
     cq: Arc<CommandQueue>,
 }
 
-impl std::fmt::Debug for LibfabricSys {
+impl std::fmt::Debug for LibfabricBasic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "LibfabricSys {{ my_pe: {}, num_pes: {},  active: {:?} }}",
+            "LibfabricBasic {{ my_pe: {}, num_pes: {},  active: {:?} }}",
             self.my_pe, self.num_pes, self.active,
         )
     }
 }
 
-impl LibfabricSys {
+impl LibfabricBasic {
     fn new(
         my_pe: usize,
         num_pes: usize,
-        libfabric_sys_comm: Arc<Comm>,
+        libfabric_basic_comm: Arc<Comm>,
         scheduler: Arc<Scheduler>,
-    ) -> LibfabricSys {
+    ) -> LibfabricBasic {
         // println!("my_pe {:?} num_pes {:?}",my_pe,num_pes);
         let active = Arc::new(AtomicU8::new(CmdQStatus::Active as u8));
-        LibfabricSys {
+        LibfabricBasic {
             my_pe: my_pe,
             num_pes: num_pes,
-            libfabric_sys_comm: libfabric_sys_comm.clone(),
+            libfabric_basic_comm: libfabric_basic_comm.clone(),
             active: active.clone(),
             cq: Arc::new(CommandQueue::new(
-                libfabric_sys_comm,
+                libfabric_basic_comm,
                 scheduler,
                 my_pe,
                 num_pes,
@@ -134,11 +134,11 @@ impl LibfabricSys {
         self.cq.wait_all_print();
     }
     pub(crate) fn comm(&self) -> &Comm {
-        &self.libfabric_sys_comm
+        &self.libfabric_basic_comm
     }
 }
 
-impl LamellaeShutdown for LibfabricSys {
+impl LamellaeShutdown for LibfabricBasic {
     fn shutdown(&self) {
         // println!("libfabric Lamellae shuting down");
         let _ = self.active.compare_exchange(
@@ -163,11 +163,11 @@ impl LamellaeShutdown for LibfabricSys {
             .store(CmdQStatus::Panic as u8, Ordering::Relaxed);
     }
     fn force_deinit(&self) {
-        self.libfabric_sys_comm.force_shutdown();
+        self.libfabric_basic_comm.force_shutdown();
     }
 }
 
-impl LamellaeUtil for LibfabricSys {
+impl LamellaeUtil for LibfabricBasic {
     async fn send_to_pes_async(
         &self,
         pe: Option<usize>,
@@ -203,7 +203,7 @@ impl LamellaeUtil for LibfabricSys {
     }
 }
 
-impl Ser for LibfabricSys {
+impl Ser for LibfabricBasic {
     fn serialize_header(
         &self,
         header: SerializeHeader,
@@ -211,7 +211,7 @@ impl Ser for LibfabricSys {
     ) -> Result<SerializedData, anyhow::Error> {
         let header_size = SERIALIZE_HEADER_LEN;
         let mut ser_data = SerializedData::new(
-            self.libfabric_sys_comm.clone(),
+            self.libfabric_basic_comm.clone(),
             header_size + serialized_size,
         )?;
         ser_data

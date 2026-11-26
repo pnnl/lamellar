@@ -42,7 +42,7 @@ hpcx-ucx = ["fabric-deps"]
 ompi-system = []
 # lamellar-openshmem comes in families. A family has every lamellae of its network and, always, both single-node shared-memory lamellae
 # (shmem is part of lamellar itself, shmem-opt is a feature). The crate has no feature for the libfabric-sys lamellae, so lamellar's own
-# features enable-libfabric-sys and enable-rofi-c-pmix (the rofi_c lamellae) are switched on directly (cargo unifies the features of the one lamellar crate).
+# features enable-libfabric-basic and enable-rofi-c-pmix (the rofi_c lamellae) are switched on directly (cargo unifies the features of the one lamellar crate).
 lamellar-openshmem-ucx = ["dep:lamellar-openshmem", "lamellar-openshmem/ucx", "lamellar-openshmem/ucx-opt", "lamellar-openshmem/shmem-opt"]
-lamellar-openshmem-libfabric = ["dep:lamellar-openshmem", "dep:lamellar", "lamellar-openshmem/libfabric", "lamellar-openshmem/libfabric-sys-opt", "lamellar-openshmem/shmem-opt", "lamellar/enable-libfabric-sys", "lamellar/enable-rofi-c-pmix"]
+lamellar-openshmem-libfabric = ["dep:lamellar-openshmem", "dep:lamellar", "lamellar-openshmem/libfabric", "lamellar-openshmem/libfabric-sys-opt", "lamellar-openshmem/shmem-opt", "lamellar/enable-libfabric-basic", "lamellar/enable-rofi-c-pmix"]
 lamellar-openshmem = ["lamellar-openshmem-ucx", "lamellar-openshmem-libfabric"]   # both families in one binary

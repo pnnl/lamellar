@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{
-    fabric::{LibfabricSysAlloc, OneSidedLibfabricSysAlloc},
+    fabric::{LibfabricBasicAlloc, OneSidedLibfabricBasicAlloc},
     Scheduler,
 };
 
@@ -32,8 +32,8 @@ fn compare_exchange_result<T: PartialEq>(old: T, current: T) -> Result<T, T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricSysAtomicFuture<T> {
-    pub(crate) alloc: LibfabricSysAlloc,
+pub(crate) struct LibfabricBasicAtomicFuture<T> {
+    pub(crate) alloc: LibfabricBasicAlloc,
     pub(super) remote_pes: Vec<usize>,
     pub(crate) offset: usize,
     pub(super) op: AtomicOp<T>,
@@ -43,7 +43,7 @@ pub(crate) struct LibfabricSysAtomicFuture<T> {
     pub(crate) wait_cnt: Option<usize>,
 }
 
-impl<T: Send + 'static> LibfabricSysAtomicFuture<T> {
+impl<T: Send + 'static> LibfabricBasicAtomicFuture<T> {
     fn exec_op(&mut self) {
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
@@ -51,7 +51,7 @@ impl<T: Send + 'static> LibfabricSysAtomicFuture<T> {
             self.offset
         );
         for pe in &self.remote_pes {
-            LibfabricSysAlloc::atomic_op_inner(&self.alloc, *pe, self.offset, &mut self.op, false)
+            LibfabricBasicAlloc::atomic_op_inner(&self.alloc, *pe, self.offset, &mut self.op, false)
         }
         self.spawned = true;
     }
@@ -67,7 +67,7 @@ impl<T: Send + 'static> LibfabricSysAtomicFuture<T> {
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for LibfabricSysAtomicFuture<T> {
+impl<T> PinnedDrop for LibfabricBasicAtomicFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -75,15 +75,15 @@ impl<T> PinnedDrop for LibfabricSysAtomicFuture<T> {
     }
 }
 
-impl<T> From<LibfabricSysAtomicFuture<T>> for AtomicOpHandle<T> {
-    fn from(f: LibfabricSysAtomicFuture<T>) -> AtomicOpHandle<T> {
+impl<T> From<LibfabricBasicAtomicFuture<T>> for AtomicOpHandle<T> {
+    fn from(f: LibfabricBasicAtomicFuture<T>) -> AtomicOpHandle<T> {
         AtomicOpHandle {
-            future: AtomicOpFuture::LibfabricSys(f),
+            future: AtomicOpFuture::LibfabricBasic(f),
         }
     }
 }
 
-impl<T: Send + 'static> Future for LibfabricSysAtomicFuture<T> {
+impl<T: Send + 'static> Future for LibfabricBasicAtomicFuture<T> {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -101,8 +101,8 @@ impl<T: Send + 'static> Future for LibfabricSysAtomicFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricSysAtomicFetchFuture<T> {
-    pub(crate) alloc: LibfabricSysAlloc,
+pub(crate) struct LibfabricBasicAtomicFetchFuture<T> {
+    pub(crate) alloc: LibfabricBasicAlloc,
     pub(super) remote_pe: usize,
     pub(crate) offset: usize,
     pub(super) op: AtomicOp<T>,
@@ -113,7 +113,7 @@ pub(crate) struct LibfabricSysAtomicFetchFuture<T> {
     pub(crate) wait_cnt: Option<usize>,
 }
 
-impl<T: Remote> LibfabricSysAtomicFetchFuture<T> {
+impl<T: Remote> LibfabricBasicAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
         let result_ptr = std::ptr::from_mut::<T>(self.result.as_mut());
         trace!(
@@ -122,7 +122,7 @@ impl<T: Remote> LibfabricSysAtomicFetchFuture<T> {
             self.offset,
             result_ptr
         );
-        LibfabricSysAlloc::atomic_fetch_op_inner(
+        LibfabricBasicAlloc::atomic_fetch_op_inner(
             &self.alloc,
             self.remote_pe,
             self.offset,
@@ -148,7 +148,7 @@ impl<T: Remote> LibfabricSysAtomicFetchFuture<T> {
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for LibfabricSysAtomicFetchFuture<T> {
+impl<T> PinnedDrop for LibfabricBasicAtomicFetchFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -156,15 +156,15 @@ impl<T> PinnedDrop for LibfabricSysAtomicFetchFuture<T> {
     }
 }
 
-impl<T> From<LibfabricSysAtomicFetchFuture<T>> for AtomicFetchOpHandle<T> {
-    fn from(f: LibfabricSysAtomicFetchFuture<T>) -> AtomicFetchOpHandle<T> {
+impl<T> From<LibfabricBasicAtomicFetchFuture<T>> for AtomicFetchOpHandle<T> {
+    fn from(f: LibfabricBasicAtomicFetchFuture<T>) -> AtomicFetchOpHandle<T> {
         AtomicFetchOpHandle {
-            future: AtomicFetchOpFuture::LibfabricSys(f),
+            future: AtomicFetchOpFuture::LibfabricBasic(f),
         }
     }
 }
 
-impl<T: Remote> Future for LibfabricSysAtomicFetchFuture<T> {
+impl<T: Remote> Future for LibfabricBasicAtomicFetchFuture<T> {
     type Output = T;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -183,8 +183,8 @@ impl<T: Remote> Future for LibfabricSysAtomicFetchFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricSysAtomicCompareExchangeFuture<T> {
-    pub(crate) alloc: LibfabricSysAlloc,
+pub(crate) struct LibfabricBasicAtomicCompareExchangeFuture<T> {
+    pub(crate) alloc: LibfabricBasicAlloc,
     pub(super) remote_pe: usize,
     pub(crate) offset: usize,
     current: Pin<Box<T>>,
@@ -195,9 +195,9 @@ pub(crate) struct LibfabricSysAtomicCompareExchangeFuture<T> {
     pub(crate) spawned: bool,
     pub(crate) wait_cnt: Option<usize>,
 }
-impl<T: Remote + PartialEq> LibfabricSysAtomicCompareExchangeFuture<T> {
+impl<T: Remote + PartialEq> LibfabricBasicAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
-        LibfabricSysAlloc::atomic_compare_exchange_op_inner(
+        LibfabricBasicAlloc::atomic_compare_exchange_op_inner(
             &self.alloc,
             self.remote_pe,
             self.offset,
@@ -225,7 +225,7 @@ impl<T: Remote + PartialEq> LibfabricSysAtomicCompareExchangeFuture<T> {
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for LibfabricSysAtomicCompareExchangeFuture<T> {
+impl<T> PinnedDrop for LibfabricBasicAtomicCompareExchangeFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -233,15 +233,15 @@ impl<T> PinnedDrop for LibfabricSysAtomicCompareExchangeFuture<T> {
     }
 }
 
-impl<T> From<LibfabricSysAtomicCompareExchangeFuture<T>> for AtomicCompareExchangeOpHandle<T> {
-    fn from(f: LibfabricSysAtomicCompareExchangeFuture<T>) -> AtomicCompareExchangeOpHandle<T> {
+impl<T> From<LibfabricBasicAtomicCompareExchangeFuture<T>> for AtomicCompareExchangeOpHandle<T> {
+    fn from(f: LibfabricBasicAtomicCompareExchangeFuture<T>) -> AtomicCompareExchangeOpHandle<T> {
         AtomicCompareExchangeOpHandle {
-            future: AtomicCompareExchangeFuture::LibfabricSys(f),
+            future: AtomicCompareExchangeFuture::LibfabricBasic(f),
         }
     }
 }
 
-impl<T: Remote + PartialEq> Future for LibfabricSysAtomicCompareExchangeFuture<T> {
+impl<T: Remote + PartialEq> Future for LibfabricBasicAtomicCompareExchangeFuture<T> {
     type Output = Result<T, T>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -259,7 +259,7 @@ impl<T: Remote + PartialEq> Future for LibfabricSysAtomicCompareExchangeFuture<T
     }
 }
 
-impl CommAllocAtomic for LibfabricSysAlloc {
+impl CommAllocAtomic for LibfabricBasicAlloc {
     fn atomic_op<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -268,7 +268,7 @@ impl CommAllocAtomic for LibfabricSysAlloc {
         pe: usize,
         offset: usize,
     ) -> AtomicOpHandle<T> {
-        LibfabricSysAtomicFuture {
+        LibfabricBasicAtomicFuture {
             alloc: self.clone(),
             remote_pes: vec![pe],
             offset,
@@ -287,7 +287,7 @@ impl CommAllocAtomic for LibfabricSysAlloc {
         pe: usize,
         offset: usize,
     ) {
-        LibfabricSysAlloc::atomic_op_inner(self, pe, offset, &mut op, true);
+        LibfabricBasicAlloc::atomic_op_inner(self, pe, offset, &mut op, true);
     }
     fn atomic_op_unmanaged<T: Remote + 'static>(
         &self,
@@ -295,7 +295,7 @@ impl CommAllocAtomic for LibfabricSysAlloc {
         pe: usize,
         offset: usize,
     ) {
-        LibfabricSysAlloc::atomic_op_inner(self, pe, offset, &mut op, false);
+        LibfabricBasicAlloc::atomic_op_inner(self, pe, offset, &mut op, false);
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -304,7 +304,7 @@ impl CommAllocAtomic for LibfabricSysAlloc {
         op: AtomicOp<T>,
         offset: usize,
     ) -> AtomicOpHandle<T> {
-        LibfabricSysAtomicFuture {
+        LibfabricBasicAtomicFuture {
             alloc: self.clone(),
             remote_pes: self.all_pes(),
             offset,
@@ -318,7 +318,7 @@ impl CommAllocAtomic for LibfabricSysAlloc {
     }
     fn atomic_op_all_unmanaged<T: Remote + 'static>(&self, mut op: AtomicOp<T>, offset: usize) {
         for pe in self.all_pes() {
-            LibfabricSysAlloc::atomic_op_inner(self, pe, offset, &mut op, false);
+            LibfabricBasicAlloc::atomic_op_inner(self, pe, offset, &mut op, false);
         }
     }
     fn atomic_fetch_op<T: Remote>(
@@ -329,7 +329,7 @@ impl CommAllocAtomic for LibfabricSysAlloc {
         pe: usize,
         offset: usize,
     ) -> AtomicFetchOpHandle<T> {
-        LibfabricSysAtomicFetchFuture {
+        LibfabricBasicAtomicFetchFuture {
             alloc: self.clone(),
             remote_pe: pe,
             offset,
@@ -351,7 +351,7 @@ impl CommAllocAtomic for LibfabricSysAlloc {
     ) -> T {
         let mut result: T = unsafe { std::mem::zeroed() };
         let mut_result_slice = std::slice::from_mut(&mut result);
-        LibfabricSysAlloc::atomic_fetch_op_inner(self, pe, offset, &mut op, mut_result_slice, true);
+        LibfabricBasicAlloc::atomic_fetch_op_inner(self, pe, offset, &mut op, mut_result_slice, true);
         result
     }
 
@@ -364,7 +364,7 @@ impl CommAllocAtomic for LibfabricSysAlloc {
         pe: usize,
         offset: usize,
     ) -> AtomicCompareExchangeOpHandle<T> {
-        LibfabricSysAtomicCompareExchangeFuture {
+        LibfabricBasicAtomicCompareExchangeFuture {
             alloc: self.clone(),
             remote_pe: pe,
             offset,
@@ -387,7 +387,7 @@ impl CommAllocAtomic for LibfabricSysAlloc {
         offset: usize,
     ) -> Result<T, T> {
         let mut result: T = unsafe { std::mem::zeroed() };
-        LibfabricSysAlloc::atomic_compare_exchange_op_inner(
+        LibfabricBasicAlloc::atomic_compare_exchange_op_inner(
             self,
             pe,
             offset,
@@ -400,7 +400,7 @@ impl CommAllocAtomic for LibfabricSysAlloc {
     }
 }
 
-impl CommAllocAtomic for OneSidedLibfabricSysAlloc {
+impl CommAllocAtomic for OneSidedLibfabricBasicAlloc {
     fn atomic_op<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -411,10 +411,10 @@ impl CommAllocAtomic for OneSidedLibfabricSysAlloc {
     ) -> AtomicOpHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic op called on OneSidedLibfabricSysAlloc with incorrect pe: {} expected pe: {}",
+            "atomic op called on OneSidedLibfabricBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricSysAtomicFuture {
+        LibfabricBasicAtomicFuture {
             alloc: self.alloc.clone(),
             remote_pes: vec![pe],
             offset,
@@ -438,7 +438,7 @@ impl CommAllocAtomic for OneSidedLibfabricSysAlloc {
             "atomic op called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricSysAlloc::atomic_op_inner(&self.alloc, pe, offset, &mut op, true);
+        LibfabricBasicAlloc::atomic_op_inner(&self.alloc, pe, offset, &mut op, true);
     }
 
     fn atomic_op_unmanaged<T: Remote + 'static>(
@@ -449,10 +449,10 @@ impl CommAllocAtomic for OneSidedLibfabricSysAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic op called on OneSidedLibfabricSysAlloc with incorrect pe: {} expected pe: {}",
+            "atomic op called on OneSidedLibfabricBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricSysAlloc::atomic_op_inner(&self.alloc, pe, offset, &mut op, false);
+        LibfabricBasicAlloc::atomic_op_inner(&self.alloc, pe, offset, &mut op, false);
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -476,10 +476,10 @@ impl CommAllocAtomic for OneSidedLibfabricSysAlloc {
     ) -> AtomicFetchOpHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic fetch op called on OneSidedLibfabricSysAlloc with incorrect pe: {} expected pe: {}",
+            "atomic fetch op called on OneSidedLibfabricBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricSysAtomicFetchFuture {
+        LibfabricBasicAtomicFetchFuture {
             alloc: self.alloc.clone(),
             remote_pe: pe,
             offset,
@@ -501,12 +501,12 @@ impl CommAllocAtomic for OneSidedLibfabricSysAlloc {
     ) -> T {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking atomic fetch op called on OneSidedLibfabricSysAlloc with incorrect pe: {} expected pe: {}",
+            "blocking atomic fetch op called on OneSidedLibfabricBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let mut result: T = unsafe { std::mem::zeroed() };
         let mut_result_slice = std::slice::from_mut(&mut result);
-        LibfabricSysAlloc::atomic_fetch_op_inner(
+        LibfabricBasicAlloc::atomic_fetch_op_inner(
             &self.alloc,
             pe,
             offset,
@@ -527,10 +527,10 @@ impl CommAllocAtomic for OneSidedLibfabricSysAlloc {
     ) -> AtomicCompareExchangeOpHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic compare exchange called on OneSidedLibfabricSysAlloc with incorrect pe: {} expected pe: {}",
+            "atomic compare exchange called on OneSidedLibfabricBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricSysAtomicCompareExchangeFuture {
+        LibfabricBasicAtomicCompareExchangeFuture {
             alloc: self.alloc.clone(),
             remote_pe: pe,
             offset,
@@ -554,11 +554,11 @@ impl CommAllocAtomic for OneSidedLibfabricSysAlloc {
     ) -> Result<T, T> {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking atomic compare exchange called on OneSidedLibfabricSysAlloc with incorrect pe: {} expected pe: {}",
+            "blocking atomic compare exchange called on OneSidedLibfabricBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let mut result: T = unsafe { std::mem::zeroed() };
-        LibfabricSysAlloc::atomic_compare_exchange_op_inner(
+        LibfabricBasicAlloc::atomic_compare_exchange_op_inner(
             &self.alloc,
             pe,
             offset,

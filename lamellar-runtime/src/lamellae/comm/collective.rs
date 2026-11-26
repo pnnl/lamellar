@@ -12,17 +12,17 @@ use crate::lamellae::libfabric_safe_basic_lamellae::collective::{
     LibfabricSafeBasicCollectiveReduceScatterIntoBufferFuture, LibfabricSafeBasicCollectiveScatterFuture,
     LibfabricSafeBasicCollectiveScatterIntoBufferFuture,
 };
-#[cfg(feature = "enable-libfabric-sys")]
-use crate::lamellae::libfabric_sys_lamellae::collective::{
-    LibfabricSysCollectiveAllGatherFuture, LibfabricSysCollectiveAllGatherIntoBufferFuture,
-    LibfabricSysCollectiveAllReduceFuture, LibfabricSysCollectiveAllReduceInPlaceFuture,
-    LibfabricSysCollectiveAllReduceIntoBufferFuture, LibfabricSysCollectiveAllToAllFuture,
-    LibfabricSysCollectiveAllToAllIntoBufferFuture, LibfabricSysCollectiveBroadcastFuture,
-    LibfabricSysCollectiveBroadcastIntoBufferFuture, LibfabricSysCollectiveGatherFuture,
-    LibfabricSysCollectiveGatherIntoBufferFuture, LibfabricSysCollectiveReduceFuture,
-    LibfabricSysCollectiveReduceIntoBufferFuture, LibfabricSysCollectiveReduceScatterFuture,
-    LibfabricSysCollectiveReduceScatterIntoBufferFuture, LibfabricSysCollectiveScatterFuture,
-    LibfabricSysCollectiveScatterIntoBufferFuture,
+#[cfg(feature = "enable-libfabric-basic")]
+use crate::lamellae::libfabric_basic_lamellae::collective::{
+    LibfabricBasicCollectiveAllGatherFuture, LibfabricBasicCollectiveAllGatherIntoBufferFuture,
+    LibfabricBasicCollectiveAllReduceFuture, LibfabricBasicCollectiveAllReduceInPlaceFuture,
+    LibfabricBasicCollectiveAllReduceIntoBufferFuture, LibfabricBasicCollectiveAllToAllFuture,
+    LibfabricBasicCollectiveAllToAllIntoBufferFuture, LibfabricBasicCollectiveBroadcastFuture,
+    LibfabricBasicCollectiveBroadcastIntoBufferFuture, LibfabricBasicCollectiveGatherFuture,
+    LibfabricBasicCollectiveGatherIntoBufferFuture, LibfabricBasicCollectiveReduceFuture,
+    LibfabricBasicCollectiveReduceIntoBufferFuture, LibfabricBasicCollectiveReduceScatterFuture,
+    LibfabricBasicCollectiveReduceScatterIntoBufferFuture, LibfabricBasicCollectiveScatterFuture,
+    LibfabricBasicCollectiveScatterIntoBufferFuture,
 };
 #[cfg(feature = "enable-libfabric-sys-opt")]
 use crate::lamellae::libfabric_sys_opt_lamellae::collective::{
@@ -160,8 +160,8 @@ pub struct CollectiveAllReduceOpHandle<T: Remote> {
 
 #[pin_project(project = CollectiveAllReduceOpFutureProj)]
 pub(crate) enum CollectiveAllReduceOpFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveAllReduceFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveAllReduceFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllReduceFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -183,8 +183,8 @@ impl<T: Remote> CollectiveAllReduceOpHandle<T> {
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) -> Vec<T> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllReduceOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllReduceOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllReduceOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -210,8 +210,8 @@ impl<T: Remote> CollectiveAllReduceOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<Vec<T>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllReduceOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllReduceOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllReduceOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -237,8 +237,8 @@ impl<T: Remote> Future for CollectiveAllReduceOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllReduceOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllReduceOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllReduceOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -267,8 +267,8 @@ pub struct CollectiveAllReduceIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<
 
 #[pin_project(project = CollectiveAllReduceIntoBufferOpFutureProj)]
 pub(crate) enum CollectiveAllReduceIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveAllReduceIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveAllReduceIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllReduceIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -290,8 +290,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceIntoBufferOpHandle<T,
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllReduceIntoBufferOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllReduceIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllReduceIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -317,8 +317,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceIntoBufferOpHandle<T,
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllReduceIntoBufferOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllReduceIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllReduceIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -344,8 +344,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllReduceIntoBuffer
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllReduceIntoBufferOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllReduceIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllReduceIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -374,8 +374,8 @@ pub struct CollectiveAllReduceInPlaceOpHandle<T: Remote, B: AsLamellarBuffer<T>>
 
 #[pin_project(project = CollectiveAllReduceInPlaceOpFutureProj)]
 pub(crate) enum CollectiveAllReduceInPlaceOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveAllReduceInPlaceFuture<T, B>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveAllReduceInPlaceFuture<T, B>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllReduceInPlaceFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -397,8 +397,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceInPlaceOpHandle<T, B>
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllReduceInPlaceOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllReduceInPlaceOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllReduceInPlaceOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -424,8 +424,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceInPlaceOpHandle<T, B>
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllReduceInPlaceOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllReduceInPlaceOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllReduceInPlaceOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -451,8 +451,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllReduceInPlaceOpH
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllReduceInPlaceOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllReduceInPlaceOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllReduceInPlaceOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -481,8 +481,8 @@ pub struct CollectiveReduceOpHandle<T: Remote> {
 
 #[pin_project(project = CollectiveReduceOpFutureProj)]
 pub(crate) enum CollectiveReduceOpFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveReduceFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveReduceFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveReduceFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -504,8 +504,8 @@ impl<T: Remote> CollectiveReduceOpHandle<T> {
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) -> Option<Vec<T>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -531,8 +531,8 @@ impl<T: Remote> CollectiveReduceOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<Option<Vec<T>>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -558,8 +558,8 @@ impl<T: Remote> Future for CollectiveReduceOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -588,8 +588,8 @@ pub struct CollectiveReduceIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<T>>
 
 #[pin_project(project = CollectiveReduceIntoBufferOpFutureProj)]
 pub(crate) enum CollectiveReduceIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveReduceIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveReduceIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveReduceIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -611,8 +611,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceIntoBufferOpHandle<T, B>
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceIntoBufferOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -638,8 +638,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceIntoBufferOpHandle<T, B>
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceIntoBufferOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -665,8 +665,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveReduceIntoBufferOpH
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceIntoBufferOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -695,8 +695,8 @@ pub struct CollectiveAllGatherOpHandle<T: Remote> {
 
 #[pin_project(project = CollectiveAllGatherOpFutureProj)]
 pub(crate) enum CollectiveAllGatherOpFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveAllGatherFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveAllGatherFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllGatherFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -718,8 +718,8 @@ impl<T: Remote> CollectiveAllGatherOpHandle<T> {
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) -> Vec<T> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllGatherOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllGatherOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllGatherOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -745,8 +745,8 @@ impl<T: Remote> CollectiveAllGatherOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<Vec<T>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllGatherOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllGatherOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllGatherOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -772,8 +772,8 @@ impl<T: Remote> Future for CollectiveAllGatherOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllGatherOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllGatherOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllGatherOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -802,8 +802,8 @@ pub struct CollectiveAllGatherIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<
 
 #[pin_project(project = CollectiveAllGatherIntoBufferOpFutureProj)]
 pub(crate) enum CollectiveAllGatherIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveAllGatherIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveAllGatherIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllGatherIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -825,8 +825,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllGatherIntoBufferOpHandle<T,
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllGatherIntoBufferOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllGatherIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllGatherIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -852,8 +852,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllGatherIntoBufferOpHandle<T,
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllGatherIntoBufferOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllGatherIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllGatherIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -879,8 +879,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllGatherIntoBuffer
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllGatherIntoBufferOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllGatherIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllGatherIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -909,8 +909,8 @@ pub struct CollectiveGatherOpHandle<T: Remote> {
 
 #[pin_project(project = CollectiveGatherOpFutureProj)]
 pub(crate) enum CollectiveGatherOpFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveGatherFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveGatherFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveGatherFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -932,8 +932,8 @@ impl<T: Remote> CollectiveGatherOpHandle<T> {
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) -> Option<Vec<T>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveGatherOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveGatherOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveGatherOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -959,8 +959,8 @@ impl<T: Remote> CollectiveGatherOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<Option<Vec<T>>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveGatherOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveGatherOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveGatherOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -986,8 +986,8 @@ impl<T: Remote> Future for CollectiveGatherOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveGatherOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveGatherOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveGatherOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1016,8 +1016,8 @@ pub struct CollectiveGatherIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<T>>
 
 #[pin_project(project = CollectiveGatherIntoBufferOpFutureProj)]
 pub(crate) enum CollectiveGatherIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveGatherIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveGatherIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveGatherIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1039,8 +1039,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveGatherIntoBufferOpHandle<T, B>
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveGatherIntoBufferOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveGatherIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveGatherIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1066,8 +1066,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveGatherIntoBufferOpHandle<T, B>
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveGatherIntoBufferOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveGatherIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveGatherIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1093,8 +1093,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveGatherIntoBufferOpH
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveGatherIntoBufferOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveGatherIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveGatherIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1123,8 +1123,8 @@ pub struct CollectiveAllToAllOpHandle<T: Remote> {
 
 #[pin_project(project = CollectiveAllToAllOpFutureProj)]
 pub(crate) enum CollectiveAllToAllOpFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveAllToAllFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveAllToAllFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllToAllFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1146,8 +1146,8 @@ impl<T: Remote> CollectiveAllToAllOpHandle<T> {
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) -> Vec<T> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllToAllOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllToAllOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllToAllOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1173,8 +1173,8 @@ impl<T: Remote> CollectiveAllToAllOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<Vec<T>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllToAllOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllToAllOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllToAllOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1200,8 +1200,8 @@ impl<T: Remote> Future for CollectiveAllToAllOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllToAllOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllToAllOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllToAllOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1230,8 +1230,8 @@ pub struct CollectiveAllToAllIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<T
 
 #[pin_project(project = CollectiveAllToAllIntoBufferOpFutureProj)]
 pub(crate) enum CollectiveAllToAllIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveAllToAllIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveAllToAllIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllToAllIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1253,8 +1253,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllToAllIntoBufferOpHandle<T, 
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllToAllIntoBufferOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllToAllIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllToAllIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1280,8 +1280,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllToAllIntoBufferOpHandle<T, 
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllToAllIntoBufferOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllToAllIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllToAllIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1307,8 +1307,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllToAllIntoBufferO
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveAllToAllIntoBufferOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveAllToAllIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveAllToAllIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1337,8 +1337,8 @@ pub struct CollectiveBroadcastOpHandle<T: Remote> {
 
 #[pin_project(project = CollectiveBroadcastOpFutureProj)]
 pub(crate) enum CollectiveBroadcastOpFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveBroadcastFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveBroadcastFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveBroadcastFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1360,8 +1360,8 @@ impl<T: Remote> CollectiveBroadcastOpHandle<T> {
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) -> Option<Vec<T>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveBroadcastOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveBroadcastOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveBroadcastOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1387,8 +1387,8 @@ impl<T: Remote> CollectiveBroadcastOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<Option<Vec<T>>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveBroadcastOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveBroadcastOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveBroadcastOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1414,8 +1414,8 @@ impl<T: Remote> Future for CollectiveBroadcastOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveBroadcastOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveBroadcastOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveBroadcastOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1444,8 +1444,8 @@ pub struct CollectiveBroadcastIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<
 
 #[pin_project(project = CollectiveBroadcastIntoBufferOpFutureProj)]
 pub(crate) enum CollectiveBroadcastIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveBroadcastIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveBroadcastIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveBroadcastIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1467,8 +1467,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveBroadcastIntoBufferOpHandle<T,
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveBroadcastIntoBufferOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveBroadcastIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveBroadcastIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1494,8 +1494,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveBroadcastIntoBufferOpHandle<T,
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveBroadcastIntoBufferOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveBroadcastIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveBroadcastIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1521,8 +1521,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveBroadcastIntoBuffer
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveBroadcastIntoBufferOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveBroadcastIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveBroadcastIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1551,8 +1551,8 @@ pub struct CollectiveScatterOpHandle<T: Remote> {
 
 #[pin_project(project = CollectiveScatterOpFutureProj)]
 pub(crate) enum CollectiveScatterOpFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveScatterFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveScatterFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveScatterFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1574,8 +1574,8 @@ impl<T: Remote> CollectiveScatterOpHandle<T> {
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) -> Vec<T> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveScatterOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveScatterOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveScatterOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1601,8 +1601,8 @@ impl<T: Remote> CollectiveScatterOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<Vec<T>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveScatterOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveScatterOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveScatterOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1628,8 +1628,8 @@ impl<T: Remote> Future for CollectiveScatterOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveScatterOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveScatterOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveScatterOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1658,8 +1658,8 @@ pub struct CollectiveScatterIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<T>
 
 #[pin_project(project = CollectiveScatterIntoBufferOpFutureProj)]
 pub(crate) enum CollectiveScatterIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveScatterIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveScatterIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveScatterIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1681,8 +1681,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveScatterIntoBufferOpHandle<T, B
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveScatterIntoBufferOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveScatterIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveScatterIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1708,8 +1708,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveScatterIntoBufferOpHandle<T, B
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveScatterIntoBufferOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveScatterIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveScatterIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1735,8 +1735,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveScatterIntoBufferOp
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveScatterIntoBufferOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveScatterIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveScatterIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1765,8 +1765,8 @@ pub struct CollectiveReduceScatterOpHandle<T: Remote> {
 
 #[pin_project(project = CollectiveReduceScatterOpFutureProj)]
 pub(crate) enum CollectiveReduceScatterOpFuture<T: Remote> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveReduceScatterFuture<T>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveReduceScatterFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveReduceScatterFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1788,8 +1788,8 @@ impl<T: Remote> CollectiveReduceScatterOpHandle<T> {
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) -> Vec<T> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceScatterOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceScatterOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceScatterOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1815,8 +1815,8 @@ impl<T: Remote> CollectiveReduceScatterOpHandle<T> {
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<Vec<T>> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceScatterOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceScatterOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceScatterOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1842,8 +1842,8 @@ impl<T: Remote> Future for CollectiveReduceScatterOpHandle<T> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceScatterOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceScatterOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceScatterOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1872,8 +1872,8 @@ pub struct CollectiveReduceScatterIntoBufferOpHandle<T: Remote, B: AsLamellarBuf
 
 #[pin_project(project = CollectiveReduceScatterIntoBufferOpFutureProj)]
 pub(crate) enum CollectiveReduceScatterIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    #[cfg(feature = "enable-libfabric-sys")]
-    LibfabricSys(#[pin] LibfabricSysCollectiveReduceScatterIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric-basic")]
+    LibfabricBasic(#[pin] LibfabricBasicCollectiveReduceScatterIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveReduceScatterIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1895,8 +1895,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceScatterIntoBufferOpHandl
     /// This method will block the calling thread until the associated Array AtomicFetchOp Operation completes
     pub fn block(self) {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceScatterIntoBufferOpFuture::LibfabricSys(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceScatterIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceScatterIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1922,8 +1922,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceScatterIntoBufferOpHandl
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(self) -> LamellarTask<()> {
         match self.future {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceScatterIntoBufferOpFuture::LibfabricSys(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceScatterIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceScatterIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -1949,8 +1949,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveReduceScatterIntoBu
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
         match this.future.project() {
-            #[cfg(feature = "enable-libfabric-sys")]
-            CollectiveReduceScatterIntoBufferOpFutureProj::LibfabricSys(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CollectiveReduceScatterIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             CollectiveReduceScatterIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -2005,7 +2005,7 @@ pub(crate) fn reduce_scatter_dst<T>(result: &mut [T], len: usize, num_pes: usize
 #[cfg(any(
     test,
     feature = "enable-libfabric-safe-basic",
-    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-basic",
     feature = "enable-libfabric-sys-opt"
 ))]
 pub(crate) fn broadcast_padded<T, R>(

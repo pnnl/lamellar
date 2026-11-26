@@ -9,14 +9,14 @@ pub(crate) enum AllocError {
     // RemoteNotFound(CommAllocAddr),
     #[cfg(any(
         feature = "enable-libfabric-safe-basic",
-        feature = "enable-libfabric-sys",
+        feature = "enable-libfabric-basic",
         feature = "enable-libfabric-sys-opt",
         feature = "enable-rofi-c"
     ))]
     UnexpectedAllocationType(crate::lamellae::AllocationType),
     #[cfg(any(
         feature = "enable-libfabric-safe-basic",
-        feature = "enable-libfabric-sys",
+        feature = "enable-libfabric-basic",
         feature = "enable-libfabric-sys-opt",
         feature = "enable-rofi-c"
     ))]
@@ -54,7 +54,7 @@ impl std::fmt::Display for AllocError {
             // }
             #[cfg(any(
                 feature = "enable-libfabric-safe-basic",
-                feature = "enable-libfabric-sys",
+                feature = "enable-libfabric-basic",
                 feature = "enable-libfabric-sys-opt",
                 feature = "enable-rofi-c"
             ))]
@@ -63,7 +63,7 @@ impl std::fmt::Display for AllocError {
             }
             #[cfg(any(
                 feature = "enable-libfabric-safe-basic",
-                feature = "enable-libfabric-sys",
+                feature = "enable-libfabric-basic",
                 feature = "enable-libfabric-sys-opt",
                 feature = "enable-rofi-c"
             ))]
@@ -89,7 +89,7 @@ pub(crate) type AllocResult<T> = Result<T, AllocError>;
 
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
-    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-basic",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c",
     feature = "enable-ucx",
@@ -99,7 +99,7 @@ pub(crate) type AllocResult<T> = Result<T, AllocError>;
 pub(crate) enum FabricError {
     InitError(u32),
     #[cfg(any(
-        feature = "enable-libfabric-sys",
+        feature = "enable-libfabric-basic",
         feature = "enable-libfabric-sys-opt"
     ))]
     BarrierError(u32),
@@ -108,7 +108,7 @@ pub(crate) enum FabricError {
 
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
-    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-basic",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c",
     feature = "enable-ucx",
@@ -121,7 +121,7 @@ impl std::fmt::Display for FabricError {
                 write!(f, "Fabric initialization error: {}", err_no)
             }
             #[cfg(any(
-                feature = "enable-libfabric-sys",
+                feature = "enable-libfabric-basic",
                 feature = "enable-libfabric-sys-opt"
             ))]
             FabricError::BarrierError(err_no) => {
@@ -135,7 +135,7 @@ impl std::fmt::Display for FabricError {
 
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
-    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-basic",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c",
     feature = "enable-ucx",
@@ -145,7 +145,7 @@ impl std::error::Error for FabricError {}
 
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
-    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-basic",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c"
 ))]

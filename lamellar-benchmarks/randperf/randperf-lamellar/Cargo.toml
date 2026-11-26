@@ -24,7 +24,7 @@ tracing-subscriber = { version = "0.3", features = [
 
 [features]
 libfabric = ["lamellar/enable-libfabric-safe-basic"]
-libfabric-sys = ["lamellar/enable-libfabric-sys"]
+libfabric-sys = ["lamellar/enable-libfabric-basic"]
 libfabric-sys-opt = ["lamellar/enable-libfabric-sys-opt"]
 ucx = ["lamellar/enable-ucx"]
 ucx-opt = ["lamellar/enable-ucx-opt"]

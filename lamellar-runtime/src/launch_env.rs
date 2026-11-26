@@ -79,7 +79,7 @@ fn configure_with(
 
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
-    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-basic",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c"
 ))]
@@ -99,7 +99,7 @@ fn node_total_memory_bytes() -> Option<u64> {
 
 #[cfg(not(any(
     feature = "enable-libfabric-safe-basic",
-    feature = "enable-libfabric-sys",
+    feature = "enable-libfabric-basic",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c"
 )))]
@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn libfabric_defaults_are_child_only() {
-        for backend in ["libfabric-safe-basic", "libfabric-sys", "libfabric-sys-opt"] {
+        for backend in ["libfabric-safe-basic", "libfabric-basic", "libfabric-sys-opt"] {
             let command = configured(backend, true, &[]);
             assert_eq!(
                 value(&command, "FI_MR_CACHE_MAX_SIZE"),
@@ -189,7 +189,7 @@ mod tests {
             ],
             vec![("UCX_MEM_EVENTS", " OFF ")],
         ] {
-            let command = configured("libfabric-sys", true, &env);
+            let command = configured("libfabric-basic", true, &env);
             assert_ne!(value(&command, "FI_MR_CACHE_MAX_COUNT"), Some("0".into()));
             for (key, expected) in env {
                 assert_eq!(value(&command, key), Some(expected.into()));

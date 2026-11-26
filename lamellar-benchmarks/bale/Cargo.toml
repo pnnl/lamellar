@@ -20,7 +20,7 @@ lamellar = { version = "0.8.0", features = [
     "enable-ucx-opt",
     "enable-libfabric-safe-basic",
     "enable-rofi-c-pmix",
-    "enable-libfabric-sys",
+    "enable-libfabric-basic",
     "enable-libfabric-sys-opt",
     "with-salloc",
     "runtime-warnings-panic",

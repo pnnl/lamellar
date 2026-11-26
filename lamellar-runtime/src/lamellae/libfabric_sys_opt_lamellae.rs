@@ -26,7 +26,7 @@ use zerocopy::IntoBytes;
 pub(crate) struct LibfabricSysOptBuilder {
     my_pe: usize,
     num_pes: usize,
-    libfabric_sys_comm: Arc<Comm>,
+    libfabric_basic_comm: Arc<Comm>,
 }
 
 impl LibfabricSysOptBuilder {
@@ -41,12 +41,12 @@ impl LibfabricSysOptBuilder {
         } else {
             None
         };
-        let libfabric_sys_comm: Arc<Comm> =
+        let libfabric_basic_comm: Arc<Comm> =
             Arc::new(LibfabricSysOptComm::new(provider, domain).into());
         LibfabricSysOptBuilder {
-            my_pe: libfabric_sys_comm.my_pe(),
-            num_pes: libfabric_sys_comm.num_pes(),
-            libfabric_sys_comm: libfabric_sys_comm,
+            my_pe: libfabric_basic_comm.my_pe(),
+            num_pes: libfabric_basic_comm.num_pes(),
+            libfabric_basic_comm: libfabric_basic_comm,
         }
     }
 }
@@ -61,17 +61,17 @@ impl LamellaeInit for LibfabricSysOptBuilder {
         let libfabric_sys = LibfabricSysOpt::new(
             self.my_pe,
             self.num_pes,
-            self.libfabric_sys_comm.clone(),
+            self.libfabric_basic_comm.clone(),
             scheduler.clone(),
         );
         trace!("created new libfabric_sys instance");
         let cq = libfabric_sys.cq();
         trace!("created command queue for libfabric_sys");
         let libfabric_sys = Arc::new(Lamellae::LibfabricSysOpt(libfabric_sys));
-        let libfabric_sys_clone = libfabric_sys.clone();
+        let libfabric_basic_clone = libfabric_sys.clone();
         let cq_clone = cq.clone();
         scheduler.submit_task(async move {
-            cq_clone.recv_data(libfabric_sys_clone.clone()).await;
+            cq_clone.recv_data(libfabric_basic_clone.clone()).await;
         });
 
         let cq_clone = cq.clone();
@@ -89,7 +89,7 @@ impl LamellaeInit for LibfabricSysOptBuilder {
 pub(crate) struct LibfabricSysOpt {
     my_pe: usize,
     num_pes: usize,
-    libfabric_sys_comm: Arc<Comm>,
+    libfabric_basic_comm: Arc<Comm>,
     active: Arc<AtomicU8>,
     cq: Arc<CommandQueue>,
 }
@@ -108,7 +108,7 @@ impl LibfabricSysOpt {
     fn new(
         my_pe: usize,
         num_pes: usize,
-        libfabric_sys_comm: Arc<Comm>,
+        libfabric_basic_comm: Arc<Comm>,
         scheduler: Arc<Scheduler>,
     ) -> LibfabricSysOpt {
         // println!("my_pe {:?} num_pes {:?}",my_pe,num_pes);
@@ -116,10 +116,10 @@ impl LibfabricSysOpt {
         LibfabricSysOpt {
             my_pe: my_pe,
             num_pes: num_pes,
-            libfabric_sys_comm: libfabric_sys_comm.clone(),
+            libfabric_basic_comm: libfabric_basic_comm.clone(),
             active: active.clone(),
             cq: Arc::new(CommandQueue::new(
-                libfabric_sys_comm,
+                libfabric_basic_comm,
                 scheduler,
                 my_pe,
                 num_pes,
@@ -134,7 +134,7 @@ impl LibfabricSysOpt {
         self.cq.wait_all_print();
     }
     pub(crate) fn comm(&self) -> &Comm {
-        &self.libfabric_sys_comm
+        &self.libfabric_basic_comm
     }
 }
 
@@ -163,7 +163,7 @@ impl LamellaeShutdown for LibfabricSysOpt {
             .store(CmdQStatus::Panic as u8, Ordering::Relaxed);
     }
     fn force_deinit(&self) {
-        self.libfabric_sys_comm.force_shutdown();
+        self.libfabric_basic_comm.force_shutdown();
     }
 }
 
@@ -211,7 +211,7 @@ impl Ser for LibfabricSysOpt {
     ) -> Result<SerializedData, anyhow::Error> {
         let header_size = SERIALIZE_HEADER_LEN;
         let mut ser_data = SerializedData::new(
-            self.libfabric_sys_comm.clone(),
+            self.libfabric_basic_comm.clone(),
             header_size + serialized_size,
         )?;
         ser_data

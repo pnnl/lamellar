@@ -62,7 +62,7 @@ impl LibfabricSysOptComm {
             alloc_info.start(),
             alloc_info.num_bytes()
         );
-        let mut initial_pool = BTreeAlloc::new("libfabric_sys_rt_mem".to_string());
+        let mut initial_pool = BTreeAlloc::new("libfabric_basic_rt_mem".to_string());
         initial_pool.init(alloc_info.start(), total_mem);
         ofi.runtime_allocs.write().push((alloc_info.clone(), initial_pool));
 

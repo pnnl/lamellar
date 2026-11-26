@@ -165,12 +165,12 @@ pub(crate) fn ucx_atomic_domain() -> AtomicDomain {
     })
 }
 
-#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-sys", feature = "enable-libfabric-sys-opt"))]
+#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric-sys-opt"))]
 static LIBFABRIC_DOMAIN: OnceLock<AtomicDomain> = OnceLock::new();
 
 /// Records the provider a libfabric backend selected (e.g. `verbs;ofi_rxm`) and the domain it implies, so
 /// [`libfabric_atomic_domain`] can answer without any work on the operation path.
-#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-sys", feature = "enable-libfabric-sys-opt"))]
+#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric-sys-opt"))]
 pub(crate) fn record_libfabric_provider(prov_name: &str) {
     let devices = if prov_name.split(';').any(|p| p == "verbs") && !prov_name.contains("rxm") {
         ib_devices()
@@ -185,7 +185,7 @@ pub(crate) fn record_libfabric_provider(prov_name: &str) {
 /// Providers layered on rxm (`verbs;ofi_rxm`), and the software providers, execute atomics on the target CPU with
 /// ordinary atomic instructions (`prov/rxm/src/rxm_cq.c`, `prov/util/src/util_atomic.c`), so they are coherent with CPU
 /// atomics. A bare `verbs` provider issues the device's atomics, so it follows the device. Anything else is unknown.
-#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-sys", feature = "enable-libfabric-sys-opt"))]
+#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric-sys-opt"))]
 fn libfabric_domain_from(prov_name: Option<&str>, devices: &Option<Vec<(String, IbAtomicCap)>>) -> AtomicDomain {
     let Some(prov) = prov_name else {
         return AtomicDomain::Cpu;
@@ -202,12 +202,12 @@ fn libfabric_domain_from(prov_name: Option<&str>, devices: &Option<Vec<(String, 
 
 /// The atomic domain of the libfabric backends (the selected provider is recorded when the fabric is created; before that
 /// the answer is CPU-coherent).
-#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-sys", feature = "enable-libfabric-sys-opt"))]
+#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric-sys-opt"))]
 pub(crate) fn libfabric_atomic_domain() -> AtomicDomain {
     LIBFABRIC_DOMAIN.get().copied().unwrap_or(AtomicDomain::Cpu)
 }
 
-#[cfg(all(test, any(feature = "enable-ucx", feature = "enable-ucx-opt"), any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-sys", feature = "enable-libfabric-sys-opt")))]
+#[cfg(all(test, any(feature = "enable-ucx", feature = "enable-ucx-opt"), any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric-sys-opt")))]
 mod tests {
     use super::*;
 

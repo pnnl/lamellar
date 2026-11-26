@@ -179,7 +179,7 @@ impl CommMem for LibfabricSysOptComm {
 
             if let CommAllocInner::LibfabricSysOptAlloc(inner_alloc) = &*alloc.inner_alloc {
                 println!("Allocated new libfabric-sys alloc pool: {:?}", inner_alloc);
-                let mut new_alloc = BTreeAlloc::new("libfabric_sys_mem".to_string());
+                let mut new_alloc = BTreeAlloc::new("libfabric_basic_mem".to_string());
                 new_alloc.init(inner_alloc.start(), size);
                 self.ofi.runtime_allocs
                     .write()
