@@ -268,17 +268,15 @@ unsafe fn reduce<T: Copy + lamellar::Remote>(
     rop: ReduceKind,
     f: impl Fn(T, T) -> T,
 ) {
-    // Whole team, symmetric-heap source: hand it to the runtime's allreduce (SHMEM_RUNTIME_REDUCE=1).
-    if runtime_reduce_enabled() {
-        if let Some(idx) = runtime_path(set, source as *const c_void).filter(|_| n > 0) {
-            if let Some(v) = state().heap.allreduce::<T>(idx, n, rop) {
-                std::ptr::copy_nonoverlapping(v.as_ptr(), dest, n);
-                return;
-            }
+    // Whole team, symmetric-heap source: hand it to the runtime's allreduce.
+    if let Some(idx) = runtime_path(set, source as *const c_void).filter(|_| n > 0) {
+        if let Some(v) = state().heap.allreduce::<T>(idx, n, rop) {
+            std::ptr::copy_nonoverlapping(v.as_ptr(), dest, n);
+            return;
         }
     }
     // Whole team, source outside the symmetric heap (static/global): stage it, then the runtime's allreduce (see `stage`).
-    if runtime_reduce_enabled() {
+    {
         let _g = STAGE_LOCK.lock();
         if let Some(idx) = stage(set, source as *const c_void, n * std::mem::size_of::<T>()) {
             if idx % std::mem::align_of::<T>() == 0 {
@@ -312,14 +310,6 @@ unsafe fn reduce<T: Copy + lamellar::Remote>(
     }
     barrier_locked(&mut st, set);
     std::ptr::copy_nonoverlapping(acc.as_ptr(), dest, n);
-}
-
-/// Route whole-team `*_to_all` reductions through the runtime's allreduce instead of the pull-based fold below, on
-/// every backend. Measured on libfabric (4-9x faster) and ucx (5-21x), with every reduction op checked
-/// against a local result at 4/16/64 PEs. `SHMEM_RUNTIME_REDUCE=0` forces the fold.
-fn runtime_reduce_enabled() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("SHMEM_RUNTIME_REDUCE").as_deref() != Ok("0"))
 }
 
 macro_rules! rop {

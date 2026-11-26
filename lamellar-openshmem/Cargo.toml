@@ -30,7 +30,7 @@ default = []
 # Required by `cargo cinstall` (cargo-c); gates nothing.
 capi = []
 # Backend selection is additive and forwarded to lamellar; pick at build time,
-# then choose at run time with SHMEM_BACKEND / LAMELLAR_BACKEND.
+# then choose at run time with LAMELLAR_BACKEND.
 libfabric-safe-basic = ["lamellar/enable-libfabric-safe-basic", "lamellar/with-pmix", "lamellar/vendored-pmi"]
 # libfabric as libfabric.so: required to build the libshmem.so cdylib (the static vendored objects
 # carry versioned symbols that cannot be linked into a shared library).

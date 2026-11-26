@@ -150,7 +150,7 @@ oshrun [-np N] [-N|--nodes M] [--pes-per-node P] prog [args...]
 * **Outside an allocation** the single-node backends start N local processes; other backends use `prterun`: the PRRTE
   bundled at `<prefix>/prrte` (next to `<prefix>/bin/oshrun`) when the library was installed with one (every prefix from
   `tools/build-static.sh`), otherwise one on `PATH`. Set `SHMEM_REQUIRE_ALLOCATION=1` to make `oshrun` refuse to run outside an allocation instead.
-* Each PE gets its own cores under `srun` and `prterun` (`OSHRUN_CORES_PER_PE`; default: one per executor thread, so 1 for the default `single_thread` executor, or `LAMELLAR_THREADS` with a work-stealing executor, plus 1 when the progress thread is on). `OSHRUN_BIND=none` disables binding.
+* PEs are launched unbound under `srun` and `prterun` (`--cpu-bind=none` / `--bind-to none`), the same as `hpc_launch`; the runtime pins each PE's threads itself. Set `OSHRUN_BIND=<policy>` (for example `core`) to bind each PE to its own cores from the launcher instead; the cores per PE are one per executor thread (so 1 for the default `single_thread` executor, or `LAMELLAR_THREADS` with a work-stealing executor), plus 1 when the progress thread is on.
 * `-np N` is `nodes * pes-per-node` when both are given; an inconsistent combination is rejected.
 
 ### Global and static data
@@ -180,25 +180,19 @@ legacy.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `LAMELLAR_BACKEND` / `SHMEM_BACKEND` | build default | Which lamellae to use at run time. |
-| `SHMEM_SYMMETRIC_SIZE` | 512 MiB | Size of the symmetric heap per PE, as a plain number of bytes (no unit suffixes). |
+| `LAMELLAR_BACKEND` | build default | Which lamellae to use at run time. |
+| `SHMEM_SYMMETRIC_SIZE` | 512 MiB | Size of the symmetric heap per PE, in bytes, or with a `K`/`M`/`G` suffix (`512M`). |
 | `LAMELLAR_HEAP_SIZE` | `SHMEM_SYMMETRIC_SIZE` + 256 MiB headroom (the runtime default of 4 GiB is far too much with many PEs per node) | The RDMA-able pool the heap is carved from. Raised automatically when the symmetric heap plus headroom does not fit. |
 | `LAMELLAR_THREADS` | runtime default | Lamellar worker threads. |
 | `LAMELLAR_EXECUTOR` | `single_thread` (set by the shim) | Override the executor; the work-stealing one is `lamellar`. |
 | `SHMEM_PROGRESS_THREAD` | off | `1` starts a background progress thread (costs a core per PE). |
 | `SHMEM_PROGRESS_INTERVAL_US` | 0 | Sleep between progress passes. |
-| `SHMEM_RUNTIME_REDUCE` | on | `0` forces the shim's pull-based fold for whole-team `*_to_all` reductions. |
-| `SHMEM_RUNTIME_BARRIER` | on | `0` forces the shim's own dissemination barrier for whole-team `shmem_barrier`/`shmem_sync`. |
-| `SHMEM_LOCAL_AMO` | backend dependent | `net` / `cpu`: whether a PE's atomics on its own memory go through the network path. |
 | `SHMEM_WARN_DATA` | off | Print why the data segment could not be registered. |
-| `SHMEM_PUT_LOCAL_COMPLETE`, `SHMEM_QUIET=region` | off | Experimental UCX switches. |
 | `SHMEM_SYMMETRIC_VA` | off | `1` (or a hex address) maps the symmetric heap at one virtual address that is the same on every PE (default `0x300000000000`) and registers it with the runtime, so raw pointer values can be compared or shipped between PEs. Works on `ucx-basic`, `ucx`, `libfabric`, `shmem` and (through the same registration code) `shmem-dist-emu`. The runtime pool shrinks to its own headroom in this mode. |
 | `LAMELLAR_SHMEM_EXTERNAL` | set to `1` by the shim for `shmem`, and for `shmem-dist-emu` when `SHMEM_SYMMETRIC_VA` is set | Enables the runtime's registration of caller memory on the single-node lamellae (the `.data/.bss` remap, the canonical heap). |
 | `SHMEM_REQUIRE_ALLOCATION` | off | `oshrun` refuses to run outside a Slurm allocation. |
-| `OSHRUN_LAUNCHER`, `OSHRUN_CORES_PER_PE`, `OSHRUN_MAP_BY`, `OSHRUN_BIND`, `OSHRUN_CPUS` | | Launcher controls for the `srun-pmix` / `prterun` paths (see `wrappers/src/launch.rs`). |
+| `OSHRUN_LAUNCHER`, `OSHRUN_BIND` | | Launcher controls for the `srun-pmix` / `prterun` paths (see `wrappers/src/launch.rs`). |
 | `SHMEM_PREFIX`, `SHMEM_INCDIR`, `SHMEM_LIBDIR`, `OSHCC_*` | | Where the compiler wrappers look for the library, and which compiler they drive. |
-
-`SHMEM_RUNTIME_REDUCE` and `SHMEM_RUNTIME_BARRIER` are read once per process.
 
 ## Supported features
 
@@ -226,10 +220,8 @@ in `include/shmem.h` is exported. By area:
 ### How collectives are served
 
 * Whole-team `broadcast` and `fcollect` with a symmetric-heap source go to the runtime's collectives.
-* Whole-team `*_to_all` reductions with a symmetric-heap source go to the runtime's allreduce (on by default;
-  `SHMEM_RUNTIME_REDUCE=0` restores the old fold).
-* Whole-team `shmem_barrier`/`shmem_sync` go to the runtime barrier (on by default; `SHMEM_RUNTIME_BARRIER=0` restores
-  the shim's dissemination barrier). `shmem_barrier_all` always uses the runtime barrier.
+* Whole-team `*_to_all` reductions with a symmetric-heap source go to the runtime's allreduce.
+* Whole-team `shmem_barrier`/`shmem_sync` and `shmem_barrier_all` go to the runtime barrier.
 * Everything else (active-set subsets, static/global sources, `collect`) falls back to the shim's pull-based
   implementation: an entry barrier, then each member reads what it needs from the others.
 

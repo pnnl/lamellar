@@ -197,8 +197,7 @@ static void barrier_bench(void) {
     }
     if (me == 0) stats_csv("barrier_all", 0, "heap", t, iters);
     shmem_barrier_all();
-    /* the legacy active-set sync over the whole team (the shim runs its own dissemination barrier for it
-     * unless SHMEM_RUNTIME_BARRIER=1 hands it to the runtime) */
+    /* the legacy active-set sync over the whole team (the shim hands it to the runtime barrier) */
     long *ps = shmem_malloc(SHMEM_BARRIER_SYNC_SIZE * sizeof(long));
     for (int i = 0; i < SHMEM_BARRIER_SYNC_SIZE; i++) ps[i] = SHMEM_SYNC_VALUE;
     shmem_barrier_all();

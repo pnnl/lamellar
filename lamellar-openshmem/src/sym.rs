@@ -93,14 +93,9 @@ impl Sym {
         self.bytes.get_into_ptr_blocking(pe, off, dst, len);
     }
 
-    /// Non-blocking get; `dst` must stay valid, and must not be read, until the next `quiet`.
+    /// Non-blocking get; `dst` must stay valid, and must not be read, until the next `shmem_quiet`.
     pub(crate) unsafe fn get_nbi(&self, pe: usize, off: usize, dst: *mut u8, len: usize) {
         self.bytes.get_into_ptr_unmanaged(pe, off, dst, len);
-    }
-
-    /// Wait for all outstanding operations issued by this PE.
-    pub(crate) fn quiet(&self) {
-        self.bytes.wait_all();
     }
 
     atomic_op!(atomic_u32, w32, u32);

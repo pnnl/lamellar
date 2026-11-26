@@ -1,6 +1,6 @@
 /* Correctness check for the *_to_all reductions over the whole team (heap source and destination): every op for int,
  * long and double against a value computed locally from the known inputs. Any PE with a mismatch prints a FAIL line.
- * Run with and without SHMEM_RUNTIME_REDUCE=1 to check the runtime path against the original. */
+ * Whole-team reductions use the runtime allreduce; sub-team reductions use the shim fold. */
 #include <shmem.h>
 #include <stdio.h>
 #include <stdlib.h>

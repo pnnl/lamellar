@@ -107,9 +107,8 @@ struct ProgressThread {
 }
 
 fn start_progress_thread(team: &std::sync::Arc<LamellarTeam>) -> Option<ProgressThread> {
-    match std::env::var("SHMEM_PROGRESS_THREAD").as_deref() {
-        Ok("") | Ok("0") | Err(_) => return None,
-        _ => {}
+    if !lamellar::env_var::env_flag("SHMEM_PROGRESS_THREAD") {
+        return None;
     }
     let interval = std::env::var("SHMEM_PROGRESS_INTERVAL_US")
         .ok()
@@ -168,7 +167,7 @@ pub(crate) fn state() -> &'static State {
 fn env_bytes(name: &str, default: usize) -> usize {
     std::env::var(name)
         .ok()
-        .and_then(|v| v.trim().parse().ok())
+        .and_then(|v| lamellar::env_var::parse_size(&v))
         .unwrap_or(default)
 }
 
@@ -189,21 +188,17 @@ fn init_inner(requested: c_int) -> c_int {
     if STATE.get().is_some() {
         return PROVIDED_LEVEL.load(Ordering::SeqCst);
     }
+    let mut builder = LamellarWorldBuilder::new();
     if std::env::var_os("LAMELLAR_EXECUTOR").is_none() {
-        std::env::set_var("LAMELLAR_EXECUTOR", "single_thread");
+        builder = builder.with_executor(lamellar::ExecutorType::SingleThread);
     }
     // Every SHMEM call blocks by design. Lamellar warns about blocking calls from any thread other
     // than the one that started it (it cannot tell application threads from async workers), which
     // would fire for every extra thread under SHMEM_THREAD_MULTIPLE.
     if std::env::var_os("LAMELLAR_BLOCKING_CALL_WARNING").is_none() {
-        std::env::set_var("LAMELLAR_BLOCKING_CALL_WARNING", "0");
+        builder = builder.with_blocking_call_warning(false);
     }
     PROVIDED_LEVEL.store(requested.clamp(0, THREAD_MULTIPLE), Ordering::SeqCst);
-    if std::env::var_os("LAMELLAR_BACKEND").is_none() {
-        if let Some(b) = std::env::var_os("SHMEM_BACKEND") {
-            std::env::set_var("LAMELLAR_BACKEND", b);
-        }
-    }
     // The shmem lamellae can make the program's data segment remotely accessible by turning it into shared memory
     // (see the runtime's shmem_lamellae/external.rs). That is invasive, so the runtime keeps it off by default;
     // the shim exists to give C programs working globals, so it asks for it unless the user said otherwise.
@@ -214,12 +209,12 @@ fn init_inner(requested: c_int) -> c_int {
     if (backend == "shmem" || (backend == "shmem-dist-emu" && canonical_heap_address().is_some()))
         && std::env::var_os("LAMELLAR_SHMEM_EXTERNAL").is_none()
     {
-        std::env::set_var("LAMELLAR_SHMEM_EXTERNAL", "1");
+        builder = builder.with_shmem_external(true);
     }
     let user_len = env_bytes("SHMEM_SYMMETRIC_SIZE", DEFAULT_SYMMETRIC_SIZE);
     // The symmetric region is carved from Lamellar's RDMAable pool, so the pool
     // (LAMELLAR_HEAP_SIZE) must be larger than the region plus headroom
-    // for the runtime's own allocations. Must be set before the world is built.
+    // for the runtime's own allocations. Passed to the world builder below.
     // With SHMEM_SYMMETRIC_VA the symmetric heap is mapped and registered by the shim itself (see canonical_region), so the
     // pool only has to hold the runtime's own allocations.
     let canonical = canonical_heap_address().is_some();
@@ -231,9 +226,9 @@ fn init_inner(requested: c_int) -> c_int {
     // Unless the user chose a pool size, it follows SHMEM_SYMMETRIC_SIZE: every PE on a node reserves and registers a pool, and
     // Lamellar's own 4 GiB default made 64 PEs per node need ~5 GB each (~320 GB, more than a 251 GB node) and ran nodes out of memory.
     match std::env::var_os("LAMELLAR_HEAP_SIZE") {
-        None => std::env::set_var("LAMELLAR_HEAP_SIZE", needed.to_string()),
+        None => builder = builder.with_heap_size(needed),
         Some(_) if env_bytes("LAMELLAR_HEAP_SIZE", needed) < needed => {
-            std::env::set_var("LAMELLAR_HEAP_SIZE", needed.to_string())
+            builder = builder.with_heap_size(needed)
         }
         Some(_) => {}
     }
@@ -242,7 +237,7 @@ fn init_inner(requested: c_int) -> c_int {
     if let Some(va) = canonical_heap_address() {
         unsafe { canonical_premap(va, user_len + CANONICAL_META_RESERVE) };
     }
-    let world = LamellarWorldBuilder::new().build();
+    let world = builder.build();
     // Collective: every PE requests the identical size.
     let num_pes = world.num_pes();
     let meta_off = user_len;
@@ -399,42 +394,11 @@ pub unsafe extern "C" fn shmem_info_get_name(name: *mut c_char) {
 
 // --- ordering / completion ---------------------------------------------------
 
-/// Experimental switches, both ucx-basic-only (the baseline ucx lamellae) and off by default (the other backends' runtime calls do not have the
-/// semantics they rely on). `SHMEM_PUT_LOCAL_COMPLETE=1`: a blocking put returns after local completion (source
-/// reusable) instead of after a worker-wide flush; remote completion is left to `quiet`, as SHMEM allows.
-/// `SHMEM_QUIET=region`: `quiet` waits on the symmetric region (worker flush) instead of the whole team, which
-/// also loops over active-message counters and polls the scheduler.
-fn ucx_switch(var: &str, want: &str, cell: &'static std::sync::OnceLock<bool>) -> bool {
-    *cell.get_or_init(|| {
-        let on = std::env::var(var).map(|v| v == want).unwrap_or(false);
-        let ucx = std::env::var("LAMELLAR_BACKEND")
-            .map(|b| b == "ucx-basic")
-            .unwrap_or(false);
-        if on && !ucx {
-            eprintln!("shmem: {var}={want} is only supported on the ucx-basic backend; ignored");
-        }
-        on && ucx
-    })
-}
-
-pub(crate) fn put_local_complete() -> bool {
-    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ucx_switch("SHMEM_PUT_LOCAL_COMPLETE", "1", &C)
-}
-
-fn quiet_region() -> bool {
-    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    ucx_switch("SHMEM_QUIET", "region", &C)
-}
-
-/// All prior puts/AMOs issued by this PE are complete and visible.
+/// All prior puts/AMOs issued by this PE are complete and visible: waits on the whole team, which also loops over
+/// active-message counters and polls the scheduler.
 #[no_mangle]
 pub extern "C" fn shmem_quiet() {
-    if quiet_region() {
-        state().heap.quiet();
-    } else {
-        state().team.wait_all();
-    }
+    state().team.wait_all();
 }
 
 /// Phase A: fence is implemented as quiet (stronger than required).
@@ -628,9 +592,7 @@ unsafe fn register_data_segment(
     match registered {
         Ok(sym) => (start, len, Some(sym)),
         Err(e) => {
-            if std::env::var_os("SHMEM_DEBUG").is_some()
-                || std::env::var_os("SHMEM_WARN_DATA").is_some()
-            {
+            if lamellar::env_var::env_flag("SHMEM_WARN_DATA") {
                 eprintln!(
                     "shmem: data segment ({len} bytes) not registered: {e}; globals/statics unsupported"
                 );

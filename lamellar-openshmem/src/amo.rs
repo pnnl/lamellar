@@ -51,16 +51,13 @@ unsafe fn apply(ptr: *mut u8, size: u8, op: u8, a: u64, b: u64) -> u64 {
     }
 }
 
-/// Whether the owner's own AMOs go through the network path (see `amo`). `SHMEM_LOCAL_AMO=net|cpu`
-/// forces it; otherwise it follows the backend: UCX uses NIC atomics (not atomic against CPU atomics
-/// on ATOMIC_HCA devices), libfabric's `rxm` layer executes atomics on the target CPU, so a CPU atomic
-/// on the owner is in the same domain and cheaper.
+/// Whether the owner's own AMOs go through the network path (see `amo`). It follows the backend: UCX uses
+/// NIC atomics (not atomic against CPU atomics on ATOMIC_HCA devices), libfabric's `rxm` layer executes
+/// atomics on the target CPU, so a CPU atomic on the owner is in the same domain and cheaper.
 fn local_amo_via_net() -> bool {
     static NET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *NET.get_or_init(|| match std::env::var("SHMEM_LOCAL_AMO").as_deref() {
-        Ok("net") => true,
-        Ok("cpu") => false,
-        _ => match std::env::var("LAMELLAR_BACKEND")
+    *NET.get_or_init(|| {
+        match std::env::var("LAMELLAR_BACKEND")
             .ok()
             .as_deref()
             .map(str::to_ascii_lowercase)
@@ -73,7 +70,7 @@ fn local_amo_via_net() -> bool {
                 (cfg!(feature = "ucx") || cfg!(feature = "ucx-basic"))
                     && !cfg!(feature = "libfabric-safe-basic")
             }
-        },
+        }
     })
 }
 
@@ -84,8 +81,8 @@ unsafe fn amo(pe: usize, target: *mut u8, size: u8, op: u8, a: u64, b: u64) -> u
     let off = sym_off("atomic", target);
     // Atomics on the owner's own memory: a CPU atomic is only atomic against other CPU accesses. Peers'
     // atomics go through the NIC, and on ATOMIC_HCA devices those are not atomic against the CPU, so
-    // mixing the two loses updates (seen as broken locks / lost compare-and-swaps). SHMEM_LOCAL_AMO=net
-    // sends the owner's AMOs through the same network path as everyone else's.
+    // mixing the two loses updates (seen as broken locks / lost compare-and-swaps). On UCX the owner's AMOs
+    // go through the same network path as everyone else's.
     if pe == s.my_pe && !local_amo_via_net() {
         let r = apply(target, size, op, a, b);
         // An atomic that returns the PE's own word can be how a program polls a flag or counter that peers update.

@@ -84,12 +84,9 @@ pub(crate) unsafe fn barrier_locked(st: &mut CollState, set: &ActiveSet) {
 
 /// Run whole-team `shmem_barrier` / `shmem_sync` on the runtime's barrier instead of the shim's dissemination barrier
 /// below, on every backend. Measured 1.06-1.43x slower than that dissemination barrier on libfabric and
-/// ucx (a runtime barrier improvement to make, not a reason to keep a shim copy). `SHMEM_RUNTIME_BARRIER=0` forces
-/// the shim barrier.
+/// ucx (a runtime barrier improvement to make, not a reason to keep a shim copy). Sub-teams use the shim barrier.
 fn runtime_barrier_for(set: &ActiveSet) -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let on = *ON.get_or_init(|| std::env::var("SHMEM_RUNTIME_BARRIER").as_deref() != Ok("0"));
-    on && set.size == state().num_pes && set.pe(0) == 0 && (set.size == 1 || set.pe(1) == 1)
+    set.size == state().num_pes && set.pe(0) == 0 && (set.size == 1 || set.pe(1) == 1)
 }
 
 /// Barrier including a quiet, as `shmem_barrier` requires.
