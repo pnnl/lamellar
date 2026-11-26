@@ -81,12 +81,16 @@ enum NicNear {
     /// the adapter's socket only, one core from each NUMA domain in turn, so neighbouring PEs do not share an L3 slice or memory
     /// controller (`LAMELLAR_NIC_NEAR=spread`)
     Spread,
+    /// the whole node, one core from each NUMA domain in turn, alternating between the adapter's socket (nearest domain first) and
+    /// the other socket, so neighbouring PEs share neither an L3 slice, a memory controller nor a socket (`LAMELLAR_NIC_NEAR=spread-node`)
+    SpreadNode,
 }
 
 fn nic_near_mode() -> Option<NicNear> {
     match std::env::var("LAMELLAR_NIC_NEAR").as_deref() {
         Ok("1") | Ok("true") | Ok("on") | Ok("yes") | Ok("domain") => Some(NicNear::Domain),
         Ok("spread") => Some(NicNear::Spread),
+        Ok("spread-node") => Some(NicNear::SpreadNode),
         _ => None,
     }
 }
@@ -112,6 +116,35 @@ pub(crate) fn spread_order(per_node: &[(usize, Vec<usize>)]) -> Vec<usize> {
     for (d, cores) in per_node {
         if *d >= far {
             order.extend(cores.iter().copied());
+        }
+    }
+    order
+}
+
+/// Orders `per_node` for `SpreadNode`: one core from every NUMA domain of the node in turn, alternating between the adapter's socket
+/// (domains closer than the farthest distance class, nearest first) and the other socket, so PEs spread over both sockets and all
+/// memory controllers.
+pub(crate) fn spread_order_node(per_node: &[(usize, Vec<usize>)]) -> Vec<usize> {
+    let far = per_node.iter().map(|(d, _)| *d).max().unwrap_or(0);
+    let near: Vec<&Vec<usize>> = per_node.iter().filter(|(d, _)| *d < far).map(|(_, c)| c).collect();
+    let other: Vec<&Vec<usize>> = per_node.iter().filter(|(d, _)| *d >= far).map(|(_, c)| c).collect();
+    // interleave the two groups domain by domain: near0, other0, near1, other1, ...
+    let mut domains: Vec<&Vec<usize>> = Vec::new();
+    for i in 0..near.len().max(other.len()) {
+        if let Some(c) = near.get(i) {
+            domains.push(c);
+        }
+        if let Some(c) = other.get(i) {
+            domains.push(c);
+        }
+    }
+    let depth = domains.iter().map(|c| c.len()).max().unwrap_or(0);
+    let mut order = Vec::new();
+    for k in 0..depth {
+        for cores in &domains {
+            if let Some(c) = cores.get(k) {
+                order.push(*c);
+            }
         }
     }
     order
@@ -184,6 +217,8 @@ fn cores_nearest_nic(allowed: &[usize]) -> Option<Vec<usize>> {
     }
     let ranked: Vec<usize> = if nic_near_mode() == Some(NicNear::Spread) {
         spread_order(&per_node)
+    } else if nic_near_mode() == Some(NicNear::SpreadNode) {
+        spread_order_node(&per_node)
     } else {
         per_node.into_iter().flat_map(|(_, c)| c).collect()
     };
@@ -196,6 +231,75 @@ fn threads_per_pe() -> usize {
     if cfg.executor == "single_thread" { 1 } else { cfg.threads.max(1) }
 }
 
+
+// ---- placement report (diagnostic) ---------------------------------------------------------------------------------------------
+//
+// `LAMELLAR_PLACEMENT_REPORT=1` prints, on stderr, what placement actually did: the decision of `core_ids_for` / the executor pin, and for every thread of
+// the process (executor workers, progress/runtime helper threads) the cores it may run on (`Cpus_allowed_list` = launcher binding plus any thread pin) and
+// the core it last ran on. One dump when the world is built and one 3 s later, when all runtime threads exist.
+
+fn report_enabled() -> bool {
+    std::env::var_os("LAMELLAR_PLACEMENT_REPORT").is_some()
+}
+
+fn cores_text(cores: &[usize]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < cores.len() {
+        let mut j = i;
+        while j + 1 < cores.len() && cores[j + 1] == cores[j] + 1 {
+            j += 1;
+        }
+        if !out.is_empty() {
+            out.push(',');
+        }
+        if j == i { out.push_str(&cores[i].to_string()) } else { out.push_str(&format!("{}-{}", cores[i], cores[j])) }
+        i = j + 1;
+    }
+    out
+}
+
+/// Prints one line per thread of this process. `label` says when the dump was taken.
+pub(crate) fn report_threads(my_pe: usize, label: &str) {
+    if !report_enabled() {
+        return;
+    }
+    let (rank, size) = node_rank_and_size(my_pe);
+    let host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    let mut threads: Vec<(u64, String, String, String)> = Vec::new();
+    if let Ok(dir) = std::fs::read_dir("/proc/self/task") {
+        for entry in dir.flatten() {
+            let tid: u64 = entry.file_name().to_string_lossy().parse().unwrap_or(0);
+            let path = entry.path();
+            let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default().trim().to_string();
+            if comm == "placement-report" {
+                continue;
+            }
+            let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
+            let allowed = status.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).unwrap_or("?").trim().to_string();
+            // field 39 of /proc/<pid>/task/<tid>/stat is the core the thread last ran on (comm may contain spaces, so count after the closing paren)
+            let stat = std::fs::read_to_string(path.join("stat")).unwrap_or_default();
+            let last = stat.rsplit_once(')').map(|(_, rest)| rest.split_whitespace().nth(36).unwrap_or("?").to_string()).unwrap_or_else(|| "?".into());
+            threads.push((tid, comm, allowed, last));
+        }
+    }
+    threads.sort();
+    eprintln!("PLACEMENT pe={my_pe} host={} node_rank={rank}/{size} nic_near={:?} when={label} threads={}", host.trim(), nic_near_mode(), threads.len());
+    for (tid, comm, allowed, last) in threads {
+        eprintln!("PLACEMENT pe={my_pe} tid={tid} name={comm} allowed={allowed} last_core={last}");
+    }
+}
+
+/// Second dump after a short delay, from a helper thread that only reads /proc.
+pub(crate) fn report_threads_later(my_pe: usize) {
+    if report_enabled() {
+        let _ = std::thread::Builder::new().name("placement-report".into()).spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(3));
+            report_threads(my_pe, "after 3s");
+        });
+    }
+}
+
 /// The cores this PE's executor threads should spread over (thread `i` uses entry `i % len`). Empty: do not pin.
 pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
     let allowed: Vec<usize> = core_affinity::get_core_ids().unwrap_or_default().into_iter().map(|c| c.id).collect();
@@ -203,13 +307,25 @@ pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
         return Vec::new();
     }
     let (rank, size) = node_rank_and_size(my_pe);
+    let job = job_cores(allowed.len());
     // a PE the launcher confined to fewer cores than the job owns keeps them, NIC-near or not
-    if nic_near_enabled() && allowed.len() >= job_cores(allowed.len()) {
-        if let Some(ranked) = cores_nearest_nic(&allowed) {
-            return near_slice(&ranked, rank, threads_per_pe()).into_iter().map(|id| CoreId { id }).collect();
+    let (policy, chosen): (&str, Vec<usize>) = if nic_near_enabled() && allowed.len() >= job {
+        match cores_nearest_nic(&allowed) {
+            Some(ranked) => ("nic-near", near_slice(&ranked, rank, threads_per_pe())),
+            None => ("nic-near (topology unreadable, even split)", core_slice(&allowed, rank, size, job)),
         }
+    } else if size > 1 && allowed.len() < job {
+        ("launcher-bound (keeps its allowed cores)", allowed.clone())
+    } else {
+        ("even split of the allowed cores", core_slice(&allowed, rank, size, job))
+    };
+    if report_enabled() {
+        eprintln!(
+            "PLACEMENT pe={my_pe} decision: policy={policy} node_rank={rank}/{size} allowed({})={} job_cores={job} threads_per_pe={} -> executor cores {}",
+            allowed.len(), cores_text(&allowed), threads_per_pe(), cores_text(&chosen)
+        );
     }
-    core_slice(&allowed, rank, size, job_cores(allowed.len())).into_iter().map(|id| CoreId { id }).collect()
+    chosen.into_iter().map(|id| CoreId { id }).collect()
 }
 
 /// Pins the calling thread to the first core of this PE's share when other PEs use the node (always with NIC-near placement, so
@@ -290,6 +406,13 @@ mod tests {
         // two near domains (distances 10 and 12) of 2 cores each, one far domain (32)
         let per_node = vec![(10, vec![40, 41]), (12, vec![44, 45]), (32, vec![0, 1])];
         assert_eq!(super::spread_order(&per_node), vec![40, 44, 41, 45, 0, 1]);
+    }
+
+    #[test]
+    fn spread_node_alternates_between_the_adapters_socket_and_the_other_socket() {
+        // near domains 40-41 and 44-45 (distances 10, 12); far domains 0-1 and 4-5 (both 32)
+        let per_node = vec![(10, vec![40, 41]), (12, vec![44, 45]), (32, vec![0, 1]), (32, vec![4, 5])];
+        assert_eq!(super::spread_order_node(&per_node), vec![40, 0, 44, 4, 41, 1, 45, 5]);
     }
 
     #[test]

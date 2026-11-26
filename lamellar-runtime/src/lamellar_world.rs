@@ -776,6 +776,8 @@ impl LamellarWorldBuilder {
             ref_cnt: Arc::new(AtomicUsize::new(1)),
         };
         trace!("world created");
+        crate::scheduler::placement::report_threads(my_pe, "world built");
+        crate::scheduler::placement::report_threads_later(my_pe);
         // println!("{:?}: init_world", timer.elapsed());
 
         // timer = std::time::Instant::now();
