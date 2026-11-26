@@ -29,216 +29,132 @@ use crate::{
             CollectiveScatterOpFuture, CollectiveScatterOpHandle, CommAllocCollectiveAllGather,
             CommAllocCollectiveAllReduce, CommAllocCollectiveAllToAll,
             CommAllocCollectiveBroadcast, CommAllocCollectiveGather, CommAllocCollectiveReduce,
-            CommAllocCollectiveReduceScatter, CommAllocCollectiveScatter, ReduceOp, RootOrBuffer, local_reduce,
-            RootOrLamellarBuffer, RootSrcOrBuffer, RootSrcOrLamellarBuffer,
+            CommAllocCollectiveReduceScatter, CommAllocCollectiveScatter, ReduceOp, RootOrBuffer,
+            RootOrLamellarBuffer, local_reduce, RootSrcOrBuffer, RootSrcOrLamellarBuffer,
             RootSrcOrLamellarBufferInner, ScatterInputInner,
         },
-        shmem_opt_lamellae::fabric::{ShmemOptAlloc, COLL_EAGER_BYTES, COLL_RD_BYTES},
+        net_atomic_fetch_op,
+        shmem_dist_emu_lamellae::fabric::ShmemDistEmuAlloc,
+        AtomicOp, CommAllocAddr,
     },
     scheduler::Scheduler,
     warnings::RuntimeWarning,
     AsLamellarBuffer, BroadcastInput, LamellarBuffer, LamellarTask, Remote, ScatterInput,
 };
 
-// Chunk the reduction so the accumulator stays in L1 while every peer is folded in.
-const REDUCE_CHUNK_BYTES: usize = 16 * 1024;
+/// Called once per iteration of every spin-wait in this file.  With the single-thread executor a PE has one thread, so a
+/// PE spinning in a collective would never run the task that serves incoming messages, and a slower PE waiting for an
+/// answer from it would never arrive at the collective.  `set_spin_progress` installs a callback that runs one scheduler
+/// task per spin so that the PE keeps serving; without a callback the spin just yields.
+static SPIN_PROGRESS: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
 
-/// `out = op over all alloc PEs of peer[off..off + out.len()]`, where `base(idx)` is where the
-/// `idx`-th PE's data starts (its published index, or its eager slot). The fold order is the
-/// same on every PE, so float results match bit for bit. Call only after every peer has arrived.
-fn reduce_peers<T: Remote>(
-    alloc: &ShmemOptAlloc,
-    base: impl Fn(usize) -> *const T,
-    off: usize,
-    out: &mut [T],
-    op: &ReduceOp,
-) {
-    let peer = |idx: usize, start: usize, n: usize| unsafe {
-        std::slice::from_raw_parts(base(idx).add(off + start), n)
-    };
-    let chunk = std::cmp::max(REDUCE_CHUNK_BYTES / std::cmp::max(std::mem::size_of::<T>(), 1), 1);
-    let mut start = 0;
-    while start < out.len() {
-        let n = std::cmp::min(chunk, out.len() - start);
-        let acc = &mut out[start..start + n];
-        acc.copy_from_slice(peer(0, start, n));
-        for idx in 1..alloc.num_pes() {
-            local_reduce(op, acc, peer(idx, start, n));
-        }
-        start += n;
+pub(crate) fn set_spin_progress(f: Box<dyn Fn() + Send + Sync>) {
+    let _ = SPIN_PROGRESS.set(f);
+}
+
+#[inline]
+fn spin_pause() {
+    match SPIN_PROGRESS.get() {
+        Some(f) => f(),
+        None => std::thread::yield_now(),
     }
 }
 
-// Synchronization for all collectives below (flags in fabric.rs). Two modes, chosen from the
-// op's size, which is the same on every PE:
-// - zero copy: arrive publishes this PE's index, readers wait for the arrivals they need and
-//   read the input in place, and a PE returns only once every PE that reads its data has
-//   marked done. The input memory is never modified.
-// - eager (input fits `COLL_EAGER_BYTES`): arrive copies the input into a parity scratch slot,
-//   readers read the slots, and nobody waits for done, so the op costs one sync.
 
-#[inline(always)]
-fn eager<T>(elems: usize) -> bool {
-    elems * std::mem::size_of::<T>() <= COLL_EAGER_BYTES
-}
-
-/// This PE's `len` elements at `index`, as bytes for an eager arrive.
-#[inline(always)]
-fn my_bytes<T>(alloc: &ShmemOptAlloc, index: usize, len: usize) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(
-            (alloc.data as *const T).add(index).cast::<u8>(),
-            len * std::mem::size_of::<T>(),
-        )
-    }
-}
-
-/// Every PE reduces all peers' `len` elements into `out`.
-fn all_reduce<T: Remote>(alloc: &ShmemOptAlloc, index: usize, op: &ReduceOp, out: &mut [T]) {
-    let p = alloc.num_pes();
-    if alloc.coll_rd_avail() && std::mem::size_of_val(out) <= COLL_RD_BYTES {
-        return all_reduce_rd(alloc, index, op, out);
-    }
-    if eager::<T>(out.len()) {
-        let epoch = alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, out.len()));
-        alloc.coll_wait_all_arrive(epoch);
-        reduce_peers(alloc, |i| alloc.coll_eager_peer::<T>(i, epoch), 0, out, op);
-        return;
-    }
-    if p >= RSAG_MIN_PES && eager::<T>(out.len().div_ceil(p)) {
-        return all_reduce_rsag(alloc, index, op, out);
-    }
-    let epoch = alloc.coll_arrive(index);
-    alloc.coll_wait_all_arrive(epoch);
-    reduce_peers(alloc, |i| alloc.coll_peer_addr::<T>(i) as *const T, 0, out, op);
-    alloc.coll_done(epoch);
-    alloc.coll_wait_all_done(epoch);
-}
-
-/// Small all-reduce by recursive doubling: log2(P) rounds, each waiting on one partner's
-/// subslot (flag and data share a line), instead of every PE reading all P peers. PEs past the
-/// largest power of two fold into a partner first and get the result copied back. Each pair
-/// combines the lower rank's data first, so every PE ends with the same bits.
-fn all_reduce_rd<T: Remote>(alloc: &ShmemOptAlloc, index: usize, op: &ReduceOp, out: &mut [T]) {
-    let p = alloc.num_pes();
-    let me = alloc.my_alloc_pe;
-    let p2 = 1 << p.ilog2();
-    let n = out.len();
-    let bytes = |s: &[T]| unsafe { std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s)) };
-    let epoch = alloc.coll_rd_begin();
-    let sub = |idx: usize, k: usize| unsafe { std::slice::from_raw_parts(alloc.coll_rd_get::<T>(idx, epoch, k), n) };
-    out.copy_from_slice(unsafe { std::slice::from_raw_parts((alloc.data as *const T).add(index), n) });
-    if me >= p2 {
-        alloc.coll_rd_put(epoch, 0, bytes(out));
-        out.copy_from_slice(sub(me - p2, alloc.coll_rd_post()));
-        alloc.coll_rd_end(epoch);
-        return;
-    }
-    if me + p2 < p {
-        local_reduce(op, out, sub(me + p2, 0));
-    }
-    let (mut dist, mut k) = (1, 1);
-    while dist < p2 {
-        let partner = me ^ dist;
-        alloc.coll_rd_put(epoch, k, bytes(out));
-        if me < partner {
-            local_reduce(op, out, sub(partner, k));
-        } else {
-            out.copy_from_slice(sub(partner, k));
-            local_reduce(op, out, sub(me, k));
-        }
-        dist <<= 1;
-        k += 1;
-    }
-    if me + p2 < p {
-        alloc.coll_rd_put(epoch, alloc.coll_rd_post(), bytes(out));
-    }
-    alloc.coll_rd_end(epoch);
-}
-
-// Reduce-scatter + allgather pays off once each PE would otherwise read P full inputs.
-const RSAG_MIN_PES: usize = 4;
-
-/// Mid-size all-reduce: PE i reduces chunk i of every peer's input (read in place) into its own
-/// eager slot, then everyone copies all chunks out of the slots. Each PE reads 2 * len instead
-/// of P * len. `done` doubles as "my chunk is ready" and "I've finished reading your input".
+/// Every PE reduces all PEs' `len` elements into `out`, by reading its peers' data in place. Unlike `reduce_to_root`
+/// this needs no atomic operations, so it works for any element type `local_reduce` knows, floats included, and every PE
+/// folds the PEs in rank order, so all PEs get the same bits.
 ///
-/// Slot reuse: the slot for `epoch` was last read at `epoch - 2`; writing it only after every PE
-/// arrived at `epoch` implies everyone has returned from that op.
-fn all_reduce_rsag<T: Remote>(alloc: &ShmemOptAlloc, index: usize, op: &ReduceOp, out: &mut [T]) {
-    let p = alloc.num_pes();
-    let me = alloc.my_alloc_pe;
-    let (q, r) = (out.len() / p, out.len() % p);
-    let range = |i: usize| {
-        let start = i * q + std::cmp::min(i, r);
-        start..start + q + (i < r) as usize
-    };
-    let epoch = alloc.coll_arrive(index);
-    alloc.coll_wait_all_arrive(epoch);
-    let mine = range(me);
-    let slot = unsafe {
-        std::slice::from_raw_parts_mut(alloc.coll_eager_peer::<T>(me, epoch).cast_mut(), mine.len())
-    };
-    reduce_peers(alloc, |i| alloc.coll_peer_addr::<T>(i) as *const T, mine.start, slot, op);
-    alloc.coll_done(epoch);
-    // start with our own chunk, then rotate so PEs don't all poll the same peer first
-    for k in 0..p {
-        let i = (me + k) % p;
-        alloc.coll_wait_done(i, epoch);
-        let ri = range(i);
-        let src = unsafe { std::slice::from_raw_parts(alloc.coll_eager_peer::<T>(i, epoch), ri.len()) };
-        out[ri].copy_from_slice(src);
-    }
-}
-
-/// Only `root` reads, so the others only wait for it (zero copy) or not at all (eager).
-fn reduce<T: Remote>(
-    root: usize,
-    alloc: &ShmemOptAlloc,
+/// Protocol, on the allocation's shared barrier counter (0 on entry, 0 again on return): each PE publishes the index of its
+/// input, bumps the counter (arrive), waits for the counter to reach `n`, reads and folds, and bumps it again (done). Only
+/// PE 0 waits for the counter to reach `2n`; it then resets it, and the other PEs wait for that reset, which tells them
+/// everyone is done. (Waiting for `2n` on every PE would race with the reset: a slow PE could poll after it and miss it.)
+/// Nobody changes its input before then, and `before_return` runs at that point, for example to restore an input that was
+/// staged.
+fn all_reduce_pull<T: Remote>(
+    alloc: &ShmemDistEmuAlloc,
     index: usize,
     len: usize,
     op: &ReduceOp,
-    out: Option<&mut [T]>,
+    out: &mut [T],
+    before_return: impl FnOnce(),
 ) {
-    if eager::<T>(len) {
-        let epoch = alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, len));
-        if let Some(out) = out {
-            alloc.coll_wait_all_arrive(epoch);
-            reduce_peers(alloc, |i| alloc.coll_eager_peer::<T>(i, epoch), 0, out, op);
-        }
-        return;
+    let (n, me) = (alloc.num_pes(), alloc.my_alloc_pe);
+    alloc.coll_set_index(me, index);
+    alloc.coll_inc_barrier();
+    while alloc.coll_get_barrier() < n {
+        spin_pause();
     }
-    let epoch = alloc.coll_arrive(index);
-    if let Some(out) = out {
-        alloc.coll_wait_all_arrive(epoch);
-        reduce_peers(alloc, |i| alloc.coll_peer_addr::<T>(i) as *const T, 0, out, op);
-        alloc.coll_done(epoch);
+    for pe in 0..n {
+        let addr = alloc.pe_base_offset_rel(pe) + alloc.coll_index(pe) * std::mem::size_of::<T>();
+        let src = unsafe { std::slice::from_raw_parts(addr as *const T, len) };
+        if pe == 0 {
+            out.copy_from_slice(src);
+        } else {
+            local_reduce(op, out, src);
+        }
+    }
+    alloc.coll_inc_barrier();
+    if me == 0 {
+        while alloc.coll_get_barrier() < 2 * n {
+            spin_pause();
+        }
+        before_return();
+        alloc.coll_reset_barrier();
     } else {
-        alloc.coll_done(epoch);
-        alloc.coll_wait_done(root, epoch);
+        // our own `done` already put the counter above `n`, and only PE 0's reset brings it back below
+        while alloc.coll_get_barrier() >= n {
+            spin_pause();
+        }
+        before_return();
     }
 }
 
-/// PE i reduces chunk i of every peer's `len` elements.
-fn reduce_scatter<T: Remote>(alloc: &ShmemOptAlloc, index: usize, len: usize, op: &ReduceOp, out: &mut [T]) {
-    let chunk = len / alloc.num_pes();
-    let off = alloc.my_alloc_pe * chunk;
-    if eager::<T>(len) {
-        let epoch = alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, len));
-        alloc.coll_wait_all_arrive(epoch);
-        reduce_peers(alloc, |i| alloc.coll_eager_peer::<T>(i, epoch), off, &mut out[..chunk], op);
-        return;
+fn reduce_to_root<T: Remote>(
+    root: usize,
+    alloc: &ShmemDistEmuAlloc,
+    result: Option<&mut [T]>,
+    index: usize,
+    len: usize,
+    op: &ReduceOp,
+) -> Option<usize> {
+    let alloc_slice = unsafe { alloc.as_mut_slice() };
+    let my_slice = &mut alloc_slice[index..index + len];
+
+    if alloc.my_alloc_pe == root {
+        alloc.coll_set_index(root, index);
+        alloc.coll_inc_barrier();
+
+        while alloc.coll_get_barrier() < alloc.num_pes() {
+            spin_pause();
+        }
+
+        if let Some(result) = result {
+            result.copy_from_slice(my_slice);
+        }
+        None
+    } else {
+        while alloc.coll_get_barrier() == 0 {
+            spin_pause();
+        }
+
+        let remote_dst_address =
+            alloc.pe_base_offset_rel(root) + alloc.coll_index(root) * std::mem::size_of::<T>();
+        for (i, s) in my_slice.iter().enumerate() {
+            let remote_dest = CommAllocAddr(remote_dst_address + i * std::mem::size_of::<T>());
+            let atomic_op = reduce_to_atomic_op::<T>(*s, op);
+            let mut old: T = unsafe { std::mem::zeroed() };
+            net_atomic_fetch_op(&atomic_op, &remote_dest, &raw mut old);
+        }
+        alloc.coll_inc_barrier();
+
+        Some(remote_dst_address)
     }
-    let epoch = alloc.coll_arrive(index);
-    alloc.coll_wait_all_arrive(epoch);
-    reduce_peers(alloc, |i| alloc.coll_peer_addr::<T>(i) as *const T, off, &mut out[..chunk], op);
-    alloc.coll_done(epoch);
-    alloc.coll_wait_all_done(epoch);
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveAllReduceFuture<T: Remote> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveAllReduceFuture<T: Remote> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(super) op: ReduceOp,
     pub(crate) index: usize,
     pub(crate) len: usize,
@@ -248,9 +164,28 @@ pub(crate) struct ShmemOptCollectiveAllReduceFuture<T: Remote> {
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote> ShmemOptCollectiveAllReduceFuture<T> {
+fn reduce_to_atomic_op<T>(val: T, op: &ReduceOp) -> AtomicOp<T> {
+    match op {
+        ReduceOp::Min => AtomicOp::FetchMin(Box::pin(val)),
+        ReduceOp::Max => AtomicOp::FetchMax(Box::pin(val)),
+        ReduceOp::Sum => AtomicOp::FetchSum(Box::pin(val)),
+        ReduceOp::Prod => AtomicOp::FetchProd(Box::pin(val)),
+        ReduceOp::BitOr => AtomicOp::FetchBitOr(Box::pin(val)),
+        ReduceOp::BitXor => AtomicOp::FetchBitXor(Box::pin(val)),
+        ReduceOp::BitAnd => AtomicOp::FetchBitAnd(Box::pin(val)),
+    }
+}
+
+impl<T: Remote> ShmemDistEmuCollectiveAllReduceFuture<T> {
     fn exec_op(&mut self) {
-        all_reduce(&self.alloc, self.index, &self.op, &mut self.result[..self.len]);
+        all_reduce_pull(
+            &self.alloc,
+            self.index,
+            self.len,
+            &self.op,
+            &mut self.result[..],
+            || {},
+        );
         self.spawned = true;
     }
 
@@ -269,23 +204,23 @@ impl<T: Remote> ShmemOptCollectiveAllReduceFuture<T> {
 }
 
 #[pinned_drop]
-impl<T: Remote> PinnedDrop for ShmemOptCollectiveAllReduceFuture<T> {
+impl<T: Remote> PinnedDrop for ShmemDistEmuCollectiveAllReduceFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveAllReduceFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveAllReduceFuture").print();
         }
     }
 }
 
-impl<T: Remote> From<ShmemOptCollectiveAllReduceFuture<T>> for CollectiveAllReduceOpHandle<T> {
-    fn from(f: ShmemOptCollectiveAllReduceFuture<T>) -> CollectiveAllReduceOpHandle<T> {
+impl<T: Remote> From<ShmemDistEmuCollectiveAllReduceFuture<T>> for CollectiveAllReduceOpHandle<T> {
+    fn from(f: ShmemDistEmuCollectiveAllReduceFuture<T>) -> CollectiveAllReduceOpHandle<T> {
         CollectiveAllReduceOpHandle {
-            future: CollectiveAllReduceOpFuture::ShmemOpt(f),
+            future: CollectiveAllReduceOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote> Future for ShmemOptCollectiveAllReduceFuture<T> {
+impl<T: Remote> Future for ShmemDistEmuCollectiveAllReduceFuture<T> {
     type Output = Vec<T>;
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -299,8 +234,8 @@ impl<T: Remote> Future for ShmemOptCollectiveAllReduceFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(super) op: ReduceOp,
     pub(crate) index: usize,
     pub(crate) len: usize,
@@ -310,9 +245,16 @@ pub(crate) struct ShmemOptCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsLa
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllReduceIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveAllReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        all_reduce(&self.alloc, self.index, &self.op, &mut self.result.as_mut_slice()[..self.len]);
+        all_reduce_pull(
+            &self.alloc,
+            self.index,
+            self.len,
+            &self.op,
+            self.result.as_mut_slice(),
+            || {},
+        );
         self.spawned = true;
     }
 
@@ -329,28 +271,28 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllReduceIntoBufferFut
 
 #[pinned_drop]
 impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
-    for ShmemOptCollectiveAllReduceIntoBufferFuture<T, B>
+    for ShmemDistEmuCollectiveAllReduceIntoBufferFuture<T, B>
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveAllReduceIntoBufferFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveAllReduceIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemOptCollectiveAllReduceIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemDistEmuCollectiveAllReduceIntoBufferFuture<T, B>>
     for CollectiveAllReduceIntoBufferOpHandle<T, B>
 {
     fn from(
-        f: ShmemOptCollectiveAllReduceIntoBufferFuture<T, B>,
+        f: ShmemDistEmuCollectiveAllReduceIntoBufferFuture<T, B>,
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
         CollectiveAllReduceIntoBufferOpHandle {
-            future: CollectiveAllReduceIntoBufferOpFuture::ShmemOpt(f),
+            future: CollectiveAllReduceIntoBufferOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveAllReduceIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemDistEmuCollectiveAllReduceIntoBufferFuture<T, B> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -362,8 +304,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveAllReduceIn
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveAllReduceInPlaceFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveAllReduceInPlaceFuture<T: Remote, B: AsLamellarBuffer<T>> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(super) op: ReduceOp,
     pub(crate) result: LamellarBuffer<T, B>,
     pub(crate) scheduler: Arc<Scheduler>,
@@ -372,7 +314,7 @@ pub(crate) struct ShmemOptCollectiveAllReduceInPlaceFuture<T: Remote, B: AsLamel
     phantom: std::marker::PhantomData<T>,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllReduceInPlaceFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveAllReduceInPlaceFuture<T, B> {
     fn exec_op(&mut self) {
         let len = self.result.len();
         assert!(
@@ -381,14 +323,21 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllReduceInPlaceFuture
             len * std::mem::size_of::<T>(),
             self.alloc.num_bytes(),
         );
-        // stage the caller's (possibly off-alloc) buffer in this alloc's own memory, the only
-        // memory peers can read, and put the alloc's contents back once every peer is done
+        // stage the caller's (possibly off-alloc) buffer through this alloc's own shmem-backed scratch region, since
+        // only the alloc's own memory is visible to the other PEs; the region's previous contents are put back once
+        // every PE has finished reading
         let alloc_slice = unsafe { self.alloc.as_mut_slice() };
         let my_slice = &mut alloc_slice[0..len];
-        let to_replace: Vec<T> = my_slice.to_vec();
+        let saved: Vec<T> = my_slice.to_vec();
         my_slice.copy_from_slice(self.result.as_slice());
-        all_reduce(&self.alloc, 0, &self.op, self.result.as_mut_slice());
-        my_slice.copy_from_slice(&to_replace);
+        all_reduce_pull(
+            &self.alloc,
+            0,
+            len,
+            &self.op,
+            self.result.as_mut_slice(),
+            || my_slice.copy_from_slice(&saved),
+        );
         self.spawned = true;
     }
 
@@ -404,27 +353,27 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllReduceInPlaceFuture
 }
 
 #[pinned_drop]
-impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for ShmemOptCollectiveAllReduceInPlaceFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for ShmemDistEmuCollectiveAllReduceInPlaceFuture<T, B> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveAllReduceInPlaceFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveAllReduceInPlaceFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemOptCollectiveAllReduceInPlaceFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemDistEmuCollectiveAllReduceInPlaceFuture<T, B>>
     for CollectiveAllReduceInPlaceOpHandle<T, B>
 {
     fn from(
-        f: ShmemOptCollectiveAllReduceInPlaceFuture<T, B>,
+        f: ShmemDistEmuCollectiveAllReduceInPlaceFuture<T, B>,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
         CollectiveAllReduceInPlaceOpHandle {
-            future: CollectiveAllReduceInPlaceOpFuture::ShmemOpt(f),
+            future: CollectiveAllReduceInPlaceOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveAllReduceInPlaceFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemDistEmuCollectiveAllReduceInPlaceFuture<T, B> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -436,8 +385,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveAllReduceIn
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveReduceFuture<T: Remote> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveReduceFuture<T: Remote> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
     pub(super) op: ReduceOp,
@@ -447,15 +396,42 @@ pub(crate) struct ShmemOptCollectiveReduceFuture<T: Remote> {
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote> ShmemOptCollectiveReduceFuture<T> {
+impl<T: Remote> ShmemDistEmuCollectiveReduceFuture<T> {
     fn exec_op(&mut self) {
+        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
+        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
+        let mut to_replace: Vec<T> = (0..my_slice.len())
+            .map(|_| unsafe { std::mem::zeroed() })
+            .collect();
+        to_replace.copy_from_slice(my_slice);
         match &mut self.target {
             RootOrBuffer::Root(result) => {
-                let root = self.alloc.my_alloc_pe;
-                reduce(root, &self.alloc, self.index, self.len, &self.op, Some(&mut result[..self.len]));
+                let _ = reduce_to_root(
+                    self.alloc.my_alloc_pe,
+                    &self.alloc,
+                    Some(&mut result[..]),
+                    self.index,
+                    self.len,
+                    &self.op,
+                );
+                self.alloc.coll_inc_barrier();
+                while self.alloc.coll_get_barrier() < 2 * self.alloc.num_pes() {
+                    spin_pause();
+                }
+                self.alloc.coll_reset_barrier();
+                my_slice.copy_from_slice(&to_replace);
             }
             RootOrBuffer::NotRoot(root) => {
-                reduce::<T>(*root, &self.alloc, self.index, self.len, &self.op, None);
+                let _ =
+                    reduce_to_root::<T>(*root, &self.alloc, None, self.index, self.len, &self.op);
+                while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
+                    spin_pause();
+                }
+                self.alloc.coll_inc_barrier();
+
+                while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
+                    spin_pause();
+                }
             }
         }
         self.spawned = true;
@@ -482,23 +458,23 @@ impl<T: Remote> ShmemOptCollectiveReduceFuture<T> {
 }
 
 #[pinned_drop]
-impl<T: Remote> PinnedDrop for ShmemOptCollectiveReduceFuture<T> {
+impl<T: Remote> PinnedDrop for ShmemDistEmuCollectiveReduceFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveReduceFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveReduceFuture").print();
         }
     }
 }
 
-impl<T: Remote> From<ShmemOptCollectiveReduceFuture<T>> for CollectiveReduceOpHandle<T> {
-    fn from(f: ShmemOptCollectiveReduceFuture<T>) -> CollectiveReduceOpHandle<T> {
+impl<T: Remote> From<ShmemDistEmuCollectiveReduceFuture<T>> for CollectiveReduceOpHandle<T> {
+    fn from(f: ShmemDistEmuCollectiveReduceFuture<T>) -> CollectiveReduceOpHandle<T> {
         CollectiveReduceOpHandle {
-            future: CollectiveReduceOpFuture::ShmemOpt(f),
+            future: CollectiveReduceOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote> Future for ShmemOptCollectiveReduceFuture<T> {
+impl<T: Remote> Future for ShmemDistEmuCollectiveReduceFuture<T> {
     type Output = Option<Vec<T>>;
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -517,8 +493,8 @@ impl<T: Remote> Future for ShmemOptCollectiveReduceFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveReduceIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveReduceIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
     pub(super) op: ReduceOp,
@@ -528,16 +504,42 @@ pub(crate) struct ShmemOptCollectiveReduceIntoBufferFuture<T: Remote, B: AsLamel
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveReduceIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
+        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
+        let mut to_replace: Vec<T> = (0..my_slice.len())
+            .map(|_| unsafe { std::mem::zeroed() })
+            .collect();
+        to_replace.copy_from_slice(my_slice);
         match &mut self.target {
             RootOrLamellarBuffer::Root(result) => {
-                let root = self.alloc.my_alloc_pe;
-                let out = &mut result.as_mut_slice()[..self.len];
-                reduce(root, &self.alloc, self.index, self.len, &self.op, Some(out));
+                let _ = reduce_to_root(
+                    self.alloc.my_alloc_pe,
+                    &self.alloc,
+                    Some(result.as_mut_slice()),
+                    self.index,
+                    self.len,
+                    &self.op,
+                );
+                self.alloc.coll_inc_barrier();
+                while self.alloc.coll_get_barrier() < 2 * self.alloc.num_pes() {
+                    spin_pause();
+                }
+                self.alloc.coll_reset_barrier();
+                my_slice.copy_from_slice(&to_replace);
             }
             RootOrLamellarBuffer::NotRoot(root) => {
-                reduce::<T>(*root, &self.alloc, self.index, self.len, &self.op, None);
+                let _ =
+                    reduce_to_root::<T>(*root, &self.alloc, None, self.index, self.len, &self.op);
+                while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
+                    spin_pause();
+                }
+                self.alloc.coll_inc_barrier();
+
+                while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
+                    spin_pause();
+                }
             }
         }
         self.spawned = true;
@@ -556,27 +558,27 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveReduceIntoBufferFuture
 }
 
 #[pinned_drop]
-impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for ShmemOptCollectiveReduceIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for ShmemDistEmuCollectiveReduceIntoBufferFuture<T, B> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveReduceIntoBufferFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveReduceIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemOptCollectiveReduceIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemDistEmuCollectiveReduceIntoBufferFuture<T, B>>
     for CollectiveReduceIntoBufferOpHandle<T, B>
 {
     fn from(
-        f: ShmemOptCollectiveReduceIntoBufferFuture<T, B>,
+        f: ShmemDistEmuCollectiveReduceIntoBufferFuture<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
         CollectiveReduceIntoBufferOpHandle {
-            future: CollectiveReduceIntoBufferOpFuture::ShmemOpt(f),
+            future: CollectiveReduceIntoBufferOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveReduceIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemDistEmuCollectiveReduceIntoBufferFuture<T, B> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -586,47 +588,46 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveReduceIntoB
         Poll::Ready(())
     }
 }
-/// PEs with a `result` copy every peer's `len` elements as soon as that peer arrives.
-/// `all_read`: every PE has a result, so all wait for all; otherwise only `root` reads.
 fn gather<T: Remote>(
     root: usize,
-    alloc: &ShmemOptAlloc,
+    alloc: &ShmemDistEmuAlloc,
     result: Option<&mut [T]>,
     index: usize,
     len: usize,
-    all_read: bool,
 ) {
-    if eager::<T>(len) {
-        let epoch = alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, len));
-        if let Some(result) = result {
-            for pe in 0..alloc.num_pes() {
-                alloc.coll_wait_arrive(pe, epoch);
-                let src = unsafe { std::slice::from_raw_parts(alloc.coll_eager_peer::<T>(pe, epoch), len) };
-                result[(pe * len)..((pe + 1) * len)].copy_from_slice(src);
-            }
-        }
-        return;
+    alloc.coll_set_index(alloc.my_alloc_pe, index);
+    alloc.coll_inc_barrier();
+    while alloc.coll_get_barrier() < alloc.num_pes() {
+        spin_pause();
     }
-    let epoch = alloc.coll_arrive(index);
+
     if let Some(result) = result {
         for pe in 0..alloc.num_pes() {
-            alloc.coll_wait_arrive(pe, epoch);
-            let src =
-                unsafe { std::slice::from_raw_parts(alloc.coll_peer_addr::<T>(pe) as *const T, len) };
-            result[(pe * len)..((pe + 1) * len)].copy_from_slice(src);
+            let remote_src_address =
+                alloc.pe_base_offset_rel(pe) + alloc.coll_index(pe) * std::mem::size_of::<T>();
+            let remote_src_slice =
+                unsafe { std::slice::from_raw_parts(remote_src_address as *const T, len) };
+            result[(pe * len)..((pe + 1) * len)].copy_from_slice(remote_src_slice);
         }
     }
-    alloc.coll_done(epoch);
-    if all_read {
-        alloc.coll_wait_all_done(epoch);
+
+    alloc.coll_inc_barrier();
+
+    if alloc.my_alloc_pe == root {
+        while alloc.coll_get_barrier() < 2 * alloc.num_pes() {
+            spin_pause();
+        }
+        alloc.coll_reset_barrier();
     } else {
-        alloc.coll_wait_done(root, epoch);
+        while alloc.coll_get_barrier() >= alloc.num_pes() {
+            spin_pause();
+        }
     }
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveAllGatherFuture<T: Remote> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveAllGatherFuture<T: Remote> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
     pub(crate) result: Vec<T>,
@@ -635,9 +636,9 @@ pub(crate) struct ShmemOptCollectiveAllGatherFuture<T: Remote> {
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote> ShmemOptCollectiveAllGatherFuture<T> {
+impl<T: Remote> ShmemDistEmuCollectiveAllGatherFuture<T> {
     fn exec_op(&mut self) {
-        gather(0, &self.alloc, Some(&mut self.result), self.index, self.len, true);
+        gather(0, &self.alloc, Some(&mut self.result), self.index, self.len);
         self.spawned = true;
     }
 
@@ -658,23 +659,23 @@ impl<T: Remote> ShmemOptCollectiveAllGatherFuture<T> {
 }
 
 #[pinned_drop]
-impl<T: Remote> PinnedDrop for ShmemOptCollectiveAllGatherFuture<T> {
+impl<T: Remote> PinnedDrop for ShmemDistEmuCollectiveAllGatherFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveAllGatherFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveAllGatherFuture").print();
         }
     }
 }
 
-impl<T: Remote> From<ShmemOptCollectiveAllGatherFuture<T>> for CollectiveAllGatherOpHandle<T> {
-    fn from(f: ShmemOptCollectiveAllGatherFuture<T>) -> CollectiveAllGatherOpHandle<T> {
+impl<T: Remote> From<ShmemDistEmuCollectiveAllGatherFuture<T>> for CollectiveAllGatherOpHandle<T> {
+    fn from(f: ShmemDistEmuCollectiveAllGatherFuture<T>) -> CollectiveAllGatherOpHandle<T> {
         CollectiveAllGatherOpHandle {
-            future: CollectiveAllGatherOpFuture::ShmemOpt(f),
+            future: CollectiveAllGatherOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote> Future for ShmemOptCollectiveAllGatherFuture<T> {
+impl<T: Remote> Future for ShmemDistEmuCollectiveAllGatherFuture<T> {
     type Output = Vec<T>;
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -688,8 +689,8 @@ impl<T: Remote> Future for ShmemOptCollectiveAllGatherFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveAllGatherIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveAllGatherIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
     pub(crate) result: LamellarBuffer<T, B>,
@@ -698,7 +699,7 @@ pub(crate) struct ShmemOptCollectiveAllGatherIntoBufferFuture<T: Remote, B: AsLa
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllGatherIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveAllGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
         gather(
             0,
@@ -706,7 +707,6 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllGatherIntoBufferFut
             Some(self.result.as_mut_slice()),
             self.index,
             self.len,
-            true,
         );
         self.spawned = true;
     }
@@ -725,28 +725,28 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllGatherIntoBufferFut
 
 #[pinned_drop]
 impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
-    for ShmemOptCollectiveAllGatherIntoBufferFuture<T, B>
+    for ShmemDistEmuCollectiveAllGatherIntoBufferFuture<T, B>
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveAllGatherIntoBufferFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveAllGatherIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemOptCollectiveAllGatherIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemDistEmuCollectiveAllGatherIntoBufferFuture<T, B>>
     for CollectiveAllGatherIntoBufferOpHandle<T, B>
 {
     fn from(
-        f: ShmemOptCollectiveAllGatherIntoBufferFuture<T, B>,
+        f: ShmemDistEmuCollectiveAllGatherIntoBufferFuture<T, B>,
     ) -> CollectiveAllGatherIntoBufferOpHandle<T, B> {
         CollectiveAllGatherIntoBufferOpHandle {
-            future: CollectiveAllGatherIntoBufferOpFuture::ShmemOpt(f),
+            future: CollectiveAllGatherIntoBufferOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveAllGatherIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemDistEmuCollectiveAllGatherIntoBufferFuture<T, B> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -758,8 +758,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveAllGatherIn
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveGatherFuture<T: Remote> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveGatherFuture<T: Remote> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
     pub(crate) target: RootOrBuffer<T>,
@@ -768,7 +768,7 @@ pub(crate) struct ShmemOptCollectiveGatherFuture<T: Remote> {
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote> ShmemOptCollectiveGatherFuture<T> {
+impl<T: Remote> ShmemDistEmuCollectiveGatherFuture<T> {
     fn exec_op(&mut self) {
         match &mut self.target {
             RootOrBuffer::Root(result) => {
@@ -778,11 +778,10 @@ impl<T: Remote> ShmemOptCollectiveGatherFuture<T> {
                     Some(result.as_mut_slice()),
                     self.index,
                     self.len,
-                    false,
                 );
             }
             RootOrBuffer::NotRoot(root) => {
-                gather::<T>(*root, &self.alloc, None, self.index, self.len, false);
+                gather::<T>(*root, &self.alloc, None, self.index, self.len);
             }
         }
         self.spawned = true;
@@ -809,23 +808,23 @@ impl<T: Remote> ShmemOptCollectiveGatherFuture<T> {
 }
 
 #[pinned_drop]
-impl<T: Remote> PinnedDrop for ShmemOptCollectiveGatherFuture<T> {
+impl<T: Remote> PinnedDrop for ShmemDistEmuCollectiveGatherFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveGatherFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveGatherFuture").print();
         }
     }
 }
 
-impl<T: Remote> From<ShmemOptCollectiveGatherFuture<T>> for CollectiveGatherOpHandle<T> {
-    fn from(f: ShmemOptCollectiveGatherFuture<T>) -> CollectiveGatherOpHandle<T> {
+impl<T: Remote> From<ShmemDistEmuCollectiveGatherFuture<T>> for CollectiveGatherOpHandle<T> {
+    fn from(f: ShmemDistEmuCollectiveGatherFuture<T>) -> CollectiveGatherOpHandle<T> {
         CollectiveGatherOpHandle {
-            future: CollectiveGatherOpFuture::ShmemOpt(f),
+            future: CollectiveGatherOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote> Future for ShmemOptCollectiveGatherFuture<T> {
+impl<T: Remote> Future for ShmemDistEmuCollectiveGatherFuture<T> {
     type Output = Option<Vec<T>>;
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -844,8 +843,8 @@ impl<T: Remote> Future for ShmemOptCollectiveGatherFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveGatherIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveGatherIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
     pub(crate) target: RootOrLamellarBuffer<T, B>,
@@ -854,7 +853,7 @@ pub(crate) struct ShmemOptCollectiveGatherIntoBufferFuture<T: Remote, B: AsLamel
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveGatherIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
         match &mut self.target {
             RootOrLamellarBuffer::Root(result) => {
@@ -864,11 +863,10 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveGatherIntoBufferFuture
                     Some(result.as_mut_slice()),
                     self.index,
                     self.len,
-                    false,
                 );
             }
             RootOrLamellarBuffer::NotRoot(root) => {
-                gather::<T>(*root, &self.alloc, None, self.index, self.len, false);
+                gather::<T>(*root, &self.alloc, None, self.index, self.len);
             }
         }
         self.spawned = true;
@@ -887,27 +885,27 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveGatherIntoBufferFuture
 }
 
 #[pinned_drop]
-impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for ShmemOptCollectiveGatherIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for ShmemDistEmuCollectiveGatherIntoBufferFuture<T, B> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveGatherIntoBufferFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveGatherIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemOptCollectiveGatherIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemDistEmuCollectiveGatherIntoBufferFuture<T, B>>
     for CollectiveGatherIntoBufferOpHandle<T, B>
 {
     fn from(
-        f: ShmemOptCollectiveGatherIntoBufferFuture<T, B>,
+        f: ShmemDistEmuCollectiveGatherIntoBufferFuture<T, B>,
     ) -> CollectiveGatherIntoBufferOpHandle<T, B> {
         CollectiveGatherIntoBufferOpHandle {
-            future: CollectiveGatherIntoBufferOpFuture::ShmemOpt(f),
+            future: CollectiveGatherIntoBufferOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveGatherIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemDistEmuCollectiveGatherIntoBufferFuture<T, B> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -919,8 +917,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveGatherIntoB
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveAllToAllFuture<T: Remote> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveAllToAllFuture<T: Remote> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
     pub(crate) result: Vec<T>,
@@ -929,9 +927,9 @@ pub(crate) struct ShmemOptCollectiveAllToAllFuture<T: Remote> {
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote> ShmemOptCollectiveAllToAllFuture<T> {
+impl<T: Remote> ShmemDistEmuCollectiveAllToAllFuture<T> {
     fn exec_op(&mut self) {
-        gather(0, &self.alloc, Some(&mut self.result), self.index, self.len, true);
+        gather(0, &self.alloc, Some(&mut self.result), self.index, self.len);
         self.spawned = true;
     }
 
@@ -951,23 +949,23 @@ impl<T: Remote> ShmemOptCollectiveAllToAllFuture<T> {
 }
 
 #[pinned_drop]
-impl<T: Remote> PinnedDrop for ShmemOptCollectiveAllToAllFuture<T> {
+impl<T: Remote> PinnedDrop for ShmemDistEmuCollectiveAllToAllFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveAllToAllFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveAllToAllFuture").print();
         }
     }
 }
 
-impl<T: Remote> From<ShmemOptCollectiveAllToAllFuture<T>> for CollectiveAllToAllOpHandle<T> {
-    fn from(f: ShmemOptCollectiveAllToAllFuture<T>) -> CollectiveAllToAllOpHandle<T> {
+impl<T: Remote> From<ShmemDistEmuCollectiveAllToAllFuture<T>> for CollectiveAllToAllOpHandle<T> {
+    fn from(f: ShmemDistEmuCollectiveAllToAllFuture<T>) -> CollectiveAllToAllOpHandle<T> {
         CollectiveAllToAllOpHandle {
-            future: CollectiveAllToAllOpFuture::ShmemOpt(f),
+            future: CollectiveAllToAllOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote> Future for ShmemOptCollectiveAllToAllFuture<T> {
+impl<T: Remote> Future for ShmemDistEmuCollectiveAllToAllFuture<T> {
     type Output = Vec<T>;
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -981,8 +979,8 @@ impl<T: Remote> Future for ShmemOptCollectiveAllToAllFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveAllToAllIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveAllToAllIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
     pub(crate) result: LamellarBuffer<T, B>,
@@ -991,7 +989,7 @@ pub(crate) struct ShmemOptCollectiveAllToAllIntoBufferFuture<T: Remote, B: AsLam
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllToAllIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveAllToAllIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
         gather(
             0,
@@ -999,7 +997,6 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllToAllIntoBufferFutu
             Some(self.result.as_mut_slice()),
             self.index,
             self.len,
-            true,
         );
         self.spawned = true;
     }
@@ -1018,28 +1015,28 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveAllToAllIntoBufferFutu
 
 #[pinned_drop]
 impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
-    for ShmemOptCollectiveAllToAllIntoBufferFuture<T, B>
+    for ShmemDistEmuCollectiveAllToAllIntoBufferFuture<T, B>
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveAllToAllIntoBufferFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveAllToAllIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemOptCollectiveAllToAllIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemDistEmuCollectiveAllToAllIntoBufferFuture<T, B>>
     for CollectiveAllToAllIntoBufferOpHandle<T, B>
 {
     fn from(
-        f: ShmemOptCollectiveAllToAllIntoBufferFuture<T, B>,
+        f: ShmemDistEmuCollectiveAllToAllIntoBufferFuture<T, B>,
     ) -> CollectiveAllToAllIntoBufferOpHandle<T, B> {
         CollectiveAllToAllIntoBufferOpHandle {
-            future: CollectiveAllToAllIntoBufferOpFuture::ShmemOpt(f),
+            future: CollectiveAllToAllIntoBufferOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveAllToAllIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemDistEmuCollectiveAllToAllIntoBufferFuture<T, B> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -1051,8 +1048,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveAllToAllInt
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveBroadcastFuture<T: Remote> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveBroadcastFuture<T: Remote> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) target: RootSrcOrBuffer<T>,
     pub(crate) len: usize,
     pub(crate) scheduler: Arc<Scheduler>,
@@ -1060,42 +1057,52 @@ pub(crate) struct ShmemOptCollectiveBroadcastFuture<T: Remote> {
     pub(crate) spawned: bool,
 }
 
-fn broadcast_root_side<T: Remote>(alloc: &ShmemOptAlloc, root_index: usize, len: usize) {
-    if eager::<T>(len) {
-        alloc.coll_eager_arrive(my_bytes::<T>(alloc, root_index, len));
-        return;
+fn broadcast_root_side(alloc: &ShmemDistEmuAlloc, root_index: usize, _len: usize) {
+    alloc.coll_set_index(alloc.my_alloc_pe, root_index);
+    alloc.coll_inc_barrier();
+    while alloc.coll_get_barrier() < alloc.num_pes() {
+        spin_pause();
     }
-    let epoch = alloc.coll_arrive(root_index);
-    alloc.coll_done(epoch);
-    alloc.coll_wait_all_done(epoch);
+    alloc.coll_inc_barrier();
+    while alloc.coll_get_barrier() < 2 * alloc.num_pes() {
+        spin_pause();
+    }
+
+    alloc.coll_reset_barrier();
 }
 
 fn broadcast_non_root_side<T: Remote>(
-    alloc: &ShmemOptAlloc,
+    alloc: &ShmemDistEmuAlloc,
     root_index: usize,
     len: usize,
     res: &mut [T],
 ) {
-    if eager::<T>(len) {
-        let epoch = alloc.coll_eager_arrive(&[]);
-        alloc.coll_wait_arrive(root_index, epoch);
-        res.copy_from_slice(unsafe { std::slice::from_raw_parts(alloc.coll_eager_peer::<T>(root_index, epoch), len) });
-        return;
+    while alloc.coll_get_barrier() == 0 {
+        spin_pause();
     }
-    let epoch = alloc.coll_arrive(0);
-    alloc.coll_wait_arrive(root_index, epoch);
-    let src = unsafe {
-        std::slice::from_raw_parts(alloc.coll_peer_addr::<T>(root_index) as *const T, len)
-    };
-    res.copy_from_slice(src);
-    alloc.coll_done(epoch);
+
+    let remote_src_address =
+        alloc.pe_base_offset_rel(root_index) + alloc.coll_index(root_index) * std::mem::size_of::<T>();
+
+    let remote_src_slice =
+        unsafe { std::slice::from_raw_parts(remote_src_address as *const T, len) };
+    res.copy_from_slice(remote_src_slice);
+    alloc.coll_inc_barrier();
+    while alloc.coll_get_barrier() < alloc.num_pes() {
+        spin_pause();
+    }
+    alloc.coll_inc_barrier();
+
+    while alloc.coll_get_barrier() >= alloc.num_pes() {
+        spin_pause();
+    }
 }
 
-impl<T: Remote> ShmemOptCollectiveBroadcastFuture<T> {
+impl<T: Remote> ShmemDistEmuCollectiveBroadcastFuture<T> {
     fn exec_op(&mut self) {
         match self.target {
             RootSrcOrBuffer::Root(index) => {
-                broadcast_root_side::<T>(&self.alloc, index, self.len);
+                broadcast_root_side(&self.alloc, index, self.len);
             }
             RootSrcOrBuffer::NotRoot(ref mut res, root) => {
                 broadcast_non_root_side(&self.alloc, root, self.len, res.as_mut_slice());
@@ -1125,23 +1132,23 @@ impl<T: Remote> ShmemOptCollectiveBroadcastFuture<T> {
 }
 
 #[pinned_drop]
-impl<T: Remote> PinnedDrop for ShmemOptCollectiveBroadcastFuture<T> {
+impl<T: Remote> PinnedDrop for ShmemDistEmuCollectiveBroadcastFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveBroadcastFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveBroadcastFuture").print();
         }
     }
 }
 
-impl<T: Remote> From<ShmemOptCollectiveBroadcastFuture<T>> for CollectiveBroadcastOpHandle<T> {
-    fn from(f: ShmemOptCollectiveBroadcastFuture<T>) -> CollectiveBroadcastOpHandle<T> {
+impl<T: Remote> From<ShmemDistEmuCollectiveBroadcastFuture<T>> for CollectiveBroadcastOpHandle<T> {
+    fn from(f: ShmemDistEmuCollectiveBroadcastFuture<T>) -> CollectiveBroadcastOpHandle<T> {
         CollectiveBroadcastOpHandle {
-            future: CollectiveBroadcastOpFuture::ShmemOpt(f),
+            future: CollectiveBroadcastOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote> Future for ShmemOptCollectiveBroadcastFuture<T> {
+impl<T: Remote> Future for ShmemDistEmuCollectiveBroadcastFuture<T> {
     type Output = Option<Vec<T>>;
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -1160,8 +1167,8 @@ impl<T: Remote> Future for ShmemOptCollectiveBroadcastFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveBroadcastIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveBroadcastIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) target: RootSrcOrLamellarBufferInner<T, B>,
     pub(crate) len: usize,
     pub(crate) scheduler: Arc<Scheduler>,
@@ -1169,11 +1176,11 @@ pub(crate) struct ShmemOptCollectiveBroadcastIntoBufferFuture<T: Remote, B: AsLa
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveBroadcastIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveBroadcastIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
         match self.target {
             RootSrcOrLamellarBufferInner::Root(index) => {
-                broadcast_root_side::<T>(&self.alloc, index, self.len);
+                broadcast_root_side(&self.alloc, index, self.len);
             }
             RootSrcOrLamellarBufferInner::NotRoot(ref mut res, root) => {
                 broadcast_non_root_side(&self.alloc, root, self.len, res.as_mut_slice());
@@ -1196,28 +1203,28 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveBroadcastIntoBufferFut
 
 #[pinned_drop]
 impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
-    for ShmemOptCollectiveBroadcastIntoBufferFuture<T, B>
+    for ShmemDistEmuCollectiveBroadcastIntoBufferFuture<T, B>
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveBroadcastIntoBufferFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveBroadcastIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemOptCollectiveBroadcastIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemDistEmuCollectiveBroadcastIntoBufferFuture<T, B>>
     for CollectiveBroadcastIntoBufferOpHandle<T, B>
 {
     fn from(
-        f: ShmemOptCollectiveBroadcastIntoBufferFuture<T, B>,
+        f: ShmemDistEmuCollectiveBroadcastIntoBufferFuture<T, B>,
     ) -> CollectiveBroadcastIntoBufferOpHandle<T, B> {
         CollectiveBroadcastIntoBufferOpHandle {
-            future: CollectiveBroadcastIntoBufferOpFuture::ShmemOpt(f),
+            future: CollectiveBroadcastIntoBufferOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveBroadcastIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemDistEmuCollectiveBroadcastIntoBufferFuture<T, B> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -1228,48 +1235,56 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveBroadcastIn
     }
 }
 
-fn scatter_root_side<T: Remote>(alloc: &ShmemOptAlloc, index: usize, len: usize, res: &mut [T]) {
+fn scatter_root_side<T: Remote>(alloc: &ShmemDistEmuAlloc, index: usize, len: usize, res: &mut [T]) {
     let alloc_slice = unsafe { alloc.as_mut_slice() };
     // the root is a receiver too: it takes the chunk for its own rank, like the other PEs
     let own = index + alloc.my_alloc_pe * len;
-    res.copy_from_slice(&alloc_slice[own..own + len]);
-    if eager::<T>(len * alloc.num_pes()) {
-        alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, len * alloc.num_pes()));
-        return;
+    let my_slice = &mut alloc_slice[own..own + len];
+    res.copy_from_slice(my_slice);
+    alloc.coll_set_index(alloc.my_alloc_pe, index);
+    alloc.coll_inc_barrier();
+    while alloc.coll_get_barrier() < alloc.num_pes() {
+        spin_pause();
     }
-    let epoch = alloc.coll_arrive(index);
-    alloc.coll_done(epoch);
-    alloc.coll_wait_all_done(epoch);
+    alloc.coll_inc_barrier();
+    while alloc.coll_get_barrier() < 2 * alloc.num_pes() {
+        spin_pause();
+    }
+
+    alloc.coll_reset_barrier();
 }
 
 fn scatter_non_root_side<T: Remote>(
-    alloc: &ShmemOptAlloc,
+    alloc: &ShmemDistEmuAlloc,
     root_index: usize,
     len: usize,
     res: &mut [T],
 ) {
-    if eager::<T>(len * alloc.num_pes()) {
-        let epoch = alloc.coll_eager_arrive(&[]);
-        alloc.coll_wait_arrive(root_index, epoch);
-        let src = unsafe { alloc.coll_eager_peer::<T>(root_index, epoch).add(alloc.my_alloc_pe * len) };
-        res.copy_from_slice(unsafe { std::slice::from_raw_parts(src, len) });
-        return;
+    while alloc.coll_get_barrier() == 0 {
+        spin_pause();
     }
-    let epoch = alloc.coll_arrive(0);
-    alloc.coll_wait_arrive(root_index, epoch);
-    let src = unsafe {
-        std::slice::from_raw_parts(
-            (alloc.coll_peer_addr::<T>(root_index) as *const T).add(alloc.my_alloc_pe * len),
-            len,
-        )
+
+    let remote_src_address =
+        alloc.pe_base_offset_rel(root_index) + alloc.coll_index(root_index) * std::mem::size_of::<T>();
+
+    let remote_src_slice = unsafe {
+        std::slice::from_raw_parts(remote_src_address as *const T, len * alloc.num_pes())
     };
-    res.copy_from_slice(src);
-    alloc.coll_done(epoch);
+    res.copy_from_slice(&remote_src_slice[alloc.my_alloc_pe * len..(alloc.my_alloc_pe + 1) * len]);
+    alloc.coll_inc_barrier();
+    while alloc.coll_get_barrier() < alloc.num_pes() {
+        spin_pause();
+    }
+    alloc.coll_inc_barrier();
+
+    while alloc.coll_get_barrier() >= alloc.num_pes() {
+        spin_pause();
+    }
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveScatterFuture<T: Remote> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveScatterFuture<T: Remote> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) len: usize,
     pub(crate) result: Vec<T>,
     src_or_root_pe: ScatterInputInner,
@@ -1278,7 +1293,7 @@ pub(crate) struct ShmemOptCollectiveScatterFuture<T: Remote> {
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote> ShmemOptCollectiveScatterFuture<T> {
+impl<T: Remote> ShmemDistEmuCollectiveScatterFuture<T> {
     fn exec_op(&mut self) {
         match self.src_or_root_pe {
             ScatterInputInner::Root(index) => {
@@ -1307,23 +1322,23 @@ impl<T: Remote> ShmemOptCollectiveScatterFuture<T> {
 }
 
 #[pinned_drop]
-impl<T: Remote> PinnedDrop for ShmemOptCollectiveScatterFuture<T> {
+impl<T: Remote> PinnedDrop for ShmemDistEmuCollectiveScatterFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveScatterFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveScatterFuture").print();
         }
     }
 }
 
-impl<T: Remote> From<ShmemOptCollectiveScatterFuture<T>> for CollectiveScatterOpHandle<T> {
-    fn from(f: ShmemOptCollectiveScatterFuture<T>) -> CollectiveScatterOpHandle<T> {
+impl<T: Remote> From<ShmemDistEmuCollectiveScatterFuture<T>> for CollectiveScatterOpHandle<T> {
+    fn from(f: ShmemDistEmuCollectiveScatterFuture<T>) -> CollectiveScatterOpHandle<T> {
         CollectiveScatterOpHandle {
-            future: CollectiveScatterOpFuture::ShmemOpt(f),
+            future: CollectiveScatterOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote> Future for ShmemOptCollectiveScatterFuture<T> {
+impl<T: Remote> Future for ShmemDistEmuCollectiveScatterFuture<T> {
     type Output = Vec<T>;
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -1337,8 +1352,8 @@ impl<T: Remote> Future for ShmemOptCollectiveScatterFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveScatterIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveScatterIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(crate) len: usize,
     src_or_root_pe: ScatterInputInner,
     pub(crate) result: LamellarBuffer<T, B>,
@@ -1347,7 +1362,7 @@ pub(crate) struct ShmemOptCollectiveScatterIntoBufferFuture<T: Remote, B: AsLame
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveScatterIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
         match self.src_or_root_pe {
             ScatterInputInner::Root(index) => {
@@ -1374,28 +1389,28 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveScatterIntoBufferFutur
 
 #[pinned_drop]
 impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
-    for ShmemOptCollectiveScatterIntoBufferFuture<T, B>
+    for ShmemDistEmuCollectiveScatterIntoBufferFuture<T, B>
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveScatterIntoBufferFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveScatterIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemOptCollectiveScatterIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemDistEmuCollectiveScatterIntoBufferFuture<T, B>>
     for CollectiveScatterIntoBufferOpHandle<T, B>
 {
     fn from(
-        f: ShmemOptCollectiveScatterIntoBufferFuture<T, B>,
+        f: ShmemDistEmuCollectiveScatterIntoBufferFuture<T, B>,
     ) -> CollectiveScatterIntoBufferOpHandle<T, B> {
         CollectiveScatterIntoBufferOpHandle {
-            future: CollectiveScatterIntoBufferOpFuture::ShmemOpt(f),
+            future: CollectiveScatterIntoBufferOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveScatterIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemDistEmuCollectiveScatterIntoBufferFuture<T, B> {
     type Output = ();
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -1407,8 +1422,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemOptCollectiveScatterInto
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveReduceScatterFuture<T: Remote> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveReduceScatterFuture<T: Remote> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(super) op: ReduceOp,
     pub(crate) index: usize,
     pub(crate) len: usize,
@@ -1418,9 +1433,48 @@ pub(crate) struct ShmemOptCollectiveReduceScatterFuture<T: Remote> {
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote> ShmemOptCollectiveReduceScatterFuture<T> {
+impl<T: Remote> ShmemDistEmuCollectiveReduceScatterFuture<T> {
     fn exec_op(&mut self) {
-        reduce_scatter(&self.alloc, self.index, self.len, &self.op, &mut self.result);
+        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
+        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
+        let mut to_replace: Vec<T> = (0..my_slice.len())
+            .map(|_| unsafe { std::mem::zeroed() })
+            .collect();
+        to_replace.copy_from_slice(my_slice);
+        let chunk_size = self.len / self.alloc.num_pes();
+        let remote_dst_address =
+            reduce_to_root::<T>(0, &self.alloc, None, self.index, self.len, &self.op);
+        if self.alloc.my_alloc_pe == 0 {
+            self.result.copy_from_slice(
+                &my_slice[self.alloc.my_alloc_pe * chunk_size
+                    ..(self.alloc.my_alloc_pe + 1) * chunk_size],
+            );
+            self.alloc.coll_inc_barrier();
+
+            while self.alloc.coll_get_barrier() != 2 * self.alloc.num_pes() {
+                spin_pause();
+            }
+
+            self.alloc.coll_reset_barrier();
+            my_slice.copy_from_slice(&to_replace);
+        } else {
+            while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
+                spin_pause();
+            }
+
+            let remote_dst_slice = unsafe {
+                std::slice::from_raw_parts(remote_dst_address.unwrap() as *const T, self.len)
+            };
+
+            self.result.copy_from_slice(
+                &remote_dst_slice[self.alloc.my_alloc_pe * chunk_size
+                    ..(self.alloc.my_alloc_pe + 1) * chunk_size],
+            );
+            self.alloc.coll_inc_barrier();
+            while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
+                spin_pause();
+            }
+        }
         self.spawned = true;
     }
 
@@ -1440,23 +1494,23 @@ impl<T: Remote> ShmemOptCollectiveReduceScatterFuture<T> {
 }
 
 #[pinned_drop]
-impl<T: Remote> PinnedDrop for ShmemOptCollectiveReduceScatterFuture<T> {
+impl<T: Remote> PinnedDrop for ShmemDistEmuCollectiveReduceScatterFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveReduceScatterFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveReduceScatterFuture").print();
         }
     }
 }
 
-impl<T: Remote> From<ShmemOptCollectiveReduceScatterFuture<T>> for CollectiveReduceScatterOpHandle<T> {
-    fn from(f: ShmemOptCollectiveReduceScatterFuture<T>) -> CollectiveReduceScatterOpHandle<T> {
+impl<T: Remote> From<ShmemDistEmuCollectiveReduceScatterFuture<T>> for CollectiveReduceScatterOpHandle<T> {
+    fn from(f: ShmemDistEmuCollectiveReduceScatterFuture<T>) -> CollectiveReduceScatterOpHandle<T> {
         CollectiveReduceScatterOpHandle {
-            future: CollectiveReduceScatterOpFuture::ShmemOpt(f),
+            future: CollectiveReduceScatterOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
-impl<T: Remote> Future for ShmemOptCollectiveReduceScatterFuture<T> {
+impl<T: Remote> Future for ShmemDistEmuCollectiveReduceScatterFuture<T> {
     type Output = Vec<T>;
 
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
@@ -1470,8 +1524,8 @@ impl<T: Remote> Future for ShmemOptCollectiveReduceScatterFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct ShmemOptCollectiveReduceScatterIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    pub(crate) alloc: ShmemOptAlloc,
+pub(crate) struct ShmemDistEmuCollectiveReduceScatterIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+    pub(crate) alloc: ShmemDistEmuAlloc,
     pub(super) op: ReduceOp,
     pub(crate) index: usize,
     pub(crate) len: usize,
@@ -1481,9 +1535,47 @@ pub(crate) struct ShmemOptCollectiveReduceScatterIntoBufferFuture<T: Remote, B: 
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveReduceScatterIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveReduceScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        reduce_scatter(&self.alloc, self.index, self.len, &self.op, crate::lamellae::collective::reduce_scatter_dst(self.result.as_mut_slice(), self.len, self.alloc.num_pes()));
+        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
+        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
+        let mut to_replace: Vec<T> = (0..my_slice.len())
+            .map(|_| unsafe { std::mem::zeroed() })
+            .collect();
+        let chunk_size = self.len / self.alloc.num_pes();
+        to_replace.copy_from_slice(my_slice);
+        let remote_dst_address =
+            reduce_to_root::<T>(0, &self.alloc, None, self.index, self.len, &self.op);
+        if self.alloc.my_alloc_pe == 0 {
+            crate::lamellae::collective::reduce_scatter_dst(self.result.as_mut_slice(), self.len, self.alloc.num_pes()).copy_from_slice(
+                &my_slice[self.alloc.my_alloc_pe * chunk_size
+                    ..(self.alloc.my_alloc_pe + 1) * chunk_size],
+            );
+            self.alloc.coll_inc_barrier();
+
+            while self.alloc.coll_get_barrier() != 2 * self.alloc.num_pes() {
+                spin_pause();
+            }
+
+            self.alloc.coll_reset_barrier();
+            my_slice.copy_from_slice(&to_replace);
+        } else {
+            while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
+                spin_pause();
+            }
+
+            let remote_dst_slice = unsafe {
+                std::slice::from_raw_parts(remote_dst_address.unwrap() as *const T, self.len)
+            };
+            crate::lamellae::collective::reduce_scatter_dst(self.result.as_mut_slice(), self.len, self.alloc.num_pes()).copy_from_slice(
+                &remote_dst_slice[self.alloc.my_alloc_pe * chunk_size
+                    ..(self.alloc.my_alloc_pe + 1) * chunk_size],
+            );
+            self.alloc.coll_inc_barrier();
+            while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
+                spin_pause();
+            }
+        }
         self.spawned = true;
     }
 
@@ -1501,29 +1593,29 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemOptCollectiveReduceScatterIntoBuffe
 
 #[pinned_drop]
 impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
-    for ShmemOptCollectiveReduceScatterIntoBufferFuture<T, B>
+    for ShmemDistEmuCollectiveReduceScatterIntoBufferFuture<T, B>
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a ShmemOptCollectiveReduceScatterIntoBufferFuture").print();
+            RuntimeWarning::DroppedHandle("a ShmemDistEmuCollectiveReduceScatterIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemOptCollectiveReduceScatterIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<ShmemDistEmuCollectiveReduceScatterIntoBufferFuture<T, B>>
     for CollectiveReduceScatterIntoBufferOpHandle<T, B>
 {
     fn from(
-        f: ShmemOptCollectiveReduceScatterIntoBufferFuture<T, B>,
+        f: ShmemDistEmuCollectiveReduceScatterIntoBufferFuture<T, B>,
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
         CollectiveReduceScatterIntoBufferOpHandle {
-            future: CollectiveReduceScatterIntoBufferOpFuture::ShmemOpt(f),
+            future: CollectiveReduceScatterIntoBufferOpFuture::ShmemDistEmu(f),
         }
     }
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> Future
-    for ShmemOptCollectiveReduceScatterIntoBufferFuture<T, B>
+    for ShmemDistEmuCollectiveReduceScatterIntoBufferFuture<T, B>
 {
     type Output = ();
 
@@ -1535,7 +1627,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future
     }
 }
 
-impl CommAllocCollectiveAllReduce for ShmemOptAlloc {
+impl CommAllocCollectiveAllReduce for ShmemDistEmuAlloc {
     fn reduce_all<T: crate::Remote>(
         &self,
         scheduler: &std::sync::Arc<crate::scheduler::Scheduler>,
@@ -1544,7 +1636,7 @@ impl CommAllocCollectiveAllReduce for ShmemOptAlloc {
         len: usize,
         op: crate::lamellae::collective::ReduceOp,
     ) -> crate::lamellae::collective::CollectiveAllReduceOpHandle<T> {
-        ShmemOptCollectiveAllReduceFuture {
+        ShmemDistEmuCollectiveAllReduceFuture {
             alloc: self.clone(),
             op,
             index,
@@ -1566,7 +1658,7 @@ impl CommAllocCollectiveAllReduce for ShmemOptAlloc {
         op: crate::lamellae::collective::ReduceOp,
         dst: crate::LamellarBuffer<T, B>,
     ) -> crate::lamellae::collective::CollectiveAllReduceIntoBufferOpHandle<T, B> {
-        ShmemOptCollectiveAllReduceIntoBufferFuture {
+        ShmemDistEmuCollectiveAllReduceIntoBufferFuture {
             alloc: self.clone(),
             op,
             index,
@@ -1586,7 +1678,7 @@ impl CommAllocCollectiveAllReduce for ShmemOptAlloc {
         src_and_dst: crate::LamellarBuffer<T, B>,
         op: crate::lamellae::collective::ReduceOp,
     ) -> crate::lamellae::collective::CollectiveAllReduceInPlaceOpHandle<T, B> {
-        ShmemOptCollectiveAllReduceInPlaceFuture {
+        ShmemDistEmuCollectiveAllReduceInPlaceFuture {
             alloc: self.clone(),
             op,
             result: src_and_dst,
@@ -1599,7 +1691,7 @@ impl CommAllocCollectiveAllReduce for ShmemOptAlloc {
     }
 }
 
-impl CommAllocCollectiveReduce for ShmemOptAlloc {
+impl CommAllocCollectiveReduce for ShmemDistEmuAlloc {
     fn reduce<T: crate::Remote>(
         &self,
         scheduler: &std::sync::Arc<crate::scheduler::Scheduler>,
@@ -1614,7 +1706,7 @@ impl CommAllocCollectiveReduce for ShmemOptAlloc {
         } else {
             RootOrBuffer::Root((0..len).map(|_| unsafe { std::mem::zeroed() }).collect())
         };
-        ShmemOptCollectiveReduceFuture {
+        ShmemDistEmuCollectiveReduceFuture {
             alloc: self.clone(),
             index,
             len,
@@ -1636,7 +1728,7 @@ impl CommAllocCollectiveReduce for ShmemOptAlloc {
         len: usize,
         root_or_buffer: crate::lamellae::collective::RootOrLamellarBuffer<T, B>,
     ) -> crate::lamellae::collective::CollectiveReduceIntoBufferOpHandle<T, B> {
-        ShmemOptCollectiveReduceIntoBufferFuture {
+        ShmemDistEmuCollectiveReduceIntoBufferFuture {
             alloc: self.clone(),
             index,
             len,
@@ -1650,7 +1742,7 @@ impl CommAllocCollectiveReduce for ShmemOptAlloc {
     }
 }
 
-impl CommAllocCollectiveBroadcast for ShmemOptAlloc {
+impl CommAllocCollectiveBroadcast for ShmemDistEmuAlloc {
     fn broadcast<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1665,7 +1757,7 @@ impl CommAllocCollectiveBroadcast for ShmemOptAlloc {
                 root,
             ),
         };
-        ShmemOptCollectiveBroadcastFuture {
+        ShmemDistEmuCollectiveBroadcastFuture {
             alloc: self.clone(),
             target,
             len,
@@ -1683,7 +1775,7 @@ impl CommAllocCollectiveBroadcast for ShmemOptAlloc {
         root_or_buffer: RootSrcOrLamellarBuffer<T, B>,
         len: usize,
     ) -> CollectiveBroadcastIntoBufferOpHandle<T, B> {
-        ShmemOptCollectiveBroadcastIntoBufferFuture {
+        ShmemDistEmuCollectiveBroadcastIntoBufferFuture {
             alloc: self.clone(),
             target: root_or_buffer.into(),
             len,
@@ -1695,7 +1787,7 @@ impl CommAllocCollectiveBroadcast for ShmemOptAlloc {
     }
 }
 
-impl CommAllocCollectiveGather for ShmemOptAlloc {
+impl CommAllocCollectiveGather for ShmemDistEmuAlloc {
     fn gather<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1713,7 +1805,7 @@ impl CommAllocCollectiveGather for ShmemOptAlloc {
                     .collect(),
             )
         };
-        ShmemOptCollectiveGatherFuture {
+        ShmemDistEmuCollectiveGatherFuture {
             alloc: self.clone(),
             index,
             len,
@@ -1732,7 +1824,7 @@ impl CommAllocCollectiveGather for ShmemOptAlloc {
         len: usize,
         root_or_buffer: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveGatherIntoBufferOpHandle<T, B> {
-        ShmemOptCollectiveGatherIntoBufferFuture {
+        ShmemDistEmuCollectiveGatherIntoBufferFuture {
             alloc: self.clone(),
             index,
             len,
@@ -1745,7 +1837,7 @@ impl CommAllocCollectiveGather for ShmemOptAlloc {
     }
 }
 
-impl CommAllocCollectiveAllGather for ShmemOptAlloc {
+impl CommAllocCollectiveAllGather for ShmemDistEmuAlloc {
     fn gather_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1753,7 +1845,7 @@ impl CommAllocCollectiveAllGather for ShmemOptAlloc {
         index: usize,
         len: usize,
     ) -> CollectiveAllGatherOpHandle<T> {
-        ShmemOptCollectiveAllGatherFuture {
+        ShmemDistEmuCollectiveAllGatherFuture {
             alloc: self.clone(),
             index,
             len,
@@ -1774,7 +1866,7 @@ impl CommAllocCollectiveAllGather for ShmemOptAlloc {
         len: usize,
         dst: LamellarBuffer<T, B>,
     ) -> CollectiveAllGatherIntoBufferOpHandle<T, B> {
-        ShmemOptCollectiveAllGatherIntoBufferFuture {
+        ShmemDistEmuCollectiveAllGatherIntoBufferFuture {
             alloc: self.clone(),
             index,
             len,
@@ -1787,7 +1879,7 @@ impl CommAllocCollectiveAllGather for ShmemOptAlloc {
     }
 }
 
-impl CommAllocCollectiveAllToAll for ShmemOptAlloc {
+impl CommAllocCollectiveAllToAll for ShmemDistEmuAlloc {
     fn alltoall<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1795,7 +1887,7 @@ impl CommAllocCollectiveAllToAll for ShmemOptAlloc {
         index: usize,
         len: usize,
     ) -> CollectiveAllToAllOpHandle<T> {
-        ShmemOptCollectiveAllToAllFuture {
+        ShmemDistEmuCollectiveAllToAllFuture {
             alloc: self.clone(),
             index,
             len,
@@ -1816,7 +1908,7 @@ impl CommAllocCollectiveAllToAll for ShmemOptAlloc {
         len: usize,
         dst: LamellarBuffer<T, B>,
     ) -> CollectiveAllToAllIntoBufferOpHandle<T, B> {
-        ShmemOptCollectiveAllToAllIntoBufferFuture {
+        ShmemDistEmuCollectiveAllToAllIntoBufferFuture {
             alloc: self.clone(),
             index,
             len,
@@ -1829,7 +1921,7 @@ impl CommAllocCollectiveAllToAll for ShmemOptAlloc {
     }
 }
 
-impl CommAllocCollectiveScatter for ShmemOptAlloc {
+impl CommAllocCollectiveScatter for ShmemDistEmuAlloc {
     fn scatter<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1837,7 +1929,7 @@ impl CommAllocCollectiveScatter for ShmemOptAlloc {
         src_or_root_pe: ScatterInput,
         len: usize,
     ) -> CollectiveScatterOpHandle<T> {
-        ShmemOptCollectiveScatterFuture {
+        ShmemDistEmuCollectiveScatterFuture {
             alloc: self.clone(),
             len,
             src_or_root_pe: src_or_root_pe.into(),
@@ -1856,7 +1948,7 @@ impl CommAllocCollectiveScatter for ShmemOptAlloc {
         src_or_root_pe: ScatterInput,
         len: usize,
     ) -> CollectiveScatterIntoBufferOpHandle<T, B> {
-        ShmemOptCollectiveScatterIntoBufferFuture {
+        ShmemDistEmuCollectiveScatterIntoBufferFuture {
             alloc: self.clone(),
             len,
             result: result,
@@ -1869,7 +1961,7 @@ impl CommAllocCollectiveScatter for ShmemOptAlloc {
     }
 }
 
-impl CommAllocCollectiveReduceScatter for ShmemOptAlloc {
+impl CommAllocCollectiveReduceScatter for ShmemDistEmuAlloc {
     fn reduce_scatter<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1878,7 +1970,7 @@ impl CommAllocCollectiveReduceScatter for ShmemOptAlloc {
         index: usize,
         len: usize,
     ) -> CollectiveReduceScatterOpHandle<T> {
-        ShmemOptCollectiveReduceScatterFuture {
+        ShmemDistEmuCollectiveReduceScatterFuture {
             alloc: self.clone(),
             op: op,
             index,
@@ -1901,7 +1993,7 @@ impl CommAllocCollectiveReduceScatter for ShmemOptAlloc {
         len: usize,
         dst: LamellarBuffer<T, B>,
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
-        ShmemOptCollectiveReduceScatterIntoBufferFuture {
+        ShmemDistEmuCollectiveReduceScatterIntoBufferFuture {
             alloc: self.clone(),
             op: op,
             index,

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{atomic::Ordering, Arc};
 
 use tracing::trace;
 
@@ -13,12 +13,12 @@ use crate::{
         },
         AllocationType,
     },
-    lamellar_alloc::LamellarAlloc,
+    lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
 
-use super::comm::ShmemOptComm;
+use super::comm::{ShmemDistEmuComm, SHMEM_SIZE};
 
-impl CommMem for ShmemOptComm {
+impl CommMem for ShmemDistEmuComm {
     //#[tracing::instrument(skip(self), level = "debug")]
     fn alloc(
         &self,
@@ -42,18 +42,30 @@ impl CommMem for ShmemOptComm {
             },
             _ => panic!("unexpected allocation type {:?} in rofi_alloc", alloc_type),
         };
-        // no zeroize: symmetric ranges are fresh sparse pages or were hole-punched on release
+        unsafe {
+            inner_alloc.zeroize_bytes();
+        }
 
         Ok(CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::ShmemOptAlloc(inner_alloc)),
+            inner_alloc: Arc::new(CommAllocInner::ShmemDistEmuAlloc(inner_alloc)),
             // alloc_type: CommAllocType::Fabric,
         })
     }
 
+    /// Collective registration of caller-owned memory (see `shmem_lamellae/external.rs`: the range is turned into
+    /// shared memory in place and every PE maps every peer's copy). Needs the opt-in `LAMELLAR_SHMEM_EXTERNAL=1`,
+    /// because it remaps the caller's memory.
     fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<CommAlloc> {
-        let inner_alloc = self.allocator.register_external(ptr, len)?;
+        let inner_alloc = crate::lamellae::shmem_lamellae::external::register_with(
+            &|| unsafe { self.allocator.barrier() },
+            self.my_pe,
+            self.num_pes,
+            self.allocator.job_id(),
+            ptr,
+            len,
+        )?;
         Ok(CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::ShmemOptExternAlloc(inner_alloc)),
+            inner_alloc: Arc::new(CommAllocInner::ShmemExternAlloc(inner_alloc)),
         })
     }
 
@@ -66,12 +78,12 @@ impl CommMem for ShmemOptComm {
     //             println!("freeing raw alloc: {:x} should we ever be here?", addr);
     //             self.allocator.free_addr(addr);
     //         }
-    //         CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+    //         CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
     //             trace!("freeing inner_alloc: {:?}", inner_alloc);
     //             self.allocator.free_alloc(&inner_alloc);
     //         }
     //         _ => {
-    //             panic!("free should only be called with ShmemOptAlloc or Raw addr");
+    //             panic!("free should only be called with ShmemDistEmuAlloc or Raw addr");
     //         }
     //     }
     // }
@@ -94,7 +106,7 @@ impl CommMem for ShmemOptComm {
                 return true;
             }
         }
-        self.rt_room(size + align)
+        false
     }
 
     // //#[tracing::instrument(skip(self), level = "debug")]
@@ -110,7 +122,7 @@ impl CommMem for ShmemOptComm {
     //                 }
     //             }
     //         }
-    //         CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+    //         CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
     //             trace!("freeing rt alloc: {:?}", inner_alloc);
     //             let allocs = self.runtime_allocs.read();
     //             for (_, alloc) in allocs.iter() {
@@ -142,9 +154,23 @@ impl CommMem for ShmemOptComm {
         if config().heap_mode == HeapMode::Static {
             panic!("Error: alloc_pool should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable");
         }
-        // local: pools are carved from the symmetric rt reservation, no collective needed
-        if !self.grow_rt_pool(min_size) {
-            panic!("[Error] out of shmem rt memory, increase LAMELLAR_SHMEM_REGION");
+        let size = std::cmp::max(
+            min_size * 2 * self.num_pes,
+            SHMEM_SIZE.load(Ordering::SeqCst),
+        ) / self.num_pes;
+        if let Ok(alloc) = self.alloc(size, AllocationType::Global, 0) {
+            // println!("addr: {:x} - {:x}",addr, addr+size);
+            if let CommAllocInner::ShmemDistEmuAlloc(inner_alloc) = alloc.inner_alloc.as_ref() {
+                let mut new_alloc = BTreeAlloc::new("libfabric_c_mem".to_string());
+                new_alloc.init(inner_alloc.start(), size);
+                self.runtime_allocs
+                    .write()
+                    .push((inner_alloc.clone(), new_alloc));
+            } else {
+                panic!("libfabric alloc pool should only be called with AllocInfo addr");
+            }
+        } else {
+            panic!("[Error] out of system memory");
         }
     }
 
@@ -196,7 +222,7 @@ impl CommMem for ShmemOptComm {
         for (inner_alloc, alloc) in allocs.iter() {
             if let Some(size) = alloc.find(addr) {
                 return Ok(CommAlloc {
-                    inner_alloc: Arc::new(CommAllocInner::ShmemOptAlloc(
+                    inner_alloc: Arc::new(CommAllocInner::ShmemDistEmuAlloc(
                         inner_alloc
                             .sub_alloc(addr - inner_alloc.start(), size)?
                             .as_rt_alloc(alloc.clone())?,
@@ -221,7 +247,7 @@ impl CommMem for ShmemOptComm {
         trace!("get_alloc_cloned: {:?}", addr);
         if let Ok(inner_alloc) = self.allocator.get_alloc_from_start_addr(addr) {
             return Ok(CommAlloc {
-                inner_alloc: Arc::new(CommAllocInner::ShmemOptAlloc(inner_alloc)),
+                inner_alloc: Arc::new(CommAllocInner::ShmemDistEmuAlloc(inner_alloc)),
                 // alloc_type: CommAllocType::Fabric,
             });
         }
@@ -230,8 +256,8 @@ impl CommMem for ShmemOptComm {
         for (inner_alloc, alloc) in allocs.iter() {
             if let Some(size) = alloc.find(addr.0) {
                 return Ok(CommAlloc {
-                    inner_alloc: Arc::new(CommAllocInner::ShmemOptAlloc(
-                        inner_alloc.sub_alloc(addr.0 - inner_alloc.start(), size)?,
+                    inner_alloc: Arc::new(CommAllocInner::ShmemDistEmuAlloc(
+                        inner_alloc.sub_alloc(addr.0, size)?,
                     )),
                     // alloc_type: CommAllocType::RtHeap,
                 });
@@ -242,46 +268,38 @@ impl CommMem for ShmemOptComm {
     }
 }
 
-impl ShmemOptComm {
+impl ShmemDistEmuComm {
     fn rt_alloc_inner(&self, size: usize, align: usize, zero: bool) -> AllocResult<CommAlloc> {
         // add space for ref count
         let (padding, size, align) = calc_alloc_padding_size_align(size, align);
 
-        loop {
-            {
-                let allocs = self.runtime_allocs.read();
-                // newest pool first: older pools are the likeliest to be full
-                for (inner_alloc, alloc) in allocs.iter().rev() {
-                    if let Some(addr) = alloc.try_malloc(size, align) {
-                        trace!(
-                            "new rt alloc: {:x} {} {}",
-                            addr,
-                            addr - inner_alloc.start(),
-                            size
-                        );
-                        let alloc = inner_alloc.rt_alloc(
-                            alloc.clone(),
-                            addr - inner_alloc.start(),
-                            padding,
-                            size,
-                        )?;
-                        if zero {
-                            unsafe {
-                                alloc.zeroize_bytes();
-                            }
-                        }
-
-                        return Ok(CommAlloc {
-                            inner_alloc: Arc::new(CommAllocInner::ShmemOptAlloc(alloc)),
-                            // alloc_type: CommAllocType::RtHeap,
-                        });
+        let allocs = self.runtime_allocs.read();
+        for (inner_alloc, alloc) in allocs.iter() {
+            if let Some(addr) = alloc.try_malloc(size, align) {
+                trace!(
+                    "new rt alloc: {:x} {} {}",
+                    addr,
+                    addr - inner_alloc.start(),
+                    size
+                );
+                let alloc = inner_alloc.rt_alloc(
+                    alloc.clone(),
+                    addr - inner_alloc.start(),
+                    padding,
+                    size,
+                )?;
+                if zero {
+                    unsafe {
+                        alloc.zeroize_bytes();
                     }
                 }
-            }
-            // grow locally inside the reserved rt range
-            if !self.rt_room(size + align) || !self.grow_rt_pool(size + align) {
-                return Err(AllocError::OutOfMemoryError(size));
+
+                return Ok(CommAlloc {
+                    inner_alloc: Arc::new(CommAllocInner::ShmemDistEmuAlloc(alloc)),
+                    // alloc_type: CommAllocType::RtHeap,
+                });
             }
         }
+        Err(AllocError::OutOfMemoryError(size))
     }
 }

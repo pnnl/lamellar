@@ -112,8 +112,8 @@ fn explicit_backend(func: &ItemFn) -> Option<&'static str> {
                 "UcxBasic" => Some("ucx-basic"),
                 "Ucx" => Some("ucx"),
                 "Local" => Some("local"),
+                "ShmemDistEmu" => Some("shmem-dist-emu"),
                 "Shmem" => Some("shmem"),
-                "ShmemOpt" => Some("shmem-opt"),
                 _ => None,
             };
         }

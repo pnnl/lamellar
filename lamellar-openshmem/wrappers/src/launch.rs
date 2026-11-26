@@ -81,7 +81,7 @@ pub fn parse(args: &[OsString]) -> Result<Opts, String> {
 }
 
 pub fn is_single_node(backend: &str) -> bool {
-    matches!(backend, "shmem" | "shmem-opt" | "local")
+    matches!(backend, "shmem-dist-emu" | "shmem" | "local")
 }
 
 fn env_nonempty(k: &str) -> Option<String> {
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn single_node_backends() {
-        for b in ["shmem", "shmem-opt", "local"] {
+        for b in ["shmem-dist-emu", "shmem", "local"] {
             assert!(is_single_node(b), "{b}");
         }
         for b in ["", "ucx-basic", "ucx", "libfabric-safe-basic", "libfabric", "rofi"] {

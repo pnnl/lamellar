@@ -1,4 +1,4 @@
-use crate::lamellae::shmem_opt_lamellae::atomic::{ShmemOptAtomicCompareExchangeFuture, ShmemOptAtomicFetchFuture, ShmemOptAtomicFuture};
+use crate::lamellae::shmem_lamellae::atomic::{ShmemAtomicCompareExchangeFuture, ShmemAtomicFetchFuture, ShmemAtomicFuture};
 #[cfg(feature = "enable-libfabric-safe-basic")]
 use crate::lamellae::libfabric_safe_basic_lamellae::atomic::{
     LibfabricSafeBasicAtomicCompareExchangeFuture, LibfabricSafeBasicAtomicFetchFuture, LibfabricSafeBasicAtomicFuture,
@@ -33,8 +33,8 @@ use crate::{
         local_lamellae::atomic::{
             LocalAtomicCompareExchangeFuture, LocalAtomicFetchFuture, LocalAtomicFuture,
         },
-        shmem_lamellae::atomic::{
-            ShmemAtomicCompareExchangeFuture, ShmemAtomicFetchFuture, ShmemAtomicFuture,
+        shmem_dist_emu_lamellae::atomic::{
+            ShmemDistEmuAtomicCompareExchangeFuture, ShmemDistEmuAtomicFetchFuture, ShmemDistEmuAtomicFuture,
         },
         CommAllocAddr,
     },
@@ -145,8 +145,8 @@ pub(crate) enum AtomicOpFuture<T> {
     Ucx(#[pin] UcxAtomicFuture<T>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCAtomicFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuAtomicFuture<T>),
     Shmem(#[pin] ShmemAtomicFuture<T>),
-    ShmemOpt(#[pin] ShmemOptAtomicFuture<T>),
     Local(#[pin] LocalAtomicFuture<T>),
 }
 
@@ -166,8 +166,8 @@ impl<T: Remote> AtomicOpHandle<T> {
             AtomicOpFuture::Ucx(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             AtomicOpFuture::RofiC(f) => f.block(),
+            AtomicOpFuture::ShmemDistEmu(f) => f.block(),
             AtomicOpFuture::Shmem(f) => f.block(),
-            AtomicOpFuture::ShmemOpt(f) => f.block(),
             AtomicOpFuture::Local(f) => f.block(),
         }
     }
@@ -191,8 +191,8 @@ impl<T: Remote> AtomicOpHandle<T> {
             AtomicOpFuture::Ucx(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             AtomicOpFuture::RofiC(f) => f.spawn(),
+            AtomicOpFuture::ShmemDistEmu(f) => f.spawn(),
             AtomicOpFuture::Shmem(f) => f.spawn(),
-            AtomicOpFuture::ShmemOpt(f) => f.spawn(),
             AtomicOpFuture::Local(f) => f.spawn(),
         }
     }
@@ -216,8 +216,8 @@ impl<T: Remote> Future for AtomicOpHandle<T> {
             AtomicOpFutureProj::Ucx(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             AtomicOpFutureProj::RofiC(f) => f.poll(cx),
+            AtomicOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             AtomicOpFutureProj::Shmem(f) => f.poll(cx),
-            AtomicOpFutureProj::ShmemOpt(f) => f.poll(cx),
             AtomicOpFutureProj::Local(f) => f.poll(cx),
         }
     }
@@ -249,8 +249,8 @@ pub(crate) enum AtomicFetchOpFuture<T> {
     Ucx(#[pin] UcxAtomicFetchFuture<T>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCAtomicFetchFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuAtomicFetchFuture<T>),
     Shmem(#[pin] ShmemAtomicFetchFuture<T>),
-    ShmemOpt(#[pin] ShmemOptAtomicFetchFuture<T>),
     Local(#[pin] LocalAtomicFetchFuture<T>),
 }
 
@@ -270,8 +270,8 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
             AtomicFetchOpFuture::Ucx(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             AtomicFetchOpFuture::RofiC(f) => f.block(),
+            AtomicFetchOpFuture::ShmemDistEmu(f) => f.block(),
             AtomicFetchOpFuture::Shmem(f) => f.block(),
-            AtomicFetchOpFuture::ShmemOpt(f) => f.block(),
             AtomicFetchOpFuture::Local(f) => f.block(),
         }
     }
@@ -295,8 +295,8 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
             AtomicFetchOpFuture::Ucx(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             AtomicFetchOpFuture::RofiC(f) => f.spawn(),
+            AtomicFetchOpFuture::ShmemDistEmu(f) => f.spawn(),
             AtomicFetchOpFuture::Shmem(f) => f.spawn(),
-            AtomicFetchOpFuture::ShmemOpt(f) => f.spawn(),
             AtomicFetchOpFuture::Local(f) => f.spawn(),
         }
     }
@@ -320,8 +320,8 @@ impl<T: Remote> Future for AtomicFetchOpHandle<T> {
             AtomicFetchOpFutureProj::Ucx(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             AtomicFetchOpFutureProj::RofiC(f) => f.poll(cx),
+            AtomicFetchOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             AtomicFetchOpFutureProj::Shmem(f) => f.poll(cx),
-            AtomicFetchOpFutureProj::ShmemOpt(f) => f.poll(cx),
             AtomicFetchOpFutureProj::Local(f) => f.poll(cx),
         }
     }
@@ -355,8 +355,8 @@ pub(crate) enum AtomicCompareExchangeFuture<T> {
     Ucx(#[pin] UcxAtomicCompareExchangeFuture<T>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCAtomicCompareExchangeFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuAtomicCompareExchangeFuture<T>),
     Shmem(#[pin] ShmemAtomicCompareExchangeFuture<T>),
-    ShmemOpt(#[pin] ShmemOptAtomicCompareExchangeFuture<T>),
     Local(#[pin] LocalAtomicCompareExchangeFuture<T>),
 }
 
@@ -378,8 +378,8 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFuture::Ucx(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             AtomicCompareExchangeFuture::RofiC(f) => f.block(),
+            AtomicCompareExchangeFuture::ShmemDistEmu(f) => f.block(),
             AtomicCompareExchangeFuture::Shmem(f) => f.block(),
-            AtomicCompareExchangeFuture::ShmemOpt(f) => f.block(),
             AtomicCompareExchangeFuture::Local(f) => f.block(),
         }
     }
@@ -404,8 +404,8 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFuture::Ucx(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             AtomicCompareExchangeFuture::RofiC(f) => f.spawn(),
+            AtomicCompareExchangeFuture::ShmemDistEmu(f) => f.spawn(),
             AtomicCompareExchangeFuture::Shmem(f) => f.spawn(),
-            AtomicCompareExchangeFuture::ShmemOpt(f) => f.spawn(),
             AtomicCompareExchangeFuture::Local(f) => f.spawn(),
         }
     }
@@ -429,8 +429,8 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFutureProj::Ucx(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             AtomicCompareExchangeFutureProj::RofiC(f) => f.poll(cx),
+            AtomicCompareExchangeFutureProj::ShmemDistEmu(f) => f.poll(cx),
             AtomicCompareExchangeFutureProj::Shmem(f) => f.poll(cx),
-            AtomicCompareExchangeFutureProj::ShmemOpt(f) => f.poll(cx),
             AtomicCompareExchangeFutureProj::Local(f) => f.poll(cx),
         }
     }

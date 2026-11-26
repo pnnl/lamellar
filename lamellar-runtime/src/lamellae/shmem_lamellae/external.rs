@@ -15,7 +15,7 @@
 //! allocations (no collectives).
 //!
 //! What this changes, besides the registration itself (see the module docs of the user-facing switch,
-//! `LAMELLAR_SHMEM_OPT_EXTERNAL`): the range becomes shared memory. A child created by `fork()` shares it with its
+//! `LAMELLAR_SHMEM_EXTERNAL`): the range becomes shared memory. A child created by `fork()` shares it with its
 //! parent; the range is backed by tmpfs pages (no transparent huge pages unless tmpfs is configured for them); it
 //! counts as shared memory in cgroup accounting.
 //!
@@ -32,14 +32,14 @@ use crate::lamellae::comm::{
     CommAllocAddr,
 };
 
-use super::heap::ShmemOptHeap;
+use super::heap::ShmemHeap;
 
 /// Registration ids; registrations are collective and ordered, so every PE draws the same sequence.
 static EXT_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Remapping the caller's memory is invasive (see the module docs), so it is opt-in at the runtime level.
 pub(crate) fn enabled() -> bool {
-    std::env::var("LAMELLAR_SHMEM_OPT_EXTERNAL")
+    std::env::var("LAMELLAR_SHMEM_EXTERNAL")
         .map(|v| v == "1")
         .unwrap_or(false)
 }
@@ -64,16 +64,16 @@ impl Drop for ExternInner {
 }
 
 #[derive(Clone)]
-pub(crate) struct ShmemOptExternAlloc {
+pub(crate) struct ShmemExternAlloc {
     inner: Arc<ExternInner>,
 }
 
-unsafe impl Send for ShmemOptExternAlloc {}
-unsafe impl Sync for ShmemOptExternAlloc {}
+unsafe impl Send for ShmemExternAlloc {}
+unsafe impl Sync for ShmemExternAlloc {}
 
-impl std::fmt::Debug for ShmemOptExternAlloc {
+impl std::fmt::Debug for ShmemExternAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShmemOptExternAlloc")
+        f.debug_struct("ShmemExternAlloc")
             .field("my_pe", &self.inner.my_pe)
             .field("num_pes", &self.inner.num_pes)
             .field("len", &self.inner.len)
@@ -83,7 +83,7 @@ impl std::fmt::Debug for ShmemOptExternAlloc {
 }
 
 // The methods below are what the allocation dispatch (`comm/alloc.rs`) and the generated RDMA/atomic impls call.
-impl ShmemOptExternAlloc {
+impl ShmemExternAlloc {
     pub(crate) fn num_pes(&self) -> usize {
         self.inner.num_pes
     }
@@ -156,13 +156,13 @@ fn covered_until(maps: &[(usize, usize)], addr: usize) -> Option<usize> {
 /// Collectively make `len` bytes at `ptr` reachable by every PE (see the module docs). Every PE must call this, in the
 /// same order relative to other collective allocations. `ptr` may differ between PEs.
 pub(super) fn register(
-    heap: &ShmemOptHeap,
+    heap: &ShmemHeap,
     my_pe: usize,
     num_pes: usize,
     job_id: usize,
     ptr: *mut u8,
     len: usize,
-) -> AllocResult<ShmemOptExternAlloc> {
+) -> AllocResult<ShmemExternAlloc> {
     register_with(&|| heap.barrier(), my_pe, num_pes, job_id, ptr, len)
 }
 
@@ -176,10 +176,10 @@ pub(crate) fn register_with(
     job_id: usize,
     ptr: *mut u8,
     len: usize,
-) -> AllocResult<ShmemOptExternAlloc> {
+) -> AllocResult<ShmemExternAlloc> {
     if !enabled() {
         return Err(AllocError::Unsupported(
-            "shmem-opt external registration is off (set LAMELLAR_SHMEM_OPT_EXTERNAL=1: it turns the range into shared memory)",
+            "shmem-opt external registration is off (set LAMELLAR_SHMEM_EXTERNAL=1: it turns the range into shared memory)",
         ));
     }
     let page = page_size();
@@ -288,7 +288,7 @@ pub(crate) fn register_with(
         libc::close(fd);
     }
 
-    Ok(ShmemOptExternAlloc {
+    Ok(ShmemExternAlloc {
         inner: Arc::new(ExternInner {
             my_pe,
             num_pes,

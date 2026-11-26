@@ -78,7 +78,7 @@
 //!   own, in memfd memory, and the others attach it); `shared` puts the data of every PE of an allocation in one segment, which
 //!   is slower to first-touch (the page allocation of one shared file serializes). With `perpe`, `LAMELLAR_ON_NODE_SHM_BACKING=xpmem`
 //!   uses xpmem regions instead of memfd segments
-//! - `LAMELLAR_SHMEM_OPT_BACKING` - the backing of the `shmem-opt` backend's symmetric heap: `tmpfs` (default) or `xpmem`
+//! - `LAMELLAR_SHMEM_BACKING` - the backing of the `shmem-opt` backend's symmetric heap: `tmpfs` (default) or `xpmem`
 //!   (anonymous memory exported with xpmem; measured slower than tmpfs for bulk remote reads)
 //! - `LAMELLAR_CMD_QUEUE` - selects the command queue protocol variant
 //!     - possible values
@@ -184,8 +184,8 @@ pub fn available_backends() -> Vec<&'static str> {
     if cfg!(feature = "enable-ucx") {
         backends.push("ucx");
     }
+    backends.push("shmem-dist-emu");
     backends.push("shmem");
-    backends.push("shmem-opt");
     backends.push("local");
     backends
 }

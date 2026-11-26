@@ -1,5 +1,5 @@
-use crate::lamellae::shmem_opt_lamellae::external::ShmemOptExternAlloc;
-use crate::lamellae::shmem_opt_lamellae::fabric::{OneSidedShmemOptAlloc, ShmemOptAlloc};
+use crate::lamellae::shmem_lamellae::external::ShmemExternAlloc;
+use crate::lamellae::shmem_lamellae::fabric::{OneSidedShmemAlloc, ShmemAlloc};
 use crate::lamellae::collective::{
     BroadcastInput, CollectiveAllGatherIntoBufferOpHandle, CollectiveAllGatherOpHandle,
     CollectiveAllReduceInPlaceOpHandle, CollectiveAllReduceIntoBufferOpHandle,
@@ -35,7 +35,7 @@ use crate::{
     active_messaging::AMCounters,
     lamellae::{
         local_lamellae::comm::LocalAlloc,
-        shmem_lamellae::fabric::{OneSidedShmemAlloc, ShmemAlloc},
+        shmem_dist_emu_lamellae::fabric::{OneSidedShmemDistEmuAlloc, ShmemDistEmuAlloc},
         AtomicOp, CommAllocAtomic, CommAllocRdma, CommSlice, RdmaGetBufferHandle, RdmaGetHandle,
         RdmaGetIntoBufferHandle,
     },
@@ -134,12 +134,12 @@ pub(crate) enum CommAllocInner {
     /// of a transfer; using it as the remote target panics.
     Raw(usize, usize), //address, size
     LocalAlloc(Arc<LocalAlloc>),
+    ShmemDistEmuAlloc(ShmemDistEmuAlloc),
     ShmemAlloc(ShmemAlloc),
-    ShmemOptAlloc(ShmemOptAlloc),
     /// Caller-owned memory (e.g. `.data`/`.bss`) made shared with the other PEs; RMA and atomics only.
-    ShmemOptExternAlloc(ShmemOptExternAlloc),
+    ShmemExternAlloc(ShmemExternAlloc),
+    OneSidedShmemDistEmuAlloc(OneSidedShmemDistEmuAlloc),
     OneSidedShmemAlloc(OneSidedShmemAlloc),
-    OneSidedShmemOptAlloc(OneSidedShmemOptAlloc),
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasicAlloc(LibfabricBasicAlloc),
     #[cfg(feature = "enable-libfabric")]
@@ -172,8 +172,8 @@ impl CommAllocInner {
     // `pe` and `addr` are only read by the backends that can load a peer's memory directly
     pub(crate) fn peer_addr(&self, pe: usize, addr: usize) -> Option<usize> {
         match self {
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => inner_alloc.peer_copy_addr(pe, addr),
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => inner_alloc.peer_copy_addr(pe, addr),
+            CommAllocInner::ShmemAlloc(inner_alloc) => inner_alloc.peer_copy_addr(pe, addr),
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => inner_alloc.peer_copy_addr(pe, addr),
             _ => None,
         }
     }
@@ -187,10 +187,10 @@ impl CommAllocInner {
         match self {
             CommAllocInner::Raw(a, _) => CommAllocAddr(*a),
             CommAllocInner::LocalAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             CommAllocInner::ShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-ucx")]
             CommAllocInner::UcxAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-ucx")]
@@ -206,11 +206,11 @@ impl CommAllocInner {
         match self {
             CommAllocInner::Raw(addr, _) => CommAllocAddr(*addr),
             CommAllocInner::LocalAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             CommAllocInner::ShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -248,14 +248,14 @@ impl CommAllocInner {
         match self {
             CommAllocInner::Raw(_, _) => None,
             CommAllocInner::LocalAlloc(inner_alloc) => inner_alloc.leak(),
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => inner_alloc.leak(),
             CommAllocInner::ShmemAlloc(inner_alloc) => inner_alloc.leak(),
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => inner_alloc.leak(),
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => inner_alloc.leak(),
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => inner_alloc.leak(),
+            CommAllocInner::OneSidedShmemDistEmuAlloc(_inner_alloc) => {
+                panic!("OneSidedShmemDistEmuAlloc cannot be leaked")
+            }
             CommAllocInner::OneSidedShmemAlloc(_inner_alloc) => {
                 panic!("OneSidedShmemAlloc cannot be leaked")
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(_inner_alloc) => {
-                panic!("OneSidedShmemOptAlloc cannot be leaked")
             }
             #[cfg(feature = "enable-libfabric-basic")]
             CommAllocInner::LibfabricBasicAlloc(inner_alloc) => inner_alloc.leak(),
@@ -304,10 +304,10 @@ impl CommAllocInner {
         match self {
             CommAllocInner::Raw(_, sz) => *sz,
             CommAllocInner::LocalAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => inner_alloc.num_bytes(),
             CommAllocInner::ShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
             #[cfg(feature = "enable-ucx")]
             CommAllocInner::UcxAlloc(inner_alloc) => inner_alloc.num_bytes(),
             #[cfg(feature = "enable-ucx")]
@@ -323,11 +323,11 @@ impl CommAllocInner {
         match self {
             CommAllocInner::Raw(_, size) => *size,
             CommAllocInner::LocalAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => inner_alloc.num_bytes(),
             CommAllocInner::ShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => inner_alloc.num_bytes(),
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => inner_alloc.num_bytes(),
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => inner_alloc.num_bytes(),
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => inner_alloc.num_bytes(),
             #[cfg(feature = "enable-libfabric-basic")]
             CommAllocInner::LibfabricBasicAlloc(inner_alloc) => inner_alloc.num_bytes(),
             #[cfg(feature = "enable-libfabric")]
@@ -364,27 +364,27 @@ impl CommAllocInner {
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
             ),
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => CommAllocInner::ShmemDistEmuAlloc(
+                inner_alloc
+                    .sub_alloc(offset, size)
+                    .expect("Invalid sub allocation"),
+            ),
             CommAllocInner::ShmemAlloc(inner_alloc) => CommAllocInner::ShmemAlloc(
                 inner_alloc
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
             ),
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => CommAllocInner::ShmemOptAlloc(
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => CommAllocInner::ShmemExternAlloc(
                 inner_alloc
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
             ),
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => CommAllocInner::ShmemOptExternAlloc(
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => CommAllocInner::OneSidedShmemDistEmuAlloc(
                 inner_alloc
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
             ),
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => CommAllocInner::OneSidedShmemAlloc(
-                inner_alloc
-                    .sub_alloc(offset, size)
-                    .expect("Invalid sub allocation"),
-            ),
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => CommAllocInner::OneSidedShmemOptAlloc(
                 inner_alloc
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
@@ -482,19 +482,19 @@ impl CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.wait();
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                inner_alloc.wait();
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.wait();
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -607,19 +607,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -686,19 +686,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -760,19 +760,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -840,19 +840,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -918,19 +918,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -997,19 +997,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1070,19 +1070,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1149,19 +1149,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1226,19 +1226,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1306,19 +1306,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1380,19 +1380,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1461,19 +1461,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1540,19 +1540,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1620,19 +1620,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1699,19 +1699,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1777,19 +1777,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1860,19 +1860,19 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op(scheduler, counters, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -1939,19 +1939,19 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_blocking(scheduler, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -2012,19 +2012,19 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.atomic_op_unmanaged(op, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                inner_alloc.atomic_op_unmanaged(op, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_unmanaged(op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -2091,19 +2091,19 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.atomic_op_all(scheduler, counters, op, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                inner_alloc.atomic_op_all(scheduler, counters, op, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all(scheduler, counters, op, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -2164,19 +2164,19 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.atomic_op_all_unmanaged(op, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                inner_alloc.atomic_op_all_unmanaged(op, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_op_all_unmanaged(op, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -2244,19 +2244,19 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -2323,19 +2323,19 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_fetch_op_blocking(scheduler, op, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-basic")]
@@ -2404,19 +2404,19 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange(scheduler, counters, current, new, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -2484,19 +2484,19 @@ impl CommAllocAtomic for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
-            CommAllocInner::ShmemOptExternAlloc(inner_alloc) => {
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemOptAlloc(inner_alloc) => {
                 inner_alloc.atomic_compare_exchange_blocking(scheduler, current, new, pe, offset)
             }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -2567,16 +2567,16 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.reduce_all(scheduler, counters, index, len, op)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.reduce_all(scheduler, counters, index, len, op)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_all(scheduler, counters, index, len, op)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.reduce_all(scheduler, counters, index, len, op)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -2633,16 +2633,16 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_into_buffer(scheduler, counters, index, len, op, buffer)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.reduce_all_into_buffer(scheduler, counters, index, len, op, buffer)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_into_buffer(scheduler, counters, index, len, op, buffer)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.reduce_all_into_buffer(scheduler, counters, index, len, op, buffer)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -2697,16 +2697,16 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_in_place(scheduler, counters, src_and_dst, op)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.reduce_all_in_place(scheduler, counters, src_and_dst, op)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_all_in_place(scheduler, counters, src_and_dst, op)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.reduce_all_in_place(scheduler, counters, src_and_dst, op)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -2770,16 +2770,16 @@ impl CommAllocCollectiveReduce for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.reduce(scheduler, counters, op, index, len, root_pe)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.reduce(scheduler, counters, op, index, len, root_pe)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce(scheduler, counters, op, index, len, root_pe)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.reduce(scheduler, counters, op, index, len, root_pe)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -2835,16 +2835,16 @@ impl CommAllocCollectiveReduce for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.reduce_into_buffer(scheduler, counters, op, index, len, root_or_buffer)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.reduce_into_buffer(scheduler, counters, op, index, len, root_or_buffer)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_into_buffer(scheduler, counters, op, index, len, root_or_buffer)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.reduce_into_buffer(scheduler, counters, op, index, len, root_or_buffer)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -2899,10 +2899,10 @@ impl CommAllocCollectiveReduce for CommAllocInner {
     //         // CommAllocInner::LocalAlloc(inner_alloc) => {
     //         //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
     //         // }
-    //         // CommAllocInner::ShmemAlloc(inner_alloc) => {
+    //         // CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
     //         //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
     //         // }
-    //         // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+    //         // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
     //         //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
     //         // }
     //         #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -2943,16 +2943,16 @@ impl CommAllocCollectiveAllGather for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.gather_all(scheduler, counters, index, len)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.gather_all(scheduler, counters, index, len)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.gather_all(scheduler, counters, index, len)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.gather_all(scheduler, counters, index, len)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3007,16 +3007,16 @@ impl CommAllocCollectiveAllGather for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.gather_all_into_buffer(scheduler, counters, index, len, buffer)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.gather_all_into_buffer(scheduler, counters, index, len, buffer)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.gather_all_into_buffer(scheduler, counters, index, len, buffer)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.gather_all_into_buffer(scheduler, counters, index, len, buffer)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3074,16 +3074,16 @@ impl CommAllocCollectiveGather for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.gather(scheduler, counters, index, len, root_pe)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.gather(scheduler, counters, index, len, root_pe)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.gather(scheduler, counters, index, len, root_pe)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.gather(scheduler, counters, index, len, root_pe)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3138,16 +3138,16 @@ impl CommAllocCollectiveGather for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.gather_into_buffer(scheduler, counters, index, len, root_or_buffer)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.gather_into_buffer(scheduler, counters, index, len, root_or_buffer)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.gather_into_buffer(scheduler, counters, index, len, root_or_buffer)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.gather_into_buffer(scheduler, counters, index, len, root_or_buffer)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3205,16 +3205,16 @@ impl CommAllocCollectiveAllToAll for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.alltoall(scheduler, counters, index, len)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.alltoall(scheduler, counters, index, len)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.alltoall(scheduler, counters, index, len)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.alltoall(scheduler, counters, index, len)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3270,16 +3270,16 @@ impl CommAllocCollectiveAllToAll for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.alltoall_into_buffer(scheduler, counters, index, len, buffer)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.alltoall_into_buffer(scheduler, counters, index, len, buffer)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.alltoall_into_buffer(scheduler, counters, index, len, buffer)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.alltoall_into_buffer(scheduler, counters, index, len, buffer)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3328,16 +3328,16 @@ impl CommAllocCollectiveBroadcast for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.broadcast(scheduler, counters, src_or_root_pe, len)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.broadcast(scheduler, counters, src_or_root_pe, len)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.broadcast(scheduler, counters, src_or_root_pe, len)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.broadcast(scheduler, counters, src_or_root_pe, len)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3391,16 +3391,16 @@ impl CommAllocCollectiveBroadcast for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.broadcast_into_buffer(scheduler, counters, root_or_buffer, len)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.broadcast_into_buffer(scheduler, counters, root_or_buffer, len)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.broadcast_into_buffer(scheduler, counters, root_or_buffer, len)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.broadcast_into_buffer(scheduler, counters, root_or_buffer, len)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3457,16 +3457,16 @@ impl CommAllocCollectiveScatter for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.scatter(scheduler, counters, src_or_root_pe, len)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.scatter(scheduler, counters, src_or_root_pe, len)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.scatter(scheduler, counters, src_or_root_pe, len)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.scatter(scheduler, counters, src_or_root_pe, len)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3522,16 +3522,16 @@ impl CommAllocCollectiveScatter for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.scatter_into_buffer(scheduler, counters, buf, src_or_root_pe, len)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.scatter_into_buffer(scheduler, counters, buf, src_or_root_pe, len)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.scatter_into_buffer(scheduler, counters, buf, src_or_root_pe, len)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.scatter_into_buffer(scheduler, counters, buf, src_or_root_pe, len)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3589,16 +3589,16 @@ impl CommAllocCollectiveReduceScatter for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter(scheduler, counters, op, index, len)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.reduce_scatter(scheduler, counters, op, index, len)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter(scheduler, counters, op, index, len)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.reduce_scatter(scheduler, counters, op, index, len)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -3654,16 +3654,16 @@ impl CommAllocCollectiveReduceScatter for CommAllocInner {
             CommAllocInner::LocalAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter_into_buffer(scheduler, counters, op, index, len, buffer)
             }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                inner_alloc.reduce_scatter_into_buffer(scheduler, counters, op, index, len, buffer)
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => {
                 inner_alloc.reduce_scatter_into_buffer(scheduler, counters, op, index, len, buffer)
             }
-            CommAllocInner::ShmemOptAlloc(inner_alloc) => {
-                inner_alloc.reduce_scatter_into_buffer(scheduler, counters, op, index, len, buffer)
-            }
-            CommAllocInner::ShmemOptExternAlloc(_inner_alloc) => {
+            CommAllocInner::ShmemExternAlloc(_inner_alloc) => {
                 panic!("collective operations are not supported on externally registered memory")
             }
-            // CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+            // CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
             //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
             // }
             #[cfg(feature = "enable-libfabric-safe-basic")]

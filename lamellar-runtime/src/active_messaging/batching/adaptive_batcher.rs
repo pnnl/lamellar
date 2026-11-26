@@ -40,8 +40,8 @@ fn high_water(backend: crate::lamellae::Backend) -> usize {
         return hw;
     }
     match backend {
-        Backend::Shmem | Backend::Local => 256 * 1024,
-        Backend::ShmemOpt => 1024 * 1024,
+        Backend::ShmemDistEmu | Backend::Local => 256 * 1024,
+        Backend::Shmem => 1024 * 1024,
         #[allow(unreachable_patterns)]
         _ => 4 * 1024 * 1024,
     }

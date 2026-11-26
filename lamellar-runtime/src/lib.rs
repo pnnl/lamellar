@@ -85,7 +85,7 @@
 //!         .with_lamellae( Default::default() ) //if "enable-rofi-c" feature is active default is rofi, otherwise  default is `Local`
 //!         //.with_lamellae( Backend::RofiC ) //explicity set the lamellae backend to rofi,
 //!         //.with_lamellae( Backend::Local ) //explicity set the lamellae backend to local
-//!         //.with_lamellae( Backend::Shmem ) //explicity set the lamellae backend to use shared memory
+//!         //.with_lamellae( Backend::ShmemDistEmu ) //explicity set the lamellae backend to use shared memory
 //!         .build();
 //! }
 //! ```

@@ -766,7 +766,7 @@ impl Scheduler {
 
         // auto: the stream ring only exists on shmem-opt, everything else gets adaptive
         let batcher_name = match config().batcher.as_str() {
-            "auto" if matches!(backend, crate::lamellae::Backend::ShmemOpt) => "stream",
+            "auto" if matches!(backend, crate::lamellae::Backend::Shmem) => "stream",
             "auto" => "adaptive",
             b => b,
         };

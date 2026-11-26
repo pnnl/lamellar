@@ -3,11 +3,11 @@
 /// global and static data takes through `lamellar-openshmem`, so a backend that supports it can run such programs.
 ///
 /// Prints `PASSED` on every PE, or `UNSUPPORTED` where the backend has no external registration (the single-node `shmem`
-/// lamellae without `LAMELLAR_SHMEM_OPT_EXTERNAL=1`); exits non-zero on a wrong value.
+/// lamellae without `LAMELLAR_SHMEM_EXTERNAL=1`); exits non-zero on a wrong value.
 use lamellar::memregion::prelude::*;
 
 /// One page, page aligned: the shared-memory backends only register page-aligned ranges (and only with
-/// `LAMELLAR_SHMEM_OPT_EXTERNAL=1`, which the shim sets for them); the others take any range.
+/// `LAMELLAR_SHMEM_EXTERNAL=1`, which the shim sets for them); the others take any range.
 #[repr(align(4096))]
 struct Page {
     _words: [u64; LEN],

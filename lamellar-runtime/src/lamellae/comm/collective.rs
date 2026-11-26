@@ -67,6 +67,18 @@ use crate::lamellae::ucx_lamellae::collective::{
     UcxCollectiveScatterIntoBufferFuture,
 };
 
+use crate::lamellae::shmem_dist_emu_lamellae::collective::{
+    ShmemDistEmuCollectiveAllGatherFuture, ShmemDistEmuCollectiveAllGatherIntoBufferFuture,
+    ShmemDistEmuCollectiveAllReduceFuture, ShmemDistEmuCollectiveAllReduceInPlaceFuture,
+    ShmemDistEmuCollectiveAllReduceIntoBufferFuture, ShmemDistEmuCollectiveAllToAllFuture,
+    ShmemDistEmuCollectiveAllToAllIntoBufferFuture, ShmemDistEmuCollectiveBroadcastFuture,
+    ShmemDistEmuCollectiveBroadcastIntoBufferFuture, ShmemDistEmuCollectiveGatherFuture,
+    ShmemDistEmuCollectiveGatherIntoBufferFuture, ShmemDistEmuCollectiveReduceFuture,
+    ShmemDistEmuCollectiveReduceIntoBufferFuture, ShmemDistEmuCollectiveReduceScatterFuture,
+    ShmemDistEmuCollectiveReduceScatterIntoBufferFuture, ShmemDistEmuCollectiveScatterFuture,
+    ShmemDistEmuCollectiveScatterIntoBufferFuture,
+};
+
 use crate::lamellae::shmem_lamellae::collective::{
     ShmemCollectiveAllGatherFuture, ShmemCollectiveAllGatherIntoBufferFuture,
     ShmemCollectiveAllReduceFuture, ShmemCollectiveAllReduceInPlaceFuture,
@@ -77,18 +89,6 @@ use crate::lamellae::shmem_lamellae::collective::{
     ShmemCollectiveReduceIntoBufferFuture, ShmemCollectiveReduceScatterFuture,
     ShmemCollectiveReduceScatterIntoBufferFuture, ShmemCollectiveScatterFuture,
     ShmemCollectiveScatterIntoBufferFuture,
-};
-
-use crate::lamellae::shmem_opt_lamellae::collective::{
-    ShmemOptCollectiveAllGatherFuture, ShmemOptCollectiveAllGatherIntoBufferFuture,
-    ShmemOptCollectiveAllReduceFuture, ShmemOptCollectiveAllReduceInPlaceFuture,
-    ShmemOptCollectiveAllReduceIntoBufferFuture, ShmemOptCollectiveAllToAllFuture,
-    ShmemOptCollectiveAllToAllIntoBufferFuture, ShmemOptCollectiveBroadcastFuture,
-    ShmemOptCollectiveBroadcastIntoBufferFuture, ShmemOptCollectiveGatherFuture,
-    ShmemOptCollectiveGatherIntoBufferFuture, ShmemOptCollectiveReduceFuture,
-    ShmemOptCollectiveReduceIntoBufferFuture, ShmemOptCollectiveReduceScatterFuture,
-    ShmemOptCollectiveReduceScatterIntoBufferFuture, ShmemOptCollectiveScatterFuture,
-    ShmemOptCollectiveScatterIntoBufferFuture,
 };
 
 use crate::lamellae::local_lamellae::collective::{
@@ -170,8 +170,8 @@ pub(crate) enum CollectiveAllReduceOpFuture<T: Remote> {
     UcxBasic(#[pin] UcxBasicCollectiveAllReduceFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveAllReduceFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveAllReduceFuture<T>),
     Shmem(#[pin] ShmemCollectiveAllReduceFuture<T>),
-    ShmemOpt(#[pin] ShmemOptCollectiveAllReduceFuture<T>),
     Manual(#[pin] ManualCollectiveFuture<Vec<T>>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
@@ -193,8 +193,8 @@ impl<T: Remote> CollectiveAllReduceOpHandle<T> {
             CollectiveAllReduceOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllReduceOpFuture::Ucx(f) => f.block(),
+            CollectiveAllReduceOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveAllReduceOpFuture::Shmem(f) => f.block(),
-            CollectiveAllReduceOpFuture::ShmemOpt(f) => f.block(),
             CollectiveAllReduceOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceOpFuture::RofiC(f) => f.block(),
@@ -220,8 +220,8 @@ impl<T: Remote> CollectiveAllReduceOpHandle<T> {
             CollectiveAllReduceOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllReduceOpFuture::Ucx(f) => f.spawn(),
+            CollectiveAllReduceOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveAllReduceOpFuture::Shmem(f) => f.spawn(),
-            CollectiveAllReduceOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveAllReduceOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceOpFuture::RofiC(f) => f.spawn(),
@@ -247,8 +247,8 @@ impl<T: Remote> Future for CollectiveAllReduceOpHandle<T> {
             CollectiveAllReduceOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllReduceOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveAllReduceOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveAllReduceOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveAllReduceOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveAllReduceOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceOpFutureProj::RofiC(f) => f.poll(cx),
@@ -277,8 +277,8 @@ pub(crate) enum CollectiveAllReduceIntoBufferOpFuture<T: Remote, B: AsLamellarBu
     UcxBasic(#[pin] UcxBasicCollectiveAllReduceIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveAllReduceIntoBufferFuture<T, B>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveAllReduceIntoBufferFuture<T, B>),
     Shmem(#[pin] ShmemCollectiveAllReduceIntoBufferFuture<T, B>),
-    ShmemOpt(#[pin] ShmemOptCollectiveAllReduceIntoBufferFuture<T, B>),
     Manual(#[pin] ManualCollectiveFuture<()>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
@@ -300,8 +300,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceIntoBufferOpHandle<T,
             CollectiveAllReduceIntoBufferOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllReduceIntoBufferOpFuture::Ucx(f) => f.block(),
+            CollectiveAllReduceIntoBufferOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveAllReduceIntoBufferOpFuture::Shmem(f) => f.block(),
-            CollectiveAllReduceIntoBufferOpFuture::ShmemOpt(f) => f.block(),
             CollectiveAllReduceIntoBufferOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceIntoBufferOpFuture::RofiC(f) => f.block(),
@@ -327,8 +327,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceIntoBufferOpHandle<T,
             CollectiveAllReduceIntoBufferOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllReduceIntoBufferOpFuture::Ucx(f) => f.spawn(),
+            CollectiveAllReduceIntoBufferOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveAllReduceIntoBufferOpFuture::Shmem(f) => f.spawn(),
-            CollectiveAllReduceIntoBufferOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveAllReduceIntoBufferOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceIntoBufferOpFuture::RofiC(f) => f.spawn(),
@@ -354,8 +354,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllReduceIntoBuffer
             CollectiveAllReduceIntoBufferOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllReduceIntoBufferOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveAllReduceIntoBufferOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveAllReduceIntoBufferOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveAllReduceIntoBufferOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveAllReduceIntoBufferOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
@@ -384,8 +384,8 @@ pub(crate) enum CollectiveAllReduceInPlaceOpFuture<T: Remote, B: AsLamellarBuffe
     UcxBasic(#[pin] UcxBasicCollectiveAllReduceInPlaceFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveAllReduceInPlaceFuture<T, B>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveAllReduceInPlaceFuture<T, B>),
     Shmem(#[pin] ShmemCollectiveAllReduceInPlaceFuture<T, B>),
-    ShmemOpt(#[pin] ShmemOptCollectiveAllReduceInPlaceFuture<T, B>),
     Manual(#[pin] ManualCollectiveFuture<()>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
@@ -407,8 +407,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceInPlaceOpHandle<T, B>
             CollectiveAllReduceInPlaceOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllReduceInPlaceOpFuture::Ucx(f) => f.block(),
+            CollectiveAllReduceInPlaceOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveAllReduceInPlaceOpFuture::Shmem(f) => f.block(),
-            CollectiveAllReduceInPlaceOpFuture::ShmemOpt(f) => f.block(),
             CollectiveAllReduceInPlaceOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceInPlaceOpFuture::RofiC(f) => f.block(),
@@ -434,8 +434,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceInPlaceOpHandle<T, B>
             CollectiveAllReduceInPlaceOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllReduceInPlaceOpFuture::Ucx(f) => f.spawn(),
+            CollectiveAllReduceInPlaceOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveAllReduceInPlaceOpFuture::Shmem(f) => f.spawn(),
-            CollectiveAllReduceInPlaceOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveAllReduceInPlaceOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceInPlaceOpFuture::RofiC(f) => f.spawn(),
@@ -461,8 +461,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllReduceInPlaceOpH
             CollectiveAllReduceInPlaceOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllReduceInPlaceOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveAllReduceInPlaceOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveAllReduceInPlaceOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveAllReduceInPlaceOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveAllReduceInPlaceOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceInPlaceOpFutureProj::RofiC(f) => f.poll(cx),
@@ -491,8 +491,8 @@ pub(crate) enum CollectiveReduceOpFuture<T: Remote> {
     UcxBasic(#[pin] UcxBasicCollectiveReduceFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveReduceFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveReduceFuture<T>),
     Shmem(#[pin] ShmemCollectiveReduceFuture<T>),
-    ShmemOpt(#[pin] ShmemOptCollectiveReduceFuture<T>),
     Manual(#[pin] ManualCollectiveFuture<Option<Vec<T>>>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Option<Vec<T>>>),
@@ -514,8 +514,8 @@ impl<T: Remote> CollectiveReduceOpHandle<T> {
             CollectiveReduceOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceOpFuture::Ucx(f) => f.block(),
+            CollectiveReduceOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveReduceOpFuture::Shmem(f) => f.block(),
-            CollectiveReduceOpFuture::ShmemOpt(f) => f.block(),
             CollectiveReduceOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceOpFuture::RofiC(f) => f.block(),
@@ -541,8 +541,8 @@ impl<T: Remote> CollectiveReduceOpHandle<T> {
             CollectiveReduceOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceOpFuture::Ucx(f) => f.spawn(),
+            CollectiveReduceOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveReduceOpFuture::Shmem(f) => f.spawn(),
-            CollectiveReduceOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveReduceOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceOpFuture::RofiC(f) => f.spawn(),
@@ -568,8 +568,8 @@ impl<T: Remote> Future for CollectiveReduceOpHandle<T> {
             CollectiveReduceOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveReduceOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveReduceOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveReduceOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveReduceOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceOpFutureProj::RofiC(f) => f.poll(cx),
@@ -598,8 +598,8 @@ pub(crate) enum CollectiveReduceIntoBufferOpFuture<T: Remote, B: AsLamellarBuffe
     UcxBasic(#[pin] UcxBasicCollectiveReduceIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveReduceIntoBufferFuture<T, B>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveReduceIntoBufferFuture<T, B>),
     Shmem(#[pin] ShmemCollectiveReduceIntoBufferFuture<T, B>),
-    ShmemOpt(#[pin] ShmemOptCollectiveReduceIntoBufferFuture<T, B>),
     Manual(#[pin] ManualCollectiveFuture<()>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
@@ -621,8 +621,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceIntoBufferOpHandle<T, B>
             CollectiveReduceIntoBufferOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceIntoBufferOpFuture::Ucx(f) => f.block(),
+            CollectiveReduceIntoBufferOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveReduceIntoBufferOpFuture::Shmem(f) => f.block(),
-            CollectiveReduceIntoBufferOpFuture::ShmemOpt(f) => f.block(),
             CollectiveReduceIntoBufferOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceIntoBufferOpFuture::RofiC(f) => f.block(),
@@ -648,8 +648,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceIntoBufferOpHandle<T, B>
             CollectiveReduceIntoBufferOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceIntoBufferOpFuture::Ucx(f) => f.spawn(),
+            CollectiveReduceIntoBufferOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveReduceIntoBufferOpFuture::Shmem(f) => f.spawn(),
-            CollectiveReduceIntoBufferOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveReduceIntoBufferOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceIntoBufferOpFuture::RofiC(f) => f.spawn(),
@@ -675,8 +675,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveReduceIntoBufferOpH
             CollectiveReduceIntoBufferOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceIntoBufferOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveReduceIntoBufferOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveReduceIntoBufferOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveReduceIntoBufferOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveReduceIntoBufferOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
@@ -705,8 +705,8 @@ pub(crate) enum CollectiveAllGatherOpFuture<T: Remote> {
     UcxBasic(#[pin] UcxBasicCollectiveAllGatherFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveAllGatherFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveAllGatherFuture<T>),
     Shmem(#[pin] ShmemCollectiveAllGatherFuture<T>),
-    ShmemOpt(#[pin] ShmemOptCollectiveAllGatherFuture<T>),
     Manual(#[pin] ManualCollectiveFuture<Vec<T>>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
@@ -728,8 +728,8 @@ impl<T: Remote> CollectiveAllGatherOpHandle<T> {
             CollectiveAllGatherOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllGatherOpFuture::Ucx(f) => f.block(),
+            CollectiveAllGatherOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveAllGatherOpFuture::Shmem(f) => f.block(),
-            CollectiveAllGatherOpFuture::ShmemOpt(f) => f.block(),
             CollectiveAllGatherOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherOpFuture::RofiC(f) => f.block(),
@@ -755,8 +755,8 @@ impl<T: Remote> CollectiveAllGatherOpHandle<T> {
             CollectiveAllGatherOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllGatherOpFuture::Ucx(f) => f.spawn(),
+            CollectiveAllGatherOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveAllGatherOpFuture::Shmem(f) => f.spawn(),
-            CollectiveAllGatherOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveAllGatherOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherOpFuture::RofiC(f) => f.spawn(),
@@ -782,8 +782,8 @@ impl<T: Remote> Future for CollectiveAllGatherOpHandle<T> {
             CollectiveAllGatherOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllGatherOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveAllGatherOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveAllGatherOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveAllGatherOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveAllGatherOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherOpFutureProj::RofiC(f) => f.poll(cx),
@@ -812,8 +812,8 @@ pub(crate) enum CollectiveAllGatherIntoBufferOpFuture<T: Remote, B: AsLamellarBu
     UcxBasic(#[pin] UcxBasicCollectiveAllGatherIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveAllGatherIntoBufferFuture<T, B>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveAllGatherIntoBufferFuture<T, B>),
     Shmem(#[pin] ShmemCollectiveAllGatherIntoBufferFuture<T, B>),
-    ShmemOpt(#[pin] ShmemOptCollectiveAllGatherIntoBufferFuture<T, B>),
     Manual(#[pin] ManualCollectiveFuture<()>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
@@ -835,8 +835,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllGatherIntoBufferOpHandle<T,
             CollectiveAllGatherIntoBufferOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllGatherIntoBufferOpFuture::Ucx(f) => f.block(),
+            CollectiveAllGatherIntoBufferOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveAllGatherIntoBufferOpFuture::Shmem(f) => f.block(),
-            CollectiveAllGatherIntoBufferOpFuture::ShmemOpt(f) => f.block(),
             CollectiveAllGatherIntoBufferOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherIntoBufferOpFuture::RofiC(f) => f.block(),
@@ -862,8 +862,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllGatherIntoBufferOpHandle<T,
             CollectiveAllGatherIntoBufferOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllGatherIntoBufferOpFuture::Ucx(f) => f.spawn(),
+            CollectiveAllGatherIntoBufferOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveAllGatherIntoBufferOpFuture::Shmem(f) => f.spawn(),
-            CollectiveAllGatherIntoBufferOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveAllGatherIntoBufferOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherIntoBufferOpFuture::RofiC(f) => f.spawn(),
@@ -889,8 +889,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllGatherIntoBuffer
             CollectiveAllGatherIntoBufferOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllGatherIntoBufferOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveAllGatherIntoBufferOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveAllGatherIntoBufferOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveAllGatherIntoBufferOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveAllGatherIntoBufferOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
@@ -919,8 +919,8 @@ pub(crate) enum CollectiveGatherOpFuture<T: Remote> {
     UcxBasic(#[pin] UcxBasicCollectiveGatherFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveGatherFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveGatherFuture<T>),
     Shmem(#[pin] ShmemCollectiveGatherFuture<T>),
-    ShmemOpt(#[pin] ShmemOptCollectiveGatherFuture<T>),
     Manual(#[pin] ManualCollectiveFuture<Option<Vec<T>>>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Option<Vec<T>>>),
@@ -942,8 +942,8 @@ impl<T: Remote> CollectiveGatherOpHandle<T> {
             CollectiveGatherOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveGatherOpFuture::Ucx(f) => f.block(),
+            CollectiveGatherOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveGatherOpFuture::Shmem(f) => f.block(),
-            CollectiveGatherOpFuture::ShmemOpt(f) => f.block(),
             CollectiveGatherOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherOpFuture::RofiC(f) => f.block(),
@@ -969,8 +969,8 @@ impl<T: Remote> CollectiveGatherOpHandle<T> {
             CollectiveGatherOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveGatherOpFuture::Ucx(f) => f.spawn(),
+            CollectiveGatherOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveGatherOpFuture::Shmem(f) => f.spawn(),
-            CollectiveGatherOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveGatherOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherOpFuture::RofiC(f) => f.spawn(),
@@ -996,8 +996,8 @@ impl<T: Remote> Future for CollectiveGatherOpHandle<T> {
             CollectiveGatherOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveGatherOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveGatherOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveGatherOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveGatherOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveGatherOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherOpFutureProj::RofiC(f) => f.poll(cx),
@@ -1026,8 +1026,8 @@ pub(crate) enum CollectiveGatherIntoBufferOpFuture<T: Remote, B: AsLamellarBuffe
     UcxBasic(#[pin] UcxBasicCollectiveGatherIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveGatherIntoBufferFuture<T, B>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveGatherIntoBufferFuture<T, B>),
     Shmem(#[pin] ShmemCollectiveGatherIntoBufferFuture<T, B>),
-    ShmemOpt(#[pin] ShmemOptCollectiveGatherIntoBufferFuture<T, B>),
     Manual(#[pin] ManualCollectiveFuture<()>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
@@ -1049,8 +1049,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveGatherIntoBufferOpHandle<T, B>
             CollectiveGatherIntoBufferOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveGatherIntoBufferOpFuture::Ucx(f) => f.block(),
+            CollectiveGatherIntoBufferOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveGatherIntoBufferOpFuture::Shmem(f) => f.block(),
-            CollectiveGatherIntoBufferOpFuture::ShmemOpt(f) => f.block(),
             CollectiveGatherIntoBufferOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherIntoBufferOpFuture::RofiC(f) => f.block(),
@@ -1076,8 +1076,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveGatherIntoBufferOpHandle<T, B>
             CollectiveGatherIntoBufferOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveGatherIntoBufferOpFuture::Ucx(f) => f.spawn(),
+            CollectiveGatherIntoBufferOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveGatherIntoBufferOpFuture::Shmem(f) => f.spawn(),
-            CollectiveGatherIntoBufferOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveGatherIntoBufferOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherIntoBufferOpFuture::RofiC(f) => f.spawn(),
@@ -1103,8 +1103,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveGatherIntoBufferOpH
             CollectiveGatherIntoBufferOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveGatherIntoBufferOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveGatherIntoBufferOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveGatherIntoBufferOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveGatherIntoBufferOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveGatherIntoBufferOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
@@ -1133,8 +1133,8 @@ pub(crate) enum CollectiveAllToAllOpFuture<T: Remote> {
     UcxBasic(#[pin] UcxBasicCollectiveAllToAllFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveAllToAllFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveAllToAllFuture<T>),
     Shmem(#[pin] ShmemCollectiveAllToAllFuture<T>),
-    ShmemOpt(#[pin] ShmemOptCollectiveAllToAllFuture<T>),
     Manual(#[pin] ManualCollectiveFuture<Vec<T>>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
@@ -1156,8 +1156,8 @@ impl<T: Remote> CollectiveAllToAllOpHandle<T> {
             CollectiveAllToAllOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllToAllOpFuture::Ucx(f) => f.block(),
+            CollectiveAllToAllOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveAllToAllOpFuture::Shmem(f) => f.block(),
-            CollectiveAllToAllOpFuture::ShmemOpt(f) => f.block(),
             CollectiveAllToAllOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllOpFuture::RofiC(f) => f.block(),
@@ -1183,8 +1183,8 @@ impl<T: Remote> CollectiveAllToAllOpHandle<T> {
             CollectiveAllToAllOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllToAllOpFuture::Ucx(f) => f.spawn(),
+            CollectiveAllToAllOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveAllToAllOpFuture::Shmem(f) => f.spawn(),
-            CollectiveAllToAllOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveAllToAllOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllOpFuture::RofiC(f) => f.spawn(),
@@ -1210,8 +1210,8 @@ impl<T: Remote> Future for CollectiveAllToAllOpHandle<T> {
             CollectiveAllToAllOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllToAllOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveAllToAllOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveAllToAllOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveAllToAllOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveAllToAllOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllOpFutureProj::RofiC(f) => f.poll(cx),
@@ -1240,8 +1240,8 @@ pub(crate) enum CollectiveAllToAllIntoBufferOpFuture<T: Remote, B: AsLamellarBuf
     UcxBasic(#[pin] UcxBasicCollectiveAllToAllIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveAllToAllIntoBufferFuture<T, B>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveAllToAllIntoBufferFuture<T, B>),
     Shmem(#[pin] ShmemCollectiveAllToAllIntoBufferFuture<T, B>),
-    ShmemOpt(#[pin] ShmemOptCollectiveAllToAllIntoBufferFuture<T, B>),
     Manual(#[pin] ManualCollectiveFuture<()>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
@@ -1263,8 +1263,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllToAllIntoBufferOpHandle<T, 
             CollectiveAllToAllIntoBufferOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllToAllIntoBufferOpFuture::Ucx(f) => f.block(),
+            CollectiveAllToAllIntoBufferOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveAllToAllIntoBufferOpFuture::Shmem(f) => f.block(),
-            CollectiveAllToAllIntoBufferOpFuture::ShmemOpt(f) => f.block(),
             CollectiveAllToAllIntoBufferOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllIntoBufferOpFuture::RofiC(f) => f.block(),
@@ -1290,8 +1290,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllToAllIntoBufferOpHandle<T, 
             CollectiveAllToAllIntoBufferOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllToAllIntoBufferOpFuture::Ucx(f) => f.spawn(),
+            CollectiveAllToAllIntoBufferOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveAllToAllIntoBufferOpFuture::Shmem(f) => f.spawn(),
-            CollectiveAllToAllIntoBufferOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveAllToAllIntoBufferOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllIntoBufferOpFuture::RofiC(f) => f.spawn(),
@@ -1317,8 +1317,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllToAllIntoBufferO
             CollectiveAllToAllIntoBufferOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveAllToAllIntoBufferOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveAllToAllIntoBufferOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveAllToAllIntoBufferOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveAllToAllIntoBufferOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveAllToAllIntoBufferOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
@@ -1347,8 +1347,8 @@ pub(crate) enum CollectiveBroadcastOpFuture<T: Remote> {
     UcxBasic(#[pin] UcxBasicCollectiveBroadcastFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveBroadcastFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveBroadcastFuture<T>),
     Shmem(#[pin] ShmemCollectiveBroadcastFuture<T>),
-    ShmemOpt(#[pin] ShmemOptCollectiveBroadcastFuture<T>),
     Manual(#[pin] ManualCollectiveFuture<Option<Vec<T>>>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Option<Vec<T>>>),
@@ -1370,8 +1370,8 @@ impl<T: Remote> CollectiveBroadcastOpHandle<T> {
             CollectiveBroadcastOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveBroadcastOpFuture::Ucx(f) => f.block(),
+            CollectiveBroadcastOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveBroadcastOpFuture::Shmem(f) => f.block(),
-            CollectiveBroadcastOpFuture::ShmemOpt(f) => f.block(),
             CollectiveBroadcastOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastOpFuture::RofiC(f) => f.block(),
@@ -1397,8 +1397,8 @@ impl<T: Remote> CollectiveBroadcastOpHandle<T> {
             CollectiveBroadcastOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveBroadcastOpFuture::Ucx(f) => f.spawn(),
+            CollectiveBroadcastOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveBroadcastOpFuture::Shmem(f) => f.spawn(),
-            CollectiveBroadcastOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveBroadcastOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastOpFuture::RofiC(f) => f.spawn(),
@@ -1424,8 +1424,8 @@ impl<T: Remote> Future for CollectiveBroadcastOpHandle<T> {
             CollectiveBroadcastOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveBroadcastOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveBroadcastOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveBroadcastOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveBroadcastOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveBroadcastOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastOpFutureProj::RofiC(f) => f.poll(cx),
@@ -1454,8 +1454,8 @@ pub(crate) enum CollectiveBroadcastIntoBufferOpFuture<T: Remote, B: AsLamellarBu
     UcxBasic(#[pin] UcxBasicCollectiveBroadcastIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveBroadcastIntoBufferFuture<T, B>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveBroadcastIntoBufferFuture<T, B>),
     Shmem(#[pin] ShmemCollectiveBroadcastIntoBufferFuture<T, B>),
-    ShmemOpt(#[pin] ShmemOptCollectiveBroadcastIntoBufferFuture<T, B>),
     Manual(#[pin] ManualCollectiveFuture<()>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
@@ -1477,8 +1477,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveBroadcastIntoBufferOpHandle<T,
             CollectiveBroadcastIntoBufferOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveBroadcastIntoBufferOpFuture::Ucx(f) => f.block(),
+            CollectiveBroadcastIntoBufferOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveBroadcastIntoBufferOpFuture::Shmem(f) => f.block(),
-            CollectiveBroadcastIntoBufferOpFuture::ShmemOpt(f) => f.block(),
             CollectiveBroadcastIntoBufferOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastIntoBufferOpFuture::RofiC(f) => f.block(),
@@ -1504,8 +1504,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveBroadcastIntoBufferOpHandle<T,
             CollectiveBroadcastIntoBufferOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveBroadcastIntoBufferOpFuture::Ucx(f) => f.spawn(),
+            CollectiveBroadcastIntoBufferOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveBroadcastIntoBufferOpFuture::Shmem(f) => f.spawn(),
-            CollectiveBroadcastIntoBufferOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveBroadcastIntoBufferOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastIntoBufferOpFuture::RofiC(f) => f.spawn(),
@@ -1531,8 +1531,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveBroadcastIntoBuffer
             CollectiveBroadcastIntoBufferOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveBroadcastIntoBufferOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveBroadcastIntoBufferOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveBroadcastIntoBufferOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveBroadcastIntoBufferOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveBroadcastIntoBufferOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
@@ -1561,8 +1561,8 @@ pub(crate) enum CollectiveScatterOpFuture<T: Remote> {
     UcxBasic(#[pin] UcxBasicCollectiveScatterFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveScatterFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveScatterFuture<T>),
     Shmem(#[pin] ShmemCollectiveScatterFuture<T>),
-    ShmemOpt(#[pin] ShmemOptCollectiveScatterFuture<T>),
     Manual(#[pin] ManualCollectiveFuture<Vec<T>>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
@@ -1584,8 +1584,8 @@ impl<T: Remote> CollectiveScatterOpHandle<T> {
             CollectiveScatterOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveScatterOpFuture::Ucx(f) => f.block(),
+            CollectiveScatterOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveScatterOpFuture::Shmem(f) => f.block(),
-            CollectiveScatterOpFuture::ShmemOpt(f) => f.block(),
             CollectiveScatterOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterOpFuture::RofiC(f) => f.block(),
@@ -1611,8 +1611,8 @@ impl<T: Remote> CollectiveScatterOpHandle<T> {
             CollectiveScatterOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveScatterOpFuture::Ucx(f) => f.spawn(),
+            CollectiveScatterOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveScatterOpFuture::Shmem(f) => f.spawn(),
-            CollectiveScatterOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveScatterOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterOpFuture::RofiC(f) => f.spawn(),
@@ -1638,8 +1638,8 @@ impl<T: Remote> Future for CollectiveScatterOpHandle<T> {
             CollectiveScatterOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveScatterOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveScatterOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveScatterOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveScatterOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveScatterOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterOpFutureProj::RofiC(f) => f.poll(cx),
@@ -1668,8 +1668,8 @@ pub(crate) enum CollectiveScatterIntoBufferOpFuture<T: Remote, B: AsLamellarBuff
     UcxBasic(#[pin] UcxBasicCollectiveScatterIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveScatterIntoBufferFuture<T, B>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveScatterIntoBufferFuture<T, B>),
     Shmem(#[pin] ShmemCollectiveScatterIntoBufferFuture<T, B>),
-    ShmemOpt(#[pin] ShmemOptCollectiveScatterIntoBufferFuture<T, B>),
     Manual(#[pin] ManualCollectiveFuture<()>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
@@ -1691,8 +1691,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveScatterIntoBufferOpHandle<T, B
             CollectiveScatterIntoBufferOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveScatterIntoBufferOpFuture::Ucx(f) => f.block(),
+            CollectiveScatterIntoBufferOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveScatterIntoBufferOpFuture::Shmem(f) => f.block(),
-            CollectiveScatterIntoBufferOpFuture::ShmemOpt(f) => f.block(),
             CollectiveScatterIntoBufferOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterIntoBufferOpFuture::RofiC(f) => f.block(),
@@ -1718,8 +1718,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveScatterIntoBufferOpHandle<T, B
             CollectiveScatterIntoBufferOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveScatterIntoBufferOpFuture::Ucx(f) => f.spawn(),
+            CollectiveScatterIntoBufferOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveScatterIntoBufferOpFuture::Shmem(f) => f.spawn(),
-            CollectiveScatterIntoBufferOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveScatterIntoBufferOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterIntoBufferOpFuture::RofiC(f) => f.spawn(),
@@ -1745,8 +1745,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveScatterIntoBufferOp
             CollectiveScatterIntoBufferOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveScatterIntoBufferOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveScatterIntoBufferOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveScatterIntoBufferOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveScatterIntoBufferOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveScatterIntoBufferOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
@@ -1775,8 +1775,8 @@ pub(crate) enum CollectiveReduceScatterOpFuture<T: Remote> {
     UcxBasic(#[pin] UcxBasicCollectiveReduceScatterFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveReduceScatterFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveReduceScatterFuture<T>),
     Shmem(#[pin] ShmemCollectiveReduceScatterFuture<T>),
-    ShmemOpt(#[pin] ShmemOptCollectiveReduceScatterFuture<T>),
     Manual(#[pin] ManualCollectiveFuture<Vec<T>>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
@@ -1798,8 +1798,8 @@ impl<T: Remote> CollectiveReduceScatterOpHandle<T> {
             CollectiveReduceScatterOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceScatterOpFuture::Ucx(f) => f.block(),
+            CollectiveReduceScatterOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveReduceScatterOpFuture::Shmem(f) => f.block(),
-            CollectiveReduceScatterOpFuture::ShmemOpt(f) => f.block(),
             CollectiveReduceScatterOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterOpFuture::RofiC(f) => f.block(),
@@ -1825,8 +1825,8 @@ impl<T: Remote> CollectiveReduceScatterOpHandle<T> {
             CollectiveReduceScatterOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceScatterOpFuture::Ucx(f) => f.spawn(),
+            CollectiveReduceScatterOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveReduceScatterOpFuture::Shmem(f) => f.spawn(),
-            CollectiveReduceScatterOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveReduceScatterOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterOpFuture::RofiC(f) => f.spawn(),
@@ -1852,8 +1852,8 @@ impl<T: Remote> Future for CollectiveReduceScatterOpHandle<T> {
             CollectiveReduceScatterOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceScatterOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveReduceScatterOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveReduceScatterOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveReduceScatterOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveReduceScatterOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterOpFutureProj::RofiC(f) => f.poll(cx),
@@ -1882,8 +1882,8 @@ pub(crate) enum CollectiveReduceScatterIntoBufferOpFuture<T: Remote, B: AsLamell
     UcxBasic(#[pin] UcxBasicCollectiveReduceScatterIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxCollectiveReduceScatterIntoBufferFuture<T, B>),
+    ShmemDistEmu(#[pin] ShmemDistEmuCollectiveReduceScatterIntoBufferFuture<T, B>),
     Shmem(#[pin] ShmemCollectiveReduceScatterIntoBufferFuture<T, B>),
-    ShmemOpt(#[pin] ShmemOptCollectiveReduceScatterIntoBufferFuture<T, B>),
     Manual(#[pin] ManualCollectiveFuture<()>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCCollectiveFuture<()>),
@@ -1905,8 +1905,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceScatterIntoBufferOpHandl
             CollectiveReduceScatterIntoBufferOpFuture::UcxBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceScatterIntoBufferOpFuture::Ucx(f) => f.block(),
+            CollectiveReduceScatterIntoBufferOpFuture::ShmemDistEmu(f) => f.block(),
             CollectiveReduceScatterIntoBufferOpFuture::Shmem(f) => f.block(),
-            CollectiveReduceScatterIntoBufferOpFuture::ShmemOpt(f) => f.block(),
             CollectiveReduceScatterIntoBufferOpFuture::Manual(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterIntoBufferOpFuture::RofiC(f) => f.block(),
@@ -1932,8 +1932,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceScatterIntoBufferOpHandl
             CollectiveReduceScatterIntoBufferOpFuture::UcxBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceScatterIntoBufferOpFuture::Ucx(f) => f.spawn(),
+            CollectiveReduceScatterIntoBufferOpFuture::ShmemDistEmu(f) => f.spawn(),
             CollectiveReduceScatterIntoBufferOpFuture::Shmem(f) => f.spawn(),
-            CollectiveReduceScatterIntoBufferOpFuture::ShmemOpt(f) => f.spawn(),
             CollectiveReduceScatterIntoBufferOpFuture::Manual(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterIntoBufferOpFuture::RofiC(f) => f.spawn(),
@@ -1959,8 +1959,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveReduceScatterIntoBu
             CollectiveReduceScatterIntoBufferOpFutureProj::UcxBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             CollectiveReduceScatterIntoBufferOpFutureProj::Ucx(f) => f.poll(cx),
+            CollectiveReduceScatterIntoBufferOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             CollectiveReduceScatterIntoBufferOpFutureProj::Shmem(f) => f.poll(cx),
-            CollectiveReduceScatterIntoBufferOpFutureProj::ShmemOpt(f) => f.poll(cx),
             CollectiveReduceScatterIntoBufferOpFutureProj::Manual(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
@@ -2505,7 +2505,7 @@ pub(crate) trait CommAllocCollectiveGather {
 /// least some lamellae it is an all-gather: every PE contributes the same `len` elements (`src[index..index + len]`) and
 /// receives `len * num_pes` elements (every PE's contribution, in PE order).
 ///   * `ucx`: `alltoall_inner` calls `ucc_team.allgather(src, result)`.
-///   * `shmem_opt`: `ShmemOptCollectiveAllToAllFuture::exec_op` calls `gather(...)` with the result sized `len * num_pes`.
+///   * `shmem`: `ShmemCollectiveAllToAllFuture::exec_op` calls `gather(...)` with the result sized `len * num_pes`.
 ///   * `libfabric`: `alltoall_inner` calls `fi_alltoall` with the source length as the count; whether that is a
 ///     true all-to-all was not verified, so the lamellae may not agree with each other.
 /// The region wrapper is `SharedMemoryRegion::broadcast_all`, whose doc describes a root broadcast, which matches neither.

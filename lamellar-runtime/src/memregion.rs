@@ -1913,7 +1913,7 @@ pub trait RemoteMemoryRegion {
     ///
     /// Backend notes:
     /// * libfabric, libfabric, ucx and ucx register the range in place.
-    /// * shmem_opt is opt-in (`LAMELLAR_SHMEM_OPT_EXTERNAL=1`), needs a page-aligned start, and remaps the range
+    /// * shmem is opt-in (`LAMELLAR_SHMEM_EXTERNAL=1`), needs a page-aligned start, and remaps the range
     ///   `MAP_SHARED` onto a shared file. That remap is permanent: it is not undone when the region is dropped, and
     ///   the range stays shared with any `fork()`ed child.
     /// * other backends return an error.

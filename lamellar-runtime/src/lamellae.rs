@@ -7,8 +7,8 @@ pub(crate) mod command_queues_put;
 pub(crate) mod command_queues_put_eager;
 pub(crate) mod command_queues_put_slots;
 pub(crate) mod local_lamellae;
+pub(crate) mod shmem_dist_emu_lamellae;
 pub(crate) mod shmem_lamellae;
-pub(crate) mod shmem_opt_lamellae;
 
 // not every build uses every helper (xpmem, the same-node peers): the module is shared by all the shared-memory lamellae
 #[allow(dead_code)]
@@ -24,8 +24,8 @@ pub(crate) use comm::*;
 pub use comm::atomic::{AtomicCompareExchangeOpHandle, AtomicFetchOpHandle, AtomicOpHandle};
 pub use comm::rdma::RdmaHandle;
 use local_lamellae::{Local, LocalBuilder};
+use shmem_dist_emu_lamellae::{ShmemDistEmu, ShmemDistEmuBuilder};
 use shmem_lamellae::{Shmem, ShmemBuilder};
-use shmem_opt_lamellae::{ShmemOpt, ShmemOptBuilder};
 
 #[cfg(feature = "enable-rofi-c")]
 pub(crate) mod rofi_c_lamellae;
@@ -74,19 +74,19 @@ pub enum Backend {
     RofiC,
     #[cfg(feature = "enable-libfabric-basic")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric-basic")))]
-    /// The LibfabricBasic backend for communication
+    /// The basic (no staging pool) libfabric backend on the raw bindings
     LibfabricBasic,
     #[cfg(feature = "enable-libfabric")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric")))]
-    /// The optimized, verbs-only Libfabric backend for communication
+    /// The optimized, verbs-only libfabric backend on the raw bindings
     Libfabric,
     #[cfg(feature = "enable-libfabric-safe-basic")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric-safe-basic")))]
-    /// The LibfabricSafeBasic backend for communication
+    /// The basic libfabric backend on the safe `lamellar-libfabric` wrapper
     LibfabricSafeBasic,
     #[cfg(feature = "enable-ucx-basic")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-ucx-basic")))]
-    /// The UCX backend for communication
+    /// The basic (single-worker) UCX backend for communication
     UcxBasic,
     #[cfg(feature = "enable-ucx")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-ucx")))]
@@ -94,10 +94,10 @@ pub enum Backend {
     Ucx,
     /// The Local backend -- intended for single process environments
     Local,
-    /// The Shmem backend -- intended for multi process environments single node environments
+    /// The ShmemDistEmu backend -- single node, multi process; uses the same command-queue active message path as the network backends so it can emulate a distributed run
+    ShmemDistEmu,
+    /// The Shmem backend -- single node, multi process, universal-address shared heap
     Shmem,
-    /// The optimized Shmem backend -- single node, multi process, universal-address shared heap
-    ShmemOpt,
 }
 
 #[derive(Debug, Clone)]
@@ -148,11 +148,11 @@ impl Default for Backend {
                 #[cfg(not(feature = "enable-ucx"))]
                 panic!("unable to set ucx backend, recompile with 'enable-ucx' feature")
             }
+            "shmem-dist-emu" => {
+                return Backend::ShmemDistEmu;
+            }
             "shmem" => {
                 return Backend::Shmem;
-            }
-            "shmem-opt" => {
-                return Backend::ShmemOpt;
             }
             "local" => {
                 return Backend::Local;
@@ -325,8 +325,8 @@ pub(crate) enum LamellaeBuilder {
     UcxBasicBuilder,
     #[cfg(feature = "enable-ucx")]
     UcxBuilder,
+    ShmemDistEmuBuilder,
     ShmemBuilder,
-    ShmemOptBuilder,
     LocalBuilder,
 }
 
@@ -368,8 +368,8 @@ pub(crate) enum Lamellae {
     UcxBasic,
     #[cfg(feature = "enable-ucx")]
     Ucx,
+    ShmemDistEmu,
     Shmem,
-    ShmemOpt,
     Local,
 }
 
@@ -389,8 +389,8 @@ impl Lamellae {
             Lamellae::UcxBasic(ucx) => ucx.comm(),
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(ucx) => ucx.comm(),
+            Lamellae::ShmemDistEmu(shmem) => shmem.comm(),
             Lamellae::Shmem(shmem) => shmem.comm(),
-            Lamellae::ShmemOpt(shmem_opt) => shmem_opt.comm(),
             Lamellae::Local(local) => local.comm(),
         }
     }
@@ -409,8 +409,8 @@ impl Lamellae {
             Lamellae::UcxBasic(ucx) => ucx.wait_all_print(),
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(ucx) => ucx.wait_all_print(),
+            Lamellae::ShmemDistEmu(shmem) => shmem.wait_all_print(),
             Lamellae::Shmem(shmem) => shmem.wait_all_print(),
-            Lamellae::ShmemOpt(shmem_opt) => shmem_opt.wait_all_print(),
             Lamellae::Local(local) => local.wait_all_print(),
         }
     }
@@ -423,7 +423,7 @@ impl Lamellae {
     #[inline(always)]
     pub(crate) fn stream_write<F: FnOnce(&mut [u8])>(&self, dst: usize, len: usize, fill: F) -> Result<(), F> {
         match self {
-            Lamellae::ShmemOpt(shmem_opt) => shmem_opt.stream_write(dst, len, fill),
+            Lamellae::Shmem(shmem) => shmem.stream_write(dst, len, fill),
             _ => {
                 let _ = (dst, len);
                 Err(fill)
@@ -476,8 +476,8 @@ impl LamellaeUtil for Lamellae {
             Lamellae::UcxBasic(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            Lamellae::ShmemDistEmu(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             Lamellae::Shmem(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
-            Lamellae::ShmemOpt(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             Lamellae::Local(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
         }
     }
@@ -496,8 +496,8 @@ impl LamellaeUtil for Lamellae {
             Lamellae::UcxBasic(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            Lamellae::ShmemDistEmu(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             Lamellae::Shmem(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
-            Lamellae::ShmemOpt(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             Lamellae::Local(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
         }
     }
@@ -516,8 +516,8 @@ impl LamellaeUtil for Lamellae {
             Lamellae::UcxBasic(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            Lamellae::ShmemDistEmu(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             Lamellae::Shmem(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
-            Lamellae::ShmemOpt(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             Lamellae::Local(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
         }
     }
@@ -536,8 +536,8 @@ impl LamellaeUtil for Lamellae {
             Lamellae::UcxBasic(l) => LamellaeUtil::available_to_send(l, pe),
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(l) => LamellaeUtil::available_to_send(l, pe),
+            Lamellae::ShmemDistEmu(l) => LamellaeUtil::available_to_send(l, pe),
             Lamellae::Shmem(l) => LamellaeUtil::available_to_send(l, pe),
-            Lamellae::ShmemOpt(l) => LamellaeUtil::available_to_send(l, pe),
             Lamellae::Local(l) => LamellaeUtil::available_to_send(l, pe),
         }
     }
@@ -592,8 +592,8 @@ pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> Lamellae
         Backend::UcxBasic => LamellaeBuilder::UcxBasicBuilder(UcxBasicBuilder::new()),
         #[cfg(feature = "enable-ucx")]
         Backend::Ucx => LamellaeBuilder::UcxBuilder(UcxBuilder::new()),
+        Backend::ShmemDistEmu => LamellaeBuilder::ShmemDistEmuBuilder(ShmemDistEmuBuilder::new()),
         Backend::Shmem => LamellaeBuilder::ShmemBuilder(ShmemBuilder::new()),
-        Backend::ShmemOpt => LamellaeBuilder::ShmemOptBuilder(ShmemOptBuilder::new()),
         Backend::Local => LamellaeBuilder::LocalBuilder(LocalBuilder::new()),
     }
 }

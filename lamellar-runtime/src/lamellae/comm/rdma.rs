@@ -1,4 +1,4 @@
-use crate::lamellae::shmem_opt_lamellae::rdma::{ShmemOptFuture, ShmemOptGetBufferFuture, ShmemOptGetFuture, ShmemOptGetIntoBufferFuture};
+use crate::lamellae::shmem_lamellae::rdma::{ShmemFuture, ShmemGetBufferFuture, ShmemGetFuture, ShmemGetIntoBufferFuture};
 #[cfg(feature = "enable-libfabric-safe-basic")]
 use crate::lamellae::libfabric_safe_basic_lamellae::rdma::{
     LibfabricSafeBasicGetBufferFuture, LibfabricSafeBasicGetFuture, LibfabricSafeBasicGetIntoBufferFuture, LibfabricSafeBasicPutFuture,
@@ -31,8 +31,8 @@ use crate::{
         local_lamellae::rdma::{
             LocalFuture, LocalGetBufferFuture, LocalGetFuture, LocalGetIntoBufferFuture,
         },
-        shmem_lamellae::rdma::{
-            ShmemFuture, ShmemGetBufferFuture, ShmemGetFuture, ShmemGetIntoBufferFuture,
+        shmem_dist_emu_lamellae::rdma::{
+            ShmemDistEmuFuture, ShmemDistEmuGetBufferFuture, ShmemDistEmuGetFuture, ShmemDistEmuGetIntoBufferFuture,
         },
         Scheduler,
     },
@@ -87,8 +87,8 @@ pub(crate) enum RdmaPutFuture<T: Remote> {
     Ucx(#[pin] UcxPutFuture<T>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCPutFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuFuture<T>),
     Shmem(#[pin] ShmemFuture<T>),
-    ShmemOpt(#[pin] ShmemOptFuture<T>),
     // Local(#[pin] LocalFuture<T>),
     Local(#[pin] LocalFuture<T>),
 }
@@ -109,8 +109,8 @@ impl<T: Remote> RdmaHandle<T> {
             RdmaPutFuture::Ucx(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             RdmaPutFuture::RofiC(f) => f.block(),
+            RdmaPutFuture::ShmemDistEmu(f) => f.block(),
             RdmaPutFuture::Shmem(f) => f.block(),
-            RdmaPutFuture::ShmemOpt(f) => f.block(),
             RdmaPutFuture::Local(f) => f.block(),
         }
     }
@@ -134,8 +134,8 @@ impl<T: Remote> RdmaHandle<T> {
             RdmaPutFuture::Ucx(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             RdmaPutFuture::RofiC(f) => f.spawn(),
+            RdmaPutFuture::ShmemDistEmu(f) => f.spawn(),
             RdmaPutFuture::Shmem(f) => f.spawn(),
-            RdmaPutFuture::ShmemOpt(f) => f.spawn(),
             RdmaPutFuture::Local(f) => f.spawn(),
         }
     }
@@ -159,8 +159,8 @@ impl<T: Remote> Future for RdmaHandle<T> {
             RdmaPutFutureProj::Ucx(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             RdmaPutFutureProj::RofiC(f) => f.poll(cx),
+            RdmaPutFutureProj::ShmemDistEmu(f) => f.poll(cx),
             RdmaPutFutureProj::Shmem(f) => f.poll(cx),
-            RdmaPutFutureProj::ShmemOpt(f) => f.poll(cx),
             RdmaPutFutureProj::Local(f) => f.poll(cx),
         }
     }
@@ -191,8 +191,8 @@ pub(crate) enum RdmaGetFuture<T: Remote> {
     Ucx(#[pin] UcxGetFuture<T>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCGetFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuGetFuture<T>),
     Shmem(#[pin] ShmemGetFuture<T>),
-    ShmemOpt(#[pin] ShmemOptGetFuture<T>),
     Local(#[pin] LocalGetFuture<T>),
 }
 
@@ -212,8 +212,8 @@ impl<T: Remote> RdmaGetHandle<T> {
             RdmaGetFuture::Ucx(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             RdmaGetFuture::RofiC(f) => f.block(),
+            RdmaGetFuture::ShmemDistEmu(f) => f.block(),
             RdmaGetFuture::Shmem(f) => f.block(),
-            RdmaGetFuture::ShmemOpt(f) => f.block(),
             RdmaGetFuture::Local(f) => f.block(),
         }
     }
@@ -237,8 +237,8 @@ impl<T: Remote> RdmaGetHandle<T> {
             RdmaGetFuture::Ucx(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             RdmaGetFuture::RofiC(f) => f.spawn(),
+            RdmaGetFuture::ShmemDistEmu(f) => f.spawn(),
             RdmaGetFuture::Shmem(f) => f.spawn(),
-            RdmaGetFuture::ShmemOpt(f) => f.spawn(),
             RdmaGetFuture::Local(f) => f.spawn(),
         }
     }
@@ -262,8 +262,8 @@ impl<T: Remote> Future for RdmaGetHandle<T> {
             RdmaGetFutureProj::Ucx(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             RdmaGetFutureProj::RofiC(f) => f.poll(cx),
+            RdmaGetFutureProj::ShmemDistEmu(f) => f.poll(cx),
             RdmaGetFutureProj::Shmem(f) => f.poll(cx),
-            RdmaGetFutureProj::ShmemOpt(f) => f.poll(cx),
             RdmaGetFutureProj::Local(f) => f.poll(cx),
         }
     }
@@ -294,8 +294,8 @@ pub(crate) enum RdmaGetBufferFuture<T: Remote> {
     Ucx(#[pin] UcxGetBufferFuture<T>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCGetBufferFuture<T>),
+    ShmemDistEmu(#[pin] ShmemDistEmuGetBufferFuture<T>),
     Shmem(#[pin] ShmemGetBufferFuture<T>),
-    ShmemOpt(#[pin] ShmemOptGetBufferFuture<T>),
     Local(#[pin] LocalGetBufferFuture<T>),
 }
 
@@ -315,8 +315,8 @@ impl<T: Remote> RdmaGetBufferHandle<T> {
             RdmaGetBufferFuture::Ucx(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             RdmaGetBufferFuture::RofiC(f) => f.block(),
+            RdmaGetBufferFuture::ShmemDistEmu(f) => f.block(),
             RdmaGetBufferFuture::Shmem(f) => f.block(),
-            RdmaGetBufferFuture::ShmemOpt(f) => f.block(),
             RdmaGetBufferFuture::Local(f) => f.block(),
         }
     }
@@ -340,8 +340,8 @@ impl<T: Remote> RdmaGetBufferHandle<T> {
             RdmaGetBufferFuture::Ucx(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             RdmaGetBufferFuture::RofiC(f) => f.spawn(),
+            RdmaGetBufferFuture::ShmemDistEmu(f) => f.spawn(),
             RdmaGetBufferFuture::Shmem(f) => f.spawn(),
-            RdmaGetBufferFuture::ShmemOpt(f) => f.spawn(),
             RdmaGetBufferFuture::Local(f) => f.spawn(),
         }
     }
@@ -365,8 +365,8 @@ impl<T: Remote> Future for RdmaGetBufferHandle<T> {
             RdmaGetBufFutureProj::Ucx(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             RdmaGetBufFutureProj::RofiC(f) => f.poll(cx),
+            RdmaGetBufFutureProj::ShmemDistEmu(f) => f.poll(cx),
             RdmaGetBufFutureProj::Shmem(f) => f.poll(cx),
-            RdmaGetBufFutureProj::ShmemOpt(f) => f.poll(cx),
             RdmaGetBufFutureProj::Local(f) => f.poll(cx),
         }
     }
@@ -397,8 +397,8 @@ pub(crate) enum RdmaGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     Ucx(#[pin] UcxGetIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-rofi-c")]
     RofiC(#[pin] RofiCGetIntoBufferFuture<T, B>),
+    ShmemDistEmu(#[pin] ShmemDistEmuGetIntoBufferFuture<T, B>),
     Shmem(#[pin] ShmemGetIntoBufferFuture<T, B>),
-    ShmemOpt(#[pin] ShmemOptGetIntoBufferFuture<T, B>),
     // Local(#[pin] LocalFuture<T>),
     Local(#[pin] LocalGetIntoBufferFuture<T, B>),
 }
@@ -419,8 +419,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RdmaGetIntoBufferHandle<T, B> {
             RdmaGetIntoBufferFuture::Ucx(f) => f.block(),
             #[cfg(feature = "enable-rofi-c")]
             RdmaGetIntoBufferFuture::RofiC(f) => f.block(),
+            RdmaGetIntoBufferFuture::ShmemDistEmu(f) => f.block(),
             RdmaGetIntoBufferFuture::Shmem(f) => f.block(),
-            RdmaGetIntoBufferFuture::ShmemOpt(f) => f.block(),
             RdmaGetIntoBufferFuture::Local(f) => f.block(),
         }
     }
@@ -444,8 +444,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RdmaGetIntoBufferHandle<T, B> {
             RdmaGetIntoBufferFuture::Ucx(f) => f.spawn(),
             #[cfg(feature = "enable-rofi-c")]
             RdmaGetIntoBufferFuture::RofiC(f) => f.spawn(),
+            RdmaGetIntoBufferFuture::ShmemDistEmu(f) => f.spawn(),
             RdmaGetIntoBufferFuture::Shmem(f) => f.spawn(),
-            RdmaGetIntoBufferFuture::ShmemOpt(f) => f.spawn(),
             RdmaGetIntoBufferFuture::Local(f) => f.spawn(),
         }
     }
@@ -469,8 +469,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for RdmaGetIntoBufferHandle<T, B>
             RdmaGetIntoBufferFutureProj::Ucx(f) => f.poll(cx),
             #[cfg(feature = "enable-rofi-c")]
             RdmaGetIntoBufferFutureProj::RofiC(f) => f.poll(cx),
+            RdmaGetIntoBufferFutureProj::ShmemDistEmu(f) => f.poll(cx),
             RdmaGetIntoBufferFutureProj::Shmem(f) => f.poll(cx),
-            RdmaGetIntoBufferFutureProj::ShmemOpt(f) => f.poll(cx),
             RdmaGetIntoBufferFutureProj::Local(f) => f.poll(cx),
         }
     }

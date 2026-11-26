@@ -1,4 +1,5 @@
 use std::{
+    mem::MaybeUninit,
     pin::Pin,
     sync::{
         atomic::{fence, Ordering},
@@ -36,8 +37,35 @@ pub(super) enum Op<T: Remote> {
 pub(crate) struct ShmemFuture<T: Remote> {
     op: Op<T>,
     scheduler: Arc<Scheduler>,
-    counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
+}
+
+
+/// Copy between a remote PE's mapping and a local buffer. Overlapping ranges use memmove. Otherwise memcpy, except when
+/// `dst - src` is a small positive number of bytes modulo 4096 (a malloc'd buffer, which sits 16 bytes into its page, against a
+/// page-aligned heap): the stores then alias the loads in flight and memcpy, memmove and `rep movsb` all fall from ~56 GB/s
+/// to 3.5 GB/s for blocks of 64 KiB and up. Copying 4 KiB chunks from the end backwards avoids that (measured 19 GB/s).
+#[inline]
+///
+/// # Safety
+/// `src` must be valid for reads and `dst` valid for writes of `n` bytes.
+unsafe fn copy_bytes(src: *const u8, dst: *mut u8, n: usize) {
+    let (s, d) = (src as usize, dst as usize);
+    if s + n > d && d + n > s {
+        // SAFETY: the caller of this unsafe fn guarantees `src` and `dst` are valid for reads/writes of `n` bytes; `ptr::copy` permits the overlap detected by the condition above.
+        unsafe { std::ptr::copy(src, dst, n) };
+    } else if n >= 16 * 1024 && d.wrapping_sub(s) & 4095 < 64 {
+        let mut off = n;
+        while off > 0 {
+            let c = off.min(4096);
+            off -= c;
+            // SAFETY: the caller of this unsafe fn guarantees `src` and `dst` are valid for reads/writes of `n` bytes; `off + c <= n` so each chunk stays inside both ranges, and chunks are disjoint (the ranges overlap-check above failed).
+            unsafe { std::ptr::copy_nonoverlapping(src.add(off), dst.add(off), c) };
+        }
+    } else {
+        // SAFETY: the caller of this unsafe fn guarantees `src` and `dst` are valid for reads/writes of `n` bytes; the ranges were just checked not to overlap.
+        unsafe { std::ptr::copy_nonoverlapping(src, dst, n) };
+    }
 }
 
 impl<T: Remote> ShmemFuture<T> {
@@ -78,10 +106,10 @@ impl<T: Remote> ShmemFuture<T> {
                 }
             }
         }
-        // Ensure the payload write above is visible to other PEs (separate
-        // processes over shmem) before any completion notification referencing
-        // it can be observed.
-        fence(Ordering::SeqCst);
+        // Order the payload before any later completion signal (a store). Release suffices here:
+        // only the *_unmanaged paths back the CommandQueue's Dekker-style flag protocol, which
+        // needs StoreLoad and keeps SeqCst. On x86 this is a compiler barrier only.
+        fence(Ordering::Release);
 
         self.spawned = true;
     }
@@ -89,9 +117,9 @@ impl<T: Remote> ShmemFuture<T> {
         self.exec_op();
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
+        // a store is complete once issued: hand back a finished task, no executor round-trip
         self.exec_op();
-        let counters = self.counters.clone();
-        self.scheduler.spawn_task(async {}, counters)
+        self.scheduler.ready_task(())
     }
 }
 
@@ -127,36 +155,28 @@ pub(crate) struct ShmemGetFuture<T> {
     src: CommAllocAddr,
     alloc: Option<super::fabric::ShmemAlloc>,
     scheduler: Arc<Scheduler>,
-    counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
-    result: Box<T>,
+    result: MaybeUninit<T>, // written by exec_at; T: Copy so never needs dropping
 }
 
 impl<T: Remote> ShmemGetFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
         trace!("getting src: {:?} ", self.src);
-        // The completion signal telling us this data is ready to read arrives
-        // over a separate shmem write (the command queue's CmdMsg); pair with
-        // the fence(Release) in put_unmanaged/exec_op to guarantee the payload
-        // write is visible before we read it here.
-        fence(Ordering::SeqCst);
-        unsafe {
-            *self.result = self.src.as_ptr::<T>().read_unaligned();
-        }
+        // Whatever told us the data is ready was a prior load (flag/CmdMsg); Acquire keeps this
+        // read after it, pairing with the writer's Release/SeqCst fence.
+        fence(Ordering::Acquire);
+        self.result = MaybeUninit::new(unsafe { self.src.as_ptr::<T>().read_unaligned() });
         self.spawned = true;
     }
 
     pub(crate) fn block(mut self) -> T {
         self.exec_at();
-        *self.result
+        unsafe { self.result.assume_init() }
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
         self.exec_at();
-        let counters = self.counters.clone();
-        self.scheduler
-            .clone()
-            .spawn_task(async move { *self.result }, counters)
+        self.scheduler.ready_task(unsafe { self.result.assume_init() })
     }
 }
 
@@ -179,11 +199,13 @@ impl<T: Remote> From<ShmemGetFuture<T>> for RdmaGetHandle<T> {
 
 impl<T: Remote> Future for ShmemGetFuture<T> {
     type Output = T;
-    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if !self.spawned {
-            self.exec_at();
+    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // no field is structurally pinned (T may be !Unpin, but it is only ever copied)
+        let this = unsafe { self.get_unchecked_mut() };
+        if !this.spawned {
+            this.exec_at();
         }
-        Poll::Ready(*self.result)
+        Poll::Ready(unsafe { this.result.assume_init() })
     }
 }
 #[pin_project(PinnedDrop)]
@@ -192,22 +214,22 @@ pub(crate) struct ShmemGetBufferFuture<T> {
     alloc: Option<super::fabric::ShmemAlloc>,
     len: usize,
     scheduler: Arc<Scheduler>,
-    counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
-    result: Vec<T>,
+    result: Vec<T>, // capacity `len`, length set once exec_at has filled it
 }
 
 impl<T: Remote> ShmemGetBufferFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
         trace!("getting src: {:?} ", self.src);
-        fence(Ordering::SeqCst);
+        fence(Ordering::Acquire);
         unsafe {
-            std::ptr::copy(
-                self.src.as_ptr::<T>().cast::<u8>(),
-                self.result.as_mut_ptr().cast::<u8>(),
-                self.len * std::mem::size_of::<T>(),
+            std::ptr::copy_nonoverlapping(
+                self.src.as_ptr::<T>(),
+                self.result.as_mut_ptr(),
+                self.len,
             );
+            self.result.set_len(self.len);
         }
         self.spawned = true;
     }
@@ -218,10 +240,8 @@ impl<T: Remote> ShmemGetBufferFuture<T> {
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<Vec<T>> {
         self.exec_at();
-        let counters = self.counters.clone();
-        self.scheduler
-            .clone()
-            .spawn_task(async move { std::mem::take(&mut self.result) }, counters)
+        let result = std::mem::take(&mut self.result);
+        self.scheduler.ready_task(result)
     }
 }
 
@@ -258,16 +278,15 @@ pub(crate) struct ShmemGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     alloc: Option<super::fabric::ShmemAlloc>,
     buffer: LamellarBuffer<T, B>,
     scheduler: Arc<Scheduler>,
-    counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemGetIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        fence(Ordering::SeqCst);
+        fence(Ordering::Acquire);
         let dst = self.buffer.as_mut_slice();
         unsafe {
-            std::ptr::copy(
+            copy_bytes(
                 self.src.as_ptr::<T>().cast::<u8>(),
                 dst.as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
@@ -280,8 +299,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemGetIntoBufferFuture<T, B> {
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         self.exec_op();
-        let counters = self.counters.clone();
-        self.scheduler.spawn_task(async {}, counters)
+        self.scheduler.ready_task(())
     }
 }
 
@@ -318,7 +336,7 @@ impl CommAllocRdma for ShmemAlloc {
     fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         src: T,
         pe: usize,
         offset: usize,
@@ -329,7 +347,6 @@ impl CommAllocRdma for ShmemAlloc {
             op: Op::Put(src.into(), CommAllocAddr(self.pe_base_offset(pe) + offset)),
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
         }
         .into()
     }
@@ -340,7 +357,13 @@ impl CommAllocRdma for ShmemAlloc {
         pe: usize,
         offset: usize,
     ) {
-        self.put_unmanaged(src, pe, offset)
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
+        let dst = CommAllocAddr(self.pe_base_offset(pe) + offset);
+        unsafe {
+            dst.as_mut_ptr::<T>().write_unaligned(src);
+        }
+        fence(Ordering::Release);
     }
     fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         let offset = offset * std::mem::size_of::<T>();
@@ -354,7 +377,7 @@ impl CommAllocRdma for ShmemAlloc {
     fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
         offset: usize,
@@ -366,7 +389,6 @@ impl CommAllocRdma for ShmemAlloc {
             op: Op::PutBuf(src, CommAllocAddr(self.pe_base_offset(pe) + offset)),
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
         }
         .into()
     }
@@ -392,7 +414,7 @@ impl CommAllocRdma for ShmemAlloc {
     fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         src: T,
         offset: usize,
     ) -> RdmaHandle<T> {
@@ -409,7 +431,6 @@ impl CommAllocRdma for ShmemAlloc {
             op: Op::PutAll(src, pe_addrs),
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
         }
         .into()
     }
@@ -429,7 +450,7 @@ impl CommAllocRdma for ShmemAlloc {
     fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) -> RdmaHandle<T> {
@@ -447,7 +468,6 @@ impl CommAllocRdma for ShmemAlloc {
             op: Op::PutAllBuf(src, pe_addrs),
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
         }
         .into()
     }
@@ -477,7 +497,7 @@ impl CommAllocRdma for ShmemAlloc {
     fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
         offset: usize,
     ) -> RdmaGetHandle<T> {
@@ -490,8 +510,7 @@ impl CommAllocRdma for ShmemAlloc {
             alloc: Some(self.clone()),
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: MaybeUninit::uninit(),
         }
         .into()
     }
@@ -501,14 +520,14 @@ impl CommAllocRdma for ShmemAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.pe_base_offset(pe);
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
-        fence(Ordering::SeqCst);
+        fence(Ordering::Acquire);
         unsafe { remote_src_addr.as_ptr::<T>().read_unaligned() }
     }
 
     fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
         offset: usize,
         len: usize,
@@ -523,8 +542,7 @@ impl CommAllocRdma for ShmemAlloc {
             len,
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::with_capacity(len),
         }
         .into()
     }
@@ -539,14 +557,11 @@ impl CommAllocRdma for ShmemAlloc {
         assert!(offset + len * std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.pe_base_offset(pe);
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
-        let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
-        fence(Ordering::SeqCst);
+        let mut dst: Vec<T> = Vec::with_capacity(len);
+        fence(Ordering::Acquire);
         unsafe {
-            std::ptr::copy(
-                remote_src_addr.as_ptr::<T>().cast::<u8>(),
-                dst.as_mut_ptr().cast::<u8>(),
-                len * std::mem::size_of::<T>(),
-            );
+            std::ptr::copy_nonoverlapping(remote_src_addr.as_ptr::<T>(), dst.as_mut_ptr(), len);
+            dst.set_len(len);
         }
         dst
     }
@@ -554,7 +569,7 @@ impl CommAllocRdma for ShmemAlloc {
     fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
         offset: usize,
         dst: LamellarBuffer<T, B>,
@@ -569,7 +584,6 @@ impl CommAllocRdma for ShmemAlloc {
             buffer: dst,
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
         }
         .into()
     }
@@ -585,9 +599,9 @@ impl CommAllocRdma for ShmemAlloc {
         assert!(offset + dst.len() * std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.pe_base_offset(pe);
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
-        fence(Ordering::SeqCst);
+        fence(Ordering::Acquire);
         unsafe {
-            std::ptr::copy(
+            copy_bytes(
                 remote_src_addr.as_ptr::<T>().cast::<u8>(),
                 dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
@@ -607,7 +621,7 @@ impl CommAllocRdma for ShmemAlloc {
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
         fence(Ordering::SeqCst);
         unsafe {
-            std::ptr::copy(
+            copy_bytes(
                 remote_src_addr.as_ptr::<T>().cast::<u8>(),
                 dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
@@ -620,7 +634,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
     fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         src: T,
         pe: usize,
         offset: usize,
@@ -636,7 +650,6 @@ impl CommAllocRdma for OneSidedShmemAlloc {
             op: Op::Put(src.into(), CommAllocAddr(self.start() + offset)),
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
         }
         .into()
     }
@@ -647,7 +660,18 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         pe: usize,
         offset: usize,
     ) {
-        self.put_unmanaged(src, pe, offset)
+        assert_eq!(
+            pe, self.remote_pe,
+            "put_blocking called on OneSidedShmemAlloc with incorrect pe: {} expected pe: {}",
+            pe, self.remote_pe
+        );
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
+        let dst = CommAllocAddr(self.start() + offset);
+        unsafe {
+            dst.as_mut_ptr::<T>().write_unaligned(src);
+        }
+        fence(Ordering::Release);
     }
     fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         assert_eq!(
@@ -666,7 +690,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
     fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
         offset: usize,
@@ -683,7 +707,6 @@ impl CommAllocRdma for OneSidedShmemAlloc {
             op: Op::PutBuf(src, CommAllocAddr(self.start() + offset)),
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
         }
         .into()
     }
@@ -739,7 +762,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
     fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
         offset: usize,
     ) -> RdmaGetHandle<T> {
@@ -757,8 +780,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
             alloc: Some(self.alloc.clone()),
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: MaybeUninit::uninit(),
         }
         .into()
     }
@@ -773,14 +795,14 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.start();
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
-        fence(Ordering::SeqCst);
+        fence(Ordering::Acquire);
         unsafe { remote_src_addr.as_ptr::<T>().read_unaligned() }
     }
 
     fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
         offset: usize,
         len: usize,
@@ -800,8 +822,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
             len,
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::with_capacity(len),
         }
         .into()
     }
@@ -821,14 +842,11 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         assert!(offset + len * std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.start();
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
-        let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
-        fence(Ordering::SeqCst);
+        let mut dst: Vec<T> = Vec::with_capacity(len);
+        fence(Ordering::Acquire);
         unsafe {
-            std::ptr::copy(
-                remote_src_addr.as_ptr::<T>().cast::<u8>(),
-                dst.as_mut_ptr().cast::<u8>(),
-                len * std::mem::size_of::<T>(),
-            );
+            std::ptr::copy_nonoverlapping(remote_src_addr.as_ptr::<T>(), dst.as_mut_ptr(), len);
+            dst.set_len(len);
         }
         dst
     }
@@ -836,7 +854,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
     fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
-        counters: Option<Arc<[Arc<AMCounters>]>>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
         offset: usize,
         dst: LamellarBuffer<T, B>,
@@ -856,7 +874,6 @@ impl CommAllocRdma for OneSidedShmemAlloc {
             buffer: dst,
             spawned: false,
             scheduler: scheduler.clone(),
-            counters,
         }
         .into()
     }
@@ -877,9 +894,9 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         assert!(offset + dst.len() * std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.start();
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
-        fence(Ordering::SeqCst);
+        fence(Ordering::Acquire);
         unsafe {
-            std::ptr::copy(
+            copy_bytes(
                 remote_src_addr.as_ptr::<T>().cast::<u8>(),
                 dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),
@@ -900,7 +917,306 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
         fence(Ordering::SeqCst);
         unsafe {
-            std::ptr::copy(
+            copy_bytes(
+                remote_src_addr.as_ptr::<T>().cast::<u8>(),
+                dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
+                dst.len() * std::mem::size_of::<T>(),
+            );
+        }
+    }
+}
+
+// --- generated: ShmemExternAlloc (copy of the ShmemAlloc impl above) ---
+impl CommAllocRdma for super::external::ShmemExternAlloc {
+    fn put<T: Remote>(
+        &self,
+        scheduler: &Arc<Scheduler>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
+        src: T,
+        pe: usize,
+        offset: usize,
+    ) -> RdmaHandle<T> {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
+        ShmemFuture {
+            op: Op::Put(src.into(), CommAllocAddr(self.pe_base_offset(pe) + offset)),
+            spawned: false,
+            scheduler: scheduler.clone(),
+        }
+        .into()
+    }
+    fn put_blocking<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        src: T,
+        pe: usize,
+        offset: usize,
+    ) {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
+        let dst = CommAllocAddr(self.pe_base_offset(pe) + offset);
+        unsafe {
+            dst.as_mut_ptr::<T>().write_unaligned(src);
+        }
+        fence(Ordering::Release);
+    }
+    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
+        let dst = CommAllocAddr(self.pe_base_offset(pe) + offset);
+        unsafe {
+            dst.as_mut_ptr::<T>().write_unaligned(src);
+        }
+        fence(Ordering::SeqCst);
+    }
+    fn put_buffer<T: Remote>(
+        &self,
+        scheduler: &Arc<Scheduler>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
+        src: impl Into<MemregionRdmaInputInner<T>>,
+        pe: usize,
+        offset: usize,
+    ) -> RdmaHandle<T> {
+        let offset = offset * std::mem::size_of::<T>();
+        let src = src.into();
+        assert!(offset + src.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        ShmemFuture {
+            op: Op::PutBuf(src, CommAllocAddr(self.pe_base_offset(pe) + offset)),
+            spawned: false,
+            scheduler: scheduler.clone(),
+        }
+        .into()
+    }
+    fn put_buffer_unmanaged<T: Remote>(
+        &self,
+        src: impl Into<MemregionRdmaInputInner<T>>,
+        pe: usize,
+        offset: usize,
+    ) {
+        let offset = offset * std::mem::size_of::<T>();
+        let src = src.into();
+        assert!(offset + src.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        let dst = CommAllocAddr(self.pe_base_offset(pe) + offset);
+        if !(src.contains(&dst) || src.contains(&(dst + src.num_bytes()))) {
+            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), src.len()) };
+        } else {
+            unsafe {
+                std::ptr::copy(src.as_ptr(), dst.as_mut_ptr(), src.len());
+            }
+        }
+        fence(Ordering::SeqCst);
+    }
+    fn put_all<T: Remote>(
+        &self,
+        scheduler: &Arc<Scheduler>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
+        src: T,
+        offset: usize,
+    ) -> RdmaHandle<T> {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
+        let pe_addrs = (0..self.num_pes())
+            .map(|pe| {
+                let real_dst_base = self.pe_base_offset_rel(pe);
+                let real_dst_addr = real_dst_base + offset;
+                CommAllocAddr(real_dst_addr)
+            })
+            .collect::<Vec<_>>();
+        ShmemFuture {
+            op: Op::PutAll(src, pe_addrs),
+            spawned: false,
+            scheduler: scheduler.clone(),
+        }
+        .into()
+    }
+    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
+        for pe in 0..self.num_pes() {
+            let real_dst_base = self.pe_base_offset_rel(pe);
+            let real_dst_addr = real_dst_base + offset;
+            let dst = CommAllocAddr(real_dst_addr);
+            unsafe {
+                dst.as_mut_ptr::<T>().write_unaligned(src);
+            }
+        }
+        fence(Ordering::SeqCst);
+    }
+    fn put_all_buffer<T: Remote>(
+        &self,
+        scheduler: &Arc<Scheduler>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
+        src: impl Into<MemregionRdmaInputInner<T>>,
+        offset: usize,
+    ) -> RdmaHandle<T> {
+        let offset = offset * std::mem::size_of::<T>();
+        let src = src.into();
+        assert!(offset + src.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        let pe_addrs = (0..self.num_pes())
+            .map(|pe| {
+                let real_dst_base = self.pe_base_offset_rel(pe);
+                let real_dst_addr = real_dst_base + offset;
+                CommAllocAddr(real_dst_addr)
+            })
+            .collect::<Vec<_>>();
+        ShmemFuture {
+            op: Op::PutAllBuf(src, pe_addrs),
+            spawned: false,
+            scheduler: scheduler.clone(),
+        }
+        .into()
+    }
+    fn put_all_buffer_unmanaged<T: Remote>(
+        &self,
+        src: impl Into<MemregionRdmaInputInner<T>>,
+        offset: usize,
+    ) {
+        let offset = offset * std::mem::size_of::<T>();
+        let src = src.into();
+        assert!(offset + src.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        for pe in 0..self.num_pes() {
+            let real_dst_base = self.pe_base_offset_rel(pe);
+            let real_dst_addr = real_dst_base + offset;
+            let dst = CommAllocAddr(real_dst_addr);
+            if !(src.contains(&dst) || src.contains(&(dst + src.num_bytes()))) {
+                unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), src.len()) };
+            } else {
+                unsafe {
+                    std::ptr::copy(src.as_ptr(), dst.as_mut_ptr(), src.len());
+                }
+            }
+        }
+        fence(Ordering::SeqCst);
+    }
+
+    fn get<T: Remote>(
+        &self,
+        scheduler: &Arc<Scheduler>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
+        pe: usize,
+        offset: usize,
+    ) -> RdmaGetHandle<T> {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
+        let remote_src_base = self.pe_base_offset(pe);
+        let remote_src_addr = CommAllocAddr(remote_src_base + offset);
+        ShmemGetFuture {
+            src: remote_src_addr,
+            alloc: None,
+            spawned: false,
+            scheduler: scheduler.clone(),
+            result: MaybeUninit::uninit(),
+        }
+        .into()
+    }
+
+    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
+        let remote_src_base = self.pe_base_offset(pe);
+        let remote_src_addr = CommAllocAddr(remote_src_base + offset);
+        fence(Ordering::Acquire);
+        unsafe { remote_src_addr.as_ptr::<T>().read_unaligned() }
+    }
+
+    fn get_buffer<T: Remote>(
+        &self,
+        scheduler: &Arc<Scheduler>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
+        pe: usize,
+        offset: usize,
+        len: usize,
+    ) -> RdmaGetBufferHandle<T> {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + len * std::mem::size_of::<T>() <= self.num_bytes());
+        let remote_src_base = self.pe_base_offset(pe);
+        let remote_src_addr = CommAllocAddr(remote_src_base + offset);
+        ShmemGetBufferFuture {
+            src: remote_src_addr,
+            alloc: None,
+            len,
+            spawned: false,
+            scheduler: scheduler.clone(),
+            result: Vec::with_capacity(len),
+        }
+        .into()
+    }
+    fn blocking_get_buffer<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+        len: usize,
+    ) -> Vec<T> {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + len * std::mem::size_of::<T>() <= self.num_bytes());
+        let remote_src_base = self.pe_base_offset(pe);
+        let remote_src_addr = CommAllocAddr(remote_src_base + offset);
+        let mut dst: Vec<T> = Vec::with_capacity(len);
+        fence(Ordering::Acquire);
+        unsafe {
+            std::ptr::copy_nonoverlapping(remote_src_addr.as_ptr::<T>(), dst.as_mut_ptr(), len);
+            dst.set_len(len);
+        }
+        dst
+    }
+
+    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+        &self,
+        scheduler: &Arc<Scheduler>,
+        _counters: Option<Arc<[Arc<AMCounters>]>>,
+        pe: usize,
+        offset: usize,
+        dst: LamellarBuffer<T, B>,
+    ) -> RdmaGetIntoBufferHandle<T, B> {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + dst.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        let remote_src_base = self.pe_base_offset(pe);
+        let remote_src_addr = CommAllocAddr(remote_src_base + offset);
+        ShmemGetIntoBufferFuture {
+            src: remote_src_addr,
+            alloc: None,
+            buffer: dst,
+            spawned: false,
+            scheduler: scheduler.clone(),
+        }
+        .into()
+    }
+
+    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+        mut dst: LamellarBuffer<T, B>,
+    ) {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + dst.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        let remote_src_base = self.pe_base_offset(pe);
+        let remote_src_addr = CommAllocAddr(remote_src_base + offset);
+        fence(Ordering::Acquire);
+        unsafe {
+            copy_bytes(
+                remote_src_addr.as_ptr::<T>().cast::<u8>(),
+                dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
+                dst.len() * std::mem::size_of::<T>(),
+            );
+        }
+    }
+
+    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+        &self,
+        pe: usize,
+        offset: usize,
+        mut dst: LamellarBuffer<T, B>,
+    ) {
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + dst.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        let remote_src_base = self.pe_base_offset(pe);
+        let remote_src_addr = CommAllocAddr(remote_src_base + offset);
+        fence(Ordering::SeqCst);
+        unsafe {
+            copy_bytes(
                 remote_src_addr.as_ptr::<T>().cast::<u8>(),
                 dst.as_mut_slice().as_mut_ptr().cast::<u8>(),
                 dst.len() * std::mem::size_of::<T>(),

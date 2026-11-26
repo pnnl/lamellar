@@ -1260,10 +1260,10 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     pub unsafe fn local_copy_from_slice(&self, src: &[T]) {
         // SAFETY: the caller excludes overlapping accesses; the checked slice copy preserves the existing selected-range length requirement.
         unsafe { self.as_mut_slice() }.copy_from_slice(src);
-        if let crate::lamellae::Lamellae::Shmem(_) = &*self.lamellae() {
+        if let crate::lamellae::Lamellae::ShmemDistEmu(_) = &*self.lamellae() {
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         }
-        if let crate::lamellae::Lamellae::ShmemOpt(_) = &*self.lamellae() {
+        if let crate::lamellae::Lamellae::Shmem(_) = &*self.lamellae() {
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         }
     }

@@ -365,10 +365,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: the caller guarantees initialized, exclusively accessible destination disjoint from src;
         // copy_from_slice checks the lengths. The existing backend visibility fences remain unchanged.
         unsafe { self.as_mut_slice() }.copy_from_slice(src);
-        if let crate::lamellae::Lamellae::Shmem(_) = &*self.lamellae() {
+        if let crate::lamellae::Lamellae::ShmemDistEmu(_) = &*self.lamellae() {
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         }
-        if let crate::lamellae::Lamellae::ShmemOpt(_) = &*self.lamellae() {
+        if let crate::lamellae::Lamellae::Shmem(_) = &*self.lamellae() {
             std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
         }
     }

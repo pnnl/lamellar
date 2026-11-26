@@ -29,127 +29,211 @@ use crate::{
             CollectiveScatterOpFuture, CollectiveScatterOpHandle, CommAllocCollectiveAllGather,
             CommAllocCollectiveAllReduce, CommAllocCollectiveAllToAll,
             CommAllocCollectiveBroadcast, CommAllocCollectiveGather, CommAllocCollectiveReduce,
-            CommAllocCollectiveReduceScatter, CommAllocCollectiveScatter, ReduceOp, RootOrBuffer,
-            RootOrLamellarBuffer, local_reduce, RootSrcOrBuffer, RootSrcOrLamellarBuffer,
+            CommAllocCollectiveReduceScatter, CommAllocCollectiveScatter, ReduceOp, RootOrBuffer, local_reduce,
+            RootOrLamellarBuffer, RootSrcOrBuffer, RootSrcOrLamellarBuffer,
             RootSrcOrLamellarBufferInner, ScatterInputInner,
         },
-        net_atomic_fetch_op,
-        shmem_lamellae::fabric::ShmemAlloc,
-        AtomicOp, CommAllocAddr,
+        shmem_lamellae::fabric::{ShmemAlloc, COLL_EAGER_BYTES, COLL_RD_BYTES},
     },
     scheduler::Scheduler,
     warnings::RuntimeWarning,
     AsLamellarBuffer, BroadcastInput, LamellarBuffer, LamellarTask, Remote, ScatterInput,
 };
 
-/// Called once per iteration of every spin-wait in this file.  With the single-thread executor a PE has one thread, so a
-/// PE spinning in a collective would never run the task that serves incoming messages, and a slower PE waiting for an
-/// answer from it would never arrive at the collective.  `set_spin_progress` installs a callback that runs one scheduler
-/// task per spin so that the PE keeps serving; without a callback the spin just yields.
-static SPIN_PROGRESS: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+// Chunk the reduction so the accumulator stays in L1 while every peer is folded in.
+const REDUCE_CHUNK_BYTES: usize = 16 * 1024;
 
-pub(crate) fn set_spin_progress(f: Box<dyn Fn() + Send + Sync>) {
-    let _ = SPIN_PROGRESS.set(f);
-}
-
-#[inline]
-fn spin_pause() {
-    match SPIN_PROGRESS.get() {
-        Some(f) => f(),
-        None => std::thread::yield_now(),
-    }
-}
-
-
-/// Every PE reduces all PEs' `len` elements into `out`, by reading its peers' data in place. Unlike `reduce_to_root`
-/// this needs no atomic operations, so it works for any element type `local_reduce` knows, floats included, and every PE
-/// folds the PEs in rank order, so all PEs get the same bits.
-///
-/// Protocol, on the allocation's shared barrier counter (0 on entry, 0 again on return): each PE publishes the index of its
-/// input, bumps the counter (arrive), waits for the counter to reach `n`, reads and folds, and bumps it again (done). Only
-/// PE 0 waits for the counter to reach `2n`; it then resets it, and the other PEs wait for that reset, which tells them
-/// everyone is done. (Waiting for `2n` on every PE would race with the reset: a slow PE could poll after it and miss it.)
-/// Nobody changes its input before then, and `before_return` runs at that point, for example to restore an input that was
-/// staged.
-fn all_reduce_pull<T: Remote>(
+/// `out = op over all alloc PEs of peer[off..off + out.len()]`, where `base(idx)` is where the
+/// `idx`-th PE's data starts (its published index, or its eager slot). The fold order is the
+/// same on every PE, so float results match bit for bit. Call only after every peer has arrived.
+fn reduce_peers<T: Remote>(
     alloc: &ShmemAlloc,
-    index: usize,
-    len: usize,
-    op: &ReduceOp,
+    base: impl Fn(usize) -> *const T,
+    off: usize,
     out: &mut [T],
-    before_return: impl FnOnce(),
+    op: &ReduceOp,
 ) {
-    let (n, me) = (alloc.num_pes(), alloc.my_alloc_pe);
-    alloc.coll_set_index(me, index);
-    alloc.coll_inc_barrier();
-    while alloc.coll_get_barrier() < n {
-        spin_pause();
-    }
-    for pe in 0..n {
-        let addr = alloc.pe_base_offset_rel(pe) + alloc.coll_index(pe) * std::mem::size_of::<T>();
-        let src = unsafe { std::slice::from_raw_parts(addr as *const T, len) };
-        if pe == 0 {
-            out.copy_from_slice(src);
-        } else {
-            local_reduce(op, out, src);
+    let peer = |idx: usize, start: usize, n: usize| unsafe {
+        std::slice::from_raw_parts(base(idx).add(off + start), n)
+    };
+    let chunk = std::cmp::max(REDUCE_CHUNK_BYTES / std::cmp::max(std::mem::size_of::<T>(), 1), 1);
+    let mut start = 0;
+    while start < out.len() {
+        let n = std::cmp::min(chunk, out.len() - start);
+        let acc = &mut out[start..start + n];
+        acc.copy_from_slice(peer(0, start, n));
+        for idx in 1..alloc.num_pes() {
+            local_reduce(op, acc, peer(idx, start, n));
         }
-    }
-    alloc.coll_inc_barrier();
-    if me == 0 {
-        while alloc.coll_get_barrier() < 2 * n {
-            spin_pause();
-        }
-        before_return();
-        alloc.coll_reset_barrier();
-    } else {
-        // our own `done` already put the counter above `n`, and only PE 0's reset brings it back below
-        while alloc.coll_get_barrier() >= n {
-            spin_pause();
-        }
-        before_return();
+        start += n;
     }
 }
 
-fn reduce_to_root<T: Remote>(
+// Synchronization for all collectives below (flags in fabric.rs). Two modes, chosen from the
+// op's size, which is the same on every PE:
+// - zero copy: arrive publishes this PE's index, readers wait for the arrivals they need and
+//   read the input in place, and a PE returns only once every PE that reads its data has
+//   marked done. The input memory is never modified.
+// - eager (input fits `COLL_EAGER_BYTES`): arrive copies the input into a parity scratch slot,
+//   readers read the slots, and nobody waits for done, so the op costs one sync.
+
+#[inline(always)]
+fn eager<T>(elems: usize) -> bool {
+    elems * std::mem::size_of::<T>() <= COLL_EAGER_BYTES
+}
+
+/// This PE's `len` elements at `index`, as bytes for an eager arrive.
+#[inline(always)]
+fn my_bytes<T>(alloc: &ShmemAlloc, index: usize, len: usize) -> &[u8] {
+    unsafe {
+        std::slice::from_raw_parts(
+            (alloc.data as *const T).add(index).cast::<u8>(),
+            len * std::mem::size_of::<T>(),
+        )
+    }
+}
+
+/// Every PE reduces all peers' `len` elements into `out`.
+fn all_reduce<T: Remote>(alloc: &ShmemAlloc, index: usize, op: &ReduceOp, out: &mut [T]) {
+    let p = alloc.num_pes();
+    if alloc.coll_rd_avail() && std::mem::size_of_val(out) <= COLL_RD_BYTES {
+        return all_reduce_rd(alloc, index, op, out);
+    }
+    if eager::<T>(out.len()) {
+        let epoch = alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, out.len()));
+        alloc.coll_wait_all_arrive(epoch);
+        reduce_peers(alloc, |i| alloc.coll_eager_peer::<T>(i, epoch), 0, out, op);
+        return;
+    }
+    if p >= RSAG_MIN_PES && eager::<T>(out.len().div_ceil(p)) {
+        return all_reduce_rsag(alloc, index, op, out);
+    }
+    let epoch = alloc.coll_arrive(index);
+    alloc.coll_wait_all_arrive(epoch);
+    reduce_peers(alloc, |i| alloc.coll_peer_addr::<T>(i) as *const T, 0, out, op);
+    alloc.coll_done(epoch);
+    alloc.coll_wait_all_done(epoch);
+}
+
+/// Small all-reduce by recursive doubling: log2(P) rounds, each waiting on one partner's
+/// subslot (flag and data share a line), instead of every PE reading all P peers. PEs past the
+/// largest power of two fold into a partner first and get the result copied back. Each pair
+/// combines the lower rank's data first, so every PE ends with the same bits.
+fn all_reduce_rd<T: Remote>(alloc: &ShmemAlloc, index: usize, op: &ReduceOp, out: &mut [T]) {
+    let p = alloc.num_pes();
+    let me = alloc.my_alloc_pe;
+    let p2 = 1 << p.ilog2();
+    let n = out.len();
+    let bytes = |s: &[T]| unsafe { std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s)) };
+    let epoch = alloc.coll_rd_begin();
+    let sub = |idx: usize, k: usize| unsafe { std::slice::from_raw_parts(alloc.coll_rd_get::<T>(idx, epoch, k), n) };
+    out.copy_from_slice(unsafe { std::slice::from_raw_parts((alloc.data as *const T).add(index), n) });
+    if me >= p2 {
+        alloc.coll_rd_put(epoch, 0, bytes(out));
+        out.copy_from_slice(sub(me - p2, alloc.coll_rd_post()));
+        alloc.coll_rd_end(epoch);
+        return;
+    }
+    if me + p2 < p {
+        local_reduce(op, out, sub(me + p2, 0));
+    }
+    let (mut dist, mut k) = (1, 1);
+    while dist < p2 {
+        let partner = me ^ dist;
+        alloc.coll_rd_put(epoch, k, bytes(out));
+        if me < partner {
+            local_reduce(op, out, sub(partner, k));
+        } else {
+            out.copy_from_slice(sub(partner, k));
+            local_reduce(op, out, sub(me, k));
+        }
+        dist <<= 1;
+        k += 1;
+    }
+    if me + p2 < p {
+        alloc.coll_rd_put(epoch, alloc.coll_rd_post(), bytes(out));
+    }
+    alloc.coll_rd_end(epoch);
+}
+
+// Reduce-scatter + allgather pays off once each PE would otherwise read P full inputs.
+const RSAG_MIN_PES: usize = 4;
+
+/// Mid-size all-reduce: PE i reduces chunk i of every peer's input (read in place) into its own
+/// eager slot, then everyone copies all chunks out of the slots. Each PE reads 2 * len instead
+/// of P * len. `done` doubles as "my chunk is ready" and "I've finished reading your input".
+///
+/// Slot reuse: the slot for `epoch` was last read at `epoch - 2`; writing it only after every PE
+/// arrived at `epoch` implies everyone has returned from that op.
+fn all_reduce_rsag<T: Remote>(alloc: &ShmemAlloc, index: usize, op: &ReduceOp, out: &mut [T]) {
+    let p = alloc.num_pes();
+    let me = alloc.my_alloc_pe;
+    let (q, r) = (out.len() / p, out.len() % p);
+    let range = |i: usize| {
+        let start = i * q + std::cmp::min(i, r);
+        start..start + q + (i < r) as usize
+    };
+    let epoch = alloc.coll_arrive(index);
+    alloc.coll_wait_all_arrive(epoch);
+    let mine = range(me);
+    let slot = unsafe {
+        std::slice::from_raw_parts_mut(alloc.coll_eager_peer::<T>(me, epoch).cast_mut(), mine.len())
+    };
+    reduce_peers(alloc, |i| alloc.coll_peer_addr::<T>(i) as *const T, mine.start, slot, op);
+    alloc.coll_done(epoch);
+    // start with our own chunk, then rotate so PEs don't all poll the same peer first
+    for k in 0..p {
+        let i = (me + k) % p;
+        alloc.coll_wait_done(i, epoch);
+        let ri = range(i);
+        let src = unsafe { std::slice::from_raw_parts(alloc.coll_eager_peer::<T>(i, epoch), ri.len()) };
+        out[ri].copy_from_slice(src);
+    }
+}
+
+/// Only `root` reads, so the others only wait for it (zero copy) or not at all (eager).
+fn reduce<T: Remote>(
     root: usize,
     alloc: &ShmemAlloc,
-    result: Option<&mut [T]>,
     index: usize,
     len: usize,
     op: &ReduceOp,
-) -> Option<usize> {
-    let alloc_slice = unsafe { alloc.as_mut_slice() };
-    let my_slice = &mut alloc_slice[index..index + len];
-
-    if alloc.my_alloc_pe == root {
-        alloc.coll_set_index(root, index);
-        alloc.coll_inc_barrier();
-
-        while alloc.coll_get_barrier() < alloc.num_pes() {
-            spin_pause();
+    out: Option<&mut [T]>,
+) {
+    if eager::<T>(len) {
+        let epoch = alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, len));
+        if let Some(out) = out {
+            alloc.coll_wait_all_arrive(epoch);
+            reduce_peers(alloc, |i| alloc.coll_eager_peer::<T>(i, epoch), 0, out, op);
         }
-
-        if let Some(result) = result {
-            result.copy_from_slice(my_slice);
-        }
-        None
-    } else {
-        while alloc.coll_get_barrier() == 0 {
-            spin_pause();
-        }
-
-        let remote_dst_address =
-            alloc.pe_base_offset_rel(root) + alloc.coll_index(root) * std::mem::size_of::<T>();
-        for (i, s) in my_slice.iter().enumerate() {
-            let remote_dest = CommAllocAddr(remote_dst_address + i * std::mem::size_of::<T>());
-            let atomic_op = reduce_to_atomic_op::<T>(*s, op);
-            let mut old: T = unsafe { std::mem::zeroed() };
-            net_atomic_fetch_op(&atomic_op, &remote_dest, &raw mut old);
-        }
-        alloc.coll_inc_barrier();
-
-        Some(remote_dst_address)
+        return;
     }
+    let epoch = alloc.coll_arrive(index);
+    if let Some(out) = out {
+        alloc.coll_wait_all_arrive(epoch);
+        reduce_peers(alloc, |i| alloc.coll_peer_addr::<T>(i) as *const T, 0, out, op);
+        alloc.coll_done(epoch);
+    } else {
+        alloc.coll_done(epoch);
+        alloc.coll_wait_done(root, epoch);
+    }
+}
+
+/// PE i reduces chunk i of every peer's `len` elements.
+fn reduce_scatter<T: Remote>(alloc: &ShmemAlloc, index: usize, len: usize, op: &ReduceOp, out: &mut [T]) {
+    let chunk = len / alloc.num_pes();
+    let off = alloc.my_alloc_pe * chunk;
+    if eager::<T>(len) {
+        let epoch = alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, len));
+        alloc.coll_wait_all_arrive(epoch);
+        reduce_peers(alloc, |i| alloc.coll_eager_peer::<T>(i, epoch), off, &mut out[..chunk], op);
+        return;
+    }
+    let epoch = alloc.coll_arrive(index);
+    alloc.coll_wait_all_arrive(epoch);
+    reduce_peers(alloc, |i| alloc.coll_peer_addr::<T>(i) as *const T, off, &mut out[..chunk], op);
+    alloc.coll_done(epoch);
+    alloc.coll_wait_all_done(epoch);
 }
 
 #[pin_project(PinnedDrop)]
@@ -164,28 +248,9 @@ pub(crate) struct ShmemCollectiveAllReduceFuture<T: Remote> {
     pub(crate) spawned: bool,
 }
 
-fn reduce_to_atomic_op<T>(val: T, op: &ReduceOp) -> AtomicOp<T> {
-    match op {
-        ReduceOp::Min => AtomicOp::FetchMin(Box::pin(val)),
-        ReduceOp::Max => AtomicOp::FetchMax(Box::pin(val)),
-        ReduceOp::Sum => AtomicOp::FetchSum(Box::pin(val)),
-        ReduceOp::Prod => AtomicOp::FetchProd(Box::pin(val)),
-        ReduceOp::BitOr => AtomicOp::FetchBitOr(Box::pin(val)),
-        ReduceOp::BitXor => AtomicOp::FetchBitXor(Box::pin(val)),
-        ReduceOp::BitAnd => AtomicOp::FetchBitAnd(Box::pin(val)),
-    }
-}
-
 impl<T: Remote> ShmemCollectiveAllReduceFuture<T> {
     fn exec_op(&mut self) {
-        all_reduce_pull(
-            &self.alloc,
-            self.index,
-            self.len,
-            &self.op,
-            &mut self.result[..],
-            || {},
-        );
+        all_reduce(&self.alloc, self.index, &self.op, &mut self.result[..self.len]);
         self.spawned = true;
     }
 
@@ -247,14 +312,7 @@ pub(crate) struct ShmemCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsLamel
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveAllReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        all_reduce_pull(
-            &self.alloc,
-            self.index,
-            self.len,
-            &self.op,
-            self.result.as_mut_slice(),
-            || {},
-        );
+        all_reduce(&self.alloc, self.index, &self.op, &mut self.result.as_mut_slice()[..self.len]);
         self.spawned = true;
     }
 
@@ -323,21 +381,14 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveAllReduceInPlaceFuture<T,
             len * std::mem::size_of::<T>(),
             self.alloc.num_bytes(),
         );
-        // stage the caller's (possibly off-alloc) buffer through this alloc's own shmem-backed scratch region, since
-        // only the alloc's own memory is visible to the other PEs; the region's previous contents are put back once
-        // every PE has finished reading
+        // stage the caller's (possibly off-alloc) buffer in this alloc's own memory, the only
+        // memory peers can read, and put the alloc's contents back once every peer is done
         let alloc_slice = unsafe { self.alloc.as_mut_slice() };
         let my_slice = &mut alloc_slice[0..len];
-        let saved: Vec<T> = my_slice.to_vec();
+        let to_replace: Vec<T> = my_slice.to_vec();
         my_slice.copy_from_slice(self.result.as_slice());
-        all_reduce_pull(
-            &self.alloc,
-            0,
-            len,
-            &self.op,
-            self.result.as_mut_slice(),
-            || my_slice.copy_from_slice(&saved),
-        );
+        all_reduce(&self.alloc, 0, &self.op, self.result.as_mut_slice());
+        my_slice.copy_from_slice(&to_replace);
         self.spawned = true;
     }
 
@@ -398,40 +449,13 @@ pub(crate) struct ShmemCollectiveReduceFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveReduceFuture<T> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
-        let mut to_replace: Vec<T> = (0..my_slice.len())
-            .map(|_| unsafe { std::mem::zeroed() })
-            .collect();
-        to_replace.copy_from_slice(my_slice);
         match &mut self.target {
             RootOrBuffer::Root(result) => {
-                let _ = reduce_to_root(
-                    self.alloc.my_alloc_pe,
-                    &self.alloc,
-                    Some(&mut result[..]),
-                    self.index,
-                    self.len,
-                    &self.op,
-                );
-                self.alloc.coll_inc_barrier();
-                while self.alloc.coll_get_barrier() < 2 * self.alloc.num_pes() {
-                    spin_pause();
-                }
-                self.alloc.coll_reset_barrier();
-                my_slice.copy_from_slice(&to_replace);
+                let root = self.alloc.my_alloc_pe;
+                reduce(root, &self.alloc, self.index, self.len, &self.op, Some(&mut result[..self.len]));
             }
             RootOrBuffer::NotRoot(root) => {
-                let _ =
-                    reduce_to_root::<T>(*root, &self.alloc, None, self.index, self.len, &self.op);
-                while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
-                    spin_pause();
-                }
-                self.alloc.coll_inc_barrier();
-
-                while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
-                    spin_pause();
-                }
+                reduce::<T>(*root, &self.alloc, self.index, self.len, &self.op, None);
             }
         }
         self.spawned = true;
@@ -506,40 +530,14 @@ pub(crate) struct ShmemCollectiveReduceIntoBufferFuture<T: Remote, B: AsLamellar
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
-        let mut to_replace: Vec<T> = (0..my_slice.len())
-            .map(|_| unsafe { std::mem::zeroed() })
-            .collect();
-        to_replace.copy_from_slice(my_slice);
         match &mut self.target {
             RootOrLamellarBuffer::Root(result) => {
-                let _ = reduce_to_root(
-                    self.alloc.my_alloc_pe,
-                    &self.alloc,
-                    Some(result.as_mut_slice()),
-                    self.index,
-                    self.len,
-                    &self.op,
-                );
-                self.alloc.coll_inc_barrier();
-                while self.alloc.coll_get_barrier() < 2 * self.alloc.num_pes() {
-                    spin_pause();
-                }
-                self.alloc.coll_reset_barrier();
-                my_slice.copy_from_slice(&to_replace);
+                let root = self.alloc.my_alloc_pe;
+                let out = &mut result.as_mut_slice()[..self.len];
+                reduce(root, &self.alloc, self.index, self.len, &self.op, Some(out));
             }
             RootOrLamellarBuffer::NotRoot(root) => {
-                let _ =
-                    reduce_to_root::<T>(*root, &self.alloc, None, self.index, self.len, &self.op);
-                while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
-                    spin_pause();
-                }
-                self.alloc.coll_inc_barrier();
-
-                while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
-                    spin_pause();
-                }
+                reduce::<T>(*root, &self.alloc, self.index, self.len, &self.op, None);
             }
         }
         self.spawned = true;
@@ -588,40 +586,41 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemCollectiveReduceIntoBuff
         Poll::Ready(())
     }
 }
+/// PEs with a `result` copy every peer's `len` elements as soon as that peer arrives.
+/// `all_read`: every PE has a result, so all wait for all; otherwise only `root` reads.
 fn gather<T: Remote>(
     root: usize,
     alloc: &ShmemAlloc,
     result: Option<&mut [T]>,
     index: usize,
     len: usize,
+    all_read: bool,
 ) {
-    alloc.coll_set_index(alloc.my_alloc_pe, index);
-    alloc.coll_inc_barrier();
-    while alloc.coll_get_barrier() < alloc.num_pes() {
-        spin_pause();
+    if eager::<T>(len) {
+        let epoch = alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, len));
+        if let Some(result) = result {
+            for pe in 0..alloc.num_pes() {
+                alloc.coll_wait_arrive(pe, epoch);
+                let src = unsafe { std::slice::from_raw_parts(alloc.coll_eager_peer::<T>(pe, epoch), len) };
+                result[(pe * len)..((pe + 1) * len)].copy_from_slice(src);
+            }
+        }
+        return;
     }
-
+    let epoch = alloc.coll_arrive(index);
     if let Some(result) = result {
         for pe in 0..alloc.num_pes() {
-            let remote_src_address =
-                alloc.pe_base_offset_rel(pe) + alloc.coll_index(pe) * std::mem::size_of::<T>();
-            let remote_src_slice =
-                unsafe { std::slice::from_raw_parts(remote_src_address as *const T, len) };
-            result[(pe * len)..((pe + 1) * len)].copy_from_slice(remote_src_slice);
+            alloc.coll_wait_arrive(pe, epoch);
+            let src =
+                unsafe { std::slice::from_raw_parts(alloc.coll_peer_addr::<T>(pe) as *const T, len) };
+            result[(pe * len)..((pe + 1) * len)].copy_from_slice(src);
         }
     }
-
-    alloc.coll_inc_barrier();
-
-    if alloc.my_alloc_pe == root {
-        while alloc.coll_get_barrier() < 2 * alloc.num_pes() {
-            spin_pause();
-        }
-        alloc.coll_reset_barrier();
+    alloc.coll_done(epoch);
+    if all_read {
+        alloc.coll_wait_all_done(epoch);
     } else {
-        while alloc.coll_get_barrier() >= alloc.num_pes() {
-            spin_pause();
-        }
+        alloc.coll_wait_done(root, epoch);
     }
 }
 
@@ -638,7 +637,7 @@ pub(crate) struct ShmemCollectiveAllGatherFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveAllGatherFuture<T> {
     fn exec_op(&mut self) {
-        gather(0, &self.alloc, Some(&mut self.result), self.index, self.len);
+        gather(0, &self.alloc, Some(&mut self.result), self.index, self.len, true);
         self.spawned = true;
     }
 
@@ -707,6 +706,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveAllGatherIntoBufferFuture
             Some(self.result.as_mut_slice()),
             self.index,
             self.len,
+            true,
         );
         self.spawned = true;
     }
@@ -778,10 +778,11 @@ impl<T: Remote> ShmemCollectiveGatherFuture<T> {
                     Some(result.as_mut_slice()),
                     self.index,
                     self.len,
+                    false,
                 );
             }
             RootOrBuffer::NotRoot(root) => {
-                gather::<T>(*root, &self.alloc, None, self.index, self.len);
+                gather::<T>(*root, &self.alloc, None, self.index, self.len, false);
             }
         }
         self.spawned = true;
@@ -863,10 +864,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveGatherIntoBufferFuture<T,
                     Some(result.as_mut_slice()),
                     self.index,
                     self.len,
+                    false,
                 );
             }
             RootOrLamellarBuffer::NotRoot(root) => {
-                gather::<T>(*root, &self.alloc, None, self.index, self.len);
+                gather::<T>(*root, &self.alloc, None, self.index, self.len, false);
             }
         }
         self.spawned = true;
@@ -929,7 +931,7 @@ pub(crate) struct ShmemCollectiveAllToAllFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveAllToAllFuture<T> {
     fn exec_op(&mut self) {
-        gather(0, &self.alloc, Some(&mut self.result), self.index, self.len);
+        gather(0, &self.alloc, Some(&mut self.result), self.index, self.len, true);
         self.spawned = true;
     }
 
@@ -997,6 +999,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveAllToAllIntoBufferFuture<
             Some(self.result.as_mut_slice()),
             self.index,
             self.len,
+            true,
         );
         self.spawned = true;
     }
@@ -1057,18 +1060,14 @@ pub(crate) struct ShmemCollectiveBroadcastFuture<T: Remote> {
     pub(crate) spawned: bool,
 }
 
-fn broadcast_root_side(alloc: &ShmemAlloc, root_index: usize, _len: usize) {
-    alloc.coll_set_index(alloc.my_alloc_pe, root_index);
-    alloc.coll_inc_barrier();
-    while alloc.coll_get_barrier() < alloc.num_pes() {
-        spin_pause();
+fn broadcast_root_side<T: Remote>(alloc: &ShmemAlloc, root_index: usize, len: usize) {
+    if eager::<T>(len) {
+        alloc.coll_eager_arrive(my_bytes::<T>(alloc, root_index, len));
+        return;
     }
-    alloc.coll_inc_barrier();
-    while alloc.coll_get_barrier() < 2 * alloc.num_pes() {
-        spin_pause();
-    }
-
-    alloc.coll_reset_barrier();
+    let epoch = alloc.coll_arrive(root_index);
+    alloc.coll_done(epoch);
+    alloc.coll_wait_all_done(epoch);
 }
 
 fn broadcast_non_root_side<T: Remote>(
@@ -1077,32 +1076,26 @@ fn broadcast_non_root_side<T: Remote>(
     len: usize,
     res: &mut [T],
 ) {
-    while alloc.coll_get_barrier() == 0 {
-        spin_pause();
+    if eager::<T>(len) {
+        let epoch = alloc.coll_eager_arrive(&[]);
+        alloc.coll_wait_arrive(root_index, epoch);
+        res.copy_from_slice(unsafe { std::slice::from_raw_parts(alloc.coll_eager_peer::<T>(root_index, epoch), len) });
+        return;
     }
-
-    let remote_src_address =
-        alloc.pe_base_offset_rel(root_index) + alloc.coll_index(root_index) * std::mem::size_of::<T>();
-
-    let remote_src_slice =
-        unsafe { std::slice::from_raw_parts(remote_src_address as *const T, len) };
-    res.copy_from_slice(remote_src_slice);
-    alloc.coll_inc_barrier();
-    while alloc.coll_get_barrier() < alloc.num_pes() {
-        spin_pause();
-    }
-    alloc.coll_inc_barrier();
-
-    while alloc.coll_get_barrier() >= alloc.num_pes() {
-        spin_pause();
-    }
+    let epoch = alloc.coll_arrive(0);
+    alloc.coll_wait_arrive(root_index, epoch);
+    let src = unsafe {
+        std::slice::from_raw_parts(alloc.coll_peer_addr::<T>(root_index) as *const T, len)
+    };
+    res.copy_from_slice(src);
+    alloc.coll_done(epoch);
 }
 
 impl<T: Remote> ShmemCollectiveBroadcastFuture<T> {
     fn exec_op(&mut self) {
         match self.target {
             RootSrcOrBuffer::Root(index) => {
-                broadcast_root_side(&self.alloc, index, self.len);
+                broadcast_root_side::<T>(&self.alloc, index, self.len);
             }
             RootSrcOrBuffer::NotRoot(ref mut res, root) => {
                 broadcast_non_root_side(&self.alloc, root, self.len, res.as_mut_slice());
@@ -1180,7 +1173,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveBroadcastIntoBufferFuture
     fn exec_op(&mut self) {
         match self.target {
             RootSrcOrLamellarBufferInner::Root(index) => {
-                broadcast_root_side(&self.alloc, index, self.len);
+                broadcast_root_side::<T>(&self.alloc, index, self.len);
             }
             RootSrcOrLamellarBufferInner::NotRoot(ref mut res, root) => {
                 broadcast_non_root_side(&self.alloc, root, self.len, res.as_mut_slice());
@@ -1239,19 +1232,14 @@ fn scatter_root_side<T: Remote>(alloc: &ShmemAlloc, index: usize, len: usize, re
     let alloc_slice = unsafe { alloc.as_mut_slice() };
     // the root is a receiver too: it takes the chunk for its own rank, like the other PEs
     let own = index + alloc.my_alloc_pe * len;
-    let my_slice = &mut alloc_slice[own..own + len];
-    res.copy_from_slice(my_slice);
-    alloc.coll_set_index(alloc.my_alloc_pe, index);
-    alloc.coll_inc_barrier();
-    while alloc.coll_get_barrier() < alloc.num_pes() {
-        spin_pause();
+    res.copy_from_slice(&alloc_slice[own..own + len]);
+    if eager::<T>(len * alloc.num_pes()) {
+        alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, len * alloc.num_pes()));
+        return;
     }
-    alloc.coll_inc_barrier();
-    while alloc.coll_get_barrier() < 2 * alloc.num_pes() {
-        spin_pause();
-    }
-
-    alloc.coll_reset_barrier();
+    let epoch = alloc.coll_arrive(index);
+    alloc.coll_done(epoch);
+    alloc.coll_wait_all_done(epoch);
 }
 
 fn scatter_non_root_side<T: Remote>(
@@ -1260,26 +1248,23 @@ fn scatter_non_root_side<T: Remote>(
     len: usize,
     res: &mut [T],
 ) {
-    while alloc.coll_get_barrier() == 0 {
-        spin_pause();
+    if eager::<T>(len * alloc.num_pes()) {
+        let epoch = alloc.coll_eager_arrive(&[]);
+        alloc.coll_wait_arrive(root_index, epoch);
+        let src = unsafe { alloc.coll_eager_peer::<T>(root_index, epoch).add(alloc.my_alloc_pe * len) };
+        res.copy_from_slice(unsafe { std::slice::from_raw_parts(src, len) });
+        return;
     }
-
-    let remote_src_address =
-        alloc.pe_base_offset_rel(root_index) + alloc.coll_index(root_index) * std::mem::size_of::<T>();
-
-    let remote_src_slice = unsafe {
-        std::slice::from_raw_parts(remote_src_address as *const T, len * alloc.num_pes())
+    let epoch = alloc.coll_arrive(0);
+    alloc.coll_wait_arrive(root_index, epoch);
+    let src = unsafe {
+        std::slice::from_raw_parts(
+            (alloc.coll_peer_addr::<T>(root_index) as *const T).add(alloc.my_alloc_pe * len),
+            len,
+        )
     };
-    res.copy_from_slice(&remote_src_slice[alloc.my_alloc_pe * len..(alloc.my_alloc_pe + 1) * len]);
-    alloc.coll_inc_barrier();
-    while alloc.coll_get_barrier() < alloc.num_pes() {
-        spin_pause();
-    }
-    alloc.coll_inc_barrier();
-
-    while alloc.coll_get_barrier() >= alloc.num_pes() {
-        spin_pause();
-    }
+    res.copy_from_slice(src);
+    alloc.coll_done(epoch);
 }
 
 #[pin_project(PinnedDrop)]
@@ -1435,46 +1420,7 @@ pub(crate) struct ShmemCollectiveReduceScatterFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveReduceScatterFuture<T> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
-        let mut to_replace: Vec<T> = (0..my_slice.len())
-            .map(|_| unsafe { std::mem::zeroed() })
-            .collect();
-        to_replace.copy_from_slice(my_slice);
-        let chunk_size = self.len / self.alloc.num_pes();
-        let remote_dst_address =
-            reduce_to_root::<T>(0, &self.alloc, None, self.index, self.len, &self.op);
-        if self.alloc.my_alloc_pe == 0 {
-            self.result.copy_from_slice(
-                &my_slice[self.alloc.my_alloc_pe * chunk_size
-                    ..(self.alloc.my_alloc_pe + 1) * chunk_size],
-            );
-            self.alloc.coll_inc_barrier();
-
-            while self.alloc.coll_get_barrier() != 2 * self.alloc.num_pes() {
-                spin_pause();
-            }
-
-            self.alloc.coll_reset_barrier();
-            my_slice.copy_from_slice(&to_replace);
-        } else {
-            while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
-                spin_pause();
-            }
-
-            let remote_dst_slice = unsafe {
-                std::slice::from_raw_parts(remote_dst_address.unwrap() as *const T, self.len)
-            };
-
-            self.result.copy_from_slice(
-                &remote_dst_slice[self.alloc.my_alloc_pe * chunk_size
-                    ..(self.alloc.my_alloc_pe + 1) * chunk_size],
-            );
-            self.alloc.coll_inc_barrier();
-            while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
-                spin_pause();
-            }
-        }
+        reduce_scatter(&self.alloc, self.index, self.len, &self.op, &mut self.result);
         self.spawned = true;
     }
 
@@ -1537,45 +1483,7 @@ pub(crate) struct ShmemCollectiveReduceScatterIntoBufferFuture<T: Remote, B: AsL
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveReduceScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
-        let mut to_replace: Vec<T> = (0..my_slice.len())
-            .map(|_| unsafe { std::mem::zeroed() })
-            .collect();
-        let chunk_size = self.len / self.alloc.num_pes();
-        to_replace.copy_from_slice(my_slice);
-        let remote_dst_address =
-            reduce_to_root::<T>(0, &self.alloc, None, self.index, self.len, &self.op);
-        if self.alloc.my_alloc_pe == 0 {
-            crate::lamellae::collective::reduce_scatter_dst(self.result.as_mut_slice(), self.len, self.alloc.num_pes()).copy_from_slice(
-                &my_slice[self.alloc.my_alloc_pe * chunk_size
-                    ..(self.alloc.my_alloc_pe + 1) * chunk_size],
-            );
-            self.alloc.coll_inc_barrier();
-
-            while self.alloc.coll_get_barrier() != 2 * self.alloc.num_pes() {
-                spin_pause();
-            }
-
-            self.alloc.coll_reset_barrier();
-            my_slice.copy_from_slice(&to_replace);
-        } else {
-            while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
-                spin_pause();
-            }
-
-            let remote_dst_slice = unsafe {
-                std::slice::from_raw_parts(remote_dst_address.unwrap() as *const T, self.len)
-            };
-            crate::lamellae::collective::reduce_scatter_dst(self.result.as_mut_slice(), self.len, self.alloc.num_pes()).copy_from_slice(
-                &remote_dst_slice[self.alloc.my_alloc_pe * chunk_size
-                    ..(self.alloc.my_alloc_pe + 1) * chunk_size],
-            );
-            self.alloc.coll_inc_barrier();
-            while self.alloc.coll_get_barrier() >= self.alloc.num_pes() {
-                spin_pause();
-            }
-        }
+        reduce_scatter(&self.alloc, self.index, self.len, &self.op, crate::lamellae::collective::reduce_scatter_dst(self.result.as_mut_slice(), self.len, self.alloc.num_pes()));
         self.spawned = true;
     }
 

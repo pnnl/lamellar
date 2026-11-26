@@ -15,7 +15,7 @@
 //! behind a cross-process lock. The team leader allocates and publishes the offset to each
 //! member through a per-(leader, member) slot.
 //!
-//! Backing (`LAMELLAR_SHMEM_OPT_BACKING` = `tmpfs` (default) | `xpmem`): with `xpmem` each PE's
+//! Backing (`LAMELLAR_SHMEM_BACKING` = `tmpfs` (default) | `xpmem`): with `xpmem` each PE's
 //! region is instead ordinary anonymous memory (THP-eligible, not charged to /dev/shm) exported
 //! with `xpmem_make` over the whole region; every other PE `xpmem_get` + `xpmem_attach`es it at
 //! exactly `base + pe * REGION`. Any failure on any PE makes the whole job fall back to tmpfs.
@@ -115,7 +115,7 @@ struct CtlHeader {
     region_shift: AtomicUsize,
     base: AtomicUsize,
     map_fail: [AtomicUsize; MAX_MAP_ATTEMPTS],
-    // collective backing decision (see `ShmemOptHeap::new`)
+    // collective backing decision (see `ShmemHeap::new`)
     xp_want: AtomicUsize,
     xp_unusable: AtomicUsize,
     xp_attach_fail: AtomicUsize,
@@ -173,14 +173,14 @@ fn env_flag(name: &str) -> bool {
     std::env::var(name).map(|v| v == "1").unwrap_or(false)
 }
 
-/// `LAMELLAR_SHMEM_OPT_BACKING`: true for `xpmem`; anything else (unset, `tmpfs`) is the tmpfs default.
+/// `LAMELLAR_SHMEM_BACKING`: true for `xpmem`; anything else (unset, `tmpfs`) is the tmpfs default.
 fn xpmem_requested() -> bool {
-    match std::env::var("LAMELLAR_SHMEM_OPT_BACKING") {
+    match std::env::var("LAMELLAR_SHMEM_BACKING") {
         Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
             "xpmem" => true,
             "" | "tmpfs" => false,
             other => {
-                eprintln!("lamellar shmem-opt: unknown LAMELLAR_SHMEM_OPT_BACKING={other:?}; using tmpfs");
+                eprintln!("lamellar shmem-opt: unknown LAMELLAR_SHMEM_BACKING={other:?}; using tmpfs");
                 false
             }
         },
@@ -199,7 +199,7 @@ struct XpmemState {
 #[cfg(not(feature = "enable-xpmem"))]
 struct XpmemState;
 
-pub(crate) struct ShmemOptHeap {
+pub(crate) struct ShmemHeap {
     base: usize,
     region_shift: u32,
     window_len: usize,
@@ -211,12 +211,12 @@ pub(crate) struct ShmemOptHeap {
     xp: Option<XpmemState>,
 }
 
-unsafe impl Send for ShmemOptHeap {}
-unsafe impl Sync for ShmemOptHeap {}
+unsafe impl Send for ShmemHeap {}
+unsafe impl Sync for ShmemHeap {}
 
-impl std::fmt::Debug for ShmemOptHeap {
+impl std::fmt::Debug for ShmemHeap {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShmemOptHeap")
+        f.debug_struct("ShmemHeap")
             .field("base", &format_args!("{:#x}", self.base))
             .field("region", &format_args!("{:#x}", self.region_len()))
             .field("my_pe", &self.my_pe)
@@ -225,8 +225,8 @@ impl std::fmt::Debug for ShmemOptHeap {
     }
 }
 
-impl ShmemOptHeap {
-    pub(crate) fn new(num_pes: usize, my_pe: usize, job_id: usize) -> ShmemOptHeap {
+impl ShmemHeap {
+    pub(crate) fn new(num_pes: usize, my_pe: usize, job_id: usize) -> ShmemHeap {
         let region_shift = region_shift_for(num_pes);
         let region_len = 1usize << region_shift;
         let window_len = region_len * num_pes;
@@ -253,7 +253,7 @@ impl ShmemOptHeap {
             Some(unsafe { Self::create_region_file(job_id, my_pe, region_len) })
         };
 
-        let mut heap = ShmemOptHeap {
+        let mut heap = ShmemHeap {
             base: 0,
             region_shift,
             window_len,
@@ -270,20 +270,20 @@ impl ShmemOptHeap {
         let n_want = heap.hdr().xp_want.load(Ordering::Acquire);
         let n_unusable = heap.hdr().xp_unusable.load(Ordering::Acquire);
         let mut backing_xpmem = n_want == num_pes && n_unusable == 0;
-        let verbose = env_flag("LAMELLAR_SHMEM_OPT_VERBOSE");
+        let verbose = env_flag("LAMELLAR_SHMEM_VERBOSE");
 
         heap.base = unsafe { heap.reserve_window() };
         if backing_xpmem {
             backing_xpmem = unsafe { heap.xpmem_init(&mut my_reason) };
             if !backing_xpmem && my_pe == 0 {
                 eprintln!(
-                    "lamellar shmem-opt: LAMELLAR_SHMEM_OPT_BACKING=xpmem failed ({}); falling back to tmpfs for all PEs",
+                    "lamellar shmem-opt: LAMELLAR_SHMEM_BACKING=xpmem failed ({}); falling back to tmpfs for all PEs",
                     if my_reason.is_empty() { "an xpmem attach at the exact address failed on some PE" } else { &my_reason }
                 );
             }
         } else if n_want > 0 && my_pe == 0 {
             eprintln!(
-                "lamellar shmem-opt: LAMELLAR_SHMEM_OPT_BACKING=xpmem requested on {n_want}/{num_pes} PEs, \
+                "lamellar shmem-opt: LAMELLAR_SHMEM_BACKING=xpmem requested on {n_want}/{num_pes} PEs, \
                  unusable on {n_unusable} ({}); falling back to tmpfs for all PEs",
                 if my_reason.is_empty() { "see other PEs" } else { &my_reason }
             );
@@ -939,7 +939,7 @@ impl ShmemOptHeap {
     }
 }
 
-impl Drop for ShmemOptHeap {
+impl Drop for ShmemHeap {
     fn drop(&mut self) {
         #[cfg(feature = "enable-xpmem")]
         if let Some(xp) = self.xp.take() {
@@ -995,7 +995,7 @@ impl Drop for ShmemOptHeap {
 }
 
 struct CtlGuard<'a> {
-    heap: &'a ShmemOptHeap,
+    heap: &'a ShmemHeap,
     sym: &'a mut SymState,
 }
 

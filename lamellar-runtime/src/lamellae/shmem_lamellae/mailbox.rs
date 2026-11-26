@@ -23,8 +23,8 @@
 //! lap never ends with a 1-3 byte gap, so every lap boundary is a record boundary. The
 //! consumer copies everything committed into one frame and frees it at once.
 
-use super::comm::ShmemOptComm;
-use super::fabric::ShmemOptAlloc;
+use super::comm::ShmemComm;
+use super::fabric::ShmemAlloc;
 use super::heap::SMALL_GRANULE;
 use crate::lamellae::{
     comm::{CommInfo, CommMem},
@@ -331,8 +331,8 @@ pub(crate) struct Mailbox {
     my_pe: usize,
     num_pes: usize,
     comm: Arc<Comm>,
-    _seg: ShmemOptAlloc,
-    tmpl: ShmemOptAlloc, // views are derived from the rt reservation
+    _seg: ShmemAlloc,
+    tmpl: ShmemAlloc, // views are derived from the rt reservation
     shared: Arc<MailboxShared>,
     consumer: Mutex<Consumer>,
     free_head: Mutex<u64>,
@@ -362,8 +362,8 @@ impl Mailbox {
     /// Collective: every PE must call this at the same point during init
     pub(crate) fn new(comm: Arc<Comm>) -> Mailbox {
         #[allow(unreachable_patterns)]
-        let shmem: &ShmemOptComm = match &*comm {
-            Comm::ShmemOpt(c) => c,
+        let shmem: &ShmemComm = match &*comm {
+            Comm::Shmem(c) => c,
             _ => unreachable!("mailbox requires the shmem-opt comm"),
         };
         let my_pe = shmem.my_pe();
