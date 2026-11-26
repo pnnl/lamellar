@@ -478,7 +478,7 @@ impl ShmemHeap {
     #[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
     fn segid_slot(&self, pe: usize) -> &AtomicU64 {
         unsafe {
-            let p = (self.ctl as *mut u8)
+            let p = self.ctl.cast::<u8>()
                 .add(std::mem::size_of::<CtlHeader>())
                 .add(self.num_pes * self.num_pes * std::mem::size_of::<CachePadded<AllocSlot>>())
                 .cast::<u64>();
@@ -982,7 +982,7 @@ impl Drop for ShmemHeap {
                         self.my_pe
                     );
                 }
-                libc::munmap(self.ctl as *mut libc::c_void, self.ctl_len);
+                libc::munmap(self.ctl.cast::<libc::c_void>(), self.ctl_len);
             }
             return;
         }

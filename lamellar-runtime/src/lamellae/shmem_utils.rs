@@ -105,7 +105,7 @@ impl Drop for Backing {
                     if *segid != -1 {
                         lamellar_xpmem_sys::xpmem_remove(*segid);
                     }
-                    libc::munmap(*map as *mut libc::c_void, *map_len);
+                    libc::munmap((*map).cast::<libc::c_void>(), *map_len);
                 }
             }
             Backing::XpmemPeer { att, apid, released } => {
@@ -120,7 +120,7 @@ impl Drop for Backing {
         }
         if let Backing::Memfd { map, map_len, fd, side } = self {
             unsafe {
-                libc::munmap(*map as *mut libc::c_void, *map_len);
+                libc::munmap((*map).cast::<libc::c_void>(), *map_len);
                 if let Some(fd) = fd.take() {
                     libc::close(fd);
                 }
@@ -155,7 +155,7 @@ fn dev_shm_capacity() -> usize {
     *CAP.get_or_init(|| unsafe {
         let mut st: libc::statvfs = std::mem::zeroed();
         let path = b"/dev/shm\0";
-        if libc::statvfs(path.as_ptr() as *const libc::c_char, &mut st) == 0 {
+        if libc::statvfs(path.as_ptr().cast::<libc::c_char>(), &raw mut st) == 0 {
             (st.f_blocks as usize).saturating_mul(st.f_frsize as usize)
         } else {
             0
@@ -283,9 +283,9 @@ pub(crate) fn create_xpmem_segment(size: usize) -> (ShmemSegment, u64) {
         }
         start as *mut u8
     } else {
-        raw as *mut u8
+        raw.cast::<u8>()
     };
-    let segid = unsafe { xpmem_make(map as *mut _, len, XPMEM_PERMIT_MODE as i32, 0o600usize as *mut _) };
+    let segid = unsafe { xpmem_make(map.cast(), len, XPMEM_PERMIT_MODE as i32, 0o600usize as *mut _) };
     let token = if segid == -1 {
         eprintln!(
             "lamellar: xpmem_make failed ({}); same-node peers will use UCX for this PE",
@@ -348,7 +348,7 @@ fn try_attach_xpmem(token: u64, size: usize) -> Result<ShmemSegment, String> {
             xpmem_release(apid);
             return Err(format!("xpmem_attach: {e}"));
         }
-        Ok(ShmemSegment { base_addr: att as *mut u8, backing: Backing::XpmemPeer { att, apid, released: Default::default() }, len: size })
+        Ok(ShmemSegment { base_addr: att.cast::<u8>(), backing: Backing::XpmemPeer { att, apid, released: Default::default() }, len: size })
     }
 }
 
@@ -403,7 +403,7 @@ fn attach_memfd(
         if p == libc::MAP_FAILED {
             panic!("unable to map shared segment {key}: {}", std::io::Error::last_os_error());
         }
-        p as *mut u8
+        p.cast::<u8>()
     };
 
     let (map, fd, side_owned) = if create {
@@ -417,7 +417,7 @@ fn attach_memfd(
         }
         let map = map_fd(fd);
         unsafe {
-            *(map as *mut usize) = header;
+            *map.cast::<usize>() = header;
         }
         // publish only after the header is in place; write then rename so that readers never see a partial file
         let tmp = PathBuf::from(format!("{}.tmp", side.display()));
@@ -485,7 +485,7 @@ fn attach_posix(
             Ok(m) => {
                 if create {
                     unsafe {
-                        *(m.as_ptr().cast() as *mut usize) = header;
+                        *m.as_ptr().cast::<usize>() = header;
                     }
                 }
                 break Ok(m);
@@ -497,7 +497,7 @@ fn attach_posix(
                     Ok(m) => {
                         if create {
                             unsafe {
-                                *(m.as_ptr().cast() as *mut usize) = header;
+                                *m.as_ptr().cast::<usize>() = header;
                             }
                         }
                         break Ok(m);
@@ -518,7 +518,7 @@ fn attach_posix(
         Err(e) => panic!("unable to create shared memory {:?} {:?}", shmem_id, e),
     };
 
-    while unsafe { *(shmem.as_ptr().cast_const() as *const usize) } != header {
+    while unsafe { *shmem.as_ptr().cast_const().cast::<usize>() } != header {
         std::thread::yield_now();
     }
 

@@ -118,7 +118,7 @@ impl Drop for ShmemDistEmuHandle {
         // the others never release (e.g. they exit first) the helper gives up and leaks the region to process exit.
         let owner = xp.owner.take();
         let n = xp.n as isize;
-        let counter = released as *const AtomicIsize as usize;
+        let counter = std::ptr::from_ref::<AtomicIsize>(released) as usize;
         let job = move || {
             let _keep_shared_counter_mapped = shared;
             let start = std::time::Instant::now();
@@ -758,14 +758,14 @@ impl ShmemDistEmuAllocator {
                     std::mem::size_of::<AtomicIsize>()
                         + std::mem::size_of::<AtomicUsize>()
                         + std::mem::size_of::<usize>() * num_pes * 2,
-                ) as *mut AtomicU64
+                ).cast::<AtomicU64>()
             },
             status: unsafe {
                 base_ptr.add(
                     std::mem::size_of::<AtomicIsize>()
                         + std::mem::size_of::<AtomicUsize>()
                         + std::mem::size_of::<usize>() * num_pes * 3,
-                ) as *mut AtomicU64
+                ).cast::<AtomicU64>()
             },
             // barrier3: unsafe { base_ptr.add(std::mem::size_of::<AtomicUsize>() + std::mem::size_of::<usize>()) as *mut usize + std::mem::size_of::<usize>()*num_pes*2},
             my_pe: pe,

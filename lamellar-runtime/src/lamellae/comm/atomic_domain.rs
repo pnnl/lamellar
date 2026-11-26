@@ -74,7 +74,7 @@ fn probe_devices() -> Option<Vec<(String, IbAtomicCap)>> {
         let query = load::<QueryDevice>(lib, c"ibv_query_device")?;
 
         let mut count: c_int = 0;
-        let list = get_list(&mut count);
+        let list = get_list(&raw mut count);
         if list.is_null() {
             return Some(Vec::new());
         }

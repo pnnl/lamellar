@@ -243,7 +243,7 @@ pub(crate) fn register_with(
                 i += 1;
             }
             if nonzero {
-                std::ptr::copy_nonoverlapping(src as *const u8, (staging as usize + off) as *mut u8, page);
+                std::ptr::copy_nonoverlapping(src.cast::<u8>(), (staging as usize + off) as *mut u8, page);
             }
             off += page;
         }

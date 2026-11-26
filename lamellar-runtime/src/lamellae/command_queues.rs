@@ -77,7 +77,7 @@ enum Cmd {
 impl CmdMsg {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn as_bytes(&self) -> &[u8] {
-        let pointer = std::ptr::from_ref::<Self>(self) as *const u8;
+        let pointer = std::ptr::from_ref::<Self>(self).cast::<u8>();
         let size = std::mem::size_of::<Self>();
         let slice: &[u8] = unsafe { std::slice::from_raw_parts(pointer, size) };
         slice
@@ -295,7 +295,7 @@ impl InnerCQ {
         // hashing it.  (A message that is still being written has an invalid hash
         // and is handled below as before; one whose command is not yet visible is simply seen on the next pass.)
         // SAFETY: the slot is inside the receive allocation owned by `self` (see `SlotPtr`); `cmd` is a `repr(u8)` enum.
-        let cmd_byte = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*self.recv_slots[src].0).cmd) as *const u8) };
+        let cmd_byte = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*self.recv_slots[src].0).cmd).cast::<u8>()) };
         if cmd_byte == Cmd::Clear as u8 {
             return None;
         }

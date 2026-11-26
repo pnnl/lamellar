@@ -935,15 +935,15 @@ unsafe fn typed_atomic_compare_exchange<A: AsAtomic, T: Copy>(
     dst: *const A,
 ) -> Result<T, T> {
     // SAFETY: `A` is the same-size integer type matching `T` (TypeId dispatch in the callers); the reference is to a live local, so reading it as `A` is valid (alignment of `A` is assumed to be satisfied by the local `T`).
-    let current = unsafe { *(&raw const current as *const A) };
+    let current = unsafe { *(&raw const current).cast::<A>() };
     // SAFETY: `A` is the same-size integer type matching `T` (TypeId dispatch in the callers); the reference is to a live local, so reading it as `A` is valid (alignment of `A` is assumed to be satisfied by the local `T`).
-    let new = unsafe { *(&raw const new as *const A) };
+    let new = unsafe { *(&raw const new).cast::<A>() };
     // SAFETY: the caller of this unsafe fn guarantees `dst` points to a valid, aligned `A` with no conflicting non-atomic access for the duration of the op.
     match unsafe { A::compare_exchange(dst.cast_mut(), current, new) } {
         // SAFETY: `old` is a live local `A` with the same size as `T`; the read reinterprets it back as the original `T`.
-        Ok(old) => Ok(unsafe { *(&raw const old as *const T) }),
+        Ok(old) => Ok(unsafe { *(&raw const old).cast::<T>() }),
         // SAFETY: `old` is a live local `A` with the same size as `T`; the read reinterprets it back as the original `T`.
-        Err(old) => Err(unsafe { *(&raw const old as *const T) }),
+        Err(old) => Err(unsafe { *(&raw const old).cast::<T>() }),
     }
 }
 

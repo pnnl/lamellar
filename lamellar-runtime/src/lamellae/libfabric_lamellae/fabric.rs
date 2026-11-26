@@ -1540,14 +1540,14 @@ impl OptOfi {
                     av_set,
                     0,
                     mc.as_mut_ptr(),
-                    &raw mut ctx as *mut libc::c_void,
+                    (&raw mut ctx).cast::<libc::c_void>(),
                 )
             };
             if ret != 0 {
                 panic!("Error registering memory for MC group: {}", ret);
             }
             cg.wait_for_join_event(
-                &raw mut ctx as *mut libc::c_void,
+                (&raw mut ctx).cast::<libc::c_void>(),
             );
             mc.assume_init()
         };
@@ -1594,7 +1594,7 @@ impl OptOfi {
 
                 let raw_key_len = raw_key.len();
                 raw_key[raw_key_len - std::mem::size_of::<u64>()..].copy_from_slice(
-                    std::slice::from_raw_parts(&raw const base_addr as *const u8, 8),
+                    std::slice::from_raw_parts((&raw const base_addr).cast::<u8>(), 8),
                 );
                 raw_key
             } else {
@@ -1605,11 +1605,11 @@ impl OptOfi {
 
                 let mut bytes = vec![0; std::mem::size_of::<u64>() + std::mem::size_of::<usize>()];
                 bytes[..std::mem::size_of::<u64>()].copy_from_slice(std::slice::from_raw_parts(
-                    &raw const key as *const u8,
+                    (&raw const key).cast::<u8>(),
                     std::mem::size_of::<u64>(),
                 ));
                 bytes[std::mem::size_of::<u64>()..].copy_from_slice(std::slice::from_raw_parts(
-                    &raw const base_addr as *const u8,
+                    (&raw const base_addr).cast::<u8>(),
                     std::mem::size_of::<usize>(),
                 ));
 
@@ -1619,7 +1619,7 @@ impl OptOfi {
 
         key_bytes.extend(unsafe {
             std::slice::from_raw_parts(
-                &raw const addr_size as *const u8,
+                (&raw const addr_size).cast::<u8>(),
                 std::mem::size_of::<usize>(),
             )
         });
@@ -1681,7 +1681,7 @@ impl OptOfi {
         } else {
             let mut key_mapped = 0u64;
             unsafe {
-                std::slice::from_raw_parts_mut(&raw mut key_mapped as *mut u8, 8)
+                std::slice::from_raw_parts_mut((&raw mut key_mapped).cast::<u8>(), 8)
                     .copy_from_slice(&key)
             };
             RemoteMemAddressInfo {
@@ -2131,7 +2131,7 @@ impl OptOfi {
                 .map_anon()
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
             // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr() as *mut u8;
+            let mem_base_ptr = mmap.as_ptr().cast::<u8>().cast_mut();
             (LibfabricMem::Mmap(Arc::new(mmap)), mem_base_ptr)
         };
 
@@ -2292,7 +2292,7 @@ impl OptOfi {
                 .map_anon()
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
             // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr() as *mut u8;
+            let mem_base_ptr = mmap.as_ptr().cast::<u8>().cast_mut();
             (LibfabricMem::Mmap(Arc::new(mmap)), mem_base_ptr)
         };
         #[cfg(feature = "enable-on-node-shmem")]
@@ -4150,7 +4150,7 @@ impl LibfabricAlloc {
         let ctx = TicketCtx::leak(ticket.clone());
         let mut desc = [std::ptr::null_mut::<std::ffi::c_void>()];
         let ioc = libfabric_sys::fi_ioc {
-            addr: buf.as_ptr() as *mut std::ffi::c_void,
+            addr: buf.as_ptr().cast::<std::ffi::c_void>().cast_mut(),
             count: 1,
         };
         let rma_ioc = libfabric_sys::fi_rma_ioc {
@@ -4233,7 +4233,7 @@ impl LibfabricAlloc {
         let mut desc = [std::ptr::null_mut::<std::ffi::c_void>()];
         let mut result_desc = [std::ptr::null_mut::<std::ffi::c_void>()];
         let ioc = libfabric_sys::fi_ioc {
-            addr: buf.as_ptr() as *mut std::ffi::c_void,
+            addr: buf.as_ptr().cast::<std::ffi::c_void>().cast_mut(),
             count: 1,
         };
         let rma_ioc = libfabric_sys::fi_rma_ioc {

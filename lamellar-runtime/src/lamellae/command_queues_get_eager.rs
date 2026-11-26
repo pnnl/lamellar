@@ -84,7 +84,7 @@ impl Default for Cmd {
 #[lamellar_prof::prof]
 impl CmdMsg {
     fn as_bytes(&self) -> &[u8] {
-        let pointer = std::ptr::from_ref::<Self>(self) as *const u8;
+        let pointer = std::ptr::from_ref::<Self>(self).cast::<u8>();
         let size = std::mem::size_of::<Self>();
         unsafe { std::slice::from_raw_parts(pointer, size) }
     }

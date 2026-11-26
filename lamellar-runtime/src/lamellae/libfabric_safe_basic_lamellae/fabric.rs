@@ -1558,7 +1558,7 @@ impl Ofi {
                     aligned_size, size,
                 ));
             // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr() as *mut u8;
+            let mem_base_ptr = mmap.as_ptr().cast::<u8>().cast_mut();
             (LibfabricSafeBasicMem::Mmap(Arc::new(mmap)), mem_base_ptr)
         };
 
@@ -1701,7 +1701,7 @@ impl Ofi {
                 .map_anon()
                 .expect("Error in allocating aligned memory");
             // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr() as *mut u8;
+            let mem_base_ptr = mmap.as_ptr().cast::<u8>().cast_mut();
             (LibfabricSafeBasicMem::Mmap(Arc::new(mmap)), mem_base_ptr)
         };
         #[cfg(feature = "enable-on-node-shmem")]

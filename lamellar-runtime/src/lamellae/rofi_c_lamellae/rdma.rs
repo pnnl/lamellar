@@ -164,7 +164,7 @@ impl<T: Remote> RofiCGetFuture<T> {
             unsafe {
                 std::ptr::copy(
                     src as *const u8,
-                    &raw mut *self.result as *mut u8,
+                    (&raw mut *self.result).cast::<u8>(),
                     std::mem::size_of::<T>(),
                 )
             }
@@ -633,7 +633,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
             unsafe {
                 std::ptr::copy(
                     src as *const u8,
-                    &raw mut val as *mut u8,
+                    (&raw mut val).cast::<u8>(),
                     std::mem::size_of::<T>(),
                 )
             }

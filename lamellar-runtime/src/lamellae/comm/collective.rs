@@ -2121,8 +2121,8 @@ mod broadcast_padded_tests {
 pub(crate) fn local_reduce<T: crate::Remote>(op: &ReduceOp, acc: &mut [T], src: &[T]) {
     macro_rules! int {
         ($t:ty) => {{
-            let acc = unsafe { std::slice::from_raw_parts_mut(acc.as_mut_ptr() as *mut $t, acc.len()) };
-            let src = unsafe { std::slice::from_raw_parts(src.as_ptr() as *const $t, src.len()) };
+            let acc = unsafe { std::slice::from_raw_parts_mut(acc.as_mut_ptr().cast::<$t>(), acc.len()) };
+            let src = unsafe { std::slice::from_raw_parts(src.as_ptr().cast::<$t>(), src.len()) };
             let it = acc.iter_mut().zip(src.iter());
             match op {
                 ReduceOp::Sum => it.for_each(|(a, s)| *a = a.wrapping_add(*s)),
@@ -2138,8 +2138,8 @@ pub(crate) fn local_reduce<T: crate::Remote>(op: &ReduceOp, acc: &mut [T], src: 
     }
     macro_rules! float {
         ($t:ty) => {{
-            let acc = unsafe { std::slice::from_raw_parts_mut(acc.as_mut_ptr() as *mut $t, acc.len()) };
-            let src = unsafe { std::slice::from_raw_parts(src.as_ptr() as *const $t, src.len()) };
+            let acc = unsafe { std::slice::from_raw_parts_mut(acc.as_mut_ptr().cast::<$t>(), acc.len()) };
+            let src = unsafe { std::slice::from_raw_parts(src.as_ptr().cast::<$t>(), src.len()) };
             let it = acc.iter_mut().zip(src.iter());
             match op {
                 ReduceOp::Sum => it.for_each(|(a, s)| *a += *s),

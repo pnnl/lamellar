@@ -95,7 +95,7 @@ fn next_msg_hash() -> usize {
 #[lamellar_prof::prof]
 impl CmdMsg {
     fn as_bytes(&self) -> &[u8] {
-        let pointer = std::ptr::from_ref::<Self>(self) as *const u8;
+        let pointer = std::ptr::from_ref::<Self>(self).cast::<u8>();
         let size = std::mem::size_of::<Self>();
         let slice: &[u8] = unsafe { std::slice::from_raw_parts(pointer, size) };
         slice

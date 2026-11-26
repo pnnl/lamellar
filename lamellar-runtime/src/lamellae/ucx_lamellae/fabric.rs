@@ -675,7 +675,7 @@ impl UcxWorld {
             let (local_segment, token) = create_xpmem_segment(size * num_pes);
             let mem_handle = MemoryHandleInner::map_existing(
                 context,
-                local_segment.base_ptr() as *mut c_void,
+                local_segment.base_ptr().cast::<c_void>(),
                 size * num_pes,
             );
             let mut same_node_bases = vec![None; num_pes];
@@ -845,7 +845,7 @@ impl UcxWorld {
             let (local_segment, token) = create_xpmem_segment(size);
             let mem_handle = MemoryHandleInner::map_existing(
                 &self.context,
-                local_segment.base_ptr() as *mut c_void,
+                local_segment.base_ptr().cast::<c_void>(),
                 size,
             );
             let mut same_node_bases = vec![None; self.num_pes];

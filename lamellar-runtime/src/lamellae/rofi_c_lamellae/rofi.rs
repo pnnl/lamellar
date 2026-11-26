@@ -48,7 +48,7 @@ pub(crate) fn rofi_c_barrier() {
 
 pub(crate) fn rofi_c_alloc(size: usize, alloc: AllocationType) -> AllocResult<*mut u8> {
     let mut base_ptr: *mut u8 = std::ptr::null_mut();
-    let base_ptr_ptr = (&raw mut base_ptr) as *mut *mut std::ffi::c_void;
+    let base_ptr_ptr = (&raw mut base_ptr).cast::<*mut std::ffi::c_void>();
     // println!("rofi_c_alloc");
     unsafe {
         let ret = match alloc {
@@ -457,7 +457,7 @@ pub(crate) fn rofi_c_atomic_fetch<T: Copy + 'static>(
         rofisys::rofi_atomic_fetch(
             addr.cast::<std::ffi::c_void>(),
             value.cast(),
-            std::ptr::from_mut::<T>(result) as *mut std::ffi::c_void,
+            std::ptr::from_mut::<T>(result).cast::<std::ffi::c_void>(),
             1,
             dt,
             rop,
@@ -470,7 +470,7 @@ pub(crate) fn rofi_c_atomic_fetch<T: Copy + 'static>(
             rofisys::rofi_atomic_fetch(
                 addr.cast::<std::ffi::c_void>(),
                 value.cast(),
-                std::ptr::from_mut::<T>(result) as *mut std::ffi::c_void,
+                std::ptr::from_mut::<T>(result).cast::<std::ffi::c_void>(),
                 1,
                 dt,
                 rop,
@@ -494,7 +494,7 @@ pub(crate) fn rofi_c_compare_atomic<T: Copy + 'static>(
             addr.cast::<std::ffi::c_void>(),
             new.cast::<std::ffi::c_void>(),
             current.cast::<std::ffi::c_void>(),
-            std::ptr::from_mut::<T>(result) as *mut std::ffi::c_void,
+            std::ptr::from_mut::<T>(result).cast::<std::ffi::c_void>(),
             1,
             dt,
             rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_CSWAP,
@@ -508,7 +508,7 @@ pub(crate) fn rofi_c_compare_atomic<T: Copy + 'static>(
                 addr.cast::<std::ffi::c_void>(),
                 new.cast::<std::ffi::c_void>(),
                 current.cast::<std::ffi::c_void>(),
-                std::ptr::from_mut::<T>(result) as *mut std::ffi::c_void,
+                std::ptr::from_mut::<T>(result).cast::<std::ffi::c_void>(),
                 1,
                 dt,
                 rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_CSWAP,
@@ -521,7 +521,7 @@ pub(crate) fn rofi_c_compare_atomic<T: Copy + 'static>(
 
 // data is a reference, user must ensure lifetime is valid until underlying put is complete, thus is unsafe
 pub(crate) unsafe fn rofi_c_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaResult {
-    let src_addr = src.as_ptr() as *mut std::ffi::c_void;
+    let src_addr = src.as_ptr().cast::<std::ffi::c_void>().cast_mut();
     let size = src.len() * std::mem::size_of::<T>();
 
     // SAFETY: src_addr/size describe the live `src` slice, which the fn contract requires to stay valid until the put completes; dst is a remote address supplied by the caller.
@@ -543,7 +543,7 @@ pub(crate) unsafe fn rofi_c_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaResu
 
 #[expect(dead_code)]
 pub(crate) fn rofi_c_blocking_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaResult {
-    let src_addr = src.as_ptr() as *mut std::ffi::c_void;
+    let src_addr = src.as_ptr().cast::<std::ffi::c_void>().cast_mut();
     let size = src.len() * std::mem::size_of::<T>();
     let mut ret =
         unsafe { rofisys::rofi_iput(dst as *mut std::ffi::c_void, src_addr, size, pe as u32, 0) };
@@ -566,7 +566,7 @@ pub(crate) fn rofi_c_blocking_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaRe
 #[allow(dead_code)]
 pub(crate) unsafe fn rofi_c_get<T>(src: usize, dst: &mut [T], pe: usize) -> RdmaResult {
     let src_addr = src as *mut std::ffi::c_void;
-    let dst_addr = dst.as_ptr() as *mut std::ffi::c_void;
+    let dst_addr = dst.as_ptr().cast::<std::ffi::c_void>().cast_mut();
     let size = dst.len() * std::mem::size_of::<T>();
     // SAFETY: dst_addr/size describe the live `dst` slice, which must stay valid until the get completes (fn contract); src is a remote address supplied by the caller.
     let mut ret = unsafe { rofisys::rofi_get(dst_addr, src_addr, size, pe as u32, 0) };
@@ -586,7 +586,7 @@ pub(crate) unsafe fn rofi_c_get<T>(src: usize, dst: &mut [T], pe: usize) -> Rdma
 #[expect(dead_code)]
 pub(crate) fn rofi_c_blocking_get<T>(src: usize, dst: &mut [T], pe: usize) -> RdmaResult {
     let src_addr = src as *mut std::ffi::c_void;
-    let dst_addr = dst.as_ptr() as *mut std::ffi::c_void;
+    let dst_addr = dst.as_ptr().cast::<std::ffi::c_void>().cast_mut();
     let size = dst.len() * std::mem::size_of::<T>();
     // println!(
     //     "[{:?}] ({:?}{:?}) rofi_c_iget src: {:x} dst: {:?} pe: {:?} size: {:?}",

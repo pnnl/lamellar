@@ -174,7 +174,7 @@ impl UccContext {
                 req_free: Some(req_free),
                 n_oob_eps: ucx_alloc.num_pes() as u32,
                 oob_ep: ucx_alloc.my_pe() as u32,
-                coll_info: &raw mut *params as *mut c_void,
+                coll_info: (&raw mut *params).cast::<c_void>(),
             },
             ctx_id: ucx_alloc.my_pe() as u64,
             mem_params: ucc_mem_map_params {
@@ -258,7 +258,7 @@ impl UccTeam {
             req_free: Some(req_free),
             n_oob_eps: pes.len() as u32,
             oob_ep: team_pe as u32,
-            coll_info: &raw mut *params as *mut c_void,
+            coll_info: (&raw mut *params).cast::<c_void>(),
         };
 
         // let is_contiguous = ucx_alloc.num_pes()).windows(2).all(|w| w[1] == w[0] + 1);
@@ -420,7 +420,7 @@ impl UccTeam {
                 m.type_ = ucc_ep_map_type_t_UCC_EP_MAP_ARRAY;
                 m.ep_num = pes.len() as u64;
                 m.__bindgen_anon_1.array = ucc_ep_map_array {
-                    map: world_pes.as_ptr() as *mut c_void,
+                    map: world_pes.as_ptr().cast::<c_void>().cast_mut(),
                     elem_size: std::mem::size_of::<u64>(),
                 };
                 m
@@ -581,7 +581,7 @@ fn generate_coll_args<T: 'static>(
     args.flags = 0;
     args.coll_type = coll_type;
     args.src.info = ucc_coll_buffer_info_t {
-        buffer: buff.as_ptr().cast::<::std::os::raw::c_void>() as *mut ::std::os::raw::c_void,
+        buffer: buff.as_ptr().cast::<::std::os::raw::c_void>().cast_mut(),
         datatype: rust_type_to_ucc_dtype::<T>(),
         mem_type: ucc_memory_type_UCC_MEMORY_TYPE_HOST,
         count: buff.len() as u64,
@@ -667,7 +667,7 @@ mod inplace_tests {
     fn ordinary_allreduce_keeps_distinct_source_and_destination() {
         let source = [1u64, 2];
         let mut destination = [0u64; 2];
-        let source_pointer = source.as_ptr() as *mut c_void;
+        let source_pointer = source.as_ptr().cast::<c_void>().cast_mut();
         let destination_pointer = destination.as_mut_ptr().cast();
         let args = generate_coll_args(&source, &mut destination,
             ucc_coll_type_t_UCC_COLL_TYPE_ALLREDUCE, None, Some(AllReduceOp::Sum));
