@@ -1115,6 +1115,10 @@ name = "serial_array_gemm"
 path = "examples/kernels/serial_array_gemm.rs"
 
 [[example]]
+name = "local_reduce_bench"
+path = "examples/kernels/local_reduce_bench.rs"
+
+[[example]]
 name = "parallel_array_gemm"
 path = "examples/kernels/parallel_array_gemm.rs"
 
