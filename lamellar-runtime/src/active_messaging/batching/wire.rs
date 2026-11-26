@@ -223,14 +223,14 @@ pub(crate) fn put_units(buf: &mut Vec<u8>, reqs: &[ReqId]) {
 
 #[inline(always)]
 fn rd_u32(b: &[u8], i: &mut usize) -> u32 {
-    let v = u32::from_le_bytes(b[*i..*i + 4].try_into().unwrap());
+    let v = u32::from_le_bytes(*b[*i..].first_chunk::<4>().expect("truncated batch wire record"));
     *i += 4;
     v
 }
 
 #[inline(always)]
 fn rd_u64(b: &[u8], i: &mut usize) -> u64 {
-    let v = u64::from_le_bytes(b[*i..*i + 8].try_into().unwrap());
+    let v = u64::from_le_bytes(*b[*i..].first_chunk::<8>().expect("truncated batch wire record"));
     *i += 8;
     v
 }
