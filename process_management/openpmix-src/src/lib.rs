@@ -221,7 +221,8 @@ fn retime_generated_lexers(root: &Path) {
 /// made to the committed `configure` (this is exactly how the doc/tests/
 /// utils/contrib trim patches kept reverting themselves whenever autoconf
 /// happened to be installed). Re-assert generated-newer-than-source the same
-/// way retime_generated_lexers does for Flex.
+/// way retime_generated_lexers does for Flex. Every file that is not a generated one is made older too (not only
+/// the autotools sources by name): `VERSION` is a prerequisite as well.
 fn retime_generated_autotools(root: &Path) {
     fn set_mtime(path: &Path, t: std::time::SystemTime) {
         if let Ok(f) = std::fs::OpenOptions::new().write(true).open(path) {
@@ -246,7 +247,11 @@ fn retime_generated_autotools(root: &Path) {
                 Some("configure") | Some("Makefile.in") | Some("config.h.in") => {
                     set_mtime(&path, now)
                 }
-                _ => {}
+                // Every other file counts as an input too: automake lists `VERSION` (which `configure.ac` reads at
+                // autoconf time) and the helper scripts among the prerequisites of `aclocal.m4`/`configure`, and
+                // after `copy_rec` their mtimes are whatever readdir order left them. A `VERSION` newer than
+                // `Makefile.in` made `make` rerun aclocal/automake and fail on the local automake version.
+                _ => set_mtime(&path, older),
             }
         }
     }
