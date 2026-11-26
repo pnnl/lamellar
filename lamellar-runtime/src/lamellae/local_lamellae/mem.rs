@@ -4,12 +4,12 @@ use std::sync::Arc;
 use tracing::trace;
 
 use crate::lamellae::{
-    comm::{error::AllocResult, CommMem},
-    local_lamellae::comm::LocalAlloc,
     AllocError, CommAlloc, CommAllocAddr, CommAllocInner,
+    comm::{CommMem, error::AllocResult},
+    local_lamellae::comm::LocalAlloc,
 };
 
-use super::{comm::LocalComm, AllocationType};
+use super::{AllocationType, comm::LocalComm};
 
 impl CommMem for LocalComm {
     //#[tracing::instrument(skip_all, level = "debug")]

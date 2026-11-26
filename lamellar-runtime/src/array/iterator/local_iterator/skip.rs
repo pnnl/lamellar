@@ -1,4 +1,4 @@
-use crate::array::iterator::{local_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, local_iterator::*};
 
 /// `Skip` is an iterator that skips a specified number of elements from the start of an iterator.
 #[derive(Clone, Debug)]

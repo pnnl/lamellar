@@ -1,6 +1,6 @@
+use crate::Variant;
 use crate::array::ArrayDistribution;
 use crate::options::{HistoCli, IndexSize};
-use crate::Variant;
 use std::time::Duration;
 
 pub(crate) fn print_am_times(

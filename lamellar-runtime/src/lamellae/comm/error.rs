@@ -98,10 +98,7 @@ pub(crate) type AllocResult<T> = Result<T, AllocError>;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum FabricError {
     InitError(u32),
-    #[cfg(any(
-        feature = "enable-libfabric-basic",
-        feature = "enable-libfabric"
-    ))]
+    #[cfg(any(feature = "enable-libfabric-basic", feature = "enable-libfabric"))]
     BarrierError(u32),
     // FabricError(u32),
 }
@@ -120,10 +117,7 @@ impl std::fmt::Display for FabricError {
             FabricError::InitError(err_no) => {
                 write!(f, "Fabric initialization error: {}", err_no)
             }
-            #[cfg(any(
-                feature = "enable-libfabric-basic",
-                feature = "enable-libfabric"
-            ))]
+            #[cfg(any(feature = "enable-libfabric-basic", feature = "enable-libfabric"))]
             FabricError::BarrierError(err_no) => {
                 write!(f, "Barrier error: {}", err_no)
             } // FabricError::FabricError(err_no) => {

@@ -1,7 +1,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use crate::{
+    AsLamellarBuffer, Dist, ElementArithmeticOps, ElementBitWiseOps, ElementComparePartialEqOps,
+    LamellarBuffer, LamellarEnv,
     array::{
+        NetworkAtomicArray,
         collective::{
             algorithm::{
                 do_all_gather, do_all_gather_in_buffer, do_all_reduce, do_all_reduce_bitwise,
@@ -50,13 +53,10 @@ use crate::{
             },
         },
         private::LamellarArrayPrivate,
-        NetworkAtomicArray,
     },
     lamellae::collective::{
         BroadcastInput, ReduceOp, RootOrLamellarBuffer, RootSrcOrLamellarBuffer, ScatterInput,
     },
-    AsLamellarBuffer, Dist, ElementArithmeticOps, ElementBitWiseOps, ElementComparePartialEqOps,
-    LamellarBuffer, LamellarEnv,
 };
 
 impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
@@ -3078,8 +3078,10 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
             // matching `UnsafeArray` collective: all PEs participate, `index..index + len` lies within
             // the local segment, and no other access overlaps. The arguments are forwarded unchanged,
             // so this call inherits exactly that contract from our caller.
-            unsafe { self.array
-                .scatter_from_pe_into_buffer(buf, src_or_root_pe, len) }
+            unsafe {
+                self.array
+                    .scatter_from_pe_into_buffer(buf, src_or_root_pe, len)
+            }
         }
     }
 }

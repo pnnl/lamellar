@@ -38,7 +38,9 @@ fn number(flag: &str, v: Option<&OsString>) -> Result<usize, String> {
     let s = v.to_string_lossy();
     match s.parse::<usize>() {
         Ok(n) if n >= 1 => Ok(n),
-        _ => Err(format!("oshrun: {flag} needs a positive integer, got '{s}'")),
+        _ => Err(format!(
+            "oshrun: {flag} needs a positive integer, got '{s}'"
+        )),
     }
 }
 
@@ -77,7 +79,12 @@ pub fn parse(args: &[OsString]) -> Result<Opts, String> {
             ));
         }
     }
-    Ok(Opts { n, nodes, ppn, prog })
+    Ok(Opts {
+        n,
+        nodes,
+        ppn,
+        prog,
+    })
 }
 
 pub fn is_single_node(backend: &str) -> bool {
@@ -106,19 +113,29 @@ fn bundled_prrte() -> Option<PathBuf> {
 /// tree, otherwise a `prterun` found on `PATH`, otherwise none.
 fn prterun() -> Option<(OsString, Vec<OsString>)> {
     if let Some(dir) = bundled_prrte() {
-        return Some((dir.join("bin").join("prterun").into(), vec!["--prefix".into(), dir.into()]));
+        return Some((
+            dir.join("bin").join("prterun").into(),
+            vec!["--prefix".into(), dir.into()],
+        ));
     }
     in_path("prterun").then(|| ("prterun".into(), Vec::new()))
 }
 
 /// An id that differs between launches (so sequential runs never share shared-memory segments).
 fn unique_job_id(slurm_job_id: Option<&str>) -> u64 {
-    let base = slurm_job_id.and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+    let base = slurm_job_id
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(0);
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.subsec_nanos() as u64)
         .unwrap_or(0);
-    (base.wrapping_mul(7).wrapping_add(std::process::id() as u64).wrapping_add(nanos) % 60000) + 1000
+    (base
+        .wrapping_mul(7)
+        .wrapping_add(std::process::id() as u64)
+        .wrapping_add(nanos)
+        % 60000)
+        + 1000
 }
 
 fn exec(mut cmd: Command, what: &str) -> i32 {
@@ -163,7 +180,11 @@ fn spawn_local(o: &Opts, backend: &str) -> i32 {
 /// Cores to give each PE under `srun`: the same default as under `prterun` (`OSHRUN_CORES_PER_PE`, else one core per executor
 /// thread, so one for the default `single_thread` executor, plus one for the progress thread).
 fn srun_cores_per_pe() -> usize {
-    prterun_cores_per_pe().parse::<usize>().ok().filter(|v| *v >= 1).unwrap_or(1)
+    prterun_cores_per_pe()
+        .parse::<usize>()
+        .ok()
+        .filter(|v| *v >= 1)
+        .unwrap_or(1)
 }
 
 /// `srun` flags that give every task its own cores, unless `OSHRUN_BIND=none`. Slurm ignores the `SRUN_CPUS_PER_TASK` and
@@ -172,7 +193,8 @@ fn srun_binding_args(c: &mut Command) {
     if env_nonempty("OSHRUN_BIND").as_deref() == Some("none") {
         return;
     }
-    c.arg(format!("--cpus-per-task={}", srun_cores_per_pe())).arg("--cpu-bind=cores");
+    c.arg(format!("--cpus-per-task={}", srun_cores_per_pe()))
+        .arg("--cpu-bind=cores");
 }
 
 /// Cores each PE needs by default: one per executor thread (the shim's default `single_thread` executor runs one, a
@@ -181,7 +203,10 @@ fn prterun_cores_per_pe() -> String {
     env_nonempty("OSHRUN_CORES_PER_PE").unwrap_or_else(|| {
         let threads = match env_nonempty("LAMELLAR_EXECUTOR").as_deref() {
             None | Some("single_thread") => 1,
-            Some(_) => env_nonempty("LAMELLAR_THREADS").and_then(|t| t.parse::<usize>().ok()).filter(|t| *t >= 1).unwrap_or(1),
+            Some(_) => env_nonempty("LAMELLAR_THREADS")
+                .and_then(|t| t.parse::<usize>().ok())
+                .filter(|t| *t >= 1)
+                .unwrap_or(1),
         };
         let progress = match env::var("SHMEM_PROGRESS_THREAD").as_deref() {
             Ok("0") | Ok("") | Err(_) => 0,
@@ -200,7 +225,9 @@ pub fn main() -> i32 {
             return 2;
         }
     };
-    let backend = env_nonempty("LAMELLAR_BACKEND").or_else(|| env_nonempty("SHMEM_BACKEND")).unwrap_or_default();
+    let backend = env_nonempty("LAMELLAR_BACKEND")
+        .or_else(|| env_nonempty("SHMEM_BACKEND"))
+        .unwrap_or_default();
     let single = is_single_node(&backend);
     if backend == "local" && o.n != 1 {
         eprintln!("oshrun: backend local supports one PE");
@@ -232,11 +259,15 @@ pub fn main() -> i32 {
             return spawn_local(&o, &backend);
         }
         let Some((prog, pre)) = prterun() else {
-            eprintln!("oshrun: no launcher found (backend '{backend}' needs prterun or a Slurm allocation)");
+            eprintln!(
+                "oshrun: no launcher found (backend '{backend}' needs prterun or a Slurm allocation)"
+            );
             return 1;
         };
         let mut c = Command::new(prog);
-        c.args(pre).args(["-n", &o.n.to_string(), "--oversubscribe"]).args(&o.prog);
+        c.args(pre)
+            .args(["-n", &o.n.to_string(), "--oversubscribe"])
+            .args(&o.prog);
         return exec(c, "prterun");
     };
 
@@ -250,14 +281,25 @@ pub fn main() -> i32 {
     let requested = env_nonempty("OSHRUN_LAUNCHER");
     if single && requested.as_deref().map_or(true, |l| l == "srun") {
         let mut c = Command::new("srun");
-        c.args(["--nodes=1", &format!("--ntasks={}", o.n), "--kill-on-bad-exit=1"]);
+        c.args([
+            "--nodes=1",
+            &format!("--ntasks={}", o.n),
+            "--kill-on-bad-exit=1",
+        ]);
         srun_binding_args(&mut c);
-        c
-            .args(["bash", "-c", "LAMELLAR_PE_ID=$SLURM_PROCID exec \"$@\"", "oshrun-task"])
-            .args(&o.prog)
-            .env("LAMELLAR_BACKEND", &backend)
-            .env("LAMELLAR_NUM_PES", o.n.to_string())
-            .env("LAMELLAR_JOB_ID", unique_job_id(Some(&slurm_job)).to_string());
+        c.args([
+            "bash",
+            "-c",
+            "LAMELLAR_PE_ID=$SLURM_PROCID exec \"$@\"",
+            "oshrun-task",
+        ])
+        .args(&o.prog)
+        .env("LAMELLAR_BACKEND", &backend)
+        .env("LAMELLAR_NUM_PES", o.n.to_string())
+        .env(
+            "LAMELLAR_JOB_ID",
+            unique_job_id(Some(&slurm_job)).to_string(),
+        );
         return exec(c, "srun");
     }
 
@@ -266,8 +308,13 @@ pub fn main() -> i32 {
             .arg("--mpi=list")
             .output()
             .map(|r| {
-                let text = format!("{}{}", String::from_utf8_lossy(&r.stdout), String::from_utf8_lossy(&r.stderr));
-                text.split(|c: char| !c.is_alphanumeric() && c != '_').any(|w| w == "pmix")
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&r.stdout),
+                    String::from_utf8_lossy(&r.stderr)
+                );
+                text.split(|c: char| !c.is_alphanumeric() && c != '_')
+                    .any(|w| w == "pmix")
             })
             .unwrap_or(false);
         if pmix {
@@ -288,13 +335,15 @@ pub fn main() -> i32 {
             if let Some(p) = o.ppn {
                 c.arg(format!("--ntasks-per-node={p}"));
             }
-            c.arg(format!("--ntasks={}", o.n)).arg("--kill-on-bad-exit=1");
+            c.arg(format!("--ntasks={}", o.n))
+                .arg("--kill-on-bad-exit=1");
             srun_binding_args(&mut c);
             c.args(&o.prog);
             exec(c, "srun")
         }
         "prterun" => {
-            let have_nodelist = env_nonempty("SLURM_JOB_NODELIST").is_some() || env_nonempty("SLURM_NODELIST").is_some();
+            let have_nodelist = env_nonempty("SLURM_JOB_NODELIST").is_some()
+                || env_nonempty("SLURM_NODELIST").is_some();
             if have_nodelist {
                 // Give every PE its own cores: prterun's default binds per NUMA domain, so co-located PEs would
                 // share a small set of cores. PE=<k> reserves k cores per PE.
@@ -305,11 +354,22 @@ pub fn main() -> i32 {
                 });
                 let bind = env_nonempty("OSHRUN_BIND").unwrap_or_else(|| "core".into());
                 let Some((prog, pre)) = prterun() else {
-                    eprintln!("oshrun: no prterun found (neither bundled next to oshrun nor on PATH)");
+                    eprintln!(
+                        "oshrun: no prterun found (neither bundled next to oshrun nor on PATH)"
+                    );
                     return 1;
                 };
                 let mut c = Command::new(prog);
-                c.args(pre).args(["-n", &o.n.to_string(), "--map-by", &mapby, "--bind-to", &bind]).args(&o.prog);
+                c.args(pre)
+                    .args([
+                        "-n",
+                        &o.n.to_string(),
+                        "--map-by",
+                        &mapby,
+                        "--bind-to",
+                        &bind,
+                    ])
+                    .args(&o.prog);
                 return exec(c, "prterun");
             }
             // Only a job id is known (no node list): run prterun as one srun task on a compute node, which forks
@@ -322,17 +382,23 @@ pub fn main() -> i32 {
                 );
                 return 2;
             }
-            let cpus = env_nonempty("OSHRUN_CPUS").or_else(|| env_nonempty("SLURM_CPUS_ON_NODE")).unwrap_or_else(|| "1".into());
+            let cpus = env_nonempty("OSHRUN_CPUS")
+                .or_else(|| env_nonempty("SLURM_CPUS_ON_NODE"))
+                .unwrap_or_else(|| "1".into());
             let Some((prog, pre)) = prterun() else {
                 eprintln!("oshrun: no prterun found (neither bundled next to oshrun nor on PATH)");
                 return 1;
             };
             let mut c = Command::new("srun");
-            c.args(["--nodes=1", "--ntasks=1", &format!("--cpus-per-task={cpus}")])
-                .arg(prog)
-                .args(pre)
-                .args(["-n", &o.n.to_string(), "--oversubscribe"])
-                .args(&o.prog);
+            c.args([
+                "--nodes=1",
+                "--ntasks=1",
+                &format!("--cpus-per-task={cpus}"),
+            ])
+            .arg(prog)
+            .args(pre)
+            .args(["-n", &o.n.to_string(), "--oversubscribe"])
+            .args(&o.prog);
             exec(c, "srun")
         }
         "" => {
@@ -386,8 +452,16 @@ mod tests {
         assert_eq!(parse(&v(&[])).unwrap_err(), USAGE);
         assert_eq!(parse(&v(&["-np", "4"])).unwrap_err(), USAGE);
         assert!(parse(&v(&["-np"])).unwrap_err().contains("needs a value"));
-        assert!(parse(&v(&["-np", "x", "p"])).unwrap_err().contains("positive integer"));
-        assert!(parse(&v(&["-np", "0", "p"])).unwrap_err().contains("positive integer"));
+        assert!(
+            parse(&v(&["-np", "x", "p"]))
+                .unwrap_err()
+                .contains("positive integer")
+        );
+        assert!(
+            parse(&v(&["-np", "0", "p"]))
+                .unwrap_err()
+                .contains("positive integer")
+        );
     }
 
     #[test]
@@ -395,7 +469,14 @@ mod tests {
         for b in ["shmem-dist-emu", "shmem", "local"] {
             assert!(is_single_node(b), "{b}");
         }
-        for b in ["", "ucx-basic", "ucx", "libfabric-safe-basic", "libfabric", "rofi"] {
+        for b in [
+            "",
+            "ucx-basic",
+            "ucx",
+            "libfabric-safe-basic",
+            "libfabric",
+            "rofi",
+        ] {
             assert!(!is_single_node(b), "{b}");
         }
     }

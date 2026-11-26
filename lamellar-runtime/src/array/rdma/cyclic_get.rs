@@ -4,9 +4,14 @@
 /// Shards are in first-PE-appearance order for the requested range (already rotated by its starting PE).
 /// Earlier shards have one more element when the range length is not a multiple of the participating PEs.
 pub(crate) fn interleave<T: Copy>(shards: &[&[T]], len: usize) -> Vec<T> {
-    let total = shards.iter().try_fold(0usize, |sum, shard| sum.checked_add(shard.len()))
+    let total = shards
+        .iter()
+        .try_fold(0usize, |sum, shard| sum.checked_add(shard.len()))
         .expect("cyclic get shard length overflow");
-    assert_eq!(total, len, "cyclic get shards must cover the requested range");
+    assert_eq!(
+        total, len,
+        "cyclic get shards must cover the requested range"
+    );
     let rounds = shards.iter().map(|shard| shard.len()).max().unwrap_or(0);
     let mut result = Vec::with_capacity(len);
     for round in 0..rounds {
@@ -31,7 +36,9 @@ mod tests {
             for start in 0..2 * pes {
                 for len in 0..=3 * pes + 1 {
                     let expected: Vec<_> = (start..start + len)
-                        .map(|index| NonZeroU64::new(0x0102_0304_0506_0708u64 + index as u64).unwrap())
+                        .map(|index| {
+                            NonZeroU64::new(0x0102_0304_0506_0708u64 + index as u64).unwrap()
+                        })
                         .collect();
                     let participants = len.min(pes);
                     let mut shards = vec![Vec::new(); participants];
@@ -47,7 +54,10 @@ mod tests {
 
     #[test]
     fn full_rounds_and_empty_input_are_initialized_only() {
-        assert_eq!(interleave(&[&[1u128, 4], &[2, 5], &[3, 6]], 6), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!(
+            interleave(&[&[1u128, 4], &[2, 5], &[3, 6]], 6),
+            vec![1, 2, 3, 4, 5, 6]
+        );
         assert!(interleave::<u128>(&[], 0).is_empty());
         assert!(interleave(&[&[] as &[u128]], 0).is_empty());
     }

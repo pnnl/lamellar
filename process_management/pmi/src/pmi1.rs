@@ -1,13 +1,13 @@
 use libc::{c_char, size_t};
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     env,
     hash::{Hash, Hasher},
     sync::RwLock,
     thread::panicking,
 };
 
-use crate::pmi::{numeric_job_id, EncDec, ErrorKind, Pmi, PmiError};
+use crate::pmi::{EncDec, ErrorKind, Pmi, PmiError, numeric_job_id};
 macro_rules! check_error {
     ($err_code: expr) => {
         if $err_code as u32 != pmi_sys::PMI_SUCCESS {
@@ -402,8 +402,8 @@ impl Pmi for Pmi1 {
                 .unwrap()
                 .into_raw();
             let mut kvs_val_len_max = 0;
-            check_error!(unsafe {pmi_sys::PMI_KVS_Get_value_length_max(&mut kvs_val_len_max)});
-            
+            check_error!(unsafe { pmi_sys::PMI_KVS_Get_value_length_max(&mut kvs_val_len_max) });
+
             let mut kvs_val: Vec<u8> = vec![0; kvs_val_len_max as usize];
 
             check_error!(unsafe {
@@ -414,7 +414,12 @@ impl Pmi for Pmi1 {
                     kvs_val.len() as i32,
                 )
             });
-            kvs_val.truncate(kvs_val.iter().position(|&x| x == 0).unwrap_or(kvs_val.len()));
+            kvs_val.truncate(
+                kvs_val
+                    .iter()
+                    .position(|&x| x == 0)
+                    .unwrap_or(kvs_val.len()),
+            );
 
             Ok(self.decode(&kvs_val))
         } else {

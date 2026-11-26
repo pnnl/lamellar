@@ -7,7 +7,7 @@
 // provenance guarantee, and does not change wire accounting, reference counts or provider semantics.
 use crate::active_messaging::RemotePtr;
 use crate::array::{LamellarRead, LamellarWrite, TeamTryFrom};
-use crate::darc::{Darc, __NetworkDarc};
+use crate::darc::{__NetworkDarc, Darc};
 use crate::lamellae::{AllocationType, RdmaGetBufferHandle, RdmaGetIntoBufferHandle};
 // use crate::lamellar_team::LamellarTeamRemotePtr;
 use crate::LamellarTeamRT;
@@ -296,21 +296,22 @@ pub(crate) mod memregion_handle_serde {
         );
         super::MEMREGION_SEND_CTX.with(|ctx| {
             if let Some(frame) = ctx.borrow_mut().last_mut()
-                && frame.seen.insert(inner.my_id, ()).is_none() {
-                    let old = inner
-                        .remote_sent
-                        .fetch_add(frame.recipients, Ordering::SeqCst);
-                    trace!(
-                        target: "mem_region_lifetime",
-                        my_id = ?inner.my_id,
-                        parent_id = ?inner.parent_id,
-                        recipients = frame.recipients,
-                        old,
-                        new = old + frame.recipients,
-                        "sent one-sided handle",
-                    );
-                    inner.team.serialize_update_cnts(frame.recipients);
-                }
+                && frame.seen.insert(inner.my_id, ()).is_none()
+            {
+                let old = inner
+                    .remote_sent
+                    .fetch_add(frame.recipients, Ordering::SeqCst);
+                trace!(
+                    target: "mem_region_lifetime",
+                    my_id = ?inner.my_id,
+                    parent_id = ?inner.parent_id,
+                    recipients = frame.recipients,
+                    old,
+                    new = old + frame.recipients,
+                    "sent one-sided handle",
+                );
+                inner.team.serialize_update_cnts(frame.recipients);
+            }
         });
         let nethandle = super::NetMemRegionHandle::from(inner.clone());
         nethandle.serialize(serializer)
@@ -359,7 +360,9 @@ impl Drop for MemRegionHandle {
         if self
             .inner
             .local_ref
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |c| if c > 1 { Some(c - 1) } else { None })
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |c| {
+                if c > 1 { Some(c - 1) } else { None }
+            })
             .is_ok()
         {
             return;
@@ -398,10 +401,7 @@ impl Drop for MemRegionHandle {
                             .arch
                             .team_pe(self.inner.parent_id.1)
                             .expect("parent pe not part of team");
-                        let _ = self
-                            .inner
-                            .team
-                            .spawn_am_pe_tg(parent_rank, temp, None);
+                        let _ = self.inner.team.spawn_am_pe_tg(parent_rank, temp, None);
                     }
                 }
             } else {
@@ -524,10 +524,7 @@ impl LamellarAM for MemRegionDropWaitAm {
                                 .arch
                                 .team_pe(self.inner.parent_id.1)
                                 .expect("parent pe not part of team");
-                            let _ =
-                                self.inner
-                                    .team
-                                    .spawn_am_pe_tg(parent_rank, temp, None);
+                            let _ = self.inner.team.spawn_am_pe_tg(parent_rank, temp, None);
                         }
                     }
                     break;
@@ -622,13 +619,15 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     ) -> Result<OneSidedMemoryRegion<T>, anyhow::Error> {
         // SAFETY: this constructor forwards its initialization-before-read obligation unchanged;
         // from_mr retains the allocation but does not read its uninitialized element storage.
-        let mr_t: MemoryRegion<T> = unsafe { MemoryRegion::try_new_uninit(
-            size,
-            &team.scheduler,
-            team.counters(),
-            &team.lamellae,
-            AllocationType::Local,
-        ) }?;
+        let mr_t: MemoryRegion<T> = unsafe {
+            MemoryRegion::try_new_uninit(
+                size,
+                &team.scheduler,
+                team.counters(),
+                &team.lamellae,
+                AllocationType::Local,
+            )
+        }?;
         Ok(Self::from_mr(mr_t, size, team))
     }
 
@@ -1487,10 +1486,12 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for OneSidedMemoryRegion<T> {
     unsafe fn put(&self, pe: usize, index: usize, data: T) -> RdmaHandle<T> {
         if self.pe == pe {
             // SAFETY: the PE guard selects the region origin; the unsafe caller supplies valid ranges/access exclusion and the existing managed request keeps its original completion ownership.
-            unsafe { self.mr
-                .inner
-                .mr
-                .put(pe, self.sub_region_offset + index, data) }
+            unsafe {
+                self.mr
+                    .inner
+                    .mr
+                    .put(pe, self.sub_region_offset + index, data)
+            }
         } else {
             panic!(
                 "trying to put to PE {:?} which does not contain data (pe with data =  {:?})",
@@ -1503,10 +1504,12 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for OneSidedMemoryRegion<T> {
     unsafe fn put_blocking(&self, pe: usize, index: usize, data: T) {
         if self.pe == pe {
             // SAFETY: the PE guard selects the region origin; the unsafe caller supplies valid ranges/access exclusion and the existing managed request keeps its original completion ownership.
-            unsafe { self.mr
-                .inner
-                .mr
-                .put_blocking(pe, self.sub_region_offset + index, data) }
+            unsafe {
+                self.mr
+                    .inner
+                    .mr
+                    .put_blocking(pe, self.sub_region_offset + index, data)
+            }
         } else {
             panic!(
                 "trying to put to PE {:?} which does not contain data (pe with data =  {:?})",
@@ -1518,10 +1521,12 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for OneSidedMemoryRegion<T> {
     unsafe fn put_unmanaged(&self, pe: usize, index: usize, data: T) {
         if self.pe == pe {
             // SAFETY: the PE guard selects the original owner, and the unsafe caller supplies valid ranges, access exclusion and caller-arranged unmanaged completion.
-            unsafe { self.mr
-                .inner
-                .mr
-                .put_unmanaged(pe, self.sub_region_offset + index, data) }
+            unsafe {
+                self.mr
+                    .inner
+                    .mr
+                    .put_unmanaged(pe, self.sub_region_offset + index, data)
+            }
         } else {
             panic!(
                 "trying to put to PE {:?} which does not contain data (pe with data =  {:?})",
@@ -1538,10 +1543,12 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for OneSidedMemoryRegion<T> {
     ) -> RdmaHandle<T> {
         if self.pe == pe {
             // SAFETY: the PE guard selects the region origin; the unsafe caller supplies valid ranges/access exclusion and the existing managed request keeps its original completion ownership.
-            unsafe { self.mr
-                .inner
-                .mr
-                .put_buffer(pe, self.sub_region_offset + index, data) }
+            unsafe {
+                self.mr
+                    .inner
+                    .mr
+                    .put_buffer(pe, self.sub_region_offset + index, data)
+            }
         } else {
             panic!(
                 "trying to put to PE {:?} which does not contain data (pe with data =  {:?})",
@@ -1558,11 +1565,12 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for OneSidedMemoryRegion<T> {
     ) {
         if self.pe == pe {
             // SAFETY: the PE guard selects the original owner, and the unsafe caller supplies valid ranges, access exclusion and caller-arranged unmanaged completion.
-            unsafe { self.mr.inner.mr.put_buffer_unmanaged(
-                pe,
-                self.sub_region_offset + index,
-                data,
-            ) }
+            unsafe {
+                self.mr
+                    .inner
+                    .mr
+                    .put_buffer_unmanaged(pe, self.sub_region_offset + index, data)
+            }
         } else {
             panic!(
                 "trying to put to PE {:?} which does not contain data (pe with data =  {:?})",
@@ -1601,10 +1609,7 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for OneSidedMemoryRegion<T> {
     unsafe fn get(&self, pe: usize, index: usize) -> RdmaGetHandle<T> {
         if self.pe == pe {
             // SAFETY: the PE guard selects the region origin; the unsafe caller supplies valid ranges/access exclusion and the existing managed request keeps its original completion ownership.
-            unsafe { self.mr
-                .inner
-                .mr
-                .get(pe, self.sub_region_offset + index) }
+            unsafe { self.mr.inner.mr.get(pe, self.sub_region_offset + index) }
         } else {
             panic!(
                 "trying to get from PE {:?} which does not contain data (pe with data =  {:?})",
@@ -1617,10 +1622,12 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for OneSidedMemoryRegion<T> {
     unsafe fn get_buffer(&self, pe: usize, index: usize, len: usize) -> RdmaGetBufferHandle<T> {
         if self.pe == pe {
             // SAFETY: the PE guard selects the region origin; the unsafe caller supplies valid ranges/access exclusion and the existing managed request keeps its original completion ownership.
-            unsafe { self.mr
-                .inner
-                .mr
-                .get_buffer(pe, self.sub_region_offset + index, len) }
+            unsafe {
+                self.mr
+                    .inner
+                    .mr
+                    .get_buffer(pe, self.sub_region_offset + index, len)
+            }
         } else {
             panic!(
                 "trying to get from PE {:?} which does not contain data (pe with data =  {:?})",
@@ -1637,11 +1644,12 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for OneSidedMemoryRegion<T> {
     ) -> RdmaGetIntoBufferHandle<T, B> {
         if self.pe == pe {
             // SAFETY: the PE guard selects the region origin; the unsafe caller supplies valid ranges/access exclusion and the existing managed request keeps its original completion ownership.
-            unsafe { self.mr.inner.mr.get_into_buffer(
-                pe,
-                self.sub_region_offset + index,
-                data,
-            ) }
+            unsafe {
+                self.mr
+                    .inner
+                    .mr
+                    .get_into_buffer(pe, self.sub_region_offset + index, data)
+            }
         } else {
             panic!(
                 "trying to get from PE {:?} which does not contain data (pe with data =  {:?})",
@@ -1658,11 +1666,12 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for OneSidedMemoryRegion<T> {
     ) {
         if self.pe == pe {
             // SAFETY: the PE guard selects the original owner, and the unsafe caller supplies valid ranges, access exclusion and caller-arranged unmanaged completion.
-            unsafe { self.mr.inner.mr.get_into_buffer_unmanaged(
-                pe,
-                self.sub_region_offset + index,
-                data,
-            ) }
+            unsafe {
+                self.mr
+                    .inner
+                    .mr
+                    .get_into_buffer_unmanaged(pe, self.sub_region_offset + index, data)
+            }
         } else {
             panic!(
                 "trying to get from PE {:?} which does not contain data (pe with data =  {:?})",

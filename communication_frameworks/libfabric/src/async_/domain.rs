@@ -1,8 +1,8 @@
 use crate::{
+    MyRc,
     domain::{DomainBase, DomainBuilder, DomainImplBase, NoEventQueue},
     eq::EventQueueBase,
     fid::{AsRawFid, AsRawTypedFid, AsTypedFid},
-    MyRc,
 };
 
 use super::eq::{AsyncReadEq, EventQueue};

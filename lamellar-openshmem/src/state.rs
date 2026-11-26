@@ -1,7 +1,7 @@
 use std::mem::ManuallyDrop;
 use std::os::raw::{c_char, c_int};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use lamellar::active_messaging::prelude::*;
 use lamellar::memregion::prelude::*;
@@ -65,7 +65,8 @@ unsafe impl Sync for State {}
 unsafe impl Send for State {}
 
 static STATE: OnceLock<State> = OnceLock::new();
-static PROVIDED_LEVEL: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(THREAD_MULTIPLE);
+static PROVIDED_LEVEL: std::sync::atomic::AtomicI32 =
+    std::sync::atomic::AtomicI32::new(THREAD_MULTIPLE);
 
 /// Let the runtime make progress: serve incoming requests and poll completions. The default
 /// `single_thread` executor runs nothing in the background (its task queue is only drained inside
@@ -110,7 +111,10 @@ fn start_progress_thread(team: &std::sync::Arc<LamellarTeam>) -> Option<Progress
         Ok("") | Ok("0") | Err(_) => return None,
         _ => {}
     }
-    let interval = std::env::var("SHMEM_PROGRESS_INTERVAL_US").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+    let interval = std::env::var("SHMEM_PROGRESS_INTERVAL_US")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(0);
     let stop = std::sync::Arc::new(AtomicBool::new(false));
     let (team, flag) = (team.clone(), stop.clone());
     let handle = std::thread::Builder::new()
@@ -137,7 +141,10 @@ fn start_progress_thread(team: &std::sync::Arc<LamellarTeam>) -> Option<Progress
 struct YieldOnce(bool);
 impl std::future::Future for YieldOnce {
     type Output = ();
-    fn poll(mut self: std::pin::Pin<&mut Self>, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<()> {
         if self.0 {
             std::task::Poll::Ready(())
         } else {
@@ -216,12 +223,18 @@ fn init_inner(requested: c_int) -> c_int {
     // With SHMEM_SYMMETRIC_VA the symmetric heap is mapped and registered by the shim itself (see canonical_region), so the
     // pool only has to hold the runtime's own allocations.
     let canonical = canonical_heap_address().is_some();
-    let needed = if canonical { RUNTIME_HEADROOM } else { user_len + RUNTIME_HEADROOM + (1 << 20) };
+    let needed = if canonical {
+        RUNTIME_HEADROOM
+    } else {
+        user_len + RUNTIME_HEADROOM + (1 << 20)
+    };
     // Unless the user chose a pool size, it follows SHMEM_SYMMETRIC_SIZE: every PE on a node reserves and registers a pool, and
     // Lamellar's own 4 GiB default made 64 PEs per node need ~5 GB each (~320 GB, more than a 251 GB node) and ran nodes out of memory.
     match std::env::var_os("LAMELLAR_HEAP_SIZE") {
         None => std::env::set_var("LAMELLAR_HEAP_SIZE", needed.to_string()),
-        Some(_) if env_bytes("LAMELLAR_HEAP_SIZE", needed) < needed => std::env::set_var("LAMELLAR_HEAP_SIZE", needed.to_string()),
+        Some(_) if env_bytes("LAMELLAR_HEAP_SIZE", needed) < needed => {
+            std::env::set_var("LAMELLAR_HEAP_SIZE", needed.to_string())
+        }
         Some(_) => {}
     }
     // The canonical range is claimed before the runtime picks its own mappings: the single-node lamellae place a window of
@@ -257,7 +270,9 @@ fn init_inner(requested: c_int) -> c_int {
     let st = State {
         my_pe: world.my_pe(),
         num_pes,
-        heap: ManuallyDrop::new(unsafe { Sym::new(region.clone()) }.expect("symmetric heap is not aligned for atomics")),
+        heap: ManuallyDrop::new(
+            unsafe { Sym::new(region.clone()) }.expect("symmetric heap is not aligned for atomics"),
+        ),
         region: ManuallyDrop::new(region),
         base,
         user_len,
@@ -366,7 +381,8 @@ pub extern "C" fn shmem_pe_accessible(pe: c_int) -> c_int {
 #[no_mangle]
 pub extern "C" fn shmem_addr_accessible(addr: *const u8, pe: c_int) -> c_int {
     (shmem_pe_accessible(pe) != 0
-        && (crate::heap::offset_of(addr).is_some() || crate::heap::data_off(addr).is_some())) as c_int
+        && (crate::heap::offset_of(addr).is_some() || crate::heap::data_off(addr).is_some()))
+        as c_int
 }
 
 #[no_mangle]
@@ -391,7 +407,9 @@ pub unsafe extern "C" fn shmem_info_get_name(name: *mut c_char) {
 fn ucx_switch(var: &str, want: &str, cell: &'static std::sync::OnceLock<bool>) -> bool {
     *cell.get_or_init(|| {
         let on = std::env::var(var).map(|v| v == want).unwrap_or(false);
-        let ucx = std::env::var("LAMELLAR_BACKEND").map(|b| b == "ucx-basic").unwrap_or(false);
+        let ucx = std::env::var("LAMELLAR_BACKEND")
+            .map(|b| b == "ucx-basic")
+            .unwrap_or(false);
         if on && !ucx {
             eprintln!("shmem: {var}={want} is only supported on the ucx-basic backend; ignored");
         }
@@ -447,7 +465,11 @@ pub extern "C" fn shmem_sync_all() {
 /// segment shares that page.
 fn data_segment_range() -> Option<(usize, usize)> {
     struct Out(Option<(usize, usize)>);
-    unsafe extern "C" fn cb(info: *mut libc::dl_phdr_info, _: libc::size_t, data: *mut libc::c_void) -> c_int {
+    unsafe extern "C" fn cb(
+        info: *mut libc::dl_phdr_info,
+        _: libc::size_t,
+        data: *mut libc::c_void,
+    ) -> c_int {
         let info = &*info;
         let base = info.dlpi_addr as usize;
         let page = libc::sysconf(libc::_SC_PAGESIZE) as usize;
@@ -457,7 +479,10 @@ fn data_segment_range() -> Option<(usize, usize)> {
         let mut loads: Vec<(usize, usize)> = Vec::new();
         let mut writable: Vec<(usize, usize)> = Vec::new();
         for ph in std::slice::from_raw_parts(info.dlpi_phdr, info.dlpi_phnum as usize) {
-            let (s, e) = (base + ph.p_vaddr as usize, base + ph.p_vaddr as usize + ph.p_memsz as usize);
+            let (s, e) = (
+                base + ph.p_vaddr as usize,
+                base + ph.p_vaddr as usize + ph.p_memsz as usize,
+            );
             match ph.p_type {
                 libc::PT_GNU_RELRO => relro_end = up(e),
                 libc::PT_LOAD => {
@@ -483,7 +508,9 @@ fn data_segment_range() -> Option<(usize, usize)> {
             // Start at the page containing the segment start unless another segment reaches into
             // that page (then it may be read-only and cannot be registered for write).
             let down = s & !(page - 1);
-            let shares_page = loads.iter().any(|&(ls, le)| (ls, le) != (s, e) && le > down && ls < s);
+            let shares_page = loads
+                .iter()
+                .any(|&(ls, le)| (ls, le) != (s, e) && le > down && ls < s);
             let mut start = if shares_page { up(s) } else { down };
             // RELRO pages are made read-only after startup.
             if relro_end > start && relro_end < e {
@@ -554,20 +581,31 @@ unsafe fn canonical_premap(va: usize, len: usize) {
 
 /// Register the premapped canonical range (its first `len` bytes) with the runtime as the symmetric region (the same
 /// external registration the data segment uses). Collective.
-unsafe fn canonical_region(team: &std::sync::Arc<LamellarTeam>, va: usize, len: usize) -> SharedMemoryRegion<u8> {
+unsafe fn canonical_region(
+    team: &std::sync::Arc<LamellarTeam>,
+    va: usize,
+    len: usize,
+) -> SharedMemoryRegion<u8> {
     let len = len.next_multiple_of(4096);
     match *CANONICAL_MAP.lock().unwrap() {
         Some((mva, mlen)) if mva == va && len <= mlen => {}
         _ => {
-            eprintln!("shmem: the canonical heap at {va:#x} is not mapped or is too small for {len} bytes");
+            eprintln!(
+                "shmem: the canonical heap at {va:#x} is not mapped or is too small for {len} bytes"
+            );
             std::process::abort();
         }
     }
     let p = va as *mut u8;
-    match team.try_register_external_shared_mem_region::<u8>(p, len).block() {
+    match team
+        .try_register_external_shared_mem_region::<u8>(p, len)
+        .block()
+    {
         Ok(region) => region,
         Err(e) => {
-            eprintln!("shmem: the symmetric heap at {va:#x} could not be registered with the runtime: {e}");
+            eprintln!(
+                "shmem: the symmetric heap at {va:#x} could not be registered with the runtime: {e}"
+            );
             std::process::abort();
         }
     }
@@ -576,7 +614,9 @@ unsafe fn canonical_region(team: &std::sync::Arc<LamellarTeam>, va: usize, len: 
 /// Collectively register the data segment (every PE runs the same binary, so all PEs attempt the
 /// same thing). Failure is not fatal: globals simply stay unsupported, with a clear message when
 /// one is used.
-unsafe fn register_data_segment(team: &std::sync::Arc<LamellarTeam>) -> (usize, usize, Option<Sym>) {
+unsafe fn register_data_segment(
+    team: &std::sync::Arc<LamellarTeam>,
+) -> (usize, usize, Option<Sym>) {
     let Some((start, len)) = data_segment_range() else {
         return (0, 0, None);
     };
@@ -588,8 +628,12 @@ unsafe fn register_data_segment(team: &std::sync::Arc<LamellarTeam>) -> (usize, 
     match registered {
         Ok(sym) => (start, len, Some(sym)),
         Err(e) => {
-            if std::env::var_os("SHMEM_DEBUG").is_some() || std::env::var_os("SHMEM_WARN_DATA").is_some() {
-                eprintln!("shmem: data segment ({len} bytes) not registered: {e}; globals/statics unsupported");
+            if std::env::var_os("SHMEM_DEBUG").is_some()
+                || std::env::var_os("SHMEM_WARN_DATA").is_some()
+            {
+                eprintln!(
+                    "shmem: data segment ({len} bytes) not registered: {e}; globals/statics unsupported"
+                );
             }
             (0, 0, None)
         }

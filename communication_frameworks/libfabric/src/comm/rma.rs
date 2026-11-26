@@ -1,10 +1,10 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
-use crate::mr::MemoryRegionSlice;
-use crate::mr::MemoryRegionSliceMut;
-use crate::RemoteMemoryAddress;
-use crate::RemoteMemAddrSliceMut;
+use crate::Context;
+use crate::FI_ADDR_UNSPEC;
 use crate::RemoteMemAddrSlice;
+use crate::RemoteMemAddrSliceMut;
+use crate::RemoteMemoryAddress;
 use crate::conn_ep::ConnectedEp;
 use crate::connless_ep::ConnlessEp;
 use crate::cq::ReadCq;
@@ -24,13 +24,13 @@ use crate::infocapsoptions::RmaCap;
 use crate::infocapsoptions::WriteMod;
 use crate::mr::MappedMemoryRegionKey;
 use crate::mr::MemoryRegionDesc;
+use crate::mr::MemoryRegionSlice;
+use crate::mr::MemoryRegionSliceMut;
 use crate::trigger::TriggeredContext;
-use crate::utils::check_error;
 use crate::utils::Either;
+use crate::utils::check_error;
 use crate::xcontext::TxContextBase;
 use crate::xcontext::TxContextImplBase;
-use crate::Context;
-use crate::FI_ADDR_UNSPEC;
 
 use super::message::extract_raw_addr_and_ctx;
 
@@ -42,66 +42,145 @@ mod posting_shape_tests {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     struct Probe(crate::fid::OwnedTypedFid<EpRawFid>);
     impl AsTypedFid<EpRawFid> for Probe {
-        fn as_typed_fid(&self) -> crate::fid::BorrowedTypedFid<'_, EpRawFid> { self.0.as_typed_fid() }
-        fn as_typed_fid_mut(&self) -> crate::fid::MutBorrowedTypedFid<'_, EpRawFid> { self.0.as_typed_fid_mut() }
+        fn as_typed_fid(&self) -> crate::fid::BorrowedTypedFid<'_, EpRawFid> {
+            self.0.as_typed_fid()
+        }
+        fn as_typed_fid_mut(&self) -> crate::fid::MutBorrowedTypedFid<'_, EpRawFid> {
+            self.0.as_typed_fid_mut()
+        }
     }
     impl ReadEpImpl for Probe {}
     impl WriteEpImpl for Probe {}
-    unsafe extern "C" fn close(_fid: *mut libfabric_sys::fid) -> i32 { 0 }
+    unsafe extern "C" fn close(_fid: *mut libfabric_sys::fid) -> i32 {
+        0
+    }
     unsafe extern "C" fn read_vector(
-        _ep: EpRawFid, iov: *const libfabric_sys::iovec, desc: *mut *mut c_void,
-        count: usize, dest: u64, addr: u64, key: u64, context: *mut c_void,
+        _ep: EpRawFid,
+        iov: *const libfabric_sys::iovec,
+        desc: *mut *mut c_void,
+        count: usize,
+        dest: u64,
+        addr: u64,
+        key: u64,
+        context: *mut c_void,
     ) -> isize {
         // SAFETY: the test supplies live disjoint destination vectors to this synchronous fake provider.
         unsafe {
-            if count != 2 || desc.is_null() || *desc != 0x10usize as *mut c_void || dest != FI_ADDR_UNSPEC
-                || addr != 0x1008 || key != 7 || context.is_null() { return -22; }
+            if count != 2
+                || desc.is_null()
+                || *desc != 0x10usize as *mut c_void
+                || dest != FI_ADDR_UNSPEC
+                || addr != 0x1008
+                || key != 7
+                || context.is_null()
+            {
+                return -22;
+            }
             let vectors = std::slice::from_raw_parts(iov, count);
-            if vectors[0].iov_len != 16 || vectors[1].iov_len != 8 { return -22; }
-            std::slice::from_raw_parts_mut(vectors[0].iov_base.cast::<u64>(), 2).copy_from_slice(&[3, 5]);
-            std::slice::from_raw_parts_mut(vectors[1].iov_base.cast::<u64>(), 1).copy_from_slice(&[7]);
+            if vectors[0].iov_len != 16 || vectors[1].iov_len != 8 {
+                return -22;
+            }
+            std::slice::from_raw_parts_mut(vectors[0].iov_base.cast::<u64>(), 2)
+                .copy_from_slice(&[3, 5]);
+            std::slice::from_raw_parts_mut(vectors[1].iov_base.cast::<u64>(), 1)
+                .copy_from_slice(&[7]);
         }
-        CALLS.fetch_add(1, Ordering::SeqCst); 0
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        0
     }
-    unsafe extern "C" fn write_message(_ep: EpRawFid, msg: *const libfabric_sys::fi_msg_rma, flags: u64) -> isize {
+    unsafe extern "C" fn write_message(
+        _ep: EpRawFid,
+        msg: *const libfabric_sys::fi_msg_rma,
+        flags: u64,
+    ) -> isize {
         // SAFETY: the test retains the real native message and all referenced metadata for this callback.
         unsafe {
             let msg = &*msg;
-            if msg.iov_count != 1 || msg.rma_iov_count != 1 || msg.desc.is_null()
-                || *msg.desc != 0x10usize as *mut c_void || msg.context.is_null()
-                || msg.data != 0x55 || msg.addr != FI_ADDR_UNSPEC || flags != libfabric_sys::FI_COMPLETION as u64 { return -22; }
-            let remote = &*msg.rma_iov; let local = &*msg.msg_iov;
-            if remote.addr != 0x1008 || remote.len != 16 || remote.key != 7 || local.iov_len != 16 { return -22; }
-            if std::slice::from_raw_parts(local.iov_base.cast::<u64>(), 2) != [11, 13] { return -22; }
+            if msg.iov_count != 1
+                || msg.rma_iov_count != 1
+                || msg.desc.is_null()
+                || *msg.desc != 0x10usize as *mut c_void
+                || msg.context.is_null()
+                || msg.data != 0x55
+                || msg.addr != FI_ADDR_UNSPEC
+                || flags != libfabric_sys::FI_COMPLETION as u64
+            {
+                return -22;
+            }
+            let remote = &*msg.rma_iov;
+            let local = &*msg.msg_iov;
+            if remote.addr != 0x1008 || remote.len != 16 || remote.key != 7 || local.iov_len != 16 {
+                return -22;
+            }
+            if std::slice::from_raw_parts(local.iov_base.cast::<u64>(), 2) != [11, 13] {
+                return -22;
+            }
         }
-        CALLS.fetch_add(1, Ordering::SeqCst); -11
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        -11
     }
     #[test]
     fn production_rma_vector_message_shapes_and_errors() {
         CALLS.store(0, Ordering::SeqCst);
         // SAFETY: all function pointers are nullable and raw pointer fields have valid zero representations.
         let mut rma: libfabric_sys::fi_ops_rma = unsafe { std::mem::zeroed() };
-        rma.size = std::mem::size_of_val(&rma); rma.readv = Some(read_vector); rma.writemsg = Some(write_message);
-        let mut ops: libfabric_sys::fi_ops = unsafe { std::mem::zeroed() }; ops.close = Some(close);
-        let mut endpoint: libfabric_sys::fid_ep = unsafe { std::mem::zeroed() }; endpoint.rma = &mut rma; endpoint.fid.ops = &mut ops;
+        rma.size = std::mem::size_of_val(&rma);
+        rma.readv = Some(read_vector);
+        rma.writemsg = Some(write_message);
+        let mut ops: libfabric_sys::fi_ops = unsafe { std::mem::zeroed() };
+        ops.close = Some(close);
+        let mut endpoint: libfabric_sys::fid_ep = unsafe { std::mem::zeroed() };
+        endpoint.rma = &mut rma;
+        endpoint.fid.ops = &mut ops;
         let probe = Probe(crate::fid::OwnedTypedFid::from(&mut endpoint as EpRawFid));
         let key = MappedMemoryRegionKey::for_atomic_test(7);
         let desc = [MemoryRegionDesc::from_raw(0x10usize as *mut c_void); 2];
-        let mut out0 = [0u64; 2]; let mut out1 = [0u64];
-        let vectors = [crate::iovec::IoVecMut::from_slice(&mut out0), crate::iovec::IoVecMut::from_slice(&mut out1)];
+        let mut out0 = [0u64; 2];
+        let mut out1 = [0u64];
+        let vectors = [
+            crate::iovec::IoVecMut::from_slice(&mut out0),
+            crate::iovec::IoVecMut::from_slice(&mut out1),
+        ];
         let mut context_word = 0u64;
         // SAFETY: fake provider completes synchronously with live descriptor/vector/context storage.
-        unsafe { probe.readv_impl(&vectors, Some(&desc), None, RemoteMemoryAddress::from_raw(0x1008usize as *const u8), &key,
-            Some((&mut context_word as *mut u64).cast())) }.unwrap();
-        assert_eq!(out0, [3, 5]); assert_eq!(out1, [7]);
-        let input = [11u64, 13]; let vectors = [crate::iovec::IoVec::from_slice(&input)];
+        unsafe {
+            probe.readv_impl(
+                &vectors,
+                Some(&desc),
+                None,
+                RemoteMemoryAddress::from_raw(0x1008usize as *const u8),
+                &key,
+                Some((&mut context_word as *mut u64).cast()),
+            )
+        }
+        .unwrap();
+        assert_eq!(out0, [3, 5]);
+        assert_eq!(out1, [7]);
+        let input = [11u64, 13];
+        let vectors = [crate::iovec::IoVec::from_slice(&input)];
         let mut remote = crate::iovec::RemoteMemAddrVec::new();
-        remote.push_raw(RemoteMemoryAddress::from_raw(0x1008usize as *const u8), 16, &key);
-        let mut context = crate::Context(crate::ContextType::Context1(Box::new(crate::Context1::new(9))));
-        let message = crate::msg::MsgRmaConnected::from_iov_slice(&vectors, Some(&desc[..1]), &remote, Some(0x55), &mut context);
+        remote.push_raw(
+            RemoteMemoryAddress::from_raw(0x1008usize as *const u8),
+            16,
+            &key,
+        );
+        let mut context = crate::Context(crate::ContextType::Context1(Box::new(
+            crate::Context1::new(9),
+        )));
+        let message = crate::msg::MsgRmaConnected::from_iov_slice(
+            &vectors,
+            Some(&desc[..1]),
+            &remote,
+            Some(0x55),
+            &mut context,
+        );
         // SAFETY: every referenced input/message/context remains live through synchronous callback completion.
-        let error = unsafe { probe.writemsg_impl(Either::Right(&message), WriteMsgOptions::new().completion()) }.unwrap_err();
-        assert_eq!(error.c_err, 11); assert_eq!(CALLS.load(Ordering::SeqCst), 2);
+        let error = unsafe {
+            probe.writemsg_impl(Either::Right(&message), WriteMsgOptions::new().completion())
+        }
+        .unwrap_err();
+        assert_eq!(error.c_err, 11);
+        assert_eq!(CALLS.load(Ordering::SeqCst), 2);
         drop(probe);
     }
 }
@@ -299,7 +378,6 @@ pub trait ReadEp {
     ) -> Result<(), crate::error::Error>;
 }
 
-
 pub trait ReadEpMrSlice: ReadEp {
     /// Read data from a remote memory region into local buffer `buf`
     ///
@@ -322,11 +400,19 @@ pub trait ReadEpMrSlice: ReadEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.read_from(mr_slice.as_mut_slice(), Some(desc), src_addr, mem_addr, mapped_key) }
+        unsafe {
+            self.read_from(
+                mr_slice.as_mut_slice(),
+                Some(desc),
+                src_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     /// Similar to [ReadEp::read_from] but with a context argument provided
@@ -351,11 +437,20 @@ pub trait ReadEpMrSlice: ReadEp {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.read_from_with_context(mr_slice.as_mut_slice(), Some(desc), src_addr, mem_addr, mapped_key, context) }
+        unsafe {
+            self.read_from_with_context(
+                mr_slice.as_mut_slice(),
+                Some(desc),
+                src_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -372,11 +467,20 @@ pub trait ReadEpMrSlice: ReadEp {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.read_from_triggered(mr_slice.as_mut_slice(), Some(desc), src_addr, mem_addr, mapped_key, context) }
+        unsafe {
+            self.read_from_triggered(
+                mr_slice.as_mut_slice(),
+                Some(desc),
+                src_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 }
 
@@ -410,14 +514,16 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
         );
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { ReadEp::read_from(
-            self,
-            buf,
-            desc,
-            src_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-        ) }
+        unsafe {
+            ReadEp::read_from(
+                self,
+                buf,
+                desc,
+                src_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+            )
+        }
     }
 
     /// Similar to [ReadEp::read_from] but with a context argument provided
@@ -448,15 +554,17 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
         );
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { ReadEp::read_from_with_context(
-            self,
-            buf,
-            desc,
-            src_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            ReadEp::read_from_with_context(
+                self,
+                buf,
+                desc,
+                src_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -479,15 +587,17 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
         );
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { ReadEp::read_from_triggered(
-            self,
-            buf,
-            desc,
-            src_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            ReadEp::read_from_triggered(
+                self,
+                buf,
+                desc,
+                src_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// Similar to [ReadEp::read_from] with a list of buffers `iov` instead of a single buffer to store the data ranges read
@@ -514,14 +624,16 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { ReadEp::readv_from(
-            self,
-            iov,
-            desc,
-            src_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-        ) }
+        unsafe {
+            ReadEp::readv_from(
+                self,
+                iov,
+                desc,
+                src_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+            )
+        }
     }
 
     /// Similar to [ReadEp::readv_from] but providing a context
@@ -549,15 +661,17 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { ReadEp::readv_from_with_context(
-            self,
-            iov,
-            desc,
-            src_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            ReadEp::readv_from_with_context(
+                self,
+                iov,
+                desc,
+                src_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -577,15 +691,17 @@ pub trait ReadRemoteMemAddrSliceEp: ReadEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { ReadEp::readv_from_triggered(
-            self,
-            iov,
-            desc,
-            src_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            ReadEp::readv_from_triggered(
+                self,
+                iov,
+                desc,
+                src_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -729,7 +845,7 @@ pub trait ConnectedReadEpMrSlice: ConnectedReadEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
@@ -757,12 +873,19 @@ pub trait ConnectedReadEpMrSlice: ConnectedReadEp {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.read_with_context(mr_slice.as_mut_slice(), Some(desc), mem_addr, mapped_key, context) }
+        unsafe {
+            self.read_with_context(
+                mr_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -778,11 +901,19 @@ pub trait ConnectedReadEpMrSlice: ConnectedReadEp {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.read_triggered(mr_slice.as_mut_slice(), Some(desc), mem_addr, mapped_key, context) }
+        unsafe {
+            self.read_triggered(
+                mr_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 }
 
@@ -837,14 +968,16 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { ConnectedReadEp::read_with_context(
-            self,
-            buf,
-            desc,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            ConnectedReadEp::read_with_context(
+                self,
+                buf,
+                desc,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -862,14 +995,16 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { ConnectedReadEp::read_triggered(
-            self,
-            buf,
-            desc,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            ConnectedReadEp::read_triggered(
+                self,
+                buf,
+                desc,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// Similar to [ReadEp::readv_from] but without specifying a network address
@@ -922,14 +1057,16 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { ConnectedReadEp::readv_with_context(
-            self,
-            iov,
-            desc,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            ConnectedReadEp::readv_with_context(
+                self,
+                iov,
+                desc,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -948,14 +1085,16 @@ pub trait ConnectedReadRemoteMemAddrSliceEp: ConnectedReadEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { ConnectedReadEp::readv_triggered(
-            self,
-            iov,
-            desc,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            ConnectedReadEp::readv_triggered(
+                self,
+                iov,
+                desc,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// Read from remote node with the specifications provided by the `msg` argument
@@ -1018,14 +1157,16 @@ impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.read_impl(
-            buf,
-            desc,
-            Some(src_addr),
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.read_impl(
+                buf,
+                desc,
+                Some(src_addr),
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
     /// # Safety
     /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
@@ -1044,14 +1185,16 @@ impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.read_impl(
-            buf,
-            desc,
-            Some(src_addr),
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.read_impl(
+                buf,
+                desc,
+                Some(src_addr),
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
     /// # Safety
     /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
@@ -1088,14 +1231,16 @@ impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.readv_impl(
-            iov,
-            desc,
-            Some(src_addr),
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.readv_impl(
+                iov,
+                desc,
+                Some(src_addr),
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
     /// # Safety
     /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
@@ -1115,14 +1260,16 @@ impl<EP: ReadEpImpl + ConnlessEp> ReadEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.readv_impl(
-            iov,
-            desc,
-            Some(src_addr),
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.readv_impl(
+                iov,
+                desc,
+                Some(src_addr),
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
     /// # Safety
     /// The remote registered range/key/address must cover the transferred byte count and remain readable. Local
@@ -1176,14 +1323,16 @@ impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.read_impl(
-            buf,
-            desc,
-            None,
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.read_impl(
+                buf,
+                desc,
+                None,
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     /// # Safety
@@ -1202,14 +1351,16 @@ impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.read_impl(
-            buf,
-            desc,
-            None,
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.read_impl(
+                buf,
+                desc,
+                None,
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     /// # Safety
@@ -1246,14 +1397,16 @@ impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.readv_impl(
-            iov,
-            desc,
-            None,
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.readv_impl(
+                iov,
+                desc,
+                None,
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     /// # Safety
@@ -1273,14 +1426,16 @@ impl<EP: ReadEpImpl + ConnectedEp> ConnectedReadEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.readv_impl(
-            iov,
-            desc,
-            None,
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.readv_impl(
+                iov,
+                desc,
+                None,
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     /// # Safety
@@ -1575,14 +1730,16 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_to_with_context(
-            buf,
-            desc,
-            dest_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            self.write_to_with_context(
+                buf,
+                desc,
+                dest_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// Similar to [WriteEp::write_to] but with a provided context
@@ -1611,14 +1768,16 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_to_triggered(
-            buf,
-            desc,
-            dest_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            self.write_to_triggered(
+                buf,
+                desc,
+                dest_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -1663,7 +1822,9 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.inject_writedata_to(buf, data, dest_addr, rma_iov.mem_address(), rma_iov.key()) }
+        unsafe {
+            self.inject_writedata_to(buf, data, dest_addr, rma_iov.mem_address(), rma_iov.key())
+        }
     }
 
     /// Similar to [WriteEp::write_to] but with a list of buffers `iov` instead of a single buffer to transfer
@@ -1720,14 +1881,16 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writev_to_with_context(
-            iov,
-            desc,
-            dest_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            self.writev_to_with_context(
+                iov,
+                desc,
+                dest_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// Similar to [WriteEp::writev_to] but with a provided context
@@ -1757,14 +1920,16 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writev_to_triggered(
-            iov,
-            desc,
-            dest_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            self.writev_to_triggered(
+                iov,
+                desc,
+                dest_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -1788,14 +1953,16 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_to(
-            buf,
-            desc,
-            data,
-            dest_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-        ) }
+        unsafe {
+            self.writedata_to(
+                buf,
+                desc,
+                data,
+                dest_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+            )
+        }
     }
 
     /// # Safety
@@ -1821,15 +1988,17 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_to_with_context(
-            buf,
-            desc,
-            data,
-            dest_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            self.writedata_to_with_context(
+                buf,
+                desc,
+                data,
+                dest_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -1856,15 +2025,17 @@ pub trait WriteRemoteMemAddrSliceEp: WriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_to_triggered(
-            buf,
-            desc,
-            data,
-            dest_addr,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            self.writedata_to_triggered(
+                buf,
+                desc,
+                data,
+                dest_addr,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -2295,7 +2466,15 @@ pub trait WriteEpMrSlice: WriteEp {
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_to(mr_slice.as_slice(), Some(desc), dest_addr, mem_addr, mapped_key) }
+        unsafe {
+            self.write_to(
+                mr_slice.as_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     /// Similar to [WriteEpMrSlice::write_mr_slice_to] but with a provided context
@@ -2320,7 +2499,16 @@ pub trait WriteEpMrSlice: WriteEp {
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_to_with_context(mr_slice.as_slice(), Some(desc), dest_addr, mem_addr, mapped_key, context) }
+        unsafe {
+            self.write_to_with_context(
+                mr_slice.as_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     /// Similar to [WriteEpMrSlice::write_mr_slice_to] but with a provided triggered context
@@ -2346,7 +2534,16 @@ pub trait WriteEpMrSlice: WriteEp {
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_to_triggered(mr_slice.as_slice(), Some(desc), dest_addr, mem_addr, mapped_key, context) }
+        unsafe {
+            self.write_to_triggered(
+                mr_slice.as_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -2366,10 +2563,19 @@ pub trait WriteEpMrSlice: WriteEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
-        
+
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_to(mr_slice.as_slice(), Some(desc), data, dest_addr, mem_addr, mapped_key) }
+        unsafe {
+            self.writedata_to(
+                mr_slice.as_slice(),
+                Some(desc),
+                data,
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     /// # Safety
@@ -2393,7 +2599,17 @@ pub trait WriteEpMrSlice: WriteEp {
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_to_with_context(mr_slice.as_slice(), Some(desc), data, dest_addr, mem_addr, mapped_key, context) }
+        unsafe {
+            self.writedata_to_with_context(
+                mr_slice.as_slice(),
+                Some(desc),
+                data,
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -2418,7 +2634,17 @@ pub trait WriteEpMrSlice: WriteEp {
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_to_triggered(mr_slice.as_slice(), Some(desc), data, dest_addr, mem_addr, mapped_key, context) }
+        unsafe {
+            self.writedata_to_triggered(
+                mr_slice.as_slice(),
+                Some(desc),
+                data,
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -2459,7 +2685,9 @@ pub trait WriteEpMrSlice: WriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.inject_writedata_to(mr_slice.as_slice(), data, dest_addr, mem_addr, mapped_key) }
+        unsafe {
+            self.inject_writedata_to(mr_slice.as_slice(), data, dest_addr, mem_addr, mapped_key)
+        }
     }
 }
 
@@ -2510,7 +2738,15 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_with_context(mr_slice.as_slice(), Some(desc), mem_addr, mapped_key, context) }
+        unsafe {
+            self.write_with_context(
+                mr_slice.as_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     /// Similar to [ConnectedWriteEpMrSlice::write_mr_slice] but with a provided triggered context
@@ -2535,7 +2771,15 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_triggered(mr_slice.as_slice(), Some(desc), mem_addr, mapped_key, context) }
+        unsafe {
+            self.write_triggered(
+                mr_slice.as_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -2580,7 +2824,16 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_with_context(mr_slice.as_slice(), Some(desc), data, mem_addr, mapped_key, context) }
+        unsafe {
+            self.writedata_with_context(
+                mr_slice.as_slice(),
+                Some(desc),
+                data,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -2604,7 +2857,16 @@ pub trait ConnectedWriteEpMrSlice: ConnectedWriteEp {
 
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_triggered(mr_slice.as_slice(), Some(desc), data, mem_addr, mapped_key, context) }
+        unsafe {
+            self.writedata_triggered(
+                mr_slice.as_slice(),
+                Some(desc),
+                data,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -2826,7 +3088,9 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writev_with_context(iov, desc, rma_iov.mem_address(), rma_iov.key(), context) }
+        unsafe {
+            self.writev_with_context(iov, desc, rma_iov.mem_address(), rma_iov.key(), context)
+        }
     }
 
     /// Similar to [WriteEp::writev] but with a provided context
@@ -2902,14 +3166,16 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_with_context(
-            buf,
-            desc,
-            data,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            self.writedata_with_context(
+                buf,
+                desc,
+                data,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// # Safety
@@ -2934,14 +3200,16 @@ pub trait ConnectedWriteRemoteMemAddrSliceEp: ConnectedWriteEp {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_triggered(
-            buf,
-            desc,
-            data,
-            rma_iov.mem_address(),
-            rma_iov.key(),
-            context,
-        ) }
+        unsafe {
+            self.writedata_triggered(
+                buf,
+                desc,
+                data,
+                rma_iov.mem_address(),
+                rma_iov.key(),
+                context,
+            )
+        }
     }
 
     /// Transfer data base on the specifications provided by the `msg`
@@ -3009,14 +3277,16 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_impl(
-            buf,
-            desc,
-            Some(dest_addr),
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.write_impl(
+                buf,
+                desc,
+                Some(dest_addr),
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
     #[inline]
     /// # Safety
@@ -3037,14 +3307,16 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_impl(
-            buf,
-            desc,
-            Some(dest_addr),
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.write_impl(
+                buf,
+                desc,
+                Some(dest_addr),
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     #[inline]
@@ -3105,14 +3377,16 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writev_impl(
-            iov,
-            desc,
-            Some(dest_addr),
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.writev_impl(
+                iov,
+                desc,
+                Some(dest_addr),
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
     #[inline]
     /// # Safety
@@ -3134,14 +3408,16 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writev_impl(
-            iov,
-            desc,
-            Some(dest_addr),
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.writev_impl(
+                iov,
+                desc,
+                Some(dest_addr),
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     #[inline]
@@ -3184,15 +3460,17 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_impl(
-            buf,
-            desc,
-            data,
-            Some(dest_addr),
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.writedata_impl(
+                buf,
+                desc,
+                data,
+                Some(dest_addr),
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     #[inline]
@@ -3215,15 +3493,17 @@ impl<EP: WriteEpImpl + ConnlessEp> WriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_impl(
-            buf,
-            desc,
-            data,
-            Some(dest_addr),
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.writedata_impl(
+                buf,
+                desc,
+                data,
+                Some(dest_addr),
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     #[inline]
@@ -3304,14 +3584,16 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_impl(
-            buf,
-            desc,
-            None,
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.write_impl(
+                buf,
+                desc,
+                None,
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     #[inline]
@@ -3332,14 +3614,16 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.write_impl(
-            buf,
-            desc,
-            None,
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.write_impl(
+                buf,
+                desc,
+                None,
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     #[inline]
@@ -3398,14 +3682,16 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writev_impl(
-            iov,
-            desc,
-            None,
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.writev_impl(
+                iov,
+                desc,
+                None,
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     #[inline]
@@ -3427,14 +3713,16 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writev_impl(
-            iov,
-            desc,
-            None,
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.writev_impl(
+                iov,
+                desc,
+                None,
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     #[inline]
@@ -3475,15 +3763,17 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_impl(
-            buf,
-            desc,
-            data,
-            None,
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.writedata_impl(
+                buf,
+                desc,
+                data,
+                None,
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     #[inline]
@@ -3505,15 +3795,17 @@ impl<EP: WriteEpImpl + ConnectedEp> ConnectedWriteEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: the caller upholds the underlying operation contract; this adapter preserves the
         // existing buffers/descriptors/remote range/context and performs no asynchronous lifetime tracking.
-        unsafe { self.writedata_impl(
-            buf,
-            desc,
-            data,
-            None,
-            mem_addr,
-            mapped_key,
-            Some(context.inner_mut()),
-        ) }
+        unsafe {
+            self.writedata_impl(
+                buf,
+                desc,
+                data,
+                None,
+                mem_addr,
+                mapped_key,
+                Some(context.inner_mut()),
+            )
+        }
     }
 
     #[inline]

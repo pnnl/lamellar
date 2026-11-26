@@ -9,18 +9,18 @@ pub(crate) mod mem;
 pub(crate) mod rdma;
 
 use super::{
+    Comm, Lamellae, LamellaeInit, LamellaeShutdown, LamellaeUtil, SERIALIZE_HEADER_LEN, Ser,
+    SerializeHeader, SerializedData,
     comm::{CmdQStatus, CommInfo, CommMem, CommShutdown},
-    Comm, Lamellae, LamellaeInit, LamellaeShutdown, LamellaeUtil, Ser, SerializeHeader,
-    SerializedData, SERIALIZE_HEADER_LEN,
 };
 use crate::{config, env_var::HeapMode, lamellar_arch::LamellarArchRT, scheduler::Scheduler};
 use comm::ShmemComm;
 use mailbox::Mailbox;
 
-use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use futures_util::stream::FuturesUnordered;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use zerocopy::IntoBytes;
 
 pub(crate) struct ShmemBuilder {
@@ -202,7 +202,12 @@ impl Shmem {
     }
 
     #[inline(always)]
-    pub(crate) fn stream_write<F: FnOnce(&mut [u8])>(&self, dst: usize, len: usize, fill: F) -> Result<(), F> {
+    pub(crate) fn stream_write<F: FnOnce(&mut [u8])>(
+        &self,
+        dst: usize,
+        len: usize,
+        fill: F,
+    ) -> Result<(), F> {
         self.mailbox.stream_write(dst, len, fill)
     }
 }
@@ -258,10 +263,15 @@ impl LamellaeUtil for Shmem {
 
     async fn request_new_alloc(&self, min_size: usize) {
         if config().heap_mode == HeapMode::Static {
-            panic!("Error: request_new_alloc should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable");
+            panic!(
+                "Error: request_new_alloc should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable"
+            );
         }
         // pools grow locally from the symmetric rt reservation, no CommandQueue round trip
-        if !self.shmem_dist_emu_comm.rt_check_alloc(min_size, std::mem::align_of::<u8>()) {
+        if !self
+            .shmem_dist_emu_comm
+            .rt_check_alloc(min_size, std::mem::align_of::<u8>())
+        {
             self.shmem_dist_emu_comm.alloc_pool(min_size);
         }
     }
@@ -284,8 +294,10 @@ impl Ser for Shmem {
     ) -> Result<SerializedData, anyhow::Error> {
         // trace!("serialize header");
         let header_size = SERIALIZE_HEADER_LEN;
-        let mut ser_data =
-            SerializedData::new(self.shmem_dist_emu_comm.clone(), header_size + serialized_size)?;
+        let mut ser_data = SerializedData::new(
+            self.shmem_dist_emu_comm.clone(),
+            header_size + serialized_size,
+        )?;
         ser_data
             .header_as_bytes_mut()
             .copy_from_slice(header.as_bytes()); //fixed-size zerocopy header

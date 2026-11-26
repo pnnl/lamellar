@@ -1,4 +1,4 @@
-use crate::array::iterator::{local_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, local_iterator::*};
 
 /// `StepBy` is an interator that allows you to iterate over elements of an iterator
 #[derive(Clone, Debug)]

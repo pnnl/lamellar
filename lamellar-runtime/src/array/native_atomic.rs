@@ -12,15 +12,15 @@ use crate::array::atomic::AtomicElement;
 
 // use crate::array::private::LamellarArrayPrivate;
 use crate::array::r#unsafe::__UnsafeByteArray;
-use crate::{array::*, Darc};
+use crate::{Darc, array::*};
 // use crate::darc::Darc;
+use crate::Remote;
 use crate::array::private::ArrayExecAm;
 use crate::barrier::BarrierHandle;
 use crate::darc::DarcMode;
 use crate::lamellar_team::{IntoLamellarTeam, LamellarTeamRT};
 use crate::memregion::Dist;
 use crate::scheduler::LamellarTask;
-use crate::Remote;
 
 use serde::ser::SerializeSeq;
 use std::any::TypeId;
@@ -29,8 +29,8 @@ use std::ops::{
     ShrAssign, SubAssign,
 };
 use std::sync::atomic::{
-    AtomicI16, AtomicI32, AtomicI64, AtomicI8, AtomicIsize, AtomicU16, AtomicU32, AtomicU64,
-    AtomicU8, AtomicUsize, Ordering,
+    AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU16, AtomicU32,
+    AtomicU64, AtomicUsize, Ordering,
 };
 
 macro_rules! slice_as_atomic{
@@ -1342,7 +1342,12 @@ impl<T: Dist> NativeAtomicArray<T> {
 
     /// An element reference that uses the caller's already computed local slice (`ptr`, `len`) instead of recomputing
     /// it on every operation.  `index` must be below `len`.
-    pub(crate) fn get_element_ref_cached(&self, index: usize, ptr: *mut T, len: usize) -> NativeAtomicElementRef<'_, T> {
+    pub(crate) fn get_element_ref_cached(
+        &self,
+        index: usize,
+        ptr: *mut T,
+        len: usize,
+    ) -> NativeAtomicElementRef<'_, T> {
         debug_assert!(index < len);
         NativeAtomicElementRef {
             array: self,

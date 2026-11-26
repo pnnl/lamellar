@@ -1,5 +1,3 @@
-use crate::lamellae::shmem_lamellae::external::ShmemExternAlloc;
-use crate::lamellae::shmem_lamellae::fabric::{OneSidedShmemAlloc, ShmemAlloc};
 use crate::lamellae::collective::{
     BroadcastInput, CollectiveAllGatherIntoBufferOpHandle, CollectiveAllGatherOpHandle,
     CollectiveAllReduceInPlaceOpHandle, CollectiveAllReduceIntoBufferOpHandle,
@@ -14,40 +12,42 @@ use crate::lamellae::collective::{
     CommAllocCollectiveScatter, ReduceOp, RootOrLamellarBuffer, RootSrcOrLamellarBuffer,
     ScatterInput,
 };
-#[cfg(feature = "enable-libfabric-safe-basic")]
-use crate::lamellae::libfabric_safe_basic_lamellae::fabric::{LibfabricSafeBasicAlloc, OneSidedLibfabricSafeBasicAlloc};
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::fabric::{
     LibfabricBasicAlloc, OneSidedLibfabricBasicAlloc,
 };
 #[cfg(feature = "enable-libfabric")]
-use crate::lamellae::libfabric_lamellae::fabric::{
-    LibfabricAlloc, OneSidedLibfabricAlloc,
+use crate::lamellae::libfabric_lamellae::fabric::{LibfabricAlloc, OneSidedLibfabricAlloc};
+#[cfg(feature = "enable-libfabric-safe-basic")]
+use crate::lamellae::libfabric_safe_basic_lamellae::fabric::{
+    LibfabricSafeBasicAlloc, OneSidedLibfabricSafeBasicAlloc,
 };
 #[cfg(feature = "enable-rofi-c")]
 use crate::lamellae::rofi_c_lamellae::fabric::{OneSidedRofiCAlloc, RofiCAlloc};
+use crate::lamellae::shmem_lamellae::external::ShmemExternAlloc;
+use crate::lamellae::shmem_lamellae::fabric::{OneSidedShmemAlloc, ShmemAlloc};
 #[cfg(feature = "enable-ucx-basic")]
 use crate::lamellae::ucx_basic_lamellae::fabric::{OneSidedUcxBasicAlloc, UcxBasicAlloc};
 #[cfg(feature = "enable-ucx")]
 use crate::lamellae::ucx_lamellae::fabric::{OneSidedUcxAlloc, UcxAlloc};
 
 use crate::{
+    AtomicCompareExchangeOpHandle, AtomicFetchOpHandle, AtomicOpHandle, Deserialize, RdmaHandle,
+    Remote, Serialize,
     active_messaging::AMCounters,
     lamellae::{
-        local_lamellae::comm::LocalAlloc,
-        shmem_dist_emu_lamellae::fabric::{OneSidedShmemDistEmuAlloc, ShmemDistEmuAlloc},
         AtomicOp, CommAllocAtomic, CommAllocRdma, CommSlice, RdmaGetBufferHandle, RdmaGetHandle,
         RdmaGetIntoBufferHandle,
+        local_lamellae::comm::LocalAlloc,
+        shmem_dist_emu_lamellae::fabric::{OneSidedShmemDistEmuAlloc, ShmemDistEmuAlloc},
     },
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
     scheduler::Scheduler,
-    AtomicCompareExchangeOpHandle, AtomicFetchOpHandle, AtomicOpHandle, Deserialize, RdmaHandle,
-    Remote, Serialize,
 };
 
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 use tracing::trace;
 
@@ -188,7 +188,9 @@ impl CommAllocInner {
             CommAllocInner::Raw(a, _) => CommAllocAddr(*a),
             CommAllocInner::LocalAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocAddr(inner_alloc.start())
+            }
             CommAllocInner::ShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-ucx")]
@@ -209,10 +211,14 @@ impl CommAllocInner {
             CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             CommAllocInner::ShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             CommAllocInner::ShmemExternAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocAddr(inner_alloc.start())
+            }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
+                CommAllocAddr(inner_alloc.start())
+            }
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
                 CommAllocAddr(inner_alloc.start())
@@ -226,7 +232,9 @@ impl CommAllocInner {
             #[cfg(feature = "enable-ucx")]
             CommAllocInner::UcxAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
+            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
+                CommAllocAddr(inner_alloc.start())
+            }
             #[cfg(feature = "enable-ucx")]
             CommAllocInner::OneSidedUcxAlloc(inner_alloc) => CommAllocAddr(inner_alloc.start()),
             #[cfg(feature = "enable-libfabric-basic")]
@@ -379,30 +387,32 @@ impl CommAllocInner {
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
             ),
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => CommAllocInner::OneSidedShmemDistEmuAlloc(
-                inner_alloc
-                    .sub_alloc(offset, size)
-                    .expect("Invalid sub allocation"),
-            ),
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
+                CommAllocInner::OneSidedShmemDistEmuAlloc(
+                    inner_alloc
+                        .sub_alloc(offset, size)
+                        .expect("Invalid sub allocation"),
+                )
+            }
             CommAllocInner::OneSidedShmemAlloc(inner_alloc) => CommAllocInner::OneSidedShmemAlloc(
                 inner_alloc
                     .sub_alloc(offset, size)
                     .expect("Invalid sub allocation"),
             ),
             #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => CommAllocInner::LibfabricBasicAlloc(
-                inner_alloc
-                    .sub_alloc(offset, size)
-                    .expect("Invalid sub allocation"),
-            ),
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocInner::LibfabricAlloc(
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
+                CommAllocInner::LibfabricBasicAlloc(
                     inner_alloc
                         .sub_alloc(offset, size)
                         .expect("Invalid sub allocation"),
                 )
             }
+            #[cfg(feature = "enable-libfabric")]
+            CommAllocInner::LibfabricAlloc(inner_alloc) => CommAllocInner::LibfabricAlloc(
+                inner_alloc
+                    .sub_alloc(offset, size)
+                    .expect("Invalid sub allocation"),
+            ),
             #[cfg(feature = "enable-libfabric-basic")]
             CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
                 CommAllocInner::OneSidedLibfabricBasicAlloc(
@@ -420,11 +430,13 @@ impl CommAllocInner {
                 )
             }
             #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => CommAllocInner::LibfabricSafeBasicAlloc(
-                inner_alloc
-                    .sub_alloc(offset, size)
-                    .expect("Invalid sub allocation"),
-            ),
+            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
+                CommAllocInner::LibfabricSafeBasicAlloc(
+                    inner_alloc
+                        .sub_alloc(offset, size)
+                        .expect("Invalid sub allocation"),
+                )
+            }
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
                 CommAllocInner::OneSidedLibfabricSafeBasicAlloc(
@@ -458,11 +470,13 @@ impl CommAllocInner {
                     .expect("Invalid sub allocation"),
             ),
             #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => CommAllocInner::OneSidedUcxBasicAlloc(
-                inner_alloc
-                    .sub_alloc(offset, size)
-                    .expect("Invalid sub allocation"),
-            ),
+            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
+                CommAllocInner::OneSidedUcxBasicAlloc(
+                    inner_alloc
+                        .sub_alloc(offset, size)
+                        .expect("Invalid sub allocation"),
+                )
+            }
             #[cfg(feature = "enable-ucx")]
             CommAllocInner::OneSidedUcxAlloc(inner_alloc) => CommAllocInner::OneSidedUcxAlloc(
                 inner_alloc
@@ -583,7 +597,9 @@ impl CommAllocInner {
             #[cfg(feature = "enable-ucx")]
             CommAllocInner::UcxAlloc(inner_alloc) => inner_alloc.wait_collectives(),
             #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => inner_alloc.alloc.wait_collectives(),
+            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
+                inner_alloc.alloc.wait_collectives()
+            }
             #[cfg(feature = "enable-ucx")]
             CommAllocInner::OneSidedUcxAlloc(inner_alloc) => inner_alloc.alloc.wait_collectives(),
             _ => {}
@@ -2604,7 +2620,9 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
                 inner_alloc.reduce_all(scheduler, counters, index, len, op)
             }
             _ => {
-                panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -2670,7 +2688,9 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
                 inner_alloc.reduce_all_into_buffer(scheduler, counters, index, len, op, buffer)
             }
             _ => {
-                panic!("memory region collective `reduce_all` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "memory region collective `reduce_all` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -2734,9 +2754,10 @@ impl CommAllocCollectiveAllReduce for CommAllocInner {
                 inner_alloc.reduce_all_in_place(scheduler, counters, src_and_dst, op)
             }
             _ => {
-                panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
-            }
-              // #[cfg(feature = "enable-libfabric-safe-basic")]
+                panic!(
+                    "this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
+            } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
               //     inner_alloc.atomic_fetch_op(scheduler, counters, op, pe, offset)
               // }
@@ -2807,7 +2828,9 @@ impl CommAllocCollectiveReduce for CommAllocInner {
                 inner_alloc.reduce(scheduler, counters, op, index, len, root_pe)
             }
             _ => {
-                panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -2872,7 +2895,9 @@ impl CommAllocCollectiveReduce for CommAllocInner {
                 inner_alloc.reduce_into_buffer(scheduler, counters, op, index, len, root_or_buffer)
             }
             _ => {
-                panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -2980,7 +3005,9 @@ impl CommAllocCollectiveAllGather for CommAllocInner {
                 inner_alloc.gather_all(scheduler, counters, index, len)
             }
             _ => {
-                panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -3044,7 +3071,9 @@ impl CommAllocCollectiveAllGather for CommAllocInner {
                 inner_alloc.gather_all_into_buffer(scheduler, counters, index, len, buffer)
             }
             _ => {
-                panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -3111,7 +3140,9 @@ impl CommAllocCollectiveGather for CommAllocInner {
                 inner_alloc.gather(scheduler, counters, index, len, root_pe)
             }
             _ => {
-                panic!("memory region collective `gather` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "memory region collective `gather` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -3175,7 +3206,9 @@ impl CommAllocCollectiveGather for CommAllocInner {
                 inner_alloc.gather_into_buffer(scheduler, counters, index, len, root_or_buffer)
             }
             _ => {
-                panic!("memory region collective `gather` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "memory region collective `gather` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -3242,7 +3275,9 @@ impl CommAllocCollectiveAllToAll for CommAllocInner {
                 inner_alloc.alltoall(scheduler, counters, index, len)
             }
             _ => {
-                panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -3307,7 +3342,9 @@ impl CommAllocCollectiveAllToAll for CommAllocInner {
                 inner_alloc.alltoall_into_buffer(scheduler, counters, index, len, buffer)
             }
             _ => {
-                panic!("this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "this memory region collective is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             }
         }
     }
@@ -3365,7 +3402,9 @@ impl CommAllocCollectiveBroadcast for CommAllocInner {
                 inner_alloc.broadcast(scheduler, counters, src_or_root_pe, len)
             }
             _ => {
-                panic!("memory region collective `broadcast` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "memory region collective `broadcast` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -3428,7 +3467,9 @@ impl CommAllocCollectiveBroadcast for CommAllocInner {
                 inner_alloc.broadcast_into_buffer(scheduler, counters, root_or_buffer, len)
             }
             _ => {
-                panic!("memory region collective `broadcast` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "memory region collective `broadcast` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -3494,7 +3535,9 @@ impl CommAllocCollectiveScatter for CommAllocInner {
                 inner_alloc.scatter(scheduler, counters, src_or_root_pe, len)
             }
             _ => {
-                panic!("memory region collective `scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "memory region collective `scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -3559,7 +3602,9 @@ impl CommAllocCollectiveScatter for CommAllocInner {
                 inner_alloc.scatter_into_buffer(scheduler, counters, buf, src_or_root_pe, len)
             }
             _ => {
-                panic!("memory region collective `scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "memory region collective `scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -3626,7 +3671,9 @@ impl CommAllocCollectiveReduceScatter for CommAllocInner {
                 inner_alloc.reduce_scatter(scheduler, counters, op, index, len)
             }
             _ => {
-                panic!("memory region collective `reduce_scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "memory region collective `reduce_scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
@@ -3691,7 +3738,9 @@ impl CommAllocCollectiveReduceScatter for CommAllocInner {
                 inner_alloc.reduce_scatter_into_buffer(scheduler, counters, op, index, len, buffer)
             }
             _ => {
-                panic!("memory region collective `reduce_scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation")
+                panic!(
+                    "memory region collective `reduce_scatter` is not supported by this lamellae's allocations (e.g. rofi_c); use the array collectives, which fall back to a put/get implementation"
+                )
             } // #[cfg(feature = "enable-libfabric-safe-basic")]
               // #[cfg(feature = "enable-libfabric-safe-basic")]
               // CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {

@@ -1,9 +1,14 @@
-
 pub mod sync_;
 pub mod sync_tagged {
-    use libfabric::{cq::{Completion, WaitCq}, infocapsoptions::InfoCaps, iovec::{IoVec, IoVecMut}, mr::MemoryRegionBuilder, msg::{MsgTagged, MsgTaggedConnected, MsgTaggedConnectedMut, MsgTaggedMut}};
+    use libfabric::{
+        cq::{Completion, WaitCq},
+        infocapsoptions::InfoCaps,
+        iovec::{IoVec, IoVecMut},
+        mr::MemoryRegionBuilder,
+        msg::{MsgTagged, MsgTaggedConnected, MsgTaggedConnectedMut, MsgTaggedMut},
+    };
 
-    use crate::sync_::tests::{enable_ep_mr, handshake, handshake_connectionless, Either};
+    use crate::sync_::tests::{Either, enable_ep_mr, handshake, handshake_connectionless};
 
     fn tsendrecv(server: bool, name: &str, connected: bool, use_context: bool) {
         let ofi = if connected {
@@ -11,7 +16,6 @@ pub mod sync_tagged {
         } else {
             handshake_connectionless(None, server, name, Some(InfoCaps::new().msg().tagged()))
         };
-
 
         {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
@@ -42,14 +46,14 @@ pub mod sync_tagged {
             let borrow = ofi.mr.borrow();
             let mr = borrow.as_ref();
 
-            let desc:Option<[libfabric::mr::MemoryRegionDesc<'_>; 2]>  = if mr.is_none() {
+            let desc: Option<[libfabric::mr::MemoryRegionDesc<'_>; 2]> = if mr.is_none() {
                 None
-            }
-            else {
+            } else {
                 Some([mr.unwrap().descriptor(), mr.unwrap().descriptor()])
             };
 
-            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> = desc.as_ref().map(|d| &d[..]);
+            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> =
+                desc.as_ref().map(|d| &d[..]);
             let iov = [IoVec::from_slice(&reg_mem[..512])];
             ofi.tsendv(&iov, desc_ref, 2, use_context);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
@@ -64,19 +68,15 @@ pub mod sync_tagged {
             drop(reg_mem);
             // Send a single buffer
             if let Some(mr) = mr {
-                ofi.tsend_mr(&unsafe{mr.slice(..512)}, 0, None, false);
-            }
-            else {
+                ofi.tsend_mr(&unsafe { mr.slice(..512) }, 0, None, false);
+            } else {
                 ofi.tsend(0..512, 0, None, false);
             }
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
-            
         } else {
-            let expected: Vec<_> = (0..1024 * 2)
-                .map(|v: usize| (v % 256) as u8)
-                .collect();
+            let expected: Vec<_> = (0..1024 * 2).map(|v: usize| (v % 256) as u8).collect();
             ofi.reg_mem.borrow_mut().iter_mut().for_each(|v| *v = 0);
-            
+
             // Receive a single buffer
             ofi.trecv(0..512, 10, use_context);
             let entry = ofi.cq_type.rx_cq().sread(1, -1).unwrap();
@@ -101,12 +101,13 @@ pub mod sync_tagged {
             let mut borrow = ofi.mr.borrow_mut();
             let mut mr: Option<&mut libfabric::mr::MemoryRegion> = borrow.as_mut();
 
-
-            let desc:Option<[libfabric::mr::MemoryRegionDesc<'_>; 2]>  = if mr.is_none() {
+            let desc: Option<[libfabric::mr::MemoryRegionDesc<'_>; 2]> = if mr.is_none() {
                 None
-            }
-            else {
-                Some([mr.as_ref().unwrap().descriptor(), mr.as_ref().unwrap().descriptor()])
+            } else {
+                Some([
+                    mr.as_ref().unwrap().descriptor(),
+                    mr.as_ref().unwrap().descriptor(),
+                ])
             };
 
             let desc_ref = desc.as_ref().map(|d| &d[..]);
@@ -130,9 +131,8 @@ pub mod sync_tagged {
             drop(reg_mem);
             // Send a single buffer
             if let Some(ref mut mr_) = mr {
-                ofi.trecv_mr(&mut unsafe{mr_.slice_mut(..512)}, 0, false);
-            }
-            else {
+                ofi.trecv_mr(&mut unsafe { mr_.slice_mut(..512) }, 0, false);
+            } else {
                 drop(borrow);
                 ofi.trecv(0..512, 0, false);
             }
@@ -202,8 +202,6 @@ pub mod sync_tagged {
     //     sendrecvmsg(false, "conn_sendrecvmsg0", true, true);
     // }
 
-
-
     fn tsendrecvmsg(server: bool, name: &str, connected: bool, use_context: bool) {
         let ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().tagged()))
@@ -211,9 +209,7 @@ pub mod sync_tagged {
             handshake_connectionless(None, server, name, Some(InfoCaps::new().msg().tagged()))
         };
 
-        let mut reg_mem: Vec<_> = (0..1024 * 2)
-            .map(|v: usize| (v % 256) as u8)
-            .collect();
+        let mut reg_mem: Vec<_> = (0..1024 * 2).map(|v: usize| (v % 256) as u8).collect();
         let mr = MemoryRegionBuilder::new(&reg_mem, libfabric::enums::HmemIface::System)
             .access_recv()
             .access_send()
@@ -519,10 +515,14 @@ pub mod async_;
 
 #[cfg(any(feature = "use-async-std", feature = "use-tokio"))]
 pub mod async_tagged {
-    use libfabric::{infocapsoptions::InfoCaps, iovec::{IoVec, IoVecMut}, mr::MemoryRegionBuilder, msg::{MsgTagged, MsgTaggedConnected, MsgTaggedConnectedMut, MsgTaggedMut}};
+    use libfabric::{
+        infocapsoptions::InfoCaps,
+        iovec::{IoVec, IoVecMut},
+        mr::MemoryRegionBuilder,
+        msg::{MsgTagged, MsgTaggedConnected, MsgTaggedConnectedMut, MsgTaggedMut},
+    };
 
-    use crate::async_::{enable_ep_mr, handshake, handshake_connectionless, Either};
-
+    use crate::async_::{Either, enable_ep_mr, handshake, handshake_connectionless};
 
     fn tsendrecv(server: bool, name: &str, connected: bool) {
         let ofi = if connected {
@@ -550,7 +550,8 @@ pub mod async_tagged {
             // }
 
             assert!(
-                std::mem::size_of_val(&ofi.reg_mem.borrow()[0..128]) <= ofi.info_entry.tx_attr().inject_size()
+                std::mem::size_of_val(&ofi.reg_mem.borrow()[0..128])
+                    <= ofi.info_entry.tx_attr().inject_size()
             );
 
             // Inject a buffer
@@ -561,13 +562,13 @@ pub mod async_tagged {
             let borrow = ofi.mr.borrow();
             let mr = borrow.as_ref();
 
-            let desc:Option<[libfabric::mr::MemoryRegionDesc<'_>; 2]>  = if mr.is_none() {
+            let desc: Option<[libfabric::mr::MemoryRegionDesc<'_>; 2]> = if mr.is_none() {
                 None
-            }
-            else {
+            } else {
                 Some([mr.unwrap().descriptor(), mr.unwrap().descriptor()])
             };
-            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> = desc.as_ref().map(|d| &d[..]);
+            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> =
+                desc.as_ref().map(|d| &d[..]);
             // Send single Iov
             let iov = [IoVec::from_slice(&reg_mem[..512])];
             ofi.tsendv(&iov, desc_ref, 2);
@@ -597,17 +598,18 @@ pub mod async_tagged {
 
             ofi.reg_mem.borrow_mut().iter_mut().for_each(|v| *v = 0);
             // // Receive into a single Iov
-            
+
             let mut reg_mem = ofi.reg_mem.borrow_mut();
             let mut borrow = ofi.mr.borrow_mut();
             let mr: Option<&mut libfabric::mr::MemoryRegion> = borrow.as_mut();
 
-
-            let desc:Option<[libfabric::mr::MemoryRegionDesc<'_>; 2]>  = if mr.is_none() {
+            let desc: Option<[libfabric::mr::MemoryRegionDesc<'_>; 2]> = if mr.is_none() {
                 None
-            }
-            else {
-                Some([mr.as_ref().unwrap().descriptor(), mr.as_ref().unwrap().descriptor()])
+            } else {
+                Some([
+                    mr.as_ref().unwrap().descriptor(),
+                    mr.as_ref().unwrap().descriptor(),
+                ])
             };
 
             let desc_ref = desc.as_ref().map(|d| &d[..]);
@@ -647,7 +649,6 @@ pub mod async_tagged {
     fn async_conn_tsendrecv1() {
         tsendrecv(false, "conn_tsendrecv0", true);
     }
-
 
     fn tsendrecvmsg(server: bool, name: &str, connected: bool) {
         let ofi = if connected {
@@ -920,5 +921,4 @@ pub mod async_tagged {
     fn async_conn_tsendrecvmsg1() {
         tsendrecvmsg(false, "conn_tsendrecvmsg0", true);
     }
-
 }

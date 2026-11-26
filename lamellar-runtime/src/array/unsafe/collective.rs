@@ -1,5 +1,6 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use crate::Dist;
 use crate::array::collective::broadcast_handle::{
     ArrayCollectiveAllToAllHandle, ArrayCollectiveAllToAllIntoBufferHandle,
     ArrayCollectiveAllToAllIntoBufferState, ArrayCollectiveAllToAllState,
@@ -29,7 +30,6 @@ use crate::array::private::LamellarArrayPrivate;
 use crate::lamellae::collective::{
     BroadcastInput, ReduceOp, RootOrLamellarBuffer, RootSrcOrLamellarBuffer, ScatterInput,
 };
-use crate::Dist;
 use crate::{AsLamellarBuffer, LamellarBuffer, UnsafeArray};
 
 impl<T: Dist> UnsafeArray<T> {
@@ -56,7 +56,9 @@ impl<T: Dist> UnsafeArray<T> {
     /// let _result = unsafe { array.sum_all(0, array.num_elems_local()) }.block();
     ///```
     pub unsafe fn sum_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
-        let req = self.region_collective().reduce_all(index, len, ReduceOp::Sum);
+        let req = self
+            .region_collective()
+            .reduce_all(index, len, ReduceOp::Sum);
 
         ArrayCollectiveAllReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -88,7 +90,9 @@ impl<T: Dist> UnsafeArray<T> {
     /// let _result = unsafe { array.max_all(0, array.num_elems_local()) }.block();
     ///```
     pub unsafe fn max_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
-        let req = self.region_collective().reduce_all(index, len, ReduceOp::Max);
+        let req = self
+            .region_collective()
+            .reduce_all(index, len, ReduceOp::Max);
 
         ArrayCollectiveAllReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -120,7 +124,9 @@ impl<T: Dist> UnsafeArray<T> {
     /// let _result = unsafe { array.min_all(0, array.num_elems_local()) }.block();
     ///```
     pub unsafe fn min_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
-        let req = self.region_collective().reduce_all(index, len, ReduceOp::Min);
+        let req = self
+            .region_collective()
+            .reduce_all(index, len, ReduceOp::Min);
 
         ArrayCollectiveAllReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -152,7 +158,9 @@ impl<T: Dist> UnsafeArray<T> {
     /// let _result = unsafe { array.prod_all(0, array.num_elems_local()) }.block();
     ///```
     pub unsafe fn prod_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
-        let req = self.region_collective().reduce_all(index, len, ReduceOp::Prod);
+        let req = self
+            .region_collective()
+            .reduce_all(index, len, ReduceOp::Prod);
 
         ArrayCollectiveAllReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -188,8 +196,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         len: usize,
     ) -> ArrayCollectiveAllReduceHandle<T> {
-        let req =
-            self.region_collective().reduce_all(index, len, ReduceOp::BitAnd);
+        let req = self
+            .region_collective()
+            .reduce_all(index, len, ReduceOp::BitAnd);
 
         ArrayCollectiveAllReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -225,8 +234,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         len: usize,
     ) -> ArrayCollectiveAllReduceHandle<T> {
-        let req =
-            self.region_collective().reduce_all(index, len, ReduceOp::BitXor);
+        let req = self
+            .region_collective()
+            .reduce_all(index, len, ReduceOp::BitXor);
 
         ArrayCollectiveAllReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -258,7 +268,9 @@ impl<T: Dist> UnsafeArray<T> {
     /// let _result = unsafe { array.bit_or_all(0, array.num_elems_local()) }.block();
     ///```
     pub unsafe fn bit_or_all(&self, index: usize, len: usize) -> ArrayCollectiveAllReduceHandle<T> {
-        let req = self.region_collective().reduce_all(index, len, ReduceOp::BitOr);
+        let req = self
+            .region_collective()
+            .reduce_all(index, len, ReduceOp::BitOr);
 
         ArrayCollectiveAllReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -300,7 +312,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_all_into_buffer(index, len, ReduceOp::Sum, buffer);
+        let req =
+            self.region_collective()
+                .reduce_all_into_buffer(index, len, ReduceOp::Sum, buffer);
 
         ArrayCollectiveAllReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -340,7 +354,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_all_into_buffer(index, len, ReduceOp::Max, buffer);
+        let req =
+            self.region_collective()
+                .reduce_all_into_buffer(index, len, ReduceOp::Max, buffer);
 
         ArrayCollectiveAllReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -380,7 +396,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_all_into_buffer(index, len, ReduceOp::Min, buffer);
+        let req =
+            self.region_collective()
+                .reduce_all_into_buffer(index, len, ReduceOp::Min, buffer);
 
         ArrayCollectiveAllReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -420,7 +438,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_all_into_buffer(index, len, ReduceOp::Prod, buffer);
+        let req =
+            self.region_collective()
+                .reduce_all_into_buffer(index, len, ReduceOp::Prod, buffer);
 
         ArrayCollectiveAllReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -460,7 +480,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_all_into_buffer(index, len, ReduceOp::BitAnd, buffer);
+        let req =
+            self.region_collective()
+                .reduce_all_into_buffer(index, len, ReduceOp::BitAnd, buffer);
 
         ArrayCollectiveAllReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -500,7 +522,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_all_into_buffer(index, len, ReduceOp::BitXor, buffer);
+        let req =
+            self.region_collective()
+                .reduce_all_into_buffer(index, len, ReduceOp::BitXor, buffer);
 
         ArrayCollectiveAllReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -540,7 +564,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_all_into_buffer(index, len, ReduceOp::BitOr, buffer);
+        let req =
+            self.region_collective()
+                .reduce_all_into_buffer(index, len, ReduceOp::BitOr, buffer);
 
         ArrayCollectiveAllReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -579,7 +605,9 @@ impl<T: Dist> UnsafeArray<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        let req = self.region_collective().reduce_all_in_place(src_and_dst, ReduceOp::Sum);
+        let req = self
+            .region_collective()
+            .reduce_all_in_place(src_and_dst, ReduceOp::Sum);
 
         ArrayCollectiveAllReduceInPlaceHandle {
             array: self.as_lamellar_byte_array(),
@@ -616,7 +644,9 @@ impl<T: Dist> UnsafeArray<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        let req = self.region_collective().reduce_all_in_place(src_and_dst, ReduceOp::Max);
+        let req = self
+            .region_collective()
+            .reduce_all_in_place(src_and_dst, ReduceOp::Max);
 
         ArrayCollectiveAllReduceInPlaceHandle {
             array: self.as_lamellar_byte_array(),
@@ -653,7 +683,9 @@ impl<T: Dist> UnsafeArray<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        let req = self.region_collective().reduce_all_in_place(src_and_dst, ReduceOp::Min);
+        let req = self
+            .region_collective()
+            .reduce_all_in_place(src_and_dst, ReduceOp::Min);
 
         ArrayCollectiveAllReduceInPlaceHandle {
             array: self.as_lamellar_byte_array(),
@@ -690,7 +722,9 @@ impl<T: Dist> UnsafeArray<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        let req = self.region_collective().reduce_all_in_place(src_and_dst, ReduceOp::Prod);
+        let req = self
+            .region_collective()
+            .reduce_all_in_place(src_and_dst, ReduceOp::Prod);
 
         ArrayCollectiveAllReduceInPlaceHandle {
             array: self.as_lamellar_byte_array(),
@@ -727,7 +761,9 @@ impl<T: Dist> UnsafeArray<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        let req = self.region_collective().reduce_all_in_place(src_and_dst, ReduceOp::BitAnd);
+        let req = self
+            .region_collective()
+            .reduce_all_in_place(src_and_dst, ReduceOp::BitAnd);
 
         ArrayCollectiveAllReduceInPlaceHandle {
             array: self.as_lamellar_byte_array(),
@@ -764,7 +800,9 @@ impl<T: Dist> UnsafeArray<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        let req = self.region_collective().reduce_all_in_place(src_and_dst, ReduceOp::BitXor);
+        let req = self
+            .region_collective()
+            .reduce_all_in_place(src_and_dst, ReduceOp::BitXor);
 
         ArrayCollectiveAllReduceInPlaceHandle {
             array: self.as_lamellar_byte_array(),
@@ -801,7 +839,9 @@ impl<T: Dist> UnsafeArray<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        let req = self.region_collective().reduce_all_in_place(src_and_dst, ReduceOp::BitOr);
+        let req = self
+            .region_collective()
+            .reduce_all_in_place(src_and_dst, ReduceOp::BitOr);
 
         ArrayCollectiveAllReduceInPlaceHandle {
             array: self.as_lamellar_byte_array(),
@@ -841,7 +881,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
-        let req = self.region_collective().reduce(ReduceOp::Sum, index, len, pe);
+        let req = self
+            .region_collective()
+            .reduce(ReduceOp::Sum, index, len, pe);
 
         ArrayCollectiveReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -879,7 +921,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
-        let req = self.region_collective().reduce(ReduceOp::Max, index, len, pe);
+        let req = self
+            .region_collective()
+            .reduce(ReduceOp::Max, index, len, pe);
 
         ArrayCollectiveReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -917,7 +961,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
-        let req = self.region_collective().reduce(ReduceOp::Min, index, len, pe);
+        let req = self
+            .region_collective()
+            .reduce(ReduceOp::Min, index, len, pe);
 
         ArrayCollectiveReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -955,7 +1001,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
-        let req = self.region_collective().reduce(ReduceOp::Prod, index, len, pe);
+        let req = self
+            .region_collective()
+            .reduce(ReduceOp::Prod, index, len, pe);
 
         ArrayCollectiveReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -993,7 +1041,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
-        let req = self.region_collective().reduce(ReduceOp::BitOr, index, len, pe);
+        let req = self
+            .region_collective()
+            .reduce(ReduceOp::BitOr, index, len, pe);
 
         ArrayCollectiveReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -1031,8 +1081,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
-        let req =
-            self.region_collective().reduce(ReduceOp::BitAnd, index, len, pe);
+        let req = self
+            .region_collective()
+            .reduce(ReduceOp::BitAnd, index, len, pe);
 
         ArrayCollectiveReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -1070,8 +1121,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         pe: usize,
     ) -> ArrayCollectiveReduceHandle<T> {
-        let req =
-            self.region_collective().reduce(ReduceOp::BitXor, index, len, pe);
+        let req = self
+            .region_collective()
+            .reduce(ReduceOp::BitXor, index, len, pe);
 
         ArrayCollectiveReduceHandle {
             array: self.as_lamellar_byte_array(),
@@ -1114,7 +1166,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         dst: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_into_buffer(ReduceOp::Sum, index, len, dst);
+        let req = self
+            .region_collective()
+            .reduce_into_buffer(ReduceOp::Sum, index, len, dst);
 
         ArrayCollectiveReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -1155,7 +1209,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         dst: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_into_buffer(ReduceOp::Max, index, len, dst);
+        let req = self
+            .region_collective()
+            .reduce_into_buffer(ReduceOp::Max, index, len, dst);
 
         ArrayCollectiveReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -1196,7 +1252,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         dst: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_into_buffer(ReduceOp::Min, index, len, dst);
+        let req = self
+            .region_collective()
+            .reduce_into_buffer(ReduceOp::Min, index, len, dst);
 
         ArrayCollectiveReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -1237,7 +1295,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         dst: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_into_buffer(ReduceOp::Prod, index, len, dst);
+        let req = self
+            .region_collective()
+            .reduce_into_buffer(ReduceOp::Prod, index, len, dst);
 
         ArrayCollectiveReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -1278,7 +1338,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         dst: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_into_buffer(ReduceOp::BitOr, index, len, dst);
+        let req = self
+            .region_collective()
+            .reduce_into_buffer(ReduceOp::BitOr, index, len, dst);
 
         ArrayCollectiveReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -1319,7 +1381,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         dst: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_into_buffer(ReduceOp::BitAnd, index, len, dst);
+        let req = self
+            .region_collective()
+            .reduce_into_buffer(ReduceOp::BitAnd, index, len, dst);
 
         ArrayCollectiveReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -1360,7 +1424,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         dst: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_into_buffer(ReduceOp::BitXor, index, len, dst);
+        let req = self
+            .region_collective()
+            .reduce_into_buffer(ReduceOp::BitXor, index, len, dst);
 
         ArrayCollectiveReduceIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -1543,7 +1609,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllGatherIntoBufferHandle<T, B> {
-        let req = self.region_collective().gather_all_into_buffer(index, len, buffer);
+        let req = self
+            .region_collective()
+            .gather_all_into_buffer(index, len, buffer);
 
         ArrayCollectiveAllGatherIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -1702,7 +1770,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllToAllIntoBufferHandle<T, B> {
-        let req = self.region_collective().alltoall_into_buffer(index, len, buffer);
+        let req = self
+            .region_collective()
+            .alltoall_into_buffer(index, len, buffer);
 
         ArrayCollectiveAllToAllIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -1862,7 +1932,9 @@ impl<T: Dist> UnsafeArray<T> {
         src_or_root_pe: ScatterInput,
         len: usize,
     ) -> ArrayCollectiveScatterIntoBufferHandle<T, B> {
-        let req = self.region_collective().scatter_into_buffer(buffer, src_or_root_pe, len);
+        let req = self
+            .region_collective()
+            .scatter_into_buffer(buffer, src_or_root_pe, len);
 
         ArrayCollectiveScatterIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -1901,8 +1973,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
-        let req =
-            self.region_collective().reduce_scatter(ReduceOp::Sum, index, len);
+        let req = self
+            .region_collective()
+            .reduce_scatter(ReduceOp::Sum, index, len);
 
         ArrayCollectiveReduceScatterHandle {
             array: self.as_lamellar_byte_array(),
@@ -1939,8 +2012,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
-        let req =
-            self.region_collective().reduce_scatter(ReduceOp::Max, index, len);
+        let req = self
+            .region_collective()
+            .reduce_scatter(ReduceOp::Max, index, len);
 
         ArrayCollectiveReduceScatterHandle {
             array: self.as_lamellar_byte_array(),
@@ -1977,8 +2051,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
-        let req =
-            self.region_collective().reduce_scatter(ReduceOp::Min, index, len);
+        let req = self
+            .region_collective()
+            .reduce_scatter(ReduceOp::Min, index, len);
 
         ArrayCollectiveReduceScatterHandle {
             array: self.as_lamellar_byte_array(),
@@ -2015,8 +2090,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
-        let req =
-            self.region_collective().reduce_scatter(ReduceOp::Prod, index, len);
+        let req = self
+            .region_collective()
+            .reduce_scatter(ReduceOp::Prod, index, len);
 
         ArrayCollectiveReduceScatterHandle {
             array: self.as_lamellar_byte_array(),
@@ -2053,8 +2129,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
-        let req =
-            self.region_collective().reduce_scatter(ReduceOp::BitAnd, index, len);
+        let req = self
+            .region_collective()
+            .reduce_scatter(ReduceOp::BitAnd, index, len);
 
         ArrayCollectiveReduceScatterHandle {
             array: self.as_lamellar_byte_array(),
@@ -2091,8 +2168,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
-        let req =
-            self.region_collective().reduce_scatter(ReduceOp::BitXor, index, len);
+        let req = self
+            .region_collective()
+            .reduce_scatter(ReduceOp::BitXor, index, len);
 
         ArrayCollectiveReduceScatterHandle {
             array: self.as_lamellar_byte_array(),
@@ -2129,8 +2207,9 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize,
         len: usize,
     ) -> ArrayCollectiveReduceScatterHandle<T> {
-        let req =
-            self.region_collective().reduce_scatter(ReduceOp::BitOr, index, len);
+        let req = self
+            .region_collective()
+            .reduce_scatter(ReduceOp::BitOr, index, len);
 
         ArrayCollectiveReduceScatterHandle {
             array: self.as_lamellar_byte_array(),
@@ -2172,7 +2251,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_scatter_into_buffer(ReduceOp::Sum, index, len, buffer);
+        let req =
+            self.region_collective()
+                .reduce_scatter_into_buffer(ReduceOp::Sum, index, len, buffer);
 
         ArrayCollectiveReduceScatterIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -2214,7 +2295,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_scatter_into_buffer(ReduceOp::Max, index, len, buffer);
+        let req =
+            self.region_collective()
+                .reduce_scatter_into_buffer(ReduceOp::Max, index, len, buffer);
 
         ArrayCollectiveReduceScatterIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -2256,7 +2339,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_scatter_into_buffer(ReduceOp::Min, index, len, buffer);
+        let req =
+            self.region_collective()
+                .reduce_scatter_into_buffer(ReduceOp::Min, index, len, buffer);
 
         ArrayCollectiveReduceScatterIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -2298,7 +2383,9 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_scatter_into_buffer(ReduceOp::Prod, index, len, buffer);
+        let req =
+            self.region_collective()
+                .reduce_scatter_into_buffer(ReduceOp::Prod, index, len, buffer);
 
         ArrayCollectiveReduceScatterIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -2340,7 +2427,12 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_scatter_into_buffer(ReduceOp::BitAnd, index, len, buffer);
+        let req = self.region_collective().reduce_scatter_into_buffer(
+            ReduceOp::BitAnd,
+            index,
+            len,
+            buffer,
+        );
 
         ArrayCollectiveReduceScatterIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -2382,7 +2474,12 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_scatter_into_buffer(ReduceOp::BitXor, index, len, buffer);
+        let req = self.region_collective().reduce_scatter_into_buffer(
+            ReduceOp::BitXor,
+            index,
+            len,
+            buffer,
+        );
 
         ArrayCollectiveReduceScatterIntoBufferHandle {
             array: self.as_lamellar_byte_array(),
@@ -2424,7 +2521,12 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveReduceScatterIntoBufferHandle<T, B> {
-        let req = self.region_collective().reduce_scatter_into_buffer(ReduceOp::BitOr, index, len, buffer);
+        let req = self.region_collective().reduce_scatter_into_buffer(
+            ReduceOp::BitOr,
+            index,
+            len,
+            buffer,
+        );
 
         ArrayCollectiveReduceScatterIntoBufferHandle {
             array: self.as_lamellar_byte_array(),

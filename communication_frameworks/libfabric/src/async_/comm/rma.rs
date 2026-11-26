@@ -9,16 +9,16 @@ use crate::infocapsoptions::RmaCap;
 use crate::mr::{MemoryRegionDesc, MemoryRegionSlice, MemoryRegionSliceMut};
 use crate::msg::{MsgRma, MsgRmaConnected, MsgRmaConnectedMut, MsgRmaMut};
 use crate::utils::Either;
+use crate::{Context, RemoteMemAddrSlice, RemoteMemAddrSliceMut, RemoteMemoryAddress};
 use crate::{
+    MappedAddress,
     async_::{cq::AsyncCq, eq::AsyncReadEq},
     cq::SingleCompletion,
     enums::{ReadMsgOptions, WriteMsgOptions},
     ep::EndpointBase,
     infocapsoptions::{ReadMod, WriteMod},
     mr::MappedMemoryRegionKey,
-    MappedAddress,
 };
-use crate::{Context, RemoteMemAddrSlice, RemoteMemAddrSliceMut, RemoteMemoryAddress};
 
 use super::while_try_again;
 
@@ -144,7 +144,14 @@ pub trait AsyncReadEpMrSlice: AsyncReadEp {
         ctx: &mut Context,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
         let desc = mr_slice.desc();
-        self.read_from_async(mr_slice.as_mut_slice(), Some(desc), src_addr, mem_addr, mapped_key, ctx)
+        self.read_from_async(
+            mr_slice.as_mut_slice(),
+            Some(desc),
+            src_addr,
+            mem_addr,
+            mapped_key,
+            ctx,
+        )
     }
 }
 
@@ -928,12 +935,7 @@ pub trait AsyncWriteEpMrSlice: AsyncWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.inject_write_to_async(
-            mr_slice.as_slice(),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        )
+        self.inject_write_to_async(mr_slice.as_slice(), dest_addr, mem_addr, mapped_key)
     }
     /// Async version of [crate::comm::rma::WriteEp::writedata_to]
     /// # Safety
@@ -969,13 +971,7 @@ pub trait AsyncWriteEpMrSlice: AsyncWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.inject_writedata_to_async(
-            mr_slice.as_slice(),
-            data,
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        )
+        self.inject_writedata_to_async(mr_slice.as_slice(), data, dest_addr, mem_addr, mapped_key)
     }
 }
 
@@ -1010,11 +1006,7 @@ pub trait ConnectedAsyncWriteEpMrSlice: ConnectedAsyncWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.inject_write_async(
-            mr_slice.as_slice(),
-            mem_addr,
-            mapped_key,
-        )
+        self.inject_write_async(mr_slice.as_slice(), mem_addr, mapped_key)
     }
     /// Async version of [crate::comm::rma::WriteEp::writedata]
     /// # Safety
@@ -1047,12 +1039,7 @@ pub trait ConnectedAsyncWriteEpMrSlice: ConnectedAsyncWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.inject_writedata_async(
-            mr_slice.as_slice(),
-            data,
-            mem_addr,
-            mapped_key,
-        )
+        self.inject_writedata_async(mr_slice.as_slice(), data, mem_addr, mapped_key)
     }
 }
 

@@ -1,22 +1,20 @@
 use crate::async_::ep::{AsyncRxEp, AsyncTxEp};
 use crate::async_::xcontext::{RxContext, RxContextImpl, TxContext, TxContextImpl};
 // use crate::async_::xcontext::{RxContext, RxContextImpl, TxContext, TxContextImpl};
-use crate::comm::message::{
-    RecvEpImpl, SendEpImpl,
-};
+use crate::Context;
+use crate::comm::message::{RecvEpImpl, SendEpImpl};
 use crate::conn_ep::ConnectedEp;
 use crate::connless_ep::ConnlessEp;
 use crate::ep::{Connected, Connectionless, EndpointImplBase, EpState};
 use crate::infocapsoptions::{MsgCap, RecvMod, SendMod};
 use crate::mr::{MemoryRegionDesc, MemoryRegionSlice, MemoryRegionSliceMut};
 use crate::utils::Either;
-use crate::Context;
 use crate::{
+    MappedAddress,
     async_::{cq::AsyncCq, eq::AsyncReadEq},
     cq::SingleCompletion,
     enums::{RecvMsgOptions, SendMsgOptions},
     ep::EndpointBase,
-    MappedAddress,
 };
 
 use super::while_try_again;
@@ -116,7 +114,7 @@ pub trait AsyncRecvEpMrSlice: AsyncRecvEp {
         let desc = mr_slice.desc();
         self.recv_from_async(mr_slice.as_mut_slice(), Some(desc), mapped_addr, ctx)
     }
-    
+
     fn recv_mr_slice_from_any_async<T>(
         &self,
         mr_slice: &mut MemoryRegionSliceMut,
@@ -156,7 +154,7 @@ pub trait ConnectedAsyncRecvEpMrSlice: ConnectedAsyncRecvEp {
         ctx: &mut Context,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
         let desc = mr_slice.desc();
-        self.recv_async( mr_slice.as_mut_slice() , Some(desc), ctx)
+        self.recv_async(mr_slice.as_mut_slice(), Some(desc), ctx)
     }
 }
 
@@ -426,7 +424,7 @@ pub trait AsyncSendEpMrSlice: AsyncSendEp {
         mapped_addr: &MappedAddress,
         ctx: &mut Context,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
-        self.send_to_async( mr_slice.as_slice() , Some(mr_slice.desc()), mapped_addr, ctx)
+        self.send_to_async(mr_slice.as_slice(), Some(mr_slice.desc()), mapped_addr, ctx)
     }
 
     fn inject_mr_slice_to_async<T>(
@@ -434,7 +432,7 @@ pub trait AsyncSendEpMrSlice: AsyncSendEp {
         mr_slice: &MemoryRegionSlice,
         mapped_addr: &MappedAddress,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.inject_to_async( mr_slice.as_slice() , mapped_addr)
+        self.inject_to_async(mr_slice.as_slice(), mapped_addr)
     }
 
     fn senddata_mr_slice_to_async<T>(
@@ -444,7 +442,13 @@ pub trait AsyncSendEpMrSlice: AsyncSendEp {
         mapped_addr: &MappedAddress,
         ctx: &mut Context,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
-        self.senddata_to_async( mr_slice.as_slice() , Some(mr_slice.desc()), data, mapped_addr, ctx)
+        self.senddata_to_async(
+            mr_slice.as_slice(),
+            Some(mr_slice.desc()),
+            data,
+            mapped_addr,
+            ctx,
+        )
     }
 
     fn injectdata_mr_slice_to_async<T>(
@@ -453,7 +457,7 @@ pub trait AsyncSendEpMrSlice: AsyncSendEp {
         data: u64,
         mapped_addr: &MappedAddress,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.injectdata_to_async( mr_slice.as_slice() , data, mapped_addr)
+        self.injectdata_to_async(mr_slice.as_slice(), data, mapped_addr)
     }
 }
 
@@ -465,14 +469,14 @@ pub trait ConnectedAsyncSendEpMrSlice: ConnectedAsyncSendEp {
         mr_slice: &MemoryRegionSlice,
         ctx: &mut Context,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
-        self.send_async( mr_slice.as_slice() , Some(mr_slice.desc()), ctx)
+        self.send_async(mr_slice.as_slice(), Some(mr_slice.desc()), ctx)
     }
 
     fn inject_mr_slice_async<T>(
         &self,
         mr_slice: &MemoryRegionSlice,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.inject_async( mr_slice.as_slice() )
+        self.inject_async(mr_slice.as_slice())
     }
 
     fn senddata_mr_slice_async<T>(
@@ -481,7 +485,7 @@ pub trait ConnectedAsyncSendEpMrSlice: ConnectedAsyncSendEp {
         data: u64,
         ctx: &mut Context,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
-        self.senddata_async( mr_slice.as_slice() , Some(mr_slice.desc()), data, ctx)
+        self.senddata_async(mr_slice.as_slice(), Some(mr_slice.desc()), data, ctx)
     }
 
     fn injectdata_mr_slice_async<T>(
@@ -489,7 +493,7 @@ pub trait ConnectedAsyncSendEpMrSlice: ConnectedAsyncSendEp {
         mr_slice: &MemoryRegionSlice,
         data: u64,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.injectdata_async( mr_slice.as_slice() , data)
+        self.injectdata_async(mr_slice.as_slice(), data)
     }
 }
 

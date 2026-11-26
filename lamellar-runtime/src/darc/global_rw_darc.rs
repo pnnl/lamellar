@@ -4,23 +4,23 @@ use core::marker::PhantomData;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::{debug, trace};
 
 use crate::{
+    LamellarEnv, LamellarTeam,
     active_messaging::RemotePtr,
-    darc::{Darc, DarcCommPtr, DarcInner, DarcMode, __NetworkDarc},
+    darc::{__NetworkDarc, Darc, DarcCommPtr, DarcInner, DarcMode},
     lamellae::{CommAllocAddr, CommMem},
     lamellar_team::{IntoLamellarTeam, LamellarTeamRT},
-    LamellarEnv, LamellarTeam,
 };
 
+use super::CommAlloc;
 use super::handle::{
     GlobalRwDarcCollectiveWriteHandle, GlobalRwDarcHandle, GlobalRwDarcReadHandle,
     GlobalRwDarcWriteHandle, IntoDarcHandle, IntoLocalRwDarcHandle,
 };
-use super::CommAlloc;
 
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
 enum LockType {
@@ -241,12 +241,13 @@ impl<T> DistRwLock<T> {
                 self.team.num_pes,
                 Ordering::SeqCst,
                 Ordering::SeqCst,
-            ) {
-                panic!(
-                    "should not be trying to unlock another pes lock {:?} {:?}",
-                    pe, val
-                );
-            }
+            )
+        {
+            panic!(
+                "should not be trying to unlock another pes lock {:?} {:?}",
+                pe, val
+            );
+        }
     }
 }
 
@@ -571,10 +572,10 @@ impl<T> GlobalRwDarc<T> {
         // println!("deserialize darc? cnts");
         // if self.darc.src_pe != cur_pe{
         self.inner().inc_pe_ref_count(self.darc.src_pe, 1); // we need to increment by 2 cause bincode calls the serialize function twice when serializing...
-                                                            // }
-                                                            // self.inner().local_cnt.fetch_add(1, Ordering::SeqCst);
-                                                            // self.print();
-                                                            // println!("done deserialize darc cnts");
+        // }
+        // self.inner().local_cnt.fetch_add(1, Ordering::SeqCst);
+        // self.print();
+        // println!("done deserialize darc cnts");
     }
 
     #[doc(hidden)]

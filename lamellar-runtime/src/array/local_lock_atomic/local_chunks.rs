@@ -1,14 +1,14 @@
 use crate::{
+    Dist, IndexedLocalIterator, LamellarArray, LocalIterator, LocalLockArray,
     array::{
+        LocalLockLocalData,
         iterator::{
-            private::{InnerIter, Sealed},
             IterLockFuture,
+            private::{InnerIter, Sealed},
         },
         local_lock_atomic::handle::{LocalLockLocalChunksHandle, LocalLockLocalChunksMutHandle},
-        LocalLockLocalData,
     },
     darc::local_rw_darc::{LocalRwDarcReadGuard, LocalRwDarcWriteGuard},
-    Dist, IndexedLocalIterator, LamellarArray, LocalIterator, LocalLockArray,
 };
 
 use std::{

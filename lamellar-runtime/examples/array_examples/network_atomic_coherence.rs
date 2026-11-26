@@ -55,7 +55,12 @@ fn main() {
     array.barrier();
     let extra = (0..len).step_by(7).collect::<Vec<_>>();
     ok &= check("add", &array, |i| {
-        num_pes * iters * 2 + if extra.contains(&i) { num_pes * iters } else { 0 }
+        num_pes * iters * 2
+            + if extra.contains(&i) {
+                num_pes * iters
+            } else {
+                0
+            }
     });
 
     // ---- phase 2: bit_or (each PE sets its own bit, batched on even words, single on odd words, both on 0) ----
@@ -102,7 +107,10 @@ fn main() {
     }
 
     array.barrier();
-    println!("PE {my_pe}: coherence test {}", if ok { "PASSED" } else { "FAILED" });
+    println!(
+        "PE {my_pe}: coherence test {}",
+        if ok { "PASSED" } else { "FAILED" }
+    );
     if !ok {
         std::process::exit(1);
     }

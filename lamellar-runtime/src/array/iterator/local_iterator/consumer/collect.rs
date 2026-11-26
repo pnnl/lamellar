@@ -1,7 +1,7 @@
 use crate::active_messaging::{LamellarArcLocalAm, SyncSend};
 use crate::array::iterator::local_iterator::{LocalIterator, Monotonic};
 use crate::array::iterator::private::*;
-use crate::array::iterator::{consumer::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, consumer::*};
 use crate::array::operations::ArrayOps;
 use crate::array::r#unsafe::private::UnsafeArrayInner;
 use crate::array::{AsyncTeamFrom, AsyncTeamInto, Distribution};
@@ -15,11 +15,11 @@ use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
 
 use core::marker::PhantomData;
-use std::task::ready;
 use pin_project::{pin_project, pinned_drop};
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::ready;
 use std::task::{Context, Poll};
 
 #[derive(Clone, Debug)]

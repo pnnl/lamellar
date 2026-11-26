@@ -1,7 +1,7 @@
 use proc_macro2::Span;
-use syn::spanned::Spanned;
 use syn::ext::IdentExt;
 use syn::parse::{Parse, ParseStream, Result};
+use syn::spanned::Spanned;
 use syn::{Expr, ExprClosure, Ident, Token, TypePath};
 
 #[derive(Debug)]

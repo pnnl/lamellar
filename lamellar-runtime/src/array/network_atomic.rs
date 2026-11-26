@@ -7,13 +7,13 @@ pub(crate) mod iteration;
 pub(crate) mod operations;
 mod rdma;
 use crate::array::native_atomic::NativeAtomicType;
-use crate::array::private::ArrayExecAm;
-use crate::array::r#unsafe::UnsafeAtomicOpSupport;
-use crate::array::r#unsafe::UnsafeCollectiveSupport;
 use crate::array::network_atomic::operations::{
     LocalOpKind, nic_element_compare_exchange, nic_element_compare_exchange_epsilon, nic_element_op,
 };
+use crate::array::private::ArrayExecAm;
 use crate::array::r#unsafe::__UnsafeByteArray;
+use crate::array::r#unsafe::UnsafeAtomicOpSupport;
+use crate::array::r#unsafe::UnsafeCollectiveSupport;
 use crate::array::*;
 use crate::barrier::BarrierHandle;
 use crate::darc::DarcMode;
@@ -30,8 +30,8 @@ use std::ops::{
     ShrAssign, SubAssign,
 };
 use std::sync::atomic::{
-    AtomicI16, AtomicI32, AtomicI64, AtomicI8, AtomicIsize, AtomicU16, AtomicU32, AtomicU64,
-    AtomicU8, AtomicUsize, Ordering,
+    AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU16, AtomicU32,
+    AtomicU64, AtomicUsize, Ordering,
 };
 
 // macro_rules! impl_atomic_ops{
@@ -664,7 +664,9 @@ impl<'a, T: Dist> NetworkAtomicElementRef<'a, T> {
     pub fn load(&self) -> T {
         if self.array.uses_nic() {
             // SAFETY: `T: Dist` is plain data for which the all-zero bit pattern is valid.
-            return nic_element_op(self.array, self.local_index, LocalOpKind::Load, unsafe { std::mem::zeroed() });
+            return nic_element_op(self.array, self.local_index, LocalOpKind::Load, unsafe {
+                std::mem::zeroed()
+            });
         }
         impl_load!(self)
     }
@@ -689,7 +691,13 @@ impl<'a, T: Dist> NetworkAtomicElementRef<'a, T> {
     }
     pub fn compare_exchange_epsilon(&self, old: T, new: T, eps: T) -> Result<T, T> {
         if self.array.uses_nic() {
-            return nic_element_compare_exchange_epsilon(self.array, self.local_index, old, new, eps);
+            return nic_element_compare_exchange_epsilon(
+                self.array,
+                self.local_index,
+                old,
+                new,
+                eps,
+            );
         }
         impl_compare_exchange_eps!(self, old, new, eps)
     }
@@ -1161,7 +1169,9 @@ impl<T: Dist> NetworkAtomicArray<T> {
                 (OpSupport::Native, _) => "[NIC atomic]",
                 (_, true) => "[Comm: AM, Op: CPU atomic]",
                 (OpSupport::EmulatedViaCas, false) => "[emulated: NIC compare-and-swap loop]",
-                (OpSupport::Unsupported, false) => "[unsupported: panics when the operation is issued]",
+                (OpSupport::Unsupported, false) => {
+                    "[unsupported: panics when the operation is issued]"
+                }
             };
             println!(" {name}={how}");
         }
@@ -1176,17 +1186,23 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// Warns, once per process, when this array was created on a backend that has no NIC atomics at all (the shared-memory
     /// and local backends, or a transport without atomic support): every operation then runs as an owner-side CPU atomic,
     /// exactly as on an `AtomicArray`, so a `NetworkAtomicArray` brings nothing there.
-    pub(crate) fn warn_if_no_nic_atomics(array: &UnsafeArray<T>, op_support: &UnsafeAtomicOpSupport) {
+    pub(crate) fn warn_if_no_nic_atomics(
+        array: &UnsafeArray<T>,
+        op_support: &UnsafeAtomicOpSupport,
+    ) {
         if op_support.fetch_add || op_support.cas || op_support.load {
             return;
         }
         let lamellae = format!("{:?}", array.inner.data.team.lamellae.comm().backend());
-        crate::array::network_atomic::operations::warn_once(format!("network-atomic-none-{lamellae}"), || {
-            format!(
-                "A `NetworkAtomicArray` was created with the `{lamellae}` lamellae, which has no NIC atomics. Its \
+        crate::array::network_atomic::operations::warn_once(
+            format!("network-atomic-none-{lamellae}"),
+            || {
+                format!(
+                    "A `NetworkAtomicArray` was created with the `{lamellae}` lamellae, which has no NIC atomics. Its \
                  operations run as owner-side CPU atomics, the same as an `AtomicArray`; use `AtomicArray` here."
-            )
-        });
+                )
+            },
+        );
     }
 
     pub(crate) fn detect_op_support(array: &UnsafeArray<T>) -> UnsafeAtomicOpSupport {

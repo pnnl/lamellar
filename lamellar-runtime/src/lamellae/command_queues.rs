@@ -62,8 +62,7 @@ impl Default for CmdMsg {
 }
 
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 enum Cmd {
     #[default]
     Clear = 1,
@@ -295,7 +294,9 @@ impl InnerCQ {
         // hashing it.  (A message that is still being written has an invalid hash
         // and is handled below as before; one whose command is not yet visible is simply seen on the next pass.)
         // SAFETY: the slot is inside the receive allocation owned by `self` (see `SlotPtr`); `cmd` is a `repr(u8)` enum.
-        let cmd_byte = unsafe { std::ptr::read_volatile(std::ptr::addr_of!((*self.recv_slots[src].0).cmd).cast::<u8>()) };
+        let cmd_byte = unsafe {
+            std::ptr::read_volatile(std::ptr::addr_of!((*self.recv_slots[src].0).cmd).cast::<u8>())
+        };
         if cmd_byte == Cmd::Clear as u8 {
             return None;
         }
@@ -345,11 +346,13 @@ impl InnerCQ {
             let mut min_size = 0;
             for pe in 0..self.num_pes {
                 if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock()
-                    && alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
-                        info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
-                        do_alloc = true;
-                        min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
-                    }
+                    && alloc_buf[0].cmd == Cmd::Alloc
+                    && alloc_buf[0].check_hash()
+                {
+                    info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
+                    do_alloc = true;
+                    min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
+                }
             }
             if do_alloc {
                 info!(
@@ -397,17 +400,18 @@ impl InnerCQ {
                 continue;
             }
             if let Some(mut send_buf) = self.send_buffer[dst].try_lock()
-                && send_buf[0].cmd == Cmd::Free {
-                    debug!("cleanup_transfers: freeing data for dst({dst})");
-                    if send_buf[0].dsize > 0 {
-                        let _alloc = self
-                            .comm
-                            .local_rt_alloc_from_local_addr(send_buf[0].daddr)
-                            .expect("failed to find local alloc from addr");
-                    }
-                    send_buf[0] = **self.clear_cmd;
-                    self.send_busy[dst].store(false, Ordering::Release);
+                && send_buf[0].cmd == Cmd::Free
+            {
+                debug!("cleanup_transfers: freeing data for dst({dst})");
+                if send_buf[0].dsize > 0 {
+                    let _alloc = self
+                        .comm
+                        .local_rt_alloc_from_local_addr(send_buf[0].daddr)
+                        .expect("failed to find local alloc from addr");
                 }
+                send_buf[0] = **self.clear_cmd;
+                self.send_busy[dst].store(false, Ordering::Release);
+            }
         }
     }
 
@@ -578,22 +582,20 @@ impl InnerCQ {
             for pe in 0..self.num_pes {
                 if pe == self.my_pe {
                     while !my_alloc_buf[0].check_hash() || my_alloc_buf[0].cmd != Cmd::Clear {
-                        if my_alloc_buf[0].cmd == Cmd::Alloc
-                            && my_alloc_buf[0].daddr > alloc_id {
-                                new_alloc = true;
-                                break;
-                            }
+                        if my_alloc_buf[0].cmd == Cmd::Alloc && my_alloc_buf[0].daddr > alloc_id {
+                            new_alloc = true;
+                            break;
+                        }
                         self.comm.thread_flush();
                         crate::utils::yield_now().await;
                     }
                 } else {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Clear {
-                        if alloc_buf[0].cmd == Cmd::Alloc
-                            && alloc_buf[0].daddr > alloc_id {
-                                new_alloc = true;
-                                break;
-                            }
+                        if alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].daddr > alloc_id {
+                            new_alloc = true;
+                            break;
+                        }
                         self.comm.thread_flush();
                         crate::utils::yield_now().await;
                     }
@@ -988,33 +990,32 @@ impl CQGet {
             }
             for src in 0..num_pes {
                 if src != my_pe
-                    && let Some(cmd) = self.cq.ready(src) {
-                        trace!("recv_data {:?}", cmd);
-                        match cmd.cmd {
-                            Cmd::Alloc => panic!("should not encounter alloc here"),
-                            Cmd::Panic => panic!("should not encounter panic here"),
-                            Cmd::Clear | Cmd::Release | Cmd::Free => {
-                                panic!(
-                                    "should not be possible to see cmd clear, release, or free here"
-                                )
-                            }
-                            Cmd::Tx => {
-                                trace!("got tx from {src}");
-                                let cq = self.cq.clone();
-                                let lamellae = lamellae.clone();
-                                let scheduler1 = self.scheduler.clone();
-                                let task = async move {
-                                    let msg_id = MSG_ID.fetch_add(1, Ordering::SeqCst);
-                                    debug!("getting cmd from {src} {:?} msg_id: {msg_id}", cmd);
-                                    let work_data = cq.get_cmd(src, cmd, msg_id, &lamellae).await;
-                                    debug!("msg_id: {msg_id} submitting remote am from {src}");
-                                    scheduler1.submit_remote_am(work_data, &lamellae);
-                                    cq.send_free(src, cmd);
-                                };
-                                self.scheduler.submit_io_task(task);
-                            }
+                    && let Some(cmd) = self.cq.ready(src)
+                {
+                    trace!("recv_data {:?}", cmd);
+                    match cmd.cmd {
+                        Cmd::Alloc => panic!("should not encounter alloc here"),
+                        Cmd::Panic => panic!("should not encounter panic here"),
+                        Cmd::Clear | Cmd::Release | Cmd::Free => {
+                            panic!("should not be possible to see cmd clear, release, or free here")
+                        }
+                        Cmd::Tx => {
+                            trace!("got tx from {src}");
+                            let cq = self.cq.clone();
+                            let lamellae = lamellae.clone();
+                            let scheduler1 = self.scheduler.clone();
+                            let task = async move {
+                                let msg_id = MSG_ID.fetch_add(1, Ordering::SeqCst);
+                                debug!("getting cmd from {src} {:?} msg_id: {msg_id}", cmd);
+                                let work_data = cq.get_cmd(src, cmd, msg_id, &lamellae).await;
+                                debug!("msg_id: {msg_id} submitting remote am from {src}");
+                                scheduler1.submit_remote_am(work_data, &lamellae);
+                                cq.send_free(src, cmd);
+                            };
+                            self.scheduler.submit_io_task(task);
                         }
                     }
+                }
             }
 
             comm.background_flush();

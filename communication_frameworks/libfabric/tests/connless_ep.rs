@@ -1,7 +1,7 @@
 pub mod sync_;
 pub mod sync_connless_ep {
-    use libfabric::infocapsoptions::InfoCaps;
     use crate::sync_::tests::handshake_connectionless;
+    use libfabric::infocapsoptions::InfoCaps;
 
     #[test]
     fn handshake_connectionless0() {
@@ -9,7 +9,7 @@ pub mod sync_connless_ep {
             None,
             true,
             "handshake_connectionless0",
-            Some(InfoCaps::new().msg())
+            Some(InfoCaps::new().msg()),
         );
     }
 
@@ -19,10 +19,9 @@ pub mod sync_connless_ep {
             None,
             false,
             "handshake_connectionless0",
-            Some(InfoCaps::new().msg())
+            Some(InfoCaps::new().msg()),
         );
     }
-
 }
 
 #[cfg(any(feature = "use-async-std", feature = "use-tokio"))]
@@ -30,13 +29,13 @@ pub mod async_;
 
 #[cfg(any(feature = "use-async-std", feature = "use-tokio"))]
 pub mod async_connless_ep {
-    use libfabric::infocapsoptions::InfoCaps;
     use crate::async_::handshake_connectionless;
+    use libfabric::infocapsoptions::InfoCaps;
 
     #[test]
     fn async_handshake_connectionless0() {
         handshake_connectionless(
-            None, 
+            None,
             true,
             "handshake_connectionless0",
             Some(InfoCaps::new().msg()),
@@ -46,11 +45,10 @@ pub mod async_connless_ep {
     #[test]
     fn async_handshake_connectionless1() {
         handshake_connectionless(
-            None, 
+            None,
             false,
             "handshake_connectionless0",
             Some(InfoCaps::new().msg()),
         );
     }
-
 }

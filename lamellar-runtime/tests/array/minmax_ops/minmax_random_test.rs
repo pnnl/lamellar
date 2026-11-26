@@ -54,7 +54,9 @@ macro_rules! impl_from_rand_float {
         )*
     };
 }
-impl_from_rand_int!(u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize);
+impl_from_rand_int!(
+    u8, u16, u32, u64, u128, usize, i8, i16, i32, i64, i128, isize
+);
 impl_from_rand_float!(f32, f64);
 
 macro_rules! initialize_array {
@@ -128,7 +130,11 @@ macro_rules! run_op {
             for rep in 0..REPS {
                 let (idxs, vals) = &$streams[pe][rep];
                 for (idx, val) in idxs.iter().zip(vals.iter()) {
-                    let better = if $is_min { *val < expected[*idx] } else { *val > expected[*idx] };
+                    let better = if $is_min {
+                        *val < expected[*idx]
+                    } else {
+                        *val > expected[*idx]
+                    };
                     if better {
                         expected[*idx] = *val;
                     }
@@ -149,7 +155,11 @@ macro_rules! run_op {
         }
         if $fetch {
             for (idx, old) in fetched {
-                let bad = if $is_min { old < expected[idx] } else { old > expected[idx] };
+                let bad = if $is_min {
+                    old < expected[idx]
+                } else {
+                    old > expected[idx]
+                };
                 if bad {
                     eprintln!(
                         "[{}] fetched old value {:?} at {} is beyond final value {:?} (min: {})",

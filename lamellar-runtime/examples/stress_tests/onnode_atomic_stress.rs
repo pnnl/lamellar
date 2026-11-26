@@ -1,3 +1,4 @@
+use lamellar::LamellarEnv;
 /// ------------Lamellar stress test: concurrent atomic adds to one element -------------------
 /// Every PE adds 1 to element 0 of an `AtomicArray<usize>` (owned by PE 0) `STRESS_ITERS` times, then the final value
 /// is compared with the number of adds issued. Updates are kept only if every mechanism that touches that word is
@@ -36,21 +37,26 @@
 ///       --nodes 1 --pes 4 --pes-per-node 4 --threads-per-pe 1
 /// --------------------------------------------------------------------
 use lamellar::array::prelude::*;
-use lamellar::LamellarEnv;
 
 #[lamellar::main]
 fn main() {
     let world = lamellar::LamellarWorldBuilder::new().build();
     let my_pe = world.my_pe();
     let num_pes = world.num_pes();
-    let iters: usize = std::env::var("STRESS_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(200_000);
+    let iters: usize = std::env::var("STRESS_ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(200_000);
     let array: AtomicArray<usize> = AtomicArray::new(&world, num_pes, Distribution::Block).block();
     world.barrier();
     // element 0 lives on PE 0
     let t = std::time::Instant::now();
     let mode = std::env::var("STRESS_MODE").unwrap_or_else(|_| "single".to_string());
     // iterations of the batch-add PEs (defaults to `iters`); different counts reveal which half of a mixed run is lost
-    let biters: usize = std::env::var("STRESS_BATCH_ITERS").ok().and_then(|v| v.parse().ok()).unwrap_or(iters);
+    let biters: usize = std::env::var("STRESS_BATCH_ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(iters);
     let uses_batch = |pe: usize| match mode.as_str() {
         "batch" => true,
         "mixed" => pe % 2 == 1,
@@ -74,7 +80,9 @@ fn main() {
     world.barrier();
     let total = array.load(0).block();
     if my_pe == 0 {
-        let expect: usize = (0..num_pes).map(|pe| if uses_batch(pe) { biters } else { iters }).sum();
+        let expect: usize = (0..num_pes)
+            .map(|pe| if uses_batch(pe) { biters } else { iters })
+            .sum();
         let kind = match &array {
             AtomicArray::NativeAtomicArray(_) => "native",
             AtomicArray::GenericAtomicArray(_) => "generic",

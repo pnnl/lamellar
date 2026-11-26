@@ -24,13 +24,14 @@ fn main() {
     let ptr = (&raw mut BUF).cast::<u64>();
 
     // SAFETY: `ptr..ptr+LEN` stays valid until the region is dropped, which happens before `main` returns.
-    let region = match unsafe { world.try_register_external_shared_mem_region::<u64>(ptr, LEN) }.block() {
-        Ok(region) => region,
-        Err(e) => {
-            println!("PE {my_pe}: UNSUPPORTED ({e})");
-            return;
-        }
-    };
+    let region =
+        match unsafe { world.try_register_external_shared_mem_region::<u64>(ptr, LEN) }.block() {
+            Ok(region) => region,
+            Err(e) => {
+                println!("PE {my_pe}: UNSUPPORTED ({e})");
+                return;
+            }
+        };
 
     // every PE fills its own copy of the buffer through the plain pointer
     for i in 0..LEN {
@@ -54,7 +55,11 @@ fn main() {
 
     // put a marker into slot 32 + my_pe of the next PE's copy
     // SAFETY: the slot is written by exactly one PE (this one) and read only after the barrier.
-    unsafe { region.put(peer, 32 + my_pe, 7_000_000 + my_pe as u64).block() };
+    unsafe {
+        region
+            .put(peer, 32 + my_pe, 7_000_000 + my_pe as u64)
+            .block()
+    };
 
     // every PE adds one to the word 60 of PE 0's copy
     // SAFETY: word 60 is only accessed with this atomic until the barrier.
@@ -74,7 +79,10 @@ fn main() {
     if my_pe == 0 {
         // word 60 held 60 + 1000*0 = 60 before the adds
         if counter != 60 + num_pes as u64 {
-            println!("PE 0: atomic counter is {counter}, expected {}", 60 + num_pes);
+            println!(
+                "PE 0: atomic counter is {counter}, expected {}",
+                60 + num_pes
+            );
             ok = false;
         }
     }

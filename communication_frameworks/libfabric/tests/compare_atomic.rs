@@ -1,20 +1,18 @@
-
-
 pub mod sync_;
 #[cfg(test)]
 pub mod sync_compare_atomic {
 
-    use libfabric::cq::WaitCq;
-    use libfabric::iovec::IocMut;
-    use libfabric::iovec::Ioc;
-    use libfabric::enums::CompareAtomicOp;
-    use libfabric::iovec::RemoteMemAddrAtomicVec;
-    use libfabric::infocapsoptions::InfoCaps;
-    use libfabric::msg::MsgCompareAtomic;
-    use libfabric::msg::MsgCompareAtomicConnected;
+    use crate::sync_::tests::Either;
     use crate::sync_::tests::handshake;
     use crate::sync_::tests::handshake_connectionless;
-    use crate::sync_::tests::Either;
+    use libfabric::cq::WaitCq;
+    use libfabric::enums::CompareAtomicOp;
+    use libfabric::infocapsoptions::InfoCaps;
+    use libfabric::iovec::Ioc;
+    use libfabric::iovec::IocMut;
+    use libfabric::iovec::RemoteMemAddrAtomicVec;
+    use libfabric::msg::MsgCompareAtomic;
+    use libfabric::msg::MsgCompareAtomicConnected;
 
     fn compare_atomic(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
@@ -22,7 +20,7 @@ pub mod sync_compare_atomic {
         } else {
             handshake_connectionless(None, server, name, Some(InfoCaps::new().msg().atomic()))
         };
-        
+
         ofi.exchange_keys();
 
         {
@@ -34,7 +32,6 @@ pub mod sync_compare_atomic {
             };
         }
 
-
         if server {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
 
@@ -45,7 +42,7 @@ pub mod sync_compare_atomic {
             let comp_desc = Some(mr.descriptor());
             let res_desc = Some(mr.descriptor());
             let mut expected: Vec<_> = vec![1; 256];
-            let ack_range = 768_usize..768+512;
+            let ack_range = 768_usize..768 + 512;
             // let op_start = 0_usize;
             // let buf_range = op_start..op_start+256;
             // let comp_range = op_start+256..op_start+512;
@@ -55,7 +52,7 @@ pub mod sync_compare_atomic {
                 let (op_mem, _) = reg_mem.split_at_mut(768);
                 let (buf, mem1) = op_mem.split_at_mut(256);
                 let (comp, res) = mem1.split_at_mut(256);
-             
+
                 comp.iter_mut().for_each(|v| *v = 1);
 
                 ofi.compare_atomic(
@@ -145,7 +142,7 @@ pub mod sync_compare_atomic {
                 assert_eq!(res, &expected);
             }
             drop(reg_mem);
-            
+
             // Send a done ack
             ofi.send(ack_range.clone(), None, false);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
@@ -158,7 +155,7 @@ pub mod sync_compare_atomic {
                 let (op_mem, _) = reg_mem.split_at_mut(768);
                 let (buf, mem1) = op_mem.split_at_mut(256);
                 let (comp, res) = mem1.split_at_mut(256);
-                
+
                 // expected = vec![2; 256];
                 let (buf0, buf1) = buf.split_at_mut(128);
                 let (comp0, comp1) = comp.split_at_mut(128);
@@ -234,8 +231,6 @@ pub mod sync_compare_atomic {
     //     compare_atomic(false, "conn_compare_atomic0", true);
     // }
 
-
-
     fn compare_atomicmsg(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().atomic()))
@@ -247,7 +242,7 @@ pub mod sync_compare_atomic {
 
         {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
-            
+
             if server {
                 reg_mem.fill(2);
             } else {
@@ -324,11 +319,11 @@ pub mod sync_compare_atomic {
 
             drop(reg_mem);
             // Send a done ack
-            ofi.send(ack_start..ack_start+512, None, false);
+            ofi.send(ack_start..ack_start + 512, None, false);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
 
             // Recv a completion ack
-            ofi.recv(ack_start..ack_start+512, false);
+            ofi.recv(ack_start..ack_start + 512, false);
             ofi.cq_type.rx_cq().sread(1, -1).unwrap();
         } else {
             let expected = vec![2u8; 256];
@@ -371,18 +366,17 @@ pub mod async_;
 
 #[cfg(any(feature = "use-async-std", feature = "use-tokio"))]
 pub mod async_compare_atomic {
-    use libfabric::iovec::IocMut;
-    use libfabric::iovec::Ioc;
     use libfabric::enums::CompareAtomicOp;
-    use libfabric::iovec::RemoteMemAddrAtomicVec;
     use libfabric::infocapsoptions::InfoCaps;
+    use libfabric::iovec::Ioc;
+    use libfabric::iovec::IocMut;
+    use libfabric::iovec::RemoteMemAddrAtomicVec;
     use libfabric::msg::MsgCompareAtomic;
     use libfabric::msg::MsgCompareAtomicConnected;
 
+    use crate::async_::Either;
     use crate::async_::handshake;
     use crate::async_::handshake_connectionless;
-    use crate::async_::Either;
-
 
     fn compare_atomic(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
@@ -395,7 +389,7 @@ pub mod async_compare_atomic {
 
         {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
-            
+
             if server {
                 reg_mem.fill(2);
             } else {
@@ -413,7 +407,7 @@ pub mod async_compare_atomic {
             let comp_desc = Some(mr.descriptor());
             let res_desc = Some(mr.descriptor());
             let mut expected: Vec<_> = vec![1; 256];
-            let ack_range = 768_usize..768+512;
+            let ack_range = 768_usize..768 + 512;
             // let op_start = 0_usize;
             // let buf_range = op_start..op_start+256;
             // let comp_range = op_start+256..op_start+512;
@@ -526,7 +520,7 @@ pub mod async_compare_atomic {
                 let (op_mem, _) = reg_mem.split_at_mut(768);
                 let (buf, mem1) = op_mem.split_at_mut(256);
                 let (comp, res) = mem1.split_at_mut(256);
-                
+
                 let (buf0, buf1) = buf.split_at_mut(128);
                 let (comp0, comp1) = comp.split_at_mut(128);
                 let (res0, res1) = res.split_at_mut(128);
@@ -598,7 +592,6 @@ pub mod async_compare_atomic {
     //     compare_atomic(false, "conn_compare_atomic0", true);
     // }
 
-
     fn compare_atomicmsg(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().atomic()))
@@ -610,7 +603,7 @@ pub mod async_compare_atomic {
 
         {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
-            
+
             if server {
                 reg_mem.fill(2);
             } else {
@@ -684,10 +677,10 @@ pub mod async_compare_atomic {
             drop(ctx);
 
             // Send a done ack
-            ofi.send(ack_start..ack_start+512, None);
+            ofi.send(ack_start..ack_start + 512, None);
 
             // Recv a completion ack
-            ofi.recv(ack_start..ack_start+512);
+            ofi.recv(ack_start..ack_start + 512);
         } else {
             let expected = vec![2u8; 256];
 
@@ -721,5 +714,4 @@ pub mod async_compare_atomic {
     // fn async_conn_compare_atomic1() {
     //     compare_atomic(false, "conn_compare_atomic0", true);
     // }
-
 }

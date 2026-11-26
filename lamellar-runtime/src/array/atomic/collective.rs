@@ -309,9 +309,13 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
-            AtomicArray::NativeAtomicArray(array) => unsafe { array.sum_all_into_buffer(index, len, buffer) },
+            AtomicArray::NativeAtomicArray(array) => unsafe {
+                array.sum_all_into_buffer(index, len, buffer)
+            },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
-            AtomicArray::GenericAtomicArray(array) => unsafe { array.sum_all_into_buffer(index, len, buffer) },
+            AtomicArray::GenericAtomicArray(array) => unsafe {
+                array.sum_all_into_buffer(index, len, buffer)
+            },
         }
     }
 
@@ -350,7 +354,9 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
-            AtomicArray::NativeAtomicArray(array) => unsafe { array.prod_all_into_buffer(index, len, buffer) },
+            AtomicArray::NativeAtomicArray(array) => unsafe {
+                array.prod_all_into_buffer(index, len, buffer)
+            },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
             AtomicArray::GenericAtomicArray(array) => unsafe {
                 array.prod_all_into_buffer(index, len, buffer)
@@ -395,9 +401,13 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
-            AtomicArray::NativeAtomicArray(array) => unsafe { array.max_all_into_buffer(index, len, buffer) },
+            AtomicArray::NativeAtomicArray(array) => unsafe {
+                array.max_all_into_buffer(index, len, buffer)
+            },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
-            AtomicArray::GenericAtomicArray(array) => unsafe { array.max_all_into_buffer(index, len, buffer) },
+            AtomicArray::GenericAtomicArray(array) => unsafe {
+                array.max_all_into_buffer(index, len, buffer)
+            },
         }
     }
 
@@ -436,9 +446,13 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
     ) -> ArrayCollectiveAllReduceIntoBufferHandle<T, B> {
         match self {
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
-            AtomicArray::NativeAtomicArray(array) => unsafe { array.min_all_into_buffer(index, len, buffer) },
+            AtomicArray::NativeAtomicArray(array) => unsafe {
+                array.min_all_into_buffer(index, len, buffer)
+            },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
-            AtomicArray::GenericAtomicArray(array) => unsafe { array.min_all_into_buffer(index, len, buffer) },
+            AtomicArray::GenericAtomicArray(array) => unsafe {
+                array.min_all_into_buffer(index, len, buffer)
+            },
         }
     }
 }
@@ -1083,7 +1097,9 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_and_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
-            AtomicArray::GenericAtomicArray(array) => unsafe { array.bit_and_at_pe(index, len, pe) },
+            AtomicArray::GenericAtomicArray(array) => unsafe {
+                array.bit_and_at_pe(index, len, pe)
+            },
         }
     }
 
@@ -1121,7 +1137,9 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
             AtomicArray::NativeAtomicArray(array) => unsafe { array.bit_xor_at_pe(index, len, pe) },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
-            AtomicArray::GenericAtomicArray(array) => unsafe { array.bit_xor_at_pe(index, len, pe) },
+            AtomicArray::GenericAtomicArray(array) => unsafe {
+                array.bit_xor_at_pe(index, len, pe)
+            },
         }
     }
 
@@ -1797,7 +1815,9 @@ impl<T: Dist + Default> AtomicArray<T> {
     ) -> ArrayCollectiveAllToAllIntoBufferHandle<T, B> {
         match self {
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
-            AtomicArray::NativeAtomicArray(array) => unsafe { array.alltoall_into_buffer(index, len, buffer) },
+            AtomicArray::NativeAtomicArray(array) => unsafe {
+                array.alltoall_into_buffer(index, len, buffer)
+            },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
             AtomicArray::GenericAtomicArray(array) => unsafe {
                 array.alltoall_into_buffer(index, len, buffer)
@@ -1838,9 +1858,13 @@ impl<T: Dist + Default> AtomicArray<T> {
     ) -> ArrayCollectiveBroadcastHandle<T> {
         match self {
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
-            AtomicArray::NativeAtomicArray(array) => unsafe { array.broadcast_from_pe(src_or_root_pe, len) },
+            AtomicArray::NativeAtomicArray(array) => unsafe {
+                array.broadcast_from_pe(src_or_root_pe, len)
+            },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
-            AtomicArray::GenericAtomicArray(array) => unsafe { array.broadcast_from_pe(src_or_root_pe, len) },
+            AtomicArray::GenericAtomicArray(array) => unsafe {
+                array.broadcast_from_pe(src_or_root_pe, len)
+            },
         }
     }
 
@@ -1920,9 +1944,13 @@ impl<T: Dist + Default> AtomicArray<T> {
     ) -> ArrayCollectiveScatterHandle<T> {
         match self {
             // SAFETY: the same caller obligations apply to the native-atomic implementation.
-            AtomicArray::NativeAtomicArray(array) => unsafe { array.scatter_from_pe(src_or_root_pe, len) },
+            AtomicArray::NativeAtomicArray(array) => unsafe {
+                array.scatter_from_pe(src_or_root_pe, len)
+            },
             // SAFETY: the same caller obligations apply to the generic-atomic implementation.
-            AtomicArray::GenericAtomicArray(array) => unsafe { array.scatter_from_pe(src_or_root_pe, len) },
+            AtomicArray::GenericAtomicArray(array) => unsafe {
+                array.scatter_from_pe(src_or_root_pe, len)
+            },
         }
     }
 

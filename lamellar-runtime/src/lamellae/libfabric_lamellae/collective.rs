@@ -1,4 +1,5 @@
 use crate::{
+    AsLamellarBuffer, LamellarBuffer, LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::{
         collective::{
@@ -28,10 +29,9 @@ use crate::{
         comm::collective::ReduceOp,
     },
     warnings::RuntimeWarning,
-    AsLamellarBuffer, LamellarBuffer, LamellarTask, Remote,
 };
 
-use super::{fabric::LibfabricAlloc, Scheduler};
+use super::{Scheduler, fabric::LibfabricAlloc};
 
 use pin_project::{pin_project, pinned_drop};
 use std::{
@@ -99,9 +99,7 @@ impl<T: Remote> PinnedDrop for LibfabricCollectiveAllReduceFuture<T> {
     }
 }
 
-impl<T: Remote> From<LibfabricCollectiveAllReduceFuture<T>>
-    for CollectiveAllReduceOpHandle<T>
-{
+impl<T: Remote> From<LibfabricCollectiveAllReduceFuture<T>> for CollectiveAllReduceOpHandle<T> {
     fn from(f: LibfabricCollectiveAllReduceFuture<T>) -> CollectiveAllReduceOpHandle<T> {
         CollectiveAllReduceOpHandle {
             future: CollectiveAllReduceOpFuture::Libfabric(f),
@@ -129,10 +127,7 @@ impl<T: Remote> Future for LibfabricCollectiveAllReduceFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricCollectiveAllReduceIntoBufferFuture<
-    T: Remote,
-    B: AsLamellarBuffer<T>,
-> {
+pub(crate) struct LibfabricCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     pub(crate) alloc: LibfabricAlloc,
     pub(super) op: ReduceOp,
     pub(crate) index: usize,
@@ -187,14 +182,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a LibfabricCollectiveAllReduceIntoBufferFuture")
-                .print();
+            RuntimeWarning::DroppedHandle("a LibfabricCollectiveAllReduceIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>>
-    From<LibfabricCollectiveAllReduceIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<LibfabricCollectiveAllReduceIntoBufferFuture<T, B>>
     for CollectiveAllReduceIntoBufferOpHandle<T, B>
 {
     fn from(
@@ -226,8 +219,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricCollectiveAllReduceInPlaceFuture<T: Remote, B: AsLamellarBuffer<T>>
-{
+pub(crate) struct LibfabricCollectiveAllReduceInPlaceFuture<T: Remote, B: AsLamellarBuffer<T>> {
     pub(crate) alloc: LibfabricAlloc,
     pub(super) op: ReduceOp,
     pub(crate) result: LamellarBuffer<T, B>,
@@ -279,8 +271,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a LibfabricCollectiveAllReduceInPlaceFuture")
-                .print();
+            RuntimeWarning::DroppedHandle("a LibfabricCollectiveAllReduceInPlaceFuture").print();
         }
     }
 }
@@ -297,9 +288,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> From<LibfabricCollectiveAllReduceInPlace
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future
-    for LibfabricCollectiveAllReduceInPlaceFuture<T, B>
-{
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricCollectiveAllReduceInPlaceFuture<T, B> {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -414,8 +403,7 @@ impl<T: Remote> Future for LibfabricCollectiveReduceFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricCollectiveReduceIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>>
-{
+pub(crate) struct LibfabricCollectiveReduceIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     pub(crate) alloc: LibfabricAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
@@ -466,8 +454,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a LibfabricCollectiveReduceIntoBufferFuture")
-                .print();
+            RuntimeWarning::DroppedHandle("a LibfabricCollectiveReduceIntoBufferFuture").print();
         }
     }
 }
@@ -484,9 +471,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> From<LibfabricCollectiveReduceIntoBuffer
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future
-    for LibfabricCollectiveReduceIntoBufferFuture<T, B>
-{
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricCollectiveReduceIntoBufferFuture<T, B> {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -774,9 +759,7 @@ impl<T: Remote> PinnedDrop for LibfabricCollectiveAllGatherFuture<T> {
     }
 }
 
-impl<T: Remote> From<LibfabricCollectiveAllGatherFuture<T>>
-    for CollectiveAllGatherOpHandle<T>
-{
+impl<T: Remote> From<LibfabricCollectiveAllGatherFuture<T>> for CollectiveAllGatherOpHandle<T> {
     fn from(f: LibfabricCollectiveAllGatherFuture<T>) -> CollectiveAllGatherOpHandle<T> {
         CollectiveAllGatherOpHandle {
             future: CollectiveAllGatherOpFuture::Libfabric(f),
@@ -804,10 +787,7 @@ impl<T: Remote> Future for LibfabricCollectiveAllGatherFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricCollectiveAllGatherIntoBufferFuture<
-    T: Remote,
-    B: AsLamellarBuffer<T>,
-> {
+pub(crate) struct LibfabricCollectiveAllGatherIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     pub(crate) alloc: LibfabricAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
@@ -854,14 +834,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a LibfabricCollectiveAllGatherIntoBufferFuture")
-                .print();
+            RuntimeWarning::DroppedHandle("a LibfabricCollectiveAllGatherIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>>
-    From<LibfabricCollectiveAllGatherIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<LibfabricCollectiveAllGatherIntoBufferFuture<T, B>>
     for CollectiveAllGatherIntoBufferOpHandle<T, B>
 {
     fn from(
@@ -983,8 +961,7 @@ impl<T: Remote> Future for LibfabricCollectiveGatherFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricCollectiveGatherIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>>
-{
+pub(crate) struct LibfabricCollectiveGatherIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     pub(crate) alloc: LibfabricAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
@@ -1028,8 +1005,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a LibfabricCollectiveGatherIntoBufferFuture")
-                .print();
+            RuntimeWarning::DroppedHandle("a LibfabricCollectiveGatherIntoBufferFuture").print();
         }
     }
 }
@@ -1046,9 +1022,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> From<LibfabricCollectiveGatherIntoBuffer
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future
-    for LibfabricCollectiveGatherIntoBufferFuture<T, B>
-{
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricCollectiveGatherIntoBufferFuture<T, B> {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -1149,10 +1123,7 @@ impl<T: Remote> Future for LibfabricCollectiveAllToAllFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricCollectiveAllToAllIntoBufferFuture<
-    T: Remote,
-    B: AsLamellarBuffer<T>,
-> {
+pub(crate) struct LibfabricCollectiveAllToAllIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     pub(crate) alloc: LibfabricAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
@@ -1198,14 +1169,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a LibfabricCollectiveAllToAllIntoBufferFuture")
-                .print();
+            RuntimeWarning::DroppedHandle("a LibfabricCollectiveAllToAllIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>>
-    From<LibfabricCollectiveAllToAllIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<LibfabricCollectiveAllToAllIntoBufferFuture<T, B>>
     for CollectiveAllToAllIntoBufferOpHandle<T, B>
 {
     fn from(
@@ -1300,9 +1269,7 @@ impl<T: Remote> PinnedDrop for LibfabricCollectiveBroadcastFuture<T> {
     }
 }
 
-impl<T: Remote> From<LibfabricCollectiveBroadcastFuture<T>>
-    for CollectiveBroadcastOpHandle<T>
-{
+impl<T: Remote> From<LibfabricCollectiveBroadcastFuture<T>> for CollectiveBroadcastOpHandle<T> {
     fn from(f: LibfabricCollectiveBroadcastFuture<T>) -> CollectiveBroadcastOpHandle<T> {
         CollectiveBroadcastOpHandle {
             future: CollectiveBroadcastOpFuture::Libfabric(f),
@@ -1335,10 +1302,7 @@ impl<T: Remote> Future for LibfabricCollectiveBroadcastFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricCollectiveBroadcastIntoBufferFuture<
-    T: Remote,
-    B: AsLamellarBuffer<T>,
-> {
+pub(crate) struct LibfabricCollectiveBroadcastIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     pub(crate) alloc: LibfabricAlloc,
     pub(crate) target: RootSrcOrLamellarBufferInner<T, B>,
     pub(crate) len: usize,
@@ -1387,14 +1351,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a LibfabricCollectiveBroadcastIntoBufferFuture")
-                .print();
+            RuntimeWarning::DroppedHandle("a LibfabricCollectiveBroadcastIntoBufferFuture").print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>>
-    From<LibfabricCollectiveBroadcastIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<LibfabricCollectiveBroadcastIntoBufferFuture<T, B>>
     for CollectiveBroadcastIntoBufferOpHandle<T, B>
 {
     fn from(
@@ -1514,10 +1476,7 @@ impl<T: Remote> Future for LibfabricCollectiveScatterFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricCollectiveScatterIntoBufferFuture<
-    T: Remote,
-    B: AsLamellarBuffer<T>,
-> {
+pub(crate) struct LibfabricCollectiveScatterIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     pub(crate) alloc: LibfabricAlloc,
     pub(crate) len: usize,
     src_or_root_pe: ScatterInputInner,
@@ -1569,8 +1528,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a LibfabricCollectiveScatterIntoBufferFuture")
-                .print();
+            RuntimeWarning::DroppedHandle("a LibfabricCollectiveScatterIntoBufferFuture").print();
         }
     }
 }
@@ -1628,13 +1586,7 @@ impl<T: Remote> LibfabricCollectiveReduceScatterFuture<T> {
         //     self.op,
         //     result_ptr
         // );
-        LibfabricAlloc::reduce_scatter_inner(
-            &self.alloc,
-            &self.op,
-            src,
-            &mut self.result,
-            false,
-        );
+        LibfabricAlloc::reduce_scatter_inner(&self.alloc, &self.op, src, &mut self.result, false);
 
         // println!(
         //     "collective reduce op: {:?} initiated",
@@ -1675,9 +1627,7 @@ impl<T: Remote> PinnedDrop for LibfabricCollectiveReduceScatterFuture<T> {
 impl<T: Remote> From<LibfabricCollectiveReduceScatterFuture<T>>
     for CollectiveReduceScatterOpHandle<T>
 {
-    fn from(
-        f: LibfabricCollectiveReduceScatterFuture<T>,
-    ) -> CollectiveReduceScatterOpHandle<T> {
+    fn from(f: LibfabricCollectiveReduceScatterFuture<T>) -> CollectiveReduceScatterOpHandle<T> {
         CollectiveReduceScatterOpHandle {
             future: CollectiveReduceScatterOpFuture::Libfabric(f),
         }
@@ -1718,9 +1668,7 @@ pub(crate) struct LibfabricCollectiveReduceScatterIntoBufferFuture<
     pub(crate) spawned: bool,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>>
-    LibfabricCollectiveReduceScatterIntoBufferFuture<T, B>
-{
+impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let src = &alloc_slice[self.index..self.index + self.len];
@@ -1733,7 +1681,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>>
             &self.alloc,
             &self.op,
             src,
-            crate::lamellae::collective::reduce_scatter_dst(self.result.as_mut_slice(), self.len, self.alloc.num_pes()),
+            crate::lamellae::collective::reduce_scatter_dst(
+                self.result.as_mut_slice(),
+                self.len,
+                self.alloc.num_pes(),
+            ),
             false,
         );
 
@@ -1765,16 +1717,13 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle(
-                "a LibfabricCollectiveReduceScatterIntoBufferFuture",
-            )
-            .print();
+            RuntimeWarning::DroppedHandle("a LibfabricCollectiveReduceScatterIntoBufferFuture")
+                .print();
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>>
-    From<LibfabricCollectiveReduceScatterIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<LibfabricCollectiveReduceScatterIntoBufferFuture<T, B>>
     for CollectiveReduceScatterIntoBufferOpHandle<T, B>
 {
     fn from(

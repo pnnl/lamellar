@@ -7,18 +7,18 @@ pub(crate) mod rdma;
 pub(crate) mod rofi;
 
 use super::{
+    Comm, Lamellae, LamellaeInit, LamellaeShutdown, LamellaeUtil, SERIALIZE_HEADER_LEN, Ser,
+    SerializeHeader, SerializedData,
     comm::{CmdQStatus, CommInfo, CommShutdown},
     command_queues::CommandQueue,
-    Comm, Lamellae, LamellaeInit, LamellaeShutdown, LamellaeUtil, Ser, SerializeHeader,
-    SerializedData, SERIALIZE_HEADER_LEN,
 };
 use crate::{config, env_var::HeapMode, lamellar_arch::LamellarArchRT, scheduler::Scheduler};
 use comm::RofiCComm;
 
-use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use std::sync::atomic::{AtomicU8, Ordering};
+use futures_util::stream::FuturesUnordered;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use zerocopy::IntoBytes;
 
 pub(crate) struct RofiCBuilder {
@@ -171,7 +171,9 @@ impl LamellaeUtil for RofiC {
 
     async fn request_new_alloc(&self, min_size: usize) {
         if config().heap_mode == HeapMode::Static {
-            panic!("Error: request_new_alloc should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable");
+            panic!(
+                "Error: request_new_alloc should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable"
+            );
         }
         // println!("Requesting new pool of size: {} bytes", min_size);
         self.cq.send_alloc(min_size).await;

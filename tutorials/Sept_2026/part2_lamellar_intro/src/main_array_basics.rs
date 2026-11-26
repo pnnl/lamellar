@@ -8,8 +8,7 @@ fn main() {
     let num_pes = world.num_pes();
     let global_len = num_pes * 4; // 4 elements per PE
 
-    let array =
-        AtomicArray::<usize>::new(world.team(), global_len, Distribution::Block).block();
+    let array = AtomicArray::<usize>::new(world.team(), global_len, Distribution::Block).block();
 
     // each PE increments every element it owns by 1
     array

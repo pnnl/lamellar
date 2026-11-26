@@ -1,4 +1,4 @@
-use crate::array::iterator::{local_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, local_iterator::*};
 
 /// `Zip` is a combinator that combines two local iterators into a single iterator
 /// that yields tuples of items from each of the two iterators.

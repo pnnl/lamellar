@@ -1,4 +1,5 @@
 use crate::{
+    AsFiType, Context, SyncSend,
     async_::{
         cq::AsyncCq,
         ep::{AsyncCmEp, AsyncTxEp},
@@ -11,7 +12,6 @@ use crate::{
     infocapsoptions::CollCap,
     mcast::MultiCastGroup,
     mr::MemoryRegionDesc,
-    AsFiType, Context, SyncSend,
 };
 
 use super::while_try_again;

@@ -1,16 +1,16 @@
 use crate::{
+    LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::comm::atomic::{
         AtomicCompareExchangeFuture, AtomicCompareExchangeOpHandle, AtomicFetchOpFuture,
         AtomicFetchOpHandle, AtomicOp, AtomicOpFuture, AtomicOpHandle, CommAllocAtomic,
     },
     warnings::RuntimeWarning,
-    LamellarTask, Remote,
 };
 
 use super::{
-    fabric::{AllocFlushState, OneSidedUcxBasicAlloc, UcxBasicAlloc, UcxBasicRequest},
     Scheduler,
+    fabric::{AllocFlushState, OneSidedUcxBasicAlloc, UcxBasicAlloc, UcxBasicRequest},
 };
 
 use pin_project::{pin_project, pinned_drop};
@@ -24,11 +24,7 @@ use std::{
 use tracing::trace;
 
 fn compare_exchange_result<T: PartialEq>(old: T, current: T) -> Result<T, T> {
-    if old == current {
-        Ok(old)
-    } else {
-        Err(old)
-    }
+    if old == current { Ok(old) } else { Err(old) }
 }
 
 #[pin_project(PinnedDrop)]
@@ -48,12 +44,17 @@ impl<T: Remote + Send + 'static> UcxBasicAtomicFuture<T> {
     fn exec_op(&mut self) {
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
-            self.op,
-            self.offset
+            self.op, self.offset
         );
         for pe in &self.remote_pes {
-            self.request =
-                UcxBasicAlloc::inner_atomic_op(&self.alloc, *pe, self.offset, false, &mut self.op, true);
+            self.request = UcxBasicAlloc::inner_atomic_op(
+                &self.alloc,
+                *pe,
+                self.offset,
+                false,
+                &mut self.op,
+                true,
+            );
         }
     }
     pub(crate) fn block(mut self) {
@@ -137,8 +138,7 @@ impl<T: Remote + Send + 'static> UcxBasicAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
-            self.op,
-            self.offset
+            self.op, self.offset
         );
         self.request = UcxBasicAlloc::inner_atomic_fetch_op(
             &self.alloc,

@@ -467,7 +467,7 @@ macro_rules! input_test {
             UnsafeArray::<usize>::new(world.team(), array_total_len * num_pes, $dist)
                 .block()
                 .into(); //convert into abstract LamellarArray, distributed len is total_len
-                         // let init_val=0;
+        // let init_val=0;
         initialize_array2!($array, array, init_val);
         if $dist == lamellar::array::Distribution::Block {
             #[allow(unused_unsafe)]

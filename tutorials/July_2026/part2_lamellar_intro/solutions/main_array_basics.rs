@@ -7,8 +7,7 @@ fn main() {
     let my_pe = world.my_pe();
     let global_len = num_pes * 4; // 4 elements per PE
 
-    let array =
-        AtomicArray::<usize>::new(world.team(), global_len, Distribution::Block).block();
+    let array = AtomicArray::<usize>::new(world.team(), global_len, Distribution::Block).block();
 
     array
         .dist_iter_mut()

@@ -60,18 +60,30 @@ pub fn generic_help_text() -> String {
 /// as the environment variables behind each flag.
 pub fn generic_help_text_with_prefix(prefix: &str) -> String {
     let mut s = String::new();
-    s.push_str("  (every launch flag taking a value accepts both `--flag value` and `--flag=value`)\n");
-    s.push_str(&format!("  --nodes <n>            number of nodes to allocate/launch across [env: {prefix}_NODES]\n"));
-    s.push_str(&format!("  --pes <n>              total number of PEs to launch [env: {prefix}_PES]\n"));
-    s.push_str(&format!("  --pes-per-node <n>     PEs to launch per node [env: {prefix}_PES_PER_NODE]\n"));
-    s.push_str(&format!("  --threads-per-pe <n>   worker threads per PE [env: {prefix}_THREADS]\n"));
+    s.push_str(
+        "  (every launch flag taking a value accepts both `--flag value` and `--flag=value`)\n",
+    );
+    s.push_str(&format!(
+        "  --nodes <n>            number of nodes to allocate/launch across [env: {prefix}_NODES]\n"
+    ));
+    s.push_str(&format!(
+        "  --pes <n>              total number of PEs to launch [env: {prefix}_PES]\n"
+    ));
+    s.push_str(&format!(
+        "  --pes-per-node <n>     PEs to launch per node [env: {prefix}_PES_PER_NODE]\n"
+    ));
+    s.push_str(&format!(
+        "  --threads-per-pe <n>   worker threads per PE [env: {prefix}_THREADS]\n"
+    ));
     s.push_str(&format!("  --log <filter>         tracing filter for the launched job (RUST_LOG syntax) [env: {prefix}_LOG]\n"));
     if cfg!(feature = "with-salloc") {
         s.push_str("  --salloc-opts <opts>   extra options passed to `salloc` when requesting an allocation; takes every\n");
         s.push_str("                         following argument up to a `--` terminator, and splits quoted values on whitespace\n");
     }
     s.push_str("  --output-dir <dir>     directory to write per-PE stdout/stderr into\n");
-    s.push_str(&format!("  --time                 report wall-clock application time [env: {prefix}_MAIN_TIME]\n"));
+    s.push_str(&format!(
+        "  --time                 report wall-clock application time [env: {prefix}_MAIN_TIME]\n"
+    ));
     s.push_str("  --gdb [bt]             launch each PE under `rust-gdb` (with `bt`: auto backtrace on crash)\n");
     s
 }
@@ -106,8 +118,16 @@ pub fn resolve_pe_defaults(
 /// number of processes and where they run, and provide the process-management service, so launching again from inside
 /// one would start a second, conflicting job.
 pub fn already_launched(own_env_var: &str) -> bool {
-    const OTHER_LAUNCHERS: [&str; 4] = ["FLUX_TASK_RANK", "PMIX_RANK", "PMI_RANK", "OMPI_COMM_WORLD_RANK"];
-    std::env::var_os(own_env_var).is_some() || OTHER_LAUNCHERS.iter().any(|v| std::env::var_os(v).is_some())
+    const OTHER_LAUNCHERS: [&str; 4] = [
+        "FLUX_TASK_RANK",
+        "PMIX_RANK",
+        "PMI_RANK",
+        "OMPI_COMM_WORLD_RANK",
+    ];
+    std::env::var_os(own_env_var).is_some()
+        || OTHER_LAUNCHERS
+            .iter()
+            .any(|v| std::env::var_os(v).is_some())
 }
 
 /// Returns the current process's PE (rank) id, if known, without requiring
@@ -150,11 +170,7 @@ fn numa_domain_count_fs() -> Option<u32> {
             count += 1;
         }
     }
-    if count == 0 {
-        None
-    } else {
-        Some(count)
-    }
+    if count == 0 { None } else { Some(count) }
 }
 
 /// Best-effort count of physical packages (sockets) on the current host,
@@ -299,7 +315,10 @@ mod default_threads_per_pe_tests {
                     if cores / pes > per_package {
                         continue; // a PE wider than a package is left to the caller
                     }
-                    assert!(per_pe >= 1 && per_pe <= per_package, "{cores} cores, {packages} packages, {pes} PEs -> {per_pe}");
+                    assert!(
+                        per_pe >= 1 && per_pe <= per_package,
+                        "{cores} cores, {packages} packages, {pes} PEs -> {per_pe}"
+                    );
                     assert!(
                         packages * (per_package / per_pe) >= pes,
                         "{cores} cores, {packages} packages, {pes} PEs -> {per_pe} leaves PEs across a boundary"
@@ -355,7 +374,10 @@ pub fn explicit_cores_per_pe(args: &[String]) -> Option<u32> {
         } else {
             arg.strip_prefix("--cpus-per-task=")
         };
-        if let Some(n) = cpus_per_task.and_then(|n| n.parse::<u32>().ok()).filter(|&n| n > 0) {
+        if let Some(n) = cpus_per_task
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|&n| n > 0)
+        {
             return Some(n);
         }
     }
@@ -381,11 +403,7 @@ fn pu_count_fs() -> Option<u32> {
             count += 1;
         }
     }
-    if count == 0 {
-        None
-    } else {
-        Some(count)
-    }
+    if count == 0 { None } else { Some(count) }
 }
 
 #[cfg(test)]
@@ -398,23 +416,47 @@ mod explicit_cores_per_pe_tests {
 
     #[test]
     fn map_by_pe_modifier() {
-        assert_eq!(explicit_cores_per_pe(&args(&["--map-by", "node:PE=4", "-np", "2"])), Some(4));
-        assert_eq!(explicit_cores_per_pe(&args(&["--map-by=node:PE=8"])), Some(8));
-        assert_eq!(explicit_cores_per_pe(&args(&["--map-by", "ppr:2:node:PE=16:HWTCPUS"])), Some(16));
+        assert_eq!(
+            explicit_cores_per_pe(&args(&["--map-by", "node:PE=4", "-np", "2"])),
+            Some(4)
+        );
+        assert_eq!(
+            explicit_cores_per_pe(&args(&["--map-by=node:PE=8"])),
+            Some(8)
+        );
+        assert_eq!(
+            explicit_cores_per_pe(&args(&["--map-by", "ppr:2:node:PE=16:HWTCPUS"])),
+            Some(16)
+        );
     }
 
     #[test]
     fn cpus_per_task() {
-        assert_eq!(explicit_cores_per_pe(&args(&["--cpus-per-task", "6"])), Some(6));
-        assert_eq!(explicit_cores_per_pe(&args(&["--cpus-per-task=12"])), Some(12));
+        assert_eq!(
+            explicit_cores_per_pe(&args(&["--cpus-per-task", "6"])),
+            Some(6)
+        );
+        assert_eq!(
+            explicit_cores_per_pe(&args(&["--cpus-per-task=12"])),
+            Some(12)
+        );
     }
 
     #[test]
     fn no_binding_or_unusable_values() {
         assert_eq!(explicit_cores_per_pe(&args(&[])), None);
-        assert_eq!(explicit_cores_per_pe(&args(&["--map-by", "node", "--bind-to", "none"])), None);
-        assert_eq!(explicit_cores_per_pe(&args(&["--map-by", "node:PE=0"])), None);
-        assert_eq!(explicit_cores_per_pe(&args(&["--map-by", "node:PE=x"])), None);
+        assert_eq!(
+            explicit_cores_per_pe(&args(&["--map-by", "node", "--bind-to", "none"])),
+            None
+        );
+        assert_eq!(
+            explicit_cores_per_pe(&args(&["--map-by", "node:PE=0"])),
+            None
+        );
+        assert_eq!(
+            explicit_cores_per_pe(&args(&["--map-by", "node:PE=x"])),
+            None
+        );
         // `-c` is `-np` for prterun/mpirun, not a core count
         assert_eq!(explicit_cores_per_pe(&args(&["-c", "4"])), None);
     }
@@ -435,7 +477,13 @@ mod already_launched_tests {
     // one test, because it changes the process environment
     #[test]
     fn recognizes_launchers() {
-        let vars = ["HPC_LAUNCH_TEST_OWN", "FLUX_TASK_RANK", "PMIX_RANK", "PMI_RANK", "OMPI_COMM_WORLD_RANK"];
+        let vars = [
+            "HPC_LAUNCH_TEST_OWN",
+            "FLUX_TASK_RANK",
+            "PMIX_RANK",
+            "PMI_RANK",
+            "OMPI_COMM_WORLD_RANK",
+        ];
         // SAFETY: Single test in `already_launched_tests` exercising env-var detection.
         for v in vars {
             unsafe {
@@ -447,7 +495,10 @@ mod already_launched_tests {
             unsafe {
                 std::env::set_var(v, "0");
             }
-            assert!(already_launched("HPC_LAUNCH_TEST_OWN"), "{v} should count as launched");
+            assert!(
+                already_launched("HPC_LAUNCH_TEST_OWN"),
+                "{v} should count as launched"
+            );
             unsafe {
                 std::env::remove_var(v);
             }

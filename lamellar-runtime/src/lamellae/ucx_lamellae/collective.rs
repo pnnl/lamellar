@@ -1,4 +1,8 @@
 use crate::{
+    AsLamellarBuffer,
+    LamellarBuffer,
+    LamellarTask,
+    Remote,
     active_messaging::AMCounters,
     lamellae::{
         collective::{
@@ -30,10 +34,6 @@ use crate::{
     // memregion::MemregionRdmaInputInner,
     scheduler::Scheduler,
     warnings::RuntimeWarning,
-    AsLamellarBuffer,
-    LamellarBuffer,
-    LamellarTask,
-    Remote,
 };
 
 use super::fabric::UcxAlloc;
@@ -1231,7 +1231,16 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveReduceScatterIntoBufferFutu
         let src = &alloc_slice[self.index..self.index + self.len];
         let req = self
             .alloc
-            .reduce_scatter_inner(&self.op, src, crate::lamellae::collective::reduce_scatter_dst(self.result.as_mut_slice(), self.len, self.alloc.num_pes), false)
+            .reduce_scatter_inner(
+                &self.op,
+                src,
+                crate::lamellae::collective::reduce_scatter_dst(
+                    self.result.as_mut_slice(),
+                    self.len,
+                    self.alloc.num_pes,
+                ),
+                false,
+            )
             .unwrap();
         self.req = req;
         self.spawned = true;

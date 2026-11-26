@@ -60,11 +60,11 @@ impl LamellarAM for AsyncSleepAM {
 }
 
 /*
-* This example is indented to highlight the interoperability of Lamellar tasks with Rust async/await capabilities
-* to demonstrate the difference between std::sleep and async_io::Timer::after set the LAMELLAR_THREADS environment variable to 1
-* LAMELLAR_THREADS=1 this forces on a single worker thread, meaning each tasks will be executed by that thread.
-* the async sleep will place the tasks back in the task pool while they are sleeping, the std sleep will block for the entire time
-*/
+ * This example is indented to highlight the interoperability of Lamellar tasks with Rust async/await capabilities
+ * to demonstrate the difference between std::sleep and async_io::Timer::after set the LAMELLAR_THREADS environment variable to 1
+ * LAMELLAR_THREADS=1 this forces on a single worker thread, meaning each tasks will be executed by that thread.
+ * the async sleep will place the tasks back in the task pool while they are sleeping, the std sleep will block for the entire time
+ */
 #[lamellar::main]
 fn main() {
     match std::env::var("LAMELLAR_THREADS") {
@@ -72,10 +72,14 @@ fn main() {
             "NOTE: to highlight the effect of async tasks please set LAMELLAR_THREADS env var to 1",
         ) > 1
         {
-            println!(" NOTE: to highlight the effect of async tasks please set LAMELLAR_THREADS env var to 1");
+            println!(
+                " NOTE: to highlight the effect of async tasks please set LAMELLAR_THREADS env var to 1"
+            );
         },
         Err(_) => {
-            println!(" NOTE: to highlight the effect of async tasks please set LAMELLAR_THREADS env var to 1");
+            println!(
+                " NOTE: to highlight the effect of async tasks please set LAMELLAR_THREADS env var to 1"
+            );
         }
     }
     let world = lamellar::LamellarWorldBuilder::new().build();

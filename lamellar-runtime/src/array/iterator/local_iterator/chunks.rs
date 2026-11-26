@@ -1,4 +1,4 @@
-use crate::array::iterator::{local_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, local_iterator::*};
 
 /// `Chunks` is an iterator that produces chunks of a specified size from the input iterator.
 #[derive(Clone, Debug)]

@@ -1,16 +1,18 @@
-pub mod sync_;
 mod pp_sizes;
-
+pub mod sync_;
 
 pub mod sync_rma {
     use libfabric::infocapsoptions::InfoCaps;
-    
-    use crate::{pp_sizes::{IP, TEST_SIZES, WINDOW_SIZE}, sync_::tests::{get_ip, Ofi, TestConfigBuilder}};
+
+    use crate::{
+        pp_sizes::{IP, TEST_SIZES, WINDOW_SIZE},
+        sync_::tests::{Ofi, TestConfigBuilder, get_ip},
+    };
     #[test]
     fn connected_pp_server_rma_cq() {
-
         let caps = InfoCaps::new().msg().rma();
-        let mut config = TestConfigBuilder::new(None, None, true, caps, libfabric::enums::EndpointType::Msg);
+        let mut config =
+            TestConfigBuilder::new(None, None, true, caps, libfabric::enums::EndpointType::Msg);
         config.buf_size = 1 << 23;
         let config = config.build(|_| true);
         let mut info = Ofi::new(config).unwrap();
@@ -24,9 +26,14 @@ pub mod sync_rma {
 
     #[test]
     fn connected_pp_client_rma_cq() {
-
         let caps = InfoCaps::new().msg().rma();
-        let mut config = TestConfigBuilder::new(Some(&get_ip(IP)), None, false, caps, libfabric::enums::EndpointType::Msg);
+        let mut config = TestConfigBuilder::new(
+            Some(&get_ip(IP)),
+            None,
+            false,
+            caps,
+            libfabric::enums::EndpointType::Msg,
+        );
         config.buf_size = 1 << 23;
         let config = config.build(|_| true);
         let mut info = Ofi::new(config).unwrap();
@@ -38,12 +45,11 @@ pub mod sync_rma {
         }
     }
 
-
     #[test]
     fn pp_server_rma_cq() {
-
         let caps = InfoCaps::new().msg().rma();
-        let mut config = TestConfigBuilder::new(None, None, true, caps, libfabric::enums::EndpointType::Rdm);
+        let mut config =
+            TestConfigBuilder::new(None, None, true, caps, libfabric::enums::EndpointType::Rdm);
         config.buf_size = 1 << 23;
         let config = config.build(|_| true);
         let mut info = Ofi::new(config).unwrap();
@@ -53,14 +59,18 @@ pub mod sync_rma {
         for size in TEST_SIZES {
             info.pingpong_rma(10, 100, size, WINDOW_SIZE);
         }
-
     }
 
     #[test]
     fn pp_client_rma_cq() {
-
         let caps = InfoCaps::new().msg().rma();
-        let mut config = TestConfigBuilder::new(Some(&get_ip(IP)), None, false, caps, libfabric::enums::EndpointType::Rdm);
+        let mut config = TestConfigBuilder::new(
+            Some(&get_ip(IP)),
+            None,
+            false,
+            caps,
+            libfabric::enums::EndpointType::Rdm,
+        );
         config.buf_size = 1 << 23;
         let config = config.build(|_| true);
         let mut info = Ofi::new(config).unwrap();
@@ -80,13 +90,17 @@ pub mod async_;
 pub mod async_rma {
     use libfabric::infocapsoptions::InfoCaps;
 
-    use crate::{async_::{Ofi, TestConfigBuilder}, pp_sizes::{IP, TEST_SIZES, WINDOW_SIZE}, sync_::tests::get_ip};
-    
+    use crate::{
+        async_::{Ofi, TestConfigBuilder},
+        pp_sizes::{IP, TEST_SIZES, WINDOW_SIZE},
+        sync_::tests::get_ip,
+    };
+
     #[test]
     fn connected_pp_server_rma_cq() {
-
         let caps = InfoCaps::new().msg().rma();
-        let mut config = TestConfigBuilder::new(None, None, true, caps, libfabric::enums::EndpointType::Msg);
+        let mut config =
+            TestConfigBuilder::new(None, None, true, caps, libfabric::enums::EndpointType::Msg);
         config.buf_size = 1 << 23;
         let config = config.build(|_| true);
         let mut info = Ofi::new(config).unwrap();
@@ -100,9 +114,14 @@ pub mod async_rma {
 
     #[test]
     fn connected_pp_client_rma_cq() {
-
         let caps = InfoCaps::new().msg().rma();
-        let mut config = TestConfigBuilder::new(Some(&get_ip(IP)), None, false, caps, libfabric::enums::EndpointType::Msg);
+        let mut config = TestConfigBuilder::new(
+            Some(&get_ip(IP)),
+            None,
+            false,
+            caps,
+            libfabric::enums::EndpointType::Msg,
+        );
         config.buf_size = 1 << 23;
         let config = config.build(|_| true);
         let mut info = Ofi::new(config).unwrap();
@@ -112,15 +131,13 @@ pub mod async_rma {
         for size in TEST_SIZES {
             info.pingpong_rma(10, 100, size, WINDOW_SIZE);
         }
-
     }
-
 
     #[test]
     fn pp_server_rma_cq() {
-
         let caps = InfoCaps::new().msg().rma();
-        let mut config = TestConfigBuilder::new(None, None, true, caps, libfabric::enums::EndpointType::Rdm);
+        let mut config =
+            TestConfigBuilder::new(None, None, true, caps, libfabric::enums::EndpointType::Rdm);
         config.buf_size = 1 << 23;
         let config = config.build(|_| true);
         let mut info = Ofi::new(config).unwrap();
@@ -130,14 +147,18 @@ pub mod async_rma {
         for size in TEST_SIZES {
             info.pingpong_rma(10, 100, size, WINDOW_SIZE);
         }
-
     }
 
     #[test]
     fn pp_client_rma_cq() {
-
         let caps = InfoCaps::new().msg().rma();
-        let mut config = TestConfigBuilder::new(Some(&get_ip(IP)), None, false, caps, libfabric::enums::EndpointType::Rdm);
+        let mut config = TestConfigBuilder::new(
+            Some(&get_ip(IP)),
+            None,
+            false,
+            caps,
+            libfabric::enums::EndpointType::Rdm,
+        );
         config.buf_size = 1 << 23;
         let config = config.build(|_| true);
         let mut info = Ofi::new(config).unwrap();

@@ -38,7 +38,10 @@ fn main() {
     // PUT_SIZE=<bytes> [PUT_ROUNDS=<n>] repeats one size instead of sweeping 1 B..512 MiB (and skips the array reset), for profiling.
     let fixed_size: Option<u64> = std::env::var("PUT_SIZE").ok().and_then(|v| v.parse().ok());
     let rounds: u32 = match fixed_size {
-        Some(_) => std::env::var("PUT_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(20),
+        Some(_) => std::env::var("PUT_ROUNDS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(20),
         None => 30,
     };
     for i in 0..rounds {
@@ -49,7 +52,12 @@ fn main() {
         let mut cnt = 0;
         let mut exp = 20;
         if num_bytes <= 2048 {
-            exp = 18 + if fixed_size.is_some() { num_bytes.ilog2() } else { i };
+            exp = 18
+                + if fixed_size.is_some() {
+                    num_bytes.ilog2()
+                } else {
+                    i
+                };
         } else if num_bytes >= 4096 {
             exp = 30;
         }
@@ -92,19 +100,19 @@ fn main() {
         let mbs_c = world.MB_sent();
         if my_pe == 0 {
             println!(
-            "tx_size: {:?}B num_tx: {:?} num_bytes: {:?}MB time: {:?} ({:?}) throughput (avg): {:?}MB/s (cuml): {:?}MB/s total_bytes (w/ overhead){:?}MB throughput (w/ overhead){:?} ({:?}) latency: {:?}us",
-            num_bytes, //transfer size
-            cnt,  //num transfers
-            sum as f64/ 1048576.0,
-            cur_t, //transfer time
-            sub_time,
-            (sum as f64 / 1048576.0) / cur_t, // throughput of user payload
-            ((sum*(num_pes-1) as u64) as f64 / 1048576.0) / cur_t,
-            cur - old, //total bytes sent including overhead
-            (cur - old) as f64 / cur_t, //throughput including overhead 
-            (mbs_c -mbs_o )/ cur_t,
-            (cur_t/cnt as f64) * 1_000_000 as f64 ,
-        );
+                "tx_size: {:?}B num_tx: {:?} num_bytes: {:?}MB time: {:?} ({:?}) throughput (avg): {:?}MB/s (cuml): {:?}MB/s total_bytes (w/ overhead){:?}MB throughput (w/ overhead){:?} ({:?}) latency: {:?}us",
+                num_bytes, //transfer size
+                cnt,       //num transfers
+                sum as f64 / 1048576.0,
+                cur_t, //transfer time
+                sub_time,
+                (sum as f64 / 1048576.0) / cur_t, // throughput of user payload
+                ((sum * (num_pes - 1) as u64) as f64 / 1048576.0) / cur_t,
+                cur - old,                  //total bytes sent including overhead
+                (cur - old) as f64 / cur_t, //throughput including overhead
+                (mbs_c - mbs_o) / cur_t,
+                (cur_t / cnt as f64) * 1_000_000 as f64,
+            );
         }
         bws.push((sum as f64 / 1048576.0) / cur_t);
         if fixed_size.is_none() {

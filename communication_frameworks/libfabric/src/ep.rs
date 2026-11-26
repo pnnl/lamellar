@@ -1,14 +1,15 @@
 use std::{
-    marker::PhantomData, os::fd::{AsFd, BorrowedFd}
+    marker::PhantomData,
+    os::fd::{AsFd, BorrowedFd},
 };
 
 use libfabric_sys::{
-    fi_hmem_iface_FI_HMEM_CUDA, fi_hmem_iface_FI_HMEM_ZE, fi_wait_obj_FI_WAIT_FD,
-    inlined_fi_control, FI_BACKLOG, FI_GETOPSFLAG,
+    FI_BACKLOG, FI_GETOPSFLAG, fi_hmem_iface_FI_HMEM_CUDA, fi_hmem_iface_FI_HMEM_ZE,
+    fi_wait_obj_FI_WAIT_FD, inlined_fi_control,
 };
 
-use crate::{av::AVSyncMode, connless_ep::UninitConnectionlessEndpoint, eq::ConnReqEvent, fid::RawFid};
 use crate::{
+    Context, MyOnceCell, MyRc, MyRefCell, SyncSend,
     av::{AddressVectorBase, AddressVectorImplBase, AddressVectorImplT},
     cntr::{Counter, ReadCntr},
     conn_ep::UninitUnconnectedEndpoint,
@@ -24,7 +25,9 @@ use crate::{
     info::{InfoEntry, Version},
     trigger::TriggerXpu,
     utils::check_error,
-    Context, MyOnceCell, MyRc, MyRefCell, SyncSend,
+};
+use crate::{
+    av::AVSyncMode, connless_ep::UninitConnectionlessEndpoint, eq::ConnReqEvent, fid::RawFid,
 };
 
 #[cfg(feature = "threading-completion")]
@@ -77,7 +80,7 @@ pub(crate) enum EpCq<CQ: ?Sized> {
 
 pub(crate) enum EpType {
     Connected(bool),
-    Connectionless
+    Connectionless,
 }
 
 pub struct EndpointImplBase<T, EQ: ?Sized, CQ: ?Sized> {
@@ -99,20 +102,19 @@ impl<T, EQ: ?Sized, CQ: ?Sized> Drop for EndpointImplBase<T, EQ, CQ> {
         match self.eptype {
             EpType::Connected(_) => {
                 let ep = self.c_ep.as_typed_fid_mut().as_raw_typed_fid();
-                let err = unsafe{libfabric_sys::inlined_fi_shutdown(ep, 0)};
+                let err = unsafe { libfabric_sys::inlined_fi_shutdown(ep, 0) };
                 check_error(err as isize).unwrap();
-            },
-            EpType::Connectionless => {},
+            }
+            EpType::Connectionless => {}
         }
     }
 }
-
 
 // pub type Endpoint<T, STATE: EpState> =
 //     EndpointBase<EndpointImplBase<T, dyn ReadEq, dyn ReadCq>, STATE>;
 
 /// A trait representing the state of an endpoint.
-pub trait EpState: SyncSend +'static {} 
+pub trait EpState: SyncSend + 'static {}
 pub struct Connected;
 pub struct Unconnected;
 pub struct PendingAccept;
@@ -337,7 +339,8 @@ pub trait BaseEndpoint<FID: AsRawFid>: AsTypedFid<FID> + SyncSend {
             }
             HmemIface::Ze(drv_id, dev_id) => {
                 res.iface = fi_hmem_iface_FI_HMEM_ZE;
-                res.device.ze = unsafe { libfabric_sys::inlined_fi_hmem_ze_device(*drv_id, *dev_id) };
+                res.device.ze =
+                    unsafe { libfabric_sys::inlined_fi_hmem_ze_device(*drv_id, *dev_id) };
             }
             _ => panic!("Device type not supported"),
         }
@@ -535,9 +538,8 @@ impl ScalableEndpointImpl {
     }
 
     fn enable(&self) -> Result<(), crate::error::Error> {
-        let err = unsafe {
-            libfabric_sys::inlined_fi_enable(self.as_typed_fid_mut().as_raw_typed_fid())
-        };
+        let err =
+            unsafe { libfabric_sys::inlined_fi_enable(self.as_typed_fid_mut().as_raw_typed_fid()) };
 
         check_error(err.try_into().unwrap())
     }
@@ -568,7 +570,10 @@ impl ScalableEndpointImpl {
 }
 
 impl<E> ScalableEndpoint<E> {
-    pub fn bind_av<Mode: AVSyncMode, AVEQ: ?Sized + ReadEq + 'static>(&self, av: &AddressVectorBase<Mode, AVEQ>) -> Result<(), crate::error::Error> {
+    pub fn bind_av<Mode: AVSyncMode, AVEQ: ?Sized + ReadEq + 'static>(
+        &self,
+        av: &AddressVectorBase<Mode, AVEQ>,
+    ) -> Result<(), crate::error::Error> {
         self.inner.bind(&av.inner, 0)
     }
 
@@ -965,9 +970,7 @@ pub struct IncompleteBindCntr<'a, EP, EQ: ?Sized + ReadEq, CQ: ?Sized + ReadCq> 
     pub(crate) flags: u64,
 }
 
-impl<EP, EQ: ?Sized + ReadEq + 'static, CQ: ?Sized + ReadCq>
-    IncompleteBindCntr<'_, EP, EQ, CQ>
-{
+impl<EP, EQ: ?Sized + ReadEq + 'static, CQ: ?Sized + ReadCq> IncompleteBindCntr<'_, EP, EQ, CQ> {
     pub fn read(&mut self) -> &mut Self {
         self.flags |= libfabric_sys::FI_READ as u64;
 
@@ -1035,10 +1038,10 @@ impl<T, EQ: ?Sized + ReadEq, CQ: ?Sized + ReadCq> EndpointImplBase<T, EQ, CQ> {
                 (-err).try_into().unwrap(),
             ))
         } else {
-            let eptype = match  info.ep_attr().type_ {
+            let eptype = match info.ep_attr().type_ {
                 EndpointType::Unspec => todo!(),
                 EndpointType::Msg => EpType::Connected(info.handle().is_some()),
-                EndpointType::Dgram | EndpointType::Rdm  => EpType::Connectionless,
+                EndpointType::Dgram | EndpointType::Rdm => EpType::Connectionless,
             };
             Ok(Self {
                 #[cfg(not(any(feature = "threading-domain", feature = "threading-completion")))]
@@ -1265,7 +1268,7 @@ impl<EP, CQ: ?Sized + ReadCq> EndpointImplBase<EP, dyn ReadEq, CQ> {
         } else {
             if self.eq.set(eq.clone()).is_err() {
                 panic!("Endpoint is already bound to another EventQueue"); // Should never reach this since inlined_fi_ep_bind will throw an error ealier
-                                                                           // but keep it here to satisfy the compiler.
+                // but keep it here to satisfy the compiler.
             }
             Ok(())
         }

@@ -1,6 +1,6 @@
+use crate::Variant;
 use crate::array::ArrayDistribution;
 use crate::options::{IndexSize, RandPermCli};
-use crate::Variant;
 use std::time::Duration;
 
 pub(crate) fn print_am_times(

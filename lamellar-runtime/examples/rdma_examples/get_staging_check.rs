@@ -25,7 +25,10 @@ fn check(
 ) {
     *checks += 1;
     if got.len() != size {
-        eprintln!("[{what}] size {size} offset {off} from PE {pe}: got {} bytes", got.len());
+        eprintln!(
+            "[{what}] size {size} offset {off} from PE {pe}: got {} bytes",
+            got.len()
+        );
         *failures += 1;
         return;
     }
@@ -107,17 +110,41 @@ fn main() {
                 continue;
             }
             let buf = unsafe { region.get_buffer(peer, off, size).block() };
-            check(&buf, peer, off, size, "get_buffer", &mut checks, &mut failures);
+            check(
+                &buf,
+                peer,
+                off,
+                size,
+                "get_buffer",
+                &mut checks,
+                &mut failures,
+            );
 
             let buf = unsafe { region.get_buffer(peer, off, size).spawn() }.block();
-            check(&buf, peer, off, size, "get_buffer spawned", &mut checks, &mut failures);
+            check(
+                &buf,
+                peer,
+                off,
+                size,
+                "get_buffer spawned",
+                &mut checks,
+                &mut failures,
+            );
 
             // The destination starts out as a recognisable value so a get that wrote nothing is caught.
             // `split_off(0)` hands the whole buffer to the get and leaves `lb` as the empty handle we unwrap afterwards
             let mut lb = LamellarBuffer::from_vec(&world, vec![0xAAu8; size]);
             unsafe { region.get_into_buffer(peer, off, lb.split_off(0)).block() };
             match lb.try_unwrap() {
-                Ok(v) => check(&v, peer, off, size, "get_into_buffer", &mut checks, &mut failures),
+                Ok(v) => check(
+                    &v,
+                    peer,
+                    off,
+                    size,
+                    "get_into_buffer",
+                    &mut checks,
+                    &mut failures,
+                ),
                 Err(_) => {
                     eprintln!("[get_into_buffer] size {size} offset {off}: buffer still shared");
                     failures += 1;
@@ -127,9 +154,19 @@ fn main() {
             let mut lb = LamellarBuffer::from_vec(&world, vec![0xAAu8; size]);
             unsafe { region.get_into_buffer(peer, off, lb.split_off(0)).spawn() }.block();
             match lb.try_unwrap() {
-                Ok(v) => check(&v, peer, off, size, "get_into_buffer spawned", &mut checks, &mut failures),
+                Ok(v) => check(
+                    &v,
+                    peer,
+                    off,
+                    size,
+                    "get_into_buffer spawned",
+                    &mut checks,
+                    &mut failures,
+                ),
                 Err(_) => {
-                    eprintln!("[get_into_buffer spawned] size {size} offset {off}: buffer still shared");
+                    eprintln!(
+                        "[get_into_buffer spawned] size {size} offset {off}: buffer still shared"
+                    );
                     failures += 1;
                 }
             }
@@ -143,7 +180,15 @@ fn main() {
             .collect();
         for (k, task) in tasks.into_iter().enumerate() {
             let buf = task.block();
-            check(&buf, peer, k * size, size, "get_buffer concurrent", &mut checks, &mut failures);
+            check(
+                &buf,
+                peer,
+                k * size,
+                size,
+                "get_buffer concurrent",
+                &mut checks,
+                &mut failures,
+            );
         }
     }
 

@@ -1,5 +1,13 @@
 use crate::{
-    async_::{comm::collective::AsyncCollectiveEp, cq::AsyncCq, eq::AsyncReadEq}, comm::collective::CollectiveEp, enums::JoinOptions, ep::{EndpointBase, EpState}, eq::Event, error::Error, fid::{AsRawFid, AsTypedFid, EpRawFid, Fid}, mcast::{MultiCastGroup, MulticastGroupImpl, PendingMulticastGroupCollective}, Context, MyRc
+    Context, MyRc,
+    async_::{comm::collective::AsyncCollectiveEp, cq::AsyncCq, eq::AsyncReadEq},
+    comm::collective::CollectiveEp,
+    enums::JoinOptions,
+    ep::{EndpointBase, EpState},
+    eq::Event,
+    error::Error,
+    fid::{AsRawFid, AsTypedFid, EpRawFid, Fid},
+    mcast::{MultiCastGroup, MulticastGroupImpl, PendingMulticastGroupCollective},
 };
 
 impl MulticastGroupImpl {

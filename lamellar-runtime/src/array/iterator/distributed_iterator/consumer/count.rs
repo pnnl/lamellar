@@ -1,7 +1,7 @@
 use crate::active_messaging::LamellarArcLocalAm;
 use crate::array::iterator::distributed_iterator::DistributedIterator;
 use crate::array::iterator::private::*;
-use crate::array::iterator::{consumer::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, consumer::*};
 
 use crate::array::r#unsafe::private::UnsafeArrayInner;
 use crate::barrier::BarrierHandle;
@@ -13,14 +13,14 @@ use crate::lamellar_team::LamellarTeamRT;
 use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
 
-use std::task::ready;
 use pin_project::{pin_project, pinned_drop};
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
+use std::task::ready;
 use std::task::{Context, Poll};
 
 #[derive(Clone, Debug)]

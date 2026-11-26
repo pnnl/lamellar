@@ -1,16 +1,16 @@
 use crate::{
+    LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::comm::atomic::{
         AtomicCompareExchangeFuture, AtomicCompareExchangeOpHandle, AtomicFetchOpFuture,
         AtomicFetchOpHandle, AtomicOp, AtomicOpFuture, AtomicOpHandle, CommAllocAtomic,
     },
     warnings::RuntimeWarning,
-    LamellarTask, Remote,
 };
 
 use super::{
-    fabric::{LibfabricBasicAlloc, OneSidedLibfabricBasicAlloc},
     Scheduler,
+    fabric::{LibfabricBasicAlloc, OneSidedLibfabricBasicAlloc},
 };
 
 use pin_project::{pin_project, pinned_drop};
@@ -24,11 +24,7 @@ use std::{
 use tracing::trace;
 
 fn compare_exchange_result<T: PartialEq>(old: T, current: T) -> Result<T, T> {
-    if old == current {
-        Ok(old)
-    } else {
-        Err(old)
-    }
+    if old == current { Ok(old) } else { Err(old) }
 }
 
 #[pin_project(PinnedDrop)]
@@ -47,8 +43,7 @@ impl<T: Send + 'static> LibfabricBasicAtomicFuture<T> {
     fn exec_op(&mut self) {
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
-            self.op,
-            self.offset
+            self.op, self.offset
         );
         for pe in &self.remote_pes {
             LibfabricBasicAlloc::atomic_op_inner(&self.alloc, *pe, self.offset, &mut self.op, false)
@@ -118,9 +113,7 @@ impl<T: Remote> LibfabricBasicAtomicFetchFuture<T> {
         let result_ptr = std::ptr::from_mut::<T>(self.result.as_mut());
         trace!(
             "performing atomic op: {:?} offset: {:?} result ptr: {:?} ",
-            self.op,
-            self.offset,
-            result_ptr
+            self.op, self.offset, result_ptr
         );
         LibfabricBasicAlloc::atomic_fetch_op_inner(
             &self.alloc,
@@ -351,7 +344,14 @@ impl CommAllocAtomic for LibfabricBasicAlloc {
     ) -> T {
         let mut result: T = unsafe { std::mem::zeroed() };
         let mut_result_slice = std::slice::from_mut(&mut result);
-        LibfabricBasicAlloc::atomic_fetch_op_inner(self, pe, offset, &mut op, mut_result_slice, true);
+        LibfabricBasicAlloc::atomic_fetch_op_inner(
+            self,
+            pe,
+            offset,
+            &mut op,
+            mut_result_slice,
+            true,
+        );
         result
     }
 

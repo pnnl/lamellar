@@ -3,7 +3,7 @@ use std::{
     marker::PhantomData,
     ops::Range,
     ptr::NonNull,
-    sync::{atomic::AtomicUsize, Arc},
+    sync::{Arc, atomic::AtomicUsize},
 };
 
 use tracing::trace;
@@ -329,8 +329,10 @@ impl<T: Remote> LamellarBuffer<T, UnregisteredSlice<T>> {
             _phantom: PhantomData,
         };
         LamellarBuffer {
-            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(UnregisteredSlice(slice)))).into())
-                .unwrap(),
+            data: NonNull::new(
+                Box::into_raw(Box::new(BufferInner::new(UnregisteredSlice(slice)))).into(),
+            )
+            .unwrap(),
             range: 0..len,
             lamellae,
             _phantom: PhantomData,

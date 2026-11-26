@@ -27,18 +27,18 @@ use super::comm::ShmemComm;
 use super::fabric::ShmemAlloc;
 use super::heap::SMALL_GRANULE;
 use crate::lamellae::{
+    Comm, CommAlloc, Lamellae, SERIALIZE_HEADER_LEN, SerializedData,
     comm::{CommInfo, CommMem},
-    Comm, CommAlloc, Lamellae, SerializedData, SERIALIZE_HEADER_LEN,
 };
 use crate::scheduler::Scheduler;
 
 use crate::active_messaging::batching::{adaptive_batcher::stream_header, wire};
 
 use parking_lot::Mutex;
-use std::sync::atomic::{fence, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use zerocopy::IntoBytes;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 use tracing::trace;
+use zerocopy::IntoBytes;
 
 const LINE: usize = 64;
 const SLOT_HDR: usize = 32;
@@ -145,7 +145,8 @@ impl Geom {
         let dflt = 1usize << dflt.clamp(16 << 10, 256 << 10).ilog2();
         let stream_cap = env_usize("LAMELLAR_SHMEM_STREAM", dflt);
         assert!(
-            stream_cap == 0 || (stream_cap >= 4096 && stream_cap.is_power_of_two() && stream_cap <= 1 << 24),
+            stream_cap == 0
+                || (stream_cap >= 4096 && stream_cap.is_power_of_two() && stream_cap <= 1 << 24),
             "LAMELLAR_SHMEM_STREAM must be 0 or a power of two in [4096, 16M]"
         );
         // past ~4K the ring's two copies lose to a staged frame sent by pointer
@@ -155,7 +156,11 @@ impl Geom {
             "LAMELLAR_SHMEM_STREAM_MAX must be <= LAMELLAR_SHMEM_STREAM / 2"
         );
         let off_streams = off_rings + num_pes * ring_stride;
-        let stream_stride = if stream_cap == 0 { 0 } else { 2 * LINE + stream_cap };
+        let stream_stride = if stream_cap == 0 {
+            0
+        } else {
+            2 * LINE + stream_cap
+        };
         let portion = off_streams + num_pes * stream_stride;
         Geom {
             slot,
@@ -185,7 +190,12 @@ impl Geom {
 ///
 /// # Safety
 /// `slots` must be the address of a mapped ring of at least `mask + 1` slots of `stride` bytes, each starting with an aligned `AtomicU64` sequence word.
-unsafe fn try_claim(tail: &AtomicU64, slots: usize, stride: usize, mask: u64) -> Option<(u64, usize)> {
+unsafe fn try_claim(
+    tail: &AtomicU64,
+    slots: usize,
+    stride: usize,
+    mask: u64,
+) -> Option<(u64, usize)> {
     let mut pos = tail.load(Ordering::Relaxed);
     loop {
         let slot = slots + (pos & mask) as usize * stride;
@@ -220,7 +230,9 @@ impl MailboxShared {
     }
     #[inline(always)]
     fn bell(&self, dst: usize, word: usize) -> &AtomicU64 {
-        unsafe { AtomicU64::from_ptr((self.bases[dst] + self.geom.off_bells + word * 8) as *mut u64) }
+        unsafe {
+            AtomicU64::from_ptr((self.bases[dst] + self.geom.off_bells + word * 8) as *mut u64)
+        }
     }
     #[inline(always)]
     fn free_tail(&self, owner: usize) -> &AtomicU64 {
@@ -233,7 +245,9 @@ impl MailboxShared {
     #[inline(always)]
     fn ring_tail(&self, dst: usize, src: usize) -> &AtomicU64 {
         unsafe {
-            AtomicU64::from_ptr((self.bases[dst] + self.geom.off_rings + src * self.geom.ring_stride) as *mut u64)
+            AtomicU64::from_ptr(
+                (self.bases[dst] + self.geom.off_rings + src * self.geom.ring_stride) as *mut u64,
+            )
         }
     }
     #[inline(always)]
@@ -299,7 +313,8 @@ pub(crate) enum MailboxRelease {
         addr: u64,
     },
     /// inline message copied out of its slot (slot already handed back)
-    #[expect(dead_code)] // never read: keeps the Vec alive, which the received-message view points into
+    #[expect(dead_code)]
+    // never read: keeps the Vec alive, which the received-message view points into
     Owned(Vec<u8>),
 }
 
@@ -337,7 +352,7 @@ pub(crate) struct Mailbox {
     consumer: Mutex<Consumer>,
     free_head: Mutex<u64>,
     stream_head_cache: Vec<AtomicU64>, // last seen consumer head of our stream to each dst
-    outstanding: AtomicUsize, // leaked buffers peers have not returned yet
+    outstanding: AtomicUsize,          // leaked buffers peers have not returned yet
     futex: bool,
     inline_copy: bool,
     push_spin: usize,
@@ -432,7 +447,9 @@ impl Mailbox {
         let sh = &self.shared;
         let pos = sh.ring_tail(dst, self.my_pe).load(Ordering::Relaxed);
         let slot = sh.ring_slot(dst, self.my_pe, pos);
-        unsafe { AtomicU64::from_ptr(slot as *mut u64).load(Ordering::Acquire) == lap(pos, sh.geom.mask) }
+        unsafe {
+            AtomicU64::from_ptr(slot as *mut u64).load(Ordering::Acquire) == lap(pos, sh.geom.mask)
+        }
     }
 
     async fn claim(&self, dst: usize) -> (u64, usize) {
@@ -466,7 +483,16 @@ impl Mailbox {
         }
     }
 
-    fn publish(&self, dst: usize, pos: u64, slot: usize, kind: u64, len: usize, ptr: u64, free: u64) {
+    fn publish(
+        &self,
+        dst: usize,
+        pos: u64,
+        slot: usize,
+        kind: u64,
+        len: usize,
+        ptr: u64,
+        free: u64,
+    ) {
         let sh = &self.shared;
         let hdr = unsafe { &mut *(slot as *mut SlotHdr) };
         hdr.meta = (kind << KIND_SHIFT) | len as u64;
@@ -488,7 +514,9 @@ impl Mailbox {
         }
         if self.futex {
             let ctl = sh.ctl(dst);
-            if ctl.sleeping.load(Ordering::SeqCst) != 0 && ctl.sleeping.swap(0, Ordering::SeqCst) != 0 {
+            if ctl.sleeping.load(Ordering::SeqCst) != 0
+                && ctl.sleeping.swap(0, Ordering::SeqCst) != 0
+            {
                 futex_wake(&ctl.sleeping);
             }
         }
@@ -497,7 +525,12 @@ impl Mailbox {
     /// Appends one `len`-byte wire record to our stream to `dst`; `fill` encodes it in
     /// place (every byte, synchronously). Hands `fill` back if the ring lacks room.
     #[inline]
-    pub(crate) fn stream_write<F: FnOnce(&mut [u8])>(&self, dst: usize, len: usize, fill: F) -> Result<(), F> {
+    pub(crate) fn stream_write<F: FnOnce(&mut [u8])>(
+        &self,
+        dst: usize,
+        len: usize,
+        fill: F,
+    ) -> Result<(), F> {
         let g = &self.shared.geom;
         if len > g.stream_max {
             return Err(fill);
@@ -522,7 +555,10 @@ impl Mailbox {
                     return Err(fill);
                 }
             }
-            match s.tail.compare_exchange_weak(t, t + need, Ordering::Relaxed, Ordering::Relaxed) {
+            match s
+                .tail
+                .compare_exchange_weak(t, t + need, Ordering::Relaxed, Ordering::Relaxed)
+            {
                 Ok(_) => break (t, rem, fits),
                 Err(cur) => t = cur,
             }
@@ -566,7 +602,9 @@ impl Mailbox {
     // src is an address (not a pointer) so the future stays Send; caller keeps it alive
     async fn send_inline(&self, src: usize, len: usize, dst: usize) {
         let (pos, slot) = self.claim(dst).await;
-        unsafe { std::ptr::copy_nonoverlapping(src as *const u8, (slot + SLOT_HDR) as *mut u8, len) };
+        unsafe {
+            std::ptr::copy_nonoverlapping(src as *const u8, (slot + SLOT_HDR) as *mut u8, len)
+        };
         self.publish(dst, pos, slot, KIND_INLINE, len, 0, 0);
         if let Some(st) = &self.stats {
             st[0].fetch_add(1, Ordering::Relaxed);
@@ -608,7 +646,10 @@ impl Mailbox {
             return;
         }
         let alloc: CommAlloc = loop {
-            match self.comm.rt_alloc_uninit(len, std::mem::align_of::<usize>()) {
+            match self
+                .comm
+                .rt_alloc_uninit(len, std::mem::align_of::<usize>())
+            {
                 Ok(alloc) => break alloc,
                 Err(_) => {
                     self.drain_frees();
@@ -692,7 +733,8 @@ impl Mailbox {
                 // it ties producer credit to consumer exec latency
                 KIND_INLINE if self.inline_copy => {
                     let v =
-                        unsafe { std::slice::from_raw_parts((slot + SLOT_HDR) as *const u8, len) }.to_vec();
+                        unsafe { std::slice::from_raw_parts((slot + SLOT_HDR) as *const u8, len) }
+                            .to_vec();
                     hdr.seq.store(released, Ordering::Release);
                     self.view(v.as_ptr() as usize, len, MailboxRelease::Owned(v))
                 }

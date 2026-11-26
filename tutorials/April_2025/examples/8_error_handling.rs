@@ -15,8 +15,6 @@
 // }
 //
 
-
-
 // It is common to return an Option from a function that may produce an empty value
 fn max_real(nums: &[Complex]) -> Option<&Complex> {
     if nums.is_empty() {
@@ -56,7 +54,7 @@ struct Complex {
 //The Add trait has a single required function "add"
 impl std::ops::Add for Complex {
     type Output = Self; // this is a trait "associated type" another type of generic within Rust
-                        // in this example we are specifying a generic type called "Output" and setting each to "Self" which is data structure this trait is being implemented for
+    // in this example we are specifying a generic type called "Output" and setting each to "Self" which is data structure this trait is being implemented for
     fn add(self, other: Self) -> Self::Output {
         //The associated type is used to specify the return of the add function
         Complex {
@@ -99,20 +97,19 @@ fn process_nums_short_circuit(nums: &[Complex]) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn main(){
+fn main() {
     let nums_0 = vec![
         Complex { re: 1.0, im: 2.0 },
         Complex { re: 3.0, im: 4.0 },
         Complex { re: 5.0, im: 6.0 },
     ];
-   
+
     let nums_1 = vec![
         Complex { re: -1.0, im: -2.0 },
         Complex { re: -3.0, im: -4.0 },
         Complex { re: -5.0, im: -6.0 },
     ];
     let nums_2 = vec![];
-    
 
     // run and then comment out each of the following lines to see the different error handling strategies
     process_nums_unwrap(&nums_0);
@@ -128,12 +125,9 @@ fn main(){
     process_nums_match(&nums_2);
 
     process_nums_short_circuit(&nums_0);
-    match process_nums_short_circuit(&nums_1){
+    match process_nums_short_circuit(&nums_1) {
         Ok(_) => println!("Success"),
         Err(e) => println!("Error: {}", e),
     }
     let _ = process_nums_short_circuit(&nums_2);
-
-
-   
 }

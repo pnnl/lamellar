@@ -10,7 +10,10 @@ use std::time::Instant;
 const MEMREG_LEN: usize = 64 * 1024 * 1024;
 
 fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 #[lamellar::main]
@@ -33,7 +36,10 @@ fn main() {
     }
     world.barrier();
     if my_pe == 0 {
-        println!("get_small: size={}B count={} rounds={}", size, count, rounds);
+        println!(
+            "get_small: size={}B count={} rounds={}",
+            size, count, rounds
+        );
     }
     for round in 0..rounds {
         world.barrier();

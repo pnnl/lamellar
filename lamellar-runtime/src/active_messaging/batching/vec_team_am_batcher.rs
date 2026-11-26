@@ -595,7 +595,10 @@ fn exec_am_group(
                 let am_len = req_header.am_len.get() as usize;
                 let am = {
                     let _mrg = crate::memregion::one_sided::MemRegionRecvGuard::new();
-                    AMS_EXECS.get(&am_id).unwrap()(&data[offset..offset + am_len], team.team.team_pe)
+                    AMS_EXECS.get(&am_id).unwrap()(
+                        &data[offset..offset + am_len],
+                        team.team.team_pe,
+                    )
                 };
                 offset += am_len;
 
@@ -685,7 +688,10 @@ async fn exec_return_am_group(
                 let am_len = req_header.am_len.get() as usize;
                 let am = {
                     let _mrg = crate::memregion::one_sided::MemRegionRecvGuard::new();
-                    AMS_EXECS.get(&am_id).unwrap()(&data[offset..offset + am_len], team.team.team_pe)
+                    AMS_EXECS.get(&am_id).unwrap()(
+                        &data[offset..offset + am_len],
+                        team.team.team_pe,
+                    )
                 };
                 offset += am_len;
 

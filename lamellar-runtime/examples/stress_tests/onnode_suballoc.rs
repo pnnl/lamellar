@@ -43,8 +43,14 @@ fn main() {
     let my_pe = world.my_pe();
     let num_pes = world.num_pes();
     assert!(num_pes >= 3, "needs at least 3 PEs");
-    let stage: usize = std::env::var("SUBALLOC_STAGE").ok().and_then(|v| v.parse().ok()).unwrap_or(2);
-    let rounds: usize = std::env::var("SUBALLOC_ROUNDS").ok().and_then(|v| v.parse().ok()).unwrap_or(5);
+    let stage: usize = std::env::var("SUBALLOC_STAGE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(2);
+    let rounds: usize = std::env::var("SUBALLOC_ROUNDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(5);
     for round in 0..rounds {
         eprintln!("PE {my_pe} round {round}: creating subset team");
         // `create_team_from_arch` returns Some on every PE of the parent team; real membership is `team_pe_id()`

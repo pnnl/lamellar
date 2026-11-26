@@ -1,4 +1,5 @@
 use crate::{
+    Context, MappedAddress, MyOnceCell, MyRc, MyRefCell, RawMappedAddress, SyncSend,
     av_set::{AddressVectorSet, AddressVectorSetImpl},
     comm::{collective::CollectiveEp, message::extract_raw_ctx},
     enums::{AddressVectorType, JoinOptions},
@@ -9,7 +10,6 @@ use crate::{
         AsRawTypedFid, AsTypedFid, BorrowedTypedFid, EpRawFid, McRawFid, MutBorrowedTypedFid,
         OwnedMcFid,
     },
-    Context, MappedAddress, MyOnceCell, MyRc, MyRefCell, RawMappedAddress, SyncSend,
 };
 
 pub(crate) enum MulticastAddressSource {

@@ -1,11 +1,10 @@
 extern crate libfabric_src;
 
-
 fn main() {
     let out_path = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     let artifacts = libfabric_src::Build::new().build();
-    
+
     // tested: the vendored libfabric 1.22, and 2.3 through 2.7 (items that differ between releases are probed below)
     check_api_version(
         "libfabric",
@@ -65,10 +64,20 @@ fn main() {
             println!("cargo::metadata=version={}.{}.{}", major, minor, revision);
         }
     }
-    println!("cargo::metadata=root={}", artifacts.lib_dir().parent().unwrap_or(artifacts.lib_dir()).display());
+    println!(
+        "cargo::metadata=root={}",
+        artifacts
+            .lib_dir()
+            .parent()
+            .unwrap_or(artifacts.lib_dir())
+            .display()
+    );
     // The directory holding libfabric (lib or lib64) and whether it is linked shared; rofi-sys links the same way.
     println!("cargo::metadata=lib_dir={}", artifacts.lib_dir().display());
-    println!("cargo::metadata=shared={}", if artifacts.shared() { 1 } else { 0 });
+    println!(
+        "cargo::metadata=shared={}",
+        if artifacts.shared() { 1 } else { 0 }
+    );
     println!("cargo::rustc-link-search={}", artifacts.lib_dir().display());
     if artifacts.shared() {
         println!("cargo::rustc-link-lib=dylib=fabric");
@@ -99,11 +108,27 @@ const STRUCT_FIELD_CFGS: &[(&str, &str, &str)] = &[
     ("ofi_cq_xpu_ctx", "fi_cq_attr", "xpu_ctx"),
     ("ofi_cntr_xpu_ctx", "fi_cntr_attr", "xpu_ctx"),
     ("ofi_domain_max_group_id", "fi_domain_attr", "max_group_id"),
-    ("ofi_domain_max_cntr_value", "fi_domain_attr", "max_cntr_value"),
-    ("ofi_domain_max_err_cntr_value", "fi_domain_attr", "max_err_cntr_value"),
-    ("ofi_domain_max_xpu_ctx_cnt", "fi_domain_attr", "max_xpu_ctx_cnt"),
+    (
+        "ofi_domain_max_cntr_value",
+        "fi_domain_attr",
+        "max_cntr_value",
+    ),
+    (
+        "ofi_domain_max_err_cntr_value",
+        "fi_domain_attr",
+        "max_err_cntr_value",
+    ),
+    (
+        "ofi_domain_max_xpu_ctx_cnt",
+        "fi_domain_attr",
+        "max_xpu_ctx_cnt",
+    ),
     // 1.x: a plain field; 2.x: inside an anonymous union (`__bindgen_anon_1.data_progress`)
-    ("ofi_domain_data_progress_flat", "fi_domain_attr", "data_progress"),
+    (
+        "ofi_domain_data_progress_flat",
+        "fi_domain_attr",
+        "data_progress",
+    ),
 ];
 const CONST_CFGS: &[(&str, &str)] = &[
     // (cfg, constant): holds when bindgen generated the constant
@@ -141,12 +166,14 @@ fn struct_body<'a>(squashed: &'a str, name: &str) -> Option<&'a str> {
 }
 
 fn emit_api_cfgs(bindings_path: &std::path::Path) {
-    let bindings = std::fs::read_to_string(bindings_path).expect("Couldn't read the generated bindings");
+    let bindings =
+        std::fs::read_to_string(bindings_path).expect("Couldn't read the generated bindings");
     let squashed: String = bindings.chars().filter(|c| !c.is_whitespace()).collect();
     // If the structs and constants cannot be found at all, the layout of the bindings is not what this parser expects;
     // stop here instead of reporting every optional item as absent (which would silently turn flags into 0).
     assert!(
-        struct_body(&squashed, "fi_info").is_some() && squashed.contains("pubconstFI_MAJOR_VERSION:"),
+        struct_body(&squashed, "fi_info").is_some()
+            && squashed.contains("pubconstFI_MAJOR_VERSION:"),
         "could not parse the generated libfabric bindings at {} to detect optional items",
         bindings_path.display()
     );
@@ -160,7 +187,10 @@ fn emit_api_cfgs(bindings_path: &std::path::Path) {
                     present.push(*cfg);
                 }
             }
-            None => println!("cargo::warning=struct {} not found in the generated bindings; treating {} as absent", struct_name, cfg),
+            None => println!(
+                "cargo::warning=struct {} not found in the generated bindings; treating {} as absent",
+                struct_name, cfg
+            ),
         }
     }
     for (cfg, constant) in CONST_CFGS {

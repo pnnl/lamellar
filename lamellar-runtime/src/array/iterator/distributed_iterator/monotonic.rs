@@ -1,4 +1,4 @@
-use crate::array::iterator::{distributed_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, distributed_iterator::*};
 
 /// `Monotonic` is an iterator that produces elements in a monotonically increasing order based on the index of the elements in the input iterator.
 #[derive(Clone, Debug)]

@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::{
-    mr::MappedMemoryRegionKey, RemoteMemAddrSlice, RemoteMemAddrSliceMut, RemoteMemoryAddress,
+    RemoteMemAddrSlice, RemoteMemAddrSliceMut, RemoteMemoryAddress, mr::MappedMemoryRegionKey,
 };
 
 unsafe impl Send for IoVec<'_> {}

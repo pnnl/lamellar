@@ -95,7 +95,9 @@ macro_rules! create_fetch_add_tests {
 create_fetch_add_tests!(
     (UnsafeArray, LocalLockArray, AtomicArray), // (UnsafeArray, AtomicArray, GenericAtomicArray, LocalLockArray),
     ("Block", "Cyclic"),
-    (u8, u16, u32, u128, usize, i8, i16, i32, i128, isize, f32, f64),
+    (
+        u8, u16, u32, u128, usize, i8, i16, i32, i128, isize, f32, f64
+    ),
     (2, 3, 4),
     (4, 19, 128)
 );

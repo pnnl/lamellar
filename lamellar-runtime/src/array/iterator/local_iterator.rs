@@ -34,13 +34,13 @@ use zip::*;
 
 pub(crate) use consumer::*;
 
-use crate::array::iterator::{private::*, Schedule};
+use crate::LamellarTeam;
+use crate::array::iterator::{Schedule, private::*};
 use crate::array::{
-    operations::{ArrayOps, ElementArithmeticOps},
     AsyncTeamFrom, Distribution, InnerArray, LamellarArray,
+    operations::{ArrayOps, ElementArithmeticOps},
 };
 use crate::memregion::Dist;
-use crate::LamellarTeam;
 
 use crate::active_messaging::SyncSend;
 
@@ -1023,10 +1023,8 @@ impl<T: Dist, A: LamellarArray<T>> LocalIter<'_, T, A> {
     }
 }
 
-impl<
-        T: Dist + 'static,
-        A: LamellarArray<T> + LocalIteratorLauncher + SyncSend + Clone + 'static,
-    > LocalIterator for LocalIter<'static, T, A>
+impl<T: Dist + 'static, A: LamellarArray<T> + LocalIteratorLauncher + SyncSend + Clone + 'static>
+    LocalIterator for LocalIter<'static, T, A>
 {
     type Item = &'static T;
     type Array = A;
@@ -1067,10 +1065,8 @@ impl<
     }
 }
 
-impl<
-        T: Dist + 'static,
-        A: LamellarArray<T> + SyncSend + LocalIteratorLauncher + Clone + 'static,
-    > IndexedLocalIterator for LocalIter<'static, T, A>
+impl<T: Dist + 'static, A: LamellarArray<T> + SyncSend + LocalIteratorLauncher + Clone + 'static>
+    IndexedLocalIterator for LocalIter<'static, T, A>
 {
     fn iterator_index(&self, index: usize) -> Option<usize> {
         // println!("{:?} \t LocalIter iterator index {index} {:?}",std::thread::current().id(),self.cur_i);
@@ -1141,10 +1137,8 @@ impl<T: Dist, A: LamellarArray<T>> LocalIterMut<'_, T, A> {
     }
 }
 
-impl<
-        T: Dist + 'static,
-        A: LamellarArray<T> + SyncSend + LocalIteratorLauncher + Clone + 'static,
-    > LocalIterator for LocalIterMut<'static, T, A>
+impl<T: Dist + 'static, A: LamellarArray<T> + SyncSend + LocalIteratorLauncher + Clone + 'static>
+    LocalIterator for LocalIterMut<'static, T, A>
 {
     type Item = &'static mut T;
     type Array = A;
@@ -1184,10 +1178,8 @@ impl<
     }
 }
 
-impl<
-        T: Dist + 'static,
-        A: LamellarArray<T> + SyncSend + LocalIteratorLauncher + Clone + 'static,
-    > IndexedLocalIterator for LocalIterMut<'static, T, A>
+impl<T: Dist + 'static, A: LamellarArray<T> + SyncSend + LocalIteratorLauncher + Clone + 'static>
+    IndexedLocalIterator for LocalIterMut<'static, T, A>
 {
     fn iterator_index(&self, index: usize) -> Option<usize> {
         // println!("{:?} \t LocalIterMut iterator index {index} {:?}",std::thread::current().id(),self.cur_i);

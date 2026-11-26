@@ -13,9 +13,7 @@ use std::mem::MaybeUninit;
 use lamellar_ucx_sys::*;
 use parking_lot::Mutex;
 
-use super::staging::{
-    RawBlock, Staging, StagingBacking, StagingPool, StagingWait, BLOCK_ALIGN,
-};
+use super::staging::{BLOCK_ALIGN, RawBlock, Staging, StagingBacking, StagingPool, StagingWait};
 
 /// Slabs are mapped this big (or bigger, for a block that needs it) until the pool's capacity is reached.
 const SLAB_BYTES: usize = 16 << 20;
@@ -128,15 +126,16 @@ impl StagingBacking for UcxSlabBacking {
         }
         // Bump allocation from the newest slab. Blocks are multiples of BLOCK_ALIGN, so offsets stay aligned.
         if let Some(slab) = set.slabs.last_mut()
-            && slab.used + len <= slab.len {
-                let ptr = (slab.base + slab.used) as *mut u8;
-                slab.used += len;
-                return Some(RawBlock {
-                    ptr,
-                    len,
-                    token: slab.memh as usize,
-                });
-            }
+            && slab.used + len <= slab.len
+        {
+            let ptr = (slab.base + slab.used) as *mut u8;
+            slab.used += len;
+            return Some(RawBlock {
+                ptr,
+                len,
+                token: slab.memh as usize,
+            });
+        }
         // The newest slab is full: map another, as big as the capacity left allows. A forced block (its size class
         // has nothing cached or checked out) goes past the capacity, with a modest slab, so that no size class can be
         // starved by room held as cached blocks of other sizes.
@@ -216,5 +215,8 @@ pub(crate) enum GetWait<'a, 'b> {
     /// Do not issue: the caller will try again from `poll`, where it can wait. For `spawn`.
     TryOnly,
     /// Queue for a block; the task is woken when one is handed over. `slot` keeps the place in the queue.
-    Wait(&'a mut std::task::Context<'b>, &'a mut Option<UcxStagingWait>),
+    Wait(
+        &'a mut std::task::Context<'b>,
+        &'a mut Option<UcxStagingWait>,
+    ),
 }

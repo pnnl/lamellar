@@ -79,10 +79,11 @@ impl<T: ElementOps + 'static> AccessOps<T> for NetworkAtomicArray<T> {
             );
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.array
-                    .mem_region
-                    .atomic_op(self.array.world_pe(pe), offset, AtomicOp::Write(Box::pin(val)));
+            let handle = self.array.mem_region.atomic_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Write(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -100,9 +101,11 @@ impl<T: ElementOps + 'static> AccessOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::Write(Box::pin(val)));
+            self.array.mem_region.atomic_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Write(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -117,9 +120,11 @@ impl<T: ElementOps + 'static> AccessOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::Write(Box::pin(val)));
+            self.array.mem_region.atomic_op_unmanaged(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Write(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -138,10 +143,11 @@ impl<T: ElementOps + 'static> AccessOps<T> for NetworkAtomicArray<T> {
                 .into();
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.array
-                    .mem_region
-                    .atomic_fetch_op(self.array.world_pe(pe), offset, AtomicOp::Write(Box::pin(val)));
+            let handle = self.array.mem_region.atomic_fetch_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Write(Box::pin(val)),
+            );
             ArrayFetchOpHandle {
                 array: self.clone().into(),
                 state: FetchOpState::Network(handle),
@@ -185,10 +191,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
             );
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .array
-                .mem_region
-                .atomic_op(self.array.world_pe(pe), offset, AtomicOp::Sum(Box::pin(val)));
+            let handle = self.array.mem_region.atomic_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Sum(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -207,9 +214,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::Sum(Box::pin(val)));
+            self.array.mem_region.atomic_op_unmanaged(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Sum(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -225,10 +234,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
             );
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .array
-                .mem_region
-                .atomic_op(self.array.world_pe(pe), offset, AtomicOp::Sub(Box::pin(val)));
+            let handle = self.array.mem_region.atomic_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Sub(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -247,9 +257,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::Sub(Box::pin(val)));
+            self.array.mem_region.atomic_op_unmanaged(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Sub(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -263,9 +275,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::Sub(Box::pin(val)));
+            self.array.mem_region.atomic_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Sub(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -278,9 +292,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::Sum(Box::pin(val)));
+            self.array.mem_region.atomic_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Sum(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -295,9 +311,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::Prod(Box::pin(val)));
+            self.array.mem_region.atomic_op_unmanaged(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Prod(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -339,10 +357,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
             );
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .array
-                .mem_region
-                .atomic_op(self.array.world_pe(pe), offset, AtomicOp::Prod(Box::pin(val)));
+            let handle = self.array.mem_region.atomic_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Prod(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -360,9 +379,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::Prod(Box::pin(val)));
+            self.array.mem_region.atomic_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Prod(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -456,10 +477,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
             );
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.array
-                    .mem_region
-                    .atomic_op(self.array.world_pe(pe), offset, AtomicOp::BitAnd(Box::pin(val)));
+            let handle = self.array.mem_region.atomic_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::BitAnd(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -477,9 +499,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::BitAnd(Box::pin(val)));
+            self.array.mem_region.atomic_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::BitAnd(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -494,9 +518,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::BitAnd(Box::pin(val)));
+            self.array.mem_region.atomic_op_unmanaged(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::BitAnd(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -562,10 +588,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
             );
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.array
-                    .mem_region
-                    .atomic_op(self.array.world_pe(pe), offset, AtomicOp::BitOr(Box::pin(val)));
+            let handle = self.array.mem_region.atomic_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::BitOr(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -583,9 +610,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::BitOr(Box::pin(val)));
+            self.array.mem_region.atomic_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::BitOr(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -600,9 +629,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::BitOr(Box::pin(val)));
+            self.array.mem_region.atomic_op_unmanaged(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::BitOr(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -668,10 +699,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
             );
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.array
-                    .mem_region
-                    .atomic_op(self.array.world_pe(pe), offset, AtomicOp::BitXor(Box::pin(val)));
+            let handle = self.array.mem_region.atomic_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::BitXor(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -689,9 +721,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::BitXor(Box::pin(val)));
+            self.array.mem_region.atomic_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::BitXor(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -706,9 +740,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::BitXor(Box::pin(val)));
+            self.array.mem_region.atomic_op_unmanaged(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::BitXor(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -776,10 +812,11 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NetworkAtomicArray<T> {
             );
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.array
-                    .mem_region
-                    .atomic_op(self.array.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+            let handle = self.array.mem_region.atomic_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Min(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -797,9 +834,11 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+            self.array.mem_region.atomic_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Min(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -814,9 +853,11 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+            self.array.mem_region.atomic_op_unmanaged(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Min(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -882,10 +923,11 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NetworkAtomicArray<T> {
             );
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.array
-                    .mem_region
-                    .atomic_op(self.array.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+            let handle = self.array.mem_region.atomic_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Max(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -903,9 +945,11 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_blocking(self.array.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+            self.array.mem_region.atomic_op_blocking(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Max(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -920,9 +964,11 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NetworkAtomicArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+            self.array.mem_region.atomic_op_unmanaged(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Max(Box::pin(val)),
+            );
         } else {
             panic!("invalid index");
         }
@@ -995,10 +1041,12 @@ impl<T: ElementCompareEqOps + 'static> CompareExchangeOps<T> for NetworkAtomicAr
                 .into();
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .array
-                .mem_region
-                .atomic_compare_exchange(self.array.world_pe(pe), offset, current, new);
+            let handle = self.array.mem_region.atomic_compare_exchange(
+                self.array.world_pe(pe),
+                offset,
+                current,
+                new,
+            );
             ArrayResultOpHandle {
                 array: self.clone().into(),
                 state: ResultOpState::Network(handle),
@@ -1021,9 +1069,12 @@ impl<T: ElementCompareEqOps + 'static> CompareExchangeOps<T> for NetworkAtomicAr
                 .block()[0];
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_compare_exchange_blocking(self.array.world_pe(pe), offset, current, new)
+            self.array.mem_region.atomic_compare_exchange_blocking(
+                self.array.world_pe(pe),
+                offset,
+                current,
+                new,
+            )
         } else {
             panic!("invalid index");
         }
@@ -1224,9 +1275,16 @@ pub(crate) fn check_network_atomic_cmd<T: Dist + AmDist + 'static>(
         let name = match cmd {
             ArrayOpCmd::CompareExchange(_) => "compare_exchange".to_string(),
             ArrayOpCmd::CompareExchangeEps(_, _) => "compare_exchange_epsilon".to_string(),
-            other => format!("{:?}", LocalOpKind::from_cmd(other).expect("a read-modify-write op")),
+            other => format!(
+                "{:?}",
+                LocalOpKind::from_cmd(other).expect("a read-modify-write op")
+            ),
         };
-        nic_unsupported_panic(&format!("{:?}", comm.backend()), &name, std::any::type_name::<T>());
+        nic_unsupported_panic(
+            &format!("{:?}", comm.backend()),
+            &name,
+            std::any::type_name::<T>(),
+        );
     }
 }
 
@@ -1601,8 +1659,8 @@ macro_rules! ImplNetworkAtomicOps {
 }
 
 use std::sync::atomic::{
-    AtomicI16, AtomicI32, AtomicI64, AtomicI8, AtomicIsize, AtomicU16, AtomicU32, AtomicU64,
-    AtomicU8, AtomicUsize,
+    AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU16, AtomicU32,
+    AtomicU64, AtomicUsize,
 };
 ImplNetworkAtomicOps!(u8, AtomicU8);
 ImplNetworkAtomicOps!(u16, AtomicU16);
@@ -1620,12 +1678,24 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// backend's atomics are not coherent with CPU atomics.
     pub(crate) fn uses_nic(&self) -> bool {
         use crate::lamellae::CommInfo;
-        !self.array.inner.data.team.lamellae.comm().atomic_domain().is_cpu_coherent()
+        !self
+            .array
+            .inner
+            .data
+            .team
+            .lamellae
+            .comm()
+            .atomic_domain()
+            .is_cpu_coherent()
     }
 
     /// A view of the whole local segment, for the NIC leaf functions.
     fn nic_local_data(&self) -> __NetworkAtomicLocalData<T> {
-        __NetworkAtomicLocalData { array: self.clone(), start_index: 0, end_index: 0 }
+        __NetworkAtomicLocalData {
+            array: self.clone(),
+            start_index: 0,
+            end_index: 0,
+        }
     }
 }
 
@@ -1638,7 +1708,10 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
 
     fn nic_lamellae_name(&self) -> String {
         use crate::lamellae::CommInfo;
-        format!("{:?}", self.array.array.inner.data.team.lamellae.comm().backend())
+        format!(
+            "{:?}",
+            self.array.array.inner.data.team.lamellae.comm().backend()
+        )
     }
 
     /// (world pe, rdma offset) of the element at local index `i` on this PE.
@@ -1719,12 +1792,7 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
                             &raw const current,
                         )
                     } else {
-                        op(
-                            &data[i],
-                            &raw const val,
-                            &raw mut res,
-                            &raw const current,
-                        )
+                        op(&data[i], &raw const val, &raw mut res, &raw const current)
                     }
                 };
                 match success {
@@ -1821,13 +1889,20 @@ macro_rules! nic_by_type {
 /// Performs `kind` on the local element `i` of `array` as a blocking NIC atomic, and returns the old value. Used by the
 /// element accessors (`local_data().at(i)`) when the backend's atomics are not coherent with CPU atomics: a CPU atomic on
 /// the word would not be atomic with respect to the NIC atomics other PEs issue on it.
-pub(crate) fn nic_element_op<T: Dist>(array: &NetworkAtomicArray<T>, i: usize, kind: LocalOpKind, val: T) -> T {
+pub(crate) fn nic_element_op<T: Dist>(
+    array: &NetworkAtomicArray<T>,
+    i: usize,
+    kind: LocalOpKind,
+    val: T,
+) -> T {
     let data = array.nic_local_data();
     nic_by_type!(T, |A| {
         let mut res = val;
         // SAFETY: `val` and `res` are live locals of type `T`, `T` is the integer type `A` wraps, and `i` is an element of
         // this PE's segment (the caller got it from `at`).
-        unsafe { <A as NetworkAtomicOps<T, A>>::nic_local(&data, i, kind, &raw const val, &raw mut res) };
+        unsafe {
+            <A as NetworkAtomicOps<T, A>>::nic_local(&data, i, kind, &raw const val, &raw mut res)
+        };
         res
     })
 }
@@ -1844,7 +1919,13 @@ pub(crate) fn nic_element_compare_exchange<T: Dist>(
         let mut res = new;
         // SAFETY: as in `nic_element_op`; `current` and `new` are live locals of type `T`.
         let ok = unsafe {
-            <A as NetworkAtomicOps<T, A>>::nic_compare_exchange(&data, i, &raw const new, &raw mut res, &raw const current)
+            <A as NetworkAtomicOps<T, A>>::nic_compare_exchange(
+                &data,
+                i,
+                &raw const new,
+                &raw mut res,
+                &raw const current,
+            )
         };
         if ok { Ok(res) } else { Err(res) }
     })

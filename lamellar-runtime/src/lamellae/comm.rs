@@ -19,7 +19,13 @@ pub(crate) mod error;
 pub(crate) mod ofi_mr_cache;
 pub(crate) mod rdma;
 pub(crate) mod slice;
-#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric", feature = "enable-ucx-basic", feature = "enable-ucx"))]
+#[cfg(any(
+    feature = "enable-libfabric-safe-basic",
+    feature = "enable-libfabric-basic",
+    feature = "enable-libfabric",
+    feature = "enable-ucx-basic",
+    feature = "enable-ucx"
+))]
 pub(crate) mod staging;
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
@@ -48,17 +54,16 @@ use crate::lamellae::libfabric_lamellae::comm::LibfabricComm;
 #[cfg(feature = "enable-libfabric-safe-basic")]
 use crate::lamellae::libfabric_safe_basic_lamellae::comm::LibfabricSafeBasicComm;
 
-
 #[cfg(feature = "enable-rofi-c")]
 use crate::lamellae::rofi_c_lamellae::comm::RofiCComm;
+use crate::lamellae::shmem_lamellae::comm::ShmemComm;
 #[cfg(feature = "enable-ucx-basic")]
 use crate::lamellae::ucx_basic_lamellae::comm::UcxBasicComm;
 #[cfg(feature = "enable-ucx")]
 use crate::lamellae::ucx_lamellae::comm::UcxComm;
-use crate::lamellae::shmem_lamellae::comm::ShmemComm;
 use crate::lamellae::{
-    collective::ReduceOp, local_lamellae::comm::LocalComm, shmem_dist_emu_lamellae::comm::ShmemDistEmuComm,
-    AllocationType, SerializedData,
+    AllocationType, SerializedData, collective::ReduceOp, local_lamellae::comm::LocalComm,
+    shmem_dist_emu_lamellae::comm::ShmemDistEmuComm,
 };
 
 use enum_dispatch::enum_dispatch;
@@ -190,15 +195,16 @@ pub(crate) trait CommMem {
 /// backend that overrides `CommProgress::background_flush` with [`background_progress_due`] increments this when
 /// it issues such an operation and decrements it when it completes.
 #[cfg(any(feature = "enable-libfabric", feature = "enable-ucx"))]
-pub(crate) static TRACKED_INFLIGHT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+pub(crate) static TRACKED_INFLIGHT: std::sync::atomic::AtomicIsize =
+    std::sync::atomic::AtomicIsize::new(0);
 
 /// Whether the receive loop's background progress call should run now: always while a tracked operation is in
 /// flight (futures waiting on it rely on this loop), otherwise at most once per millisecond, which keeps wireup
 /// and target-side work going without contending with issuing threads for the progress lock.
 #[cfg(any(feature = "enable-libfabric", feature = "enable-ucx"))]
 pub(crate) fn background_progress_due() -> bool {
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
     const FLOOR_NS: u64 = 1_000_000;
     if TRACKED_INFLIGHT.load(Ordering::Relaxed) > 0 {
         return true;
@@ -210,7 +216,11 @@ pub(crate) fn background_progress_due() -> bool {
     if CALLS.fetch_add(1, Ordering::Relaxed) & 7 != 0 {
         return false;
     }
-    let now = START.get_or_init(std::time::Instant::now).elapsed().as_nanos() as u64 + 1;
+    let now = START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_nanos() as u64
+        + 1;
     if now.saturating_sub(LAST.load(Ordering::Relaxed)) < FLOOR_NS {
         return false;
     }
@@ -227,7 +237,8 @@ pub(crate) fn background_progress_due() -> bool {
 /// The task it runs is whatever the executor picks next, on top of the waiting collective.  The blocking waits that such a
 /// task can reach (a Darc drop's barrier, one-sided completions) therefore must not wait for collectives: they use
 /// `wait_rma`, not `wait`.
-static BLOCKING_PROGRESS: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> = std::sync::OnceLock::new();
+static BLOCKING_PROGRESS: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> =
+    std::sync::OnceLock::new();
 
 /// Install the blocking-wait callback for the single-thread executor (the other executors have other threads that serve
 /// messages while one thread waits).

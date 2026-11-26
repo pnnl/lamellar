@@ -1,6 +1,6 @@
 #![allow(unused_unsafe)]
-use lamellar::array::prelude::*;
 use lamellar::ScatterInput;
+use lamellar::array::prelude::*;
 
 macro_rules! initialize_array {
     (UnsafeArray,$array:ident,$init_val:ident) => {

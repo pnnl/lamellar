@@ -1,15 +1,15 @@
 use std::collections::HashMap;
-use std::sync::atomic::AtomicUsize;
 use std::sync::LazyLock;
+use std::sync::atomic::AtomicUsize;
 
 use crate::active_messaging::registered_active_message::{
-    AmHeader, AmId, DataHeader, UnitHeader, AMS_EXECS, AM_HEADER_LEN, DATA_HEADER_LEN,
-    UNIT_HEADER_LEN,
+    AM_HEADER_LEN, AMS_EXECS, AmHeader, AmId, DATA_HEADER_LEN, DataHeader, UNIT_HEADER_LEN,
+    UnitHeader,
 };
 use crate::active_messaging::*;
 use crate::lamellae::{
-    comm::{error::AllocError, CommInfo},
     Lamellae, LamellaeUtil, Ser, SerializeHeader, SerializedData,
+    comm::{CommInfo, error::AllocError},
 };
 use direct_batcher::{MyAmHeader, MyDataHeader, MyUnitHeader};
 use zerocopy::*;
@@ -34,7 +34,6 @@ use team_am_batcher::TeamAmBatcher;
 
 pub(crate) mod vec_team_am_batcher;
 use vec_team_am_batcher::VecTeamAmBatcher;
-
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq, Debug)]
 pub(crate) enum StatCmd {

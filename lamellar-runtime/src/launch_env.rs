@@ -45,7 +45,9 @@ fn configure_with(
         if let Some(bytes) = memory_bytes() {
             command.env("FI_MR_CACHE_MAX_SIZE", bytes.to_string());
         } else {
-            eprintln!("Warning: unable to determine parent system memory for FI_MR_CACHE_MAX_SIZE; using provider default");
+            eprintln!(
+                "Warning: unable to determine parent system memory for FI_MR_CACHE_MAX_SIZE; using provider default"
+            );
         }
     }
 
@@ -73,7 +75,9 @@ fn configure_with(
     {
         // Respect explicitly active UCX hooks; retain the old cache-disable fallback, but before child startup.
         command.env("FI_MR_CACHE_MAX_COUNT", "0");
-        eprintln!("[LAMELLAR WARNING] UCX memory hooks are enabled; disabling libfabric's MR cache for the launched job (FI_MR_CACHE_MAX_COUNT=0)");
+        eprintln!(
+            "[LAMELLAR WARNING] UCX memory hooks are enabled; disabling libfabric's MR cache for the launched job (FI_MR_CACHE_MAX_COUNT=0)"
+        );
     }
 }
 
@@ -203,7 +207,13 @@ mod tests {
     fn missing_memory_query_keeps_provider_default() {
         let mut command = Command::new("unused-test-command");
         command.env_clear();
-        configure_with(&mut command, "libfabric-safe-basic", true, |_| None, || None);
+        configure_with(
+            &mut command,
+            "libfabric-safe-basic",
+            true,
+            |_| None,
+            || None,
+        );
         assert_eq!(value(&command, "FI_MR_CACHE_MAX_SIZE"), None);
         assert_eq!(value(&command, "UCX_MEM_EVENTS"), Some("no".into()));
     }

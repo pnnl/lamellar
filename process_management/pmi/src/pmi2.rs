@@ -1,5 +1,5 @@
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     env,
     hash::{Hash, Hasher},
     sync::RwLock,
@@ -8,7 +8,7 @@ use std::{
 
 use libc::{c_char, size_t};
 
-use crate::pmi::{numeric_job_id, EncDec, ErrorKind, Pmi, PmiError};
+use crate::pmi::{EncDec, ErrorKind, Pmi, PmiError, numeric_job_id};
 macro_rules! check_error {
     ($err_code: expr) => {
         if $err_code as u32 != pmi2_sys::PMI2_SUCCESS {
@@ -298,7 +298,7 @@ impl Pmi for Pmi2 {
             let kvs_key = std::ffi::CString::new(format!("rlibfab-{}-{}", rank, key))
                 .unwrap()
                 .into_raw();
-            
+
             let mut len = 0i32;
             let kvs_val_max_len = pmi2_sys::PMI2_MAX_VALLEN;
             let mut kvs_val: Vec<u8> = vec![0; kvs_val_max_len as usize];

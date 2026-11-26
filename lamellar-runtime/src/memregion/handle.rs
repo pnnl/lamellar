@@ -3,10 +3,10 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use super::SharedMemoryRegion;
+use crate::LamellarTeamRT;
 use crate::lamellae::Remote;
 use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
-use crate::LamellarTeamRT;
 
 use pin_project::{pin_project, pinned_drop};
 

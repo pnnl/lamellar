@@ -1,6 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::{
+    Context, MyOnceCell, MyRc, SyncSend,
     cntr::{Counter, ReadCntr},
     conn_ep::ConnectedEp,
     connless_ep::ConnlessEp,
@@ -12,7 +13,6 @@ use crate::{
     },
     eq::ReadEq,
     fid::{AsRawFid, AsRawTypedFid, AsTypedFid, BorrowedTypedFid, EpRawFid, OwnedEpFid},
-    Context, MyOnceCell, MyRc, SyncSend,
 };
 
 #[cfg(feature = "threading-endpoint")]
@@ -214,9 +214,8 @@ impl<EP, STATE: EpState> TxContextImpl<EP, STATE> {
     }
 
     pub(crate) fn enable(&self) -> Result<(), crate::error::Error> {
-        let err = unsafe {
-            libfabric_sys::inlined_fi_enable(self.as_typed_fid_mut().as_raw_typed_fid())
-        };
+        let err =
+            unsafe { libfabric_sys::inlined_fi_enable(self.as_typed_fid_mut().as_raw_typed_fid()) };
 
         if err != 0 {
             Err(crate::error::Error::from_err_code(
@@ -677,9 +676,8 @@ impl<I, STATE: EpState> RxContextImpl<I, STATE> {
     }
 
     pub(crate) fn enable(&self) -> Result<(), crate::error::Error> {
-        let err = unsafe {
-            libfabric_sys::inlined_fi_enable(self.as_typed_fid_mut().as_raw_typed_fid())
-        };
+        let err =
+            unsafe { libfabric_sys::inlined_fi_enable(self.as_typed_fid_mut().as_raw_typed_fid()) };
 
         if err != 0 {
             Err(crate::error::Error::from_err_code(

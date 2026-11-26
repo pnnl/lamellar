@@ -345,11 +345,13 @@ impl InnerCQ {
             let mut min_size = 0;
             for pe in 0..self.num_pes {
                 if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock()
-                    && alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
-                        info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
-                        do_alloc = true;
-                        min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
-                    }
+                    && alloc_buf[0].cmd == Cmd::Alloc
+                    && alloc_buf[0].check_hash()
+                {
+                    info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
+                    do_alloc = true;
+                    min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
+                }
             }
             if do_alloc {
                 info!(
@@ -574,7 +576,8 @@ impl InnerCQ {
                     let dst_data = dst_data_full.comm_slice_at_byte_offset::<u8>(0, data_len);
                     let magic_data = dst_data_full.comm_slice_at_byte_offset::<u64>(data_len, 1);
 
-                    if let Ok(rt_data) = comm.rt_alloc_uninit(data_len, std::mem::align_of::<u8>()) {
+                    if let Ok(rt_data) = comm.rt_alloc_uninit(data_len, std::mem::align_of::<u8>())
+                    {
                         let mut data_slice = rt_data.as_comm_slice::<u8>();
                         data_slice.copy_from_slice(&data);
                         put_amt.fetch_add(data_len, Ordering::Relaxed);
@@ -696,21 +699,19 @@ impl InnerCQ {
             for pe in 0..self.num_pes {
                 if pe == self.my_pe {
                     while !my_alloc_buf[0].check_hash() || my_alloc_buf[0].cmd != Cmd::Clear {
-                        if my_alloc_buf[0].cmd == Cmd::Alloc
-                            && my_alloc_buf[0].daddr > alloc_id {
-                                new_alloc = true;
-                                break;
-                            }
+                        if my_alloc_buf[0].cmd == Cmd::Alloc && my_alloc_buf[0].daddr > alloc_id {
+                            new_alloc = true;
+                            break;
+                        }
                         crate::utils::yield_now().await;
                     }
                 } else {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Clear {
-                        if alloc_buf[0].cmd == Cmd::Alloc
-                            && alloc_buf[0].daddr > alloc_id {
-                                new_alloc = true;
-                                break;
-                            }
+                        if alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].daddr > alloc_id {
+                            new_alloc = true;
+                            break;
+                        }
                         crate::utils::yield_now().await;
                     }
                 }
@@ -1030,105 +1031,105 @@ impl CQPut {
             }
             for src in 0..num_pes {
                 if src != my_pe
-                    && let Some(cmd) = self.cq.ready(src) {
-                        debug!("recv_data {:?}", cmd);
-                        match cmd.cmd {
-                            Cmd::Alloc => panic!("should not encounter alloc here"),
-                            Cmd::Panic => panic!("should not encounter panic here"),
-                            Cmd::Clear | Cmd::Release | Cmd::Free | Cmd::Ready => {
-                                panic!(
-                                    "should not be possible to see cmd clear, release, free, or ready here"
-                                )
-                            }
-                            Cmd::Tx => {
-                                let msg_id = MSG_ID.fetch_add(1, Ordering::SeqCst);
-                                let size = cmd.dsize;
-                                debug!("got tx from {src} size={size} msg_id={msg_id}");
+                    && let Some(cmd) = self.cq.ready(src)
+                {
+                    debug!("recv_data {:?}", cmd);
+                    match cmd.cmd {
+                        Cmd::Alloc => panic!("should not encounter alloc here"),
+                        Cmd::Panic => panic!("should not encounter panic here"),
+                        Cmd::Clear | Cmd::Release | Cmd::Free | Cmd::Ready => {
+                            panic!(
+                                "should not be possible to see cmd clear, release, free, or ready here"
+                            )
+                        }
+                        Cmd::Tx => {
+                            let msg_id = MSG_ID.fetch_add(1, Ordering::SeqCst);
+                            let size = cmd.dsize;
+                            debug!("got tx from {src} size={size} msg_id={msg_id}");
 
-                                // INLINE: allocate recv buffer on the recv_data thread so Ready
-                                // is sent without depending on io_task scheduling.  This breaks
-                                // the circular starvation where Phase-2 sender tasks occupy all
-                                // threads while waiting for Ready messages that only io_tasks
-                                // could send.
-                                let mut ser_data = loop {
-                                    match self
-                                        .cq
-                                        .comm
-                                        .new_serialized_data(size + std::mem::size_of::<u64>())
-                                    {
-                                        Ok(sd) => break sd,
-                                        Err(_) => {
-                                            debug!(
-                                                "recv_data: waiting for alloc size={size} src={src} msg_id={msg_id}"
-                                            );
-                                            self.cq.send_alloc(size + std::mem::size_of::<u64>()).await;
-                                            self.cq.comm.thread_flush();
-                                            crate::utils::yield_now().await;
-                                        }
-                                    }
-                                };
-
-                                let data_addr = ser_data.ser_data_bytes.usize_addr();
-                                let done_flag_addr = data_addr + size;
-
-                                debug!(
-                                    "recv_data: allocated for src[{src}] size={size} data_addr={data_addr:#x} done_flag_addr={done_flag_addr:#x} msg_id={msg_id}"
-                                );
-
-                                // Zero the done flag before sending Ready so sender can't see
-                                // stale magic from a previous allocation.
-                                unsafe { (done_flag_addr as *mut u64).write_unaligned(0u64) };
-
-                                // INLINE: fire Ready immediately — sender's Phase-2 poll unblocks.
-                                self.cq.send_ready(src, cmd, data_addr);
-                                debug!("recv_data: sent ready to src[{src}] msg_id={msg_id}");
-
-                                // Spawn io_task only for done-flag polling + AM submission.
-                                // By the time this task runs the sender has usually already PUT
-                                // both the data and the magic terminator.
-                                let cq = self.cq.clone();
-                                let lamellae = lamellae.clone();
-                                let scheduler1 = self.scheduler.clone();
-                                let task = async move {
-                                    let magic = cmd.msg_hash as u64;
-                                    let mut timer = std::time::Instant::now();
-                                    loop {
-                                        let val = unsafe {
-                                            (done_flag_addr as *mut u64).read_unaligned()
-                                        };
-                                        if val == magic {
-                                            break;
-                                        }
-                                        if timer.elapsed().as_secs_f64() > 10.0 {
-                                            debug!(
-                                                "msg_id: {msg_id} waiting for done flag from {src} magic={magic:#x} cur={val:#x}"
-                                            );
-                                            timer = std::time::Instant::now();
-                                        }
-                                        cq.comm.thread_flush();
+                            // INLINE: allocate recv buffer on the recv_data thread so Ready
+                            // is sent without depending on io_task scheduling.  This breaks
+                            // the circular starvation where Phase-2 sender tasks occupy all
+                            // threads while waiting for Ready messages that only io_tasks
+                            // could send.
+                            let mut ser_data = loop {
+                                match self
+                                    .cq
+                                    .comm
+                                    .new_serialized_data(size + std::mem::size_of::<u64>())
+                                {
+                                    Ok(sd) => break sd,
+                                    Err(_) => {
+                                        debug!(
+                                            "recv_data: waiting for alloc size={size} src={src} msg_id={msg_id}"
+                                        );
+                                        self.cq.send_alloc(size + std::mem::size_of::<u64>()).await;
+                                        self.cq.comm.thread_flush();
                                         crate::utils::yield_now().await;
                                     }
+                                }
+                            };
 
-                                    // The flag is written after the data has been flushed (see the protocol at the
-                                    // top of this file); the fence orders our reads of the message after seeing it.
-                                    std::sync::atomic::fence(Ordering::Acquire);
+                            let data_addr = ser_data.ser_data_bytes.usize_addr();
+                            let done_flag_addr = data_addr + size;
 
-                                    stats!(PE_RECVS[0][src].fetch_add(1, Ordering::SeqCst));
-                                    debug!(
-                                        "msg_id: {msg_id} done flag received from {src}, submitting remote am"
-                                    );
+                            debug!(
+                                "recv_data: allocated for src[{src}] size={size} data_addr={data_addr:#x} done_flag_addr={done_flag_addr:#x} msg_id={msg_id}"
+                            );
 
-                                    stats!(cq.recv_cnt.fetch_add(1, Ordering::SeqCst));
-                                    scheduler1.submit_remote_am(
-                                        ser_data.drop_payload_bytes(std::mem::size_of::<u64>()),
-                                        &lamellae,
-                                    );
-                                    // No send_free needed: sender freed source after put_buffer().await
-                                };
-                                self.scheduler.submit_io_task(task);
-                            }
+                            // Zero the done flag before sending Ready so sender can't see
+                            // stale magic from a previous allocation.
+                            unsafe { (done_flag_addr as *mut u64).write_unaligned(0u64) };
+
+                            // INLINE: fire Ready immediately — sender's Phase-2 poll unblocks.
+                            self.cq.send_ready(src, cmd, data_addr);
+                            debug!("recv_data: sent ready to src[{src}] msg_id={msg_id}");
+
+                            // Spawn io_task only for done-flag polling + AM submission.
+                            // By the time this task runs the sender has usually already PUT
+                            // both the data and the magic terminator.
+                            let cq = self.cq.clone();
+                            let lamellae = lamellae.clone();
+                            let scheduler1 = self.scheduler.clone();
+                            let task = async move {
+                                let magic = cmd.msg_hash as u64;
+                                let mut timer = std::time::Instant::now();
+                                loop {
+                                    let val =
+                                        unsafe { (done_flag_addr as *mut u64).read_unaligned() };
+                                    if val == magic {
+                                        break;
+                                    }
+                                    if timer.elapsed().as_secs_f64() > 10.0 {
+                                        debug!(
+                                            "msg_id: {msg_id} waiting for done flag from {src} magic={magic:#x} cur={val:#x}"
+                                        );
+                                        timer = std::time::Instant::now();
+                                    }
+                                    cq.comm.thread_flush();
+                                    crate::utils::yield_now().await;
+                                }
+
+                                // The flag is written after the data has been flushed (see the protocol at the
+                                // top of this file); the fence orders our reads of the message after seeing it.
+                                std::sync::atomic::fence(Ordering::Acquire);
+
+                                stats!(PE_RECVS[0][src].fetch_add(1, Ordering::SeqCst));
+                                debug!(
+                                    "msg_id: {msg_id} done flag received from {src}, submitting remote am"
+                                );
+
+                                stats!(cq.recv_cnt.fetch_add(1, Ordering::SeqCst));
+                                scheduler1.submit_remote_am(
+                                    ser_data.drop_payload_bytes(std::mem::size_of::<u64>()),
+                                    &lamellae,
+                                );
+                                // No send_free needed: sender freed source after put_buffer().await
+                            };
+                            self.scheduler.submit_io_task(task);
                         }
                     }
+                }
             }
 
             comm.background_flush();

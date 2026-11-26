@@ -3,10 +3,10 @@
 use crate::field_info::FieldInfo;
 use crate::gen_am::*;
 use crate::replace::{LamellarDSLReplace, ReplaceSelf};
-use crate::{get_impl_method, type_name, AmType};
+use crate::{AmType, get_impl_method, type_name};
 
 use proc_macro2::Span;
-use quote::{format_ident, quote, quote_spanned, ToTokens};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::fold::Fold;
 use syn::spanned::Spanned;
 

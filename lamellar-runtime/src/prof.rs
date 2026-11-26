@@ -306,7 +306,9 @@ impl MyTimer {
                 s = stripped;
             } else if let Some((prefix, index)) = s.rsplit_once("::{closure#") {
                 match index.strip_suffix('}') {
-                    Some(index) if !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit()) => {
+                    Some(index)
+                        if !index.is_empty() && index.bytes().all(|c| c.is_ascii_digit()) =>
+                    {
                         s = prefix;
                     }
                     _ => break,
@@ -613,7 +615,8 @@ mod symbol_tests {
             "{path:?}"
         );
         assert!(
-            path.iter().all(|name| !name.contains('[') && !name.ends_with("::")),
+            path.iter()
+                .all(|name| !name.contains('[') && !name.ends_with("::")),
             "{path:?}"
         );
     }

@@ -1,8 +1,8 @@
 use std::{
     collections::HashMap,
     sync::{
-        atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicIsize, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -11,16 +11,16 @@ use tracing::{debug, trace};
 
 use crate::{
     lamellae::{
+        AllocError, AllocResult, CommAlloc, CommAllocAddr, CommAllocInner,
         calc_alloc_padding_size_align, decode_padding, decode_ref_count, decrement_ref_count,
-        encode_ref_count_and_padding, increment_ref_count, AllocError, AllocResult, CommAlloc,
-        CommAllocAddr, CommAllocInner,
+        encode_ref_count_and_padding, increment_ref_count,
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
 
 use crate::lamellae::shmem_utils::{
-    attach_memfd_segment, attach_shmem_segment, attach_xpmem_peer, create_xpmem_segment, set_pes_on_node, use_xpmem,
-    ShmemSegment, NO_TOKEN,
+    NO_TOKEN, ShmemSegment, attach_memfd_segment, attach_shmem_segment, attach_xpmem_peer,
+    create_xpmem_segment, set_pes_on_node, use_xpmem,
 };
 
 /// Bytes at the start of an xpmem allocation's small shared segment: four `AtomicIsize` counters (three
@@ -45,11 +45,15 @@ enum Layout {
 fn layout() -> Layout {
     static L: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
     *L.get_or_init(|| {
-        let l = std::env::var("LAMELLAR_SHMEM_LAYOUT").map(|v| v.to_ascii_lowercase()).ok();
+        let l = std::env::var("LAMELLAR_SHMEM_LAYOUT")
+            .map(|v| v.to_ascii_lowercase())
+            .ok();
         if l.as_deref() == Some("shared") {
             return Layout::Shared;
         }
-        let b = std::env::var("LAMELLAR_ON_NODE_SHM_BACKING").map(|v| v.to_ascii_lowercase()).ok();
+        let b = std::env::var("LAMELLAR_ON_NODE_SHM_BACKING")
+            .map(|v| v.to_ascii_lowercase())
+            .ok();
         if b.as_deref() == Some("xpmem") && use_xpmem() {
             Layout::Xpmem
         } else {
@@ -133,7 +137,9 @@ impl Drop for ShmemDistEmuHandle {
             }
             drop(owner);
         };
-        let _ = std::thread::Builder::new().name("shmem-xpmem-free".into()).spawn(job);
+        let _ = std::thread::Builder::new()
+            .name("shmem-xpmem-free".into())
+            .spawn(job);
     }
 }
 
@@ -163,8 +169,12 @@ pub(crate) struct ShmemDistEmuAlloc {
 impl std::fmt::Debug for ShmemDistEmuAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.base_ptr.add(self.fabric_ref_cnt_offset).cast::<usize>())
-                .load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(
+                self.base_ptr
+                    .add(self.fabric_ref_cnt_offset)
+                    .cast::<usize>(),
+            )
+            .load(Ordering::SeqCst)
         };
 
         let mut temp = f.debug_struct("ShmemDistEmuAlloc");
@@ -424,7 +434,8 @@ impl ShmemDistEmuAlloc {
         let ref_cnt_offset = ((self.start() - self.base_ptr as usize) + self.num_bytes())
             - std::mem::size_of::<AtomicUsize>();
         let encoded_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.base_ptr.add(ref_cnt_offset).cast::<usize>()).load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(self.base_ptr.add(ref_cnt_offset).cast::<usize>())
+                .load(Ordering::SeqCst)
         };
         let padding = decode_padding(encoded_ref_count);
 
@@ -462,25 +473,37 @@ impl ShmemDistEmuAlloc {
     }
 
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.fabric_ref_cnt_offset).cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(
+                self.base_ptr
+                    .add(self.fabric_ref_cnt_offset)
+                    .cast::<usize>(),
+            )
+        };
         increment_ref_count(ref_count)
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.fabric_ref_cnt_offset).cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(
+                self.base_ptr
+                    .add(self.fabric_ref_cnt_offset)
+                    .cast::<usize>(),
+            )
+        };
         decrement_ref_count(ref_count)
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>())
+        };
         increment_ref_count(ref_count)
     }
     pub(crate) fn decrement_rt_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>())
+        };
         decrement_ref_count(ref_count)
     }
 
@@ -526,18 +549,30 @@ impl ShmemDistEmuAlloc {
     // ShmemDistEmuAllocator::barrier(), which is a single global barrier shared across
     // all concurrent allocations and would cross-talk between unrelated collectives.
     fn coll_barrier_atomic(&self) -> &AtomicUsize {
-        unsafe { AtomicUsize::from_ptr(self.shmem.base_ptr().add(self.coll_meta_offset).cast::<usize>()) }
+        unsafe {
+            AtomicUsize::from_ptr(
+                self.shmem
+                    .base_ptr()
+                    .add(self.coll_meta_offset)
+                    .cast::<usize>(),
+            )
+        }
     }
 
     // Per-root index register: which offset (in elements) within the root's data
     // the current collective op is targeting.
     fn coll_index_atomic(&self, pe: usize) -> &AtomicUsize {
         unsafe {
-            AtomicUsize::from_ptr(self.shmem.base_ptr().add(
-                self.coll_meta_offset
-                    + std::mem::size_of::<AtomicUsize>()
-                    + pe * std::mem::size_of::<AtomicUsize>(),
-            ).cast::<usize>())
+            AtomicUsize::from_ptr(
+                self.shmem
+                    .base_ptr()
+                    .add(
+                        self.coll_meta_offset
+                            + std::mem::size_of::<AtomicUsize>()
+                            + pe * std::mem::size_of::<AtomicUsize>(),
+                    )
+                    .cast::<usize>(),
+            )
         }
     }
 
@@ -635,7 +670,11 @@ impl OneSidedShmemDistEmuAlloc {
     pub(crate) fn start(&self) -> usize {
         self.data as usize
     }
-    pub(crate) fn sub_alloc(&self, offset: usize, len: usize) -> AllocResult<OneSidedShmemDistEmuAlloc> {
+    pub(crate) fn sub_alloc(
+        &self,
+        offset: usize,
+        len: usize,
+    ) -> AllocResult<OneSidedShmemDistEmuAlloc> {
         if offset + len > self.data_num_bytes {
             return Err(AllocError::InvalidSubAlloc(offset, len));
         }
@@ -675,7 +714,11 @@ fn attach_to_shmem(
 ) -> ShmemDistEmuHandle {
     let segment = attach_shmem_segment(job_id, size, align, id, header, create);
     trace!("shmem inited {:?} {:?}", id, segment.base_ptr());
-    ShmemDistEmuHandle { base_addr: segment.base_ptr(), shmem: Some(segment), xp: None }
+    ShmemDistEmuHandle {
+        base_addr: segment.base_ptr(),
+        shmem: Some(segment),
+        xp: None,
+    }
 }
 
 pub(crate) struct ShmemDistEmuAllocator {
@@ -741,31 +784,42 @@ impl ShmemDistEmuAllocator {
         ShmemDistEmuAllocator {
             _shmem: shmem,
             mutex: base_ptr.cast::<AtomicIsize>(),
-            id: unsafe { base_ptr.add(std::mem::size_of::<AtomicIsize>()).cast::<AtomicUsize>() },
+            id: unsafe {
+                base_ptr
+                    .add(std::mem::size_of::<AtomicIsize>())
+                    .cast::<AtomicUsize>()
+            },
             barrier1: unsafe {
                 base_ptr
-                    .add(std::mem::size_of::<AtomicIsize>() + std::mem::size_of::<AtomicUsize>()).cast::<usize>()
+                    .add(std::mem::size_of::<AtomicIsize>() + std::mem::size_of::<AtomicUsize>())
+                    .cast::<usize>()
             },
             barrier2: unsafe {
-                base_ptr.add(
-                    std::mem::size_of::<AtomicIsize>()
-                        + std::mem::size_of::<AtomicUsize>()
-                        + std::mem::size_of::<usize>() * num_pes,
-                ).cast::<usize>()
+                base_ptr
+                    .add(
+                        std::mem::size_of::<AtomicIsize>()
+                            + std::mem::size_of::<AtomicUsize>()
+                            + std::mem::size_of::<usize>() * num_pes,
+                    )
+                    .cast::<usize>()
             },
             tokens: unsafe {
-                base_ptr.add(
-                    std::mem::size_of::<AtomicIsize>()
-                        + std::mem::size_of::<AtomicUsize>()
-                        + std::mem::size_of::<usize>() * num_pes * 2,
-                ).cast::<AtomicU64>()
+                base_ptr
+                    .add(
+                        std::mem::size_of::<AtomicIsize>()
+                            + std::mem::size_of::<AtomicUsize>()
+                            + std::mem::size_of::<usize>() * num_pes * 2,
+                    )
+                    .cast::<AtomicU64>()
             },
             status: unsafe {
-                base_ptr.add(
-                    std::mem::size_of::<AtomicIsize>()
-                        + std::mem::size_of::<AtomicUsize>()
-                        + std::mem::size_of::<usize>() * num_pes * 3,
-                ).cast::<AtomicU64>()
+                base_ptr
+                    .add(
+                        std::mem::size_of::<AtomicIsize>()
+                            + std::mem::size_of::<AtomicUsize>()
+                            + std::mem::size_of::<usize>() * num_pes * 3,
+                    )
+                    .cast::<AtomicU64>()
             },
             // barrier3: unsafe { base_ptr.add(std::mem::size_of::<AtomicUsize>() + std::mem::size_of::<usize>()) as *mut usize + std::mem::size_of::<usize>()*num_pes*2},
             my_pe: pe,
@@ -781,9 +835,13 @@ impl ShmemDistEmuAllocator {
     pub(crate) unsafe fn barrier(&self) {
         let _allocs = self.allocs.read();
         // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; `AtomicUsize` has the layout of `usize`, and all accesses go through atomic loads and stores because other PEs write these words concurrently.
-        let barrier1 = unsafe { std::slice::from_raw_parts(self.barrier1.cast::<AtomicUsize>(), self.num_pes) };
+        let barrier1 = unsafe {
+            std::slice::from_raw_parts(self.barrier1.cast::<AtomicUsize>(), self.num_pes)
+        };
         // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; `AtomicUsize` has the layout of `usize`, and all accesses go through atomic loads and stores because other PEs write these words concurrently.
-        let barrier2 = unsafe { std::slice::from_raw_parts(self.barrier2.cast::<AtomicUsize>(), self.num_pes) };
+        let barrier2 = unsafe {
+            std::slice::from_raw_parts(self.barrier2.cast::<AtomicUsize>(), self.num_pes)
+        };
         // Wait for all PEs to reach this point
 
         for i in 0..self.num_pes {
@@ -795,7 +853,10 @@ impl ShmemDistEmuAllocator {
             // SAFETY: `self.id` points to an aligned `AtomicUsize` inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and it is only accessed atomically.
             unsafe { (*self.id).fetch_add(1, Ordering::SeqCst) };
             // SAFETY: `self.id` points to an aligned `AtomicUsize` inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and it is only accessed atomically.
-            barrier1[self.my_pe].store(unsafe { (*self.id).load(Ordering::SeqCst) }, Ordering::SeqCst);
+            barrier1[self.my_pe].store(
+                unsafe { (*self.id).load(Ordering::SeqCst) },
+                Ordering::SeqCst,
+            );
         }
         while barrier1[0].load(Ordering::SeqCst) == 0 {
             std::thread::yield_now();
@@ -816,9 +877,15 @@ impl ShmemDistEmuAllocator {
                 .fetch_add(self.num_pes as isize, Ordering::SeqCst);
         }
         // SAFETY: `self.mutex` is non-null (base of the shared `alloc` segment, kept mapped by `_shmem`) and points to an aligned `AtomicIsize` that is only accessed atomically.
-        unsafe { self.mutex.as_ref() }.unwrap().fetch_sub(1, Ordering::SeqCst);
+        unsafe { self.mutex.as_ref() }
+            .unwrap()
+            .fetch_sub(1, Ordering::SeqCst);
         // SAFETY: `self.mutex` is non-null (base of the shared `alloc` segment, kept mapped by `_shmem`) and points to an aligned `AtomicIsize` that is only accessed atomically.
-        while unsafe { self.mutex.as_ref() }.unwrap().load(Ordering::SeqCst) != 0 {}
+        while unsafe { self.mutex.as_ref() }
+            .unwrap()
+            .load(Ordering::SeqCst)
+            != 0
+        {}
         // Reset barrier
         barrier1[self.my_pe].store(0, Ordering::SeqCst);
         for i in 0..self.num_pes {
@@ -832,12 +899,21 @@ impl ShmemDistEmuAllocator {
     //#[tracing::instrument(skip_all, level = "debug")]
     /// # Safety
     /// Same as `barrier`: every PE in `pes` must call this collectively, and the shared `alloc` segment must be attached and used only through this protocol.
-    pub(crate) unsafe fn alloc(&self, data_size: usize, align: usize, pes: &[usize]) -> ShmemDistEmuAlloc {
+    pub(crate) unsafe fn alloc(
+        &self,
+        data_size: usize,
+        align: usize,
+        pes: &[usize],
+    ) -> ShmemDistEmuAlloc {
         let mut allocs = self.allocs.write();
         // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; `AtomicUsize` has the layout of `usize`, and all accesses go through atomic loads and stores because other PEs write these words concurrently.
-        let barrier1 = unsafe { std::slice::from_raw_parts(self.barrier1.cast::<AtomicUsize>(), self.num_pes) };
+        let barrier1 = unsafe {
+            std::slice::from_raw_parts(self.barrier1.cast::<AtomicUsize>(), self.num_pes)
+        };
         // SAFETY: the `barrier1`/`barrier2` pointers address `num_pes` usizes inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and they are aligned by construction in `new`; `AtomicUsize` has the layout of `usize`, and all accesses go through atomic loads and stores because other PEs write these words concurrently.
-        let barrier2 = unsafe { std::slice::from_raw_parts(self.barrier2.cast::<AtomicUsize>(), self.num_pes) };
+        let barrier2 = unsafe {
+            std::slice::from_raw_parts(self.barrier2.cast::<AtomicUsize>(), self.num_pes)
+        };
         // println!("trying to alloc! {:?} {:?} {:?}",self.my_pe, barrier1,barrier2);
         // let barrier3 = std::slice::from_raw_parts_mut(self.barrier1, self.num_pes) ;
         let mut sub_alloc_pe_id = None;
@@ -910,53 +986,75 @@ impl ShmemDistEmuAllocator {
                 set_pes_on_node(n);
             }
             // SAFETY: same collective, attached-segment contract as this fn's own; the sizes describe this allocation.
-            let r = unsafe { self.try_xpmem_alloc(mode, pes, sub_alloc_pe_id, size, align, coll_meta_size, alloc_id) };
+            let r = unsafe {
+                self.try_xpmem_alloc(
+                    mode,
+                    pes,
+                    sub_alloc_pe_id,
+                    size,
+                    align,
+                    coll_meta_size,
+                    alloc_id,
+                )
+            };
             set_pes_on_node(1);
             r
         } else {
             None
         };
-        let (shmem, my_base_ptr, coll_meta_offset, global_len) = if let Some((shmem, my_base_ptr)) = xp {
-            (shmem, my_base_ptr, XP_META_OFF, XP_META_OFF + coll_meta_size)
-        } else {
-            // extra shmem-local (not shared with other allocations) space for this
-            // allocation's own collective barrier generation counter + one index
-            // register per potential root PE
-            let coll_meta_offset = size * n;
-            let shmem = attach_to_shmem(
-                n,
-                self.job_id,
-                size * n + coll_meta_size,
-                align,
-                &alloc_id.to_string(),
-                alloc_id,
-                sub_alloc_pe_id == 0,
-            );
-            // SAFETY: the segment holds `size * n + coll_meta_size` bytes and `sub_alloc_pe_id < n`, so the offset stays inside it.
-            let my_base_ptr = unsafe { shmem.base_ptr().add(size * sub_alloc_pe_id) };
-            barrier2[self.my_pe].store(my_base_ptr as usize, Ordering::SeqCst); //save the start of my segment in my address space
+        let (shmem, my_base_ptr, coll_meta_offset, global_len) =
+            if let Some((shmem, my_base_ptr)) = xp {
+                (
+                    shmem,
+                    my_base_ptr,
+                    XP_META_OFF,
+                    XP_META_OFF + coll_meta_size,
+                )
+            } else {
+                // extra shmem-local (not shared with other allocations) space for this
+                // allocation's own collective barrier generation counter + one index
+                // register per potential root PE
+                let coll_meta_offset = size * n;
+                let shmem = attach_to_shmem(
+                    n,
+                    self.job_id,
+                    size * n + coll_meta_size,
+                    align,
+                    &alloc_id.to_string(),
+                    alloc_id,
+                    sub_alloc_pe_id == 0,
+                );
+                // SAFETY: the segment holds `size * n + coll_meta_size` bytes and `sub_alloc_pe_id < n`, so the offset stays inside it.
+                let my_base_ptr = unsafe { shmem.base_ptr().add(size * sub_alloc_pe_id) };
+                barrier2[self.my_pe].store(my_base_ptr as usize, Ordering::SeqCst); //save the start of my segment in my address space
 
-            if sub_alloc_pe_id == 0 {
-                // SAFETY: `coll_meta_offset..+coll_meta_size` lies inside the segment (see its size above) and no other PE
-                // touches the counters before the barrier below, which this PE (the leader) reaches only after the fill.
-                let coll_meta = unsafe {
-                    std::slice::from_raw_parts_mut(shmem.base_ptr().add(coll_meta_offset), coll_meta_size)
-                };
-                coll_meta.fill(0);
-            }
+                if sub_alloc_pe_id == 0 {
+                    // SAFETY: `coll_meta_offset..+coll_meta_size` lies inside the segment (see its size above) and no other PE
+                    // touches the counters before the barrier below, which this PE (the leader) reaches only after the fill.
+                    let coll_meta = unsafe {
+                        std::slice::from_raw_parts_mut(
+                            shmem.base_ptr().add(coll_meta_offset),
+                            coll_meta_size,
+                        )
+                    };
+                    coll_meta.fill(0);
+                }
 
-            //temporarily use the first element of the shared segment as a counter barrier
-            // SAFETY: the segment base is non-null, page aligned and large enough for one `AtomicIsize`, which every
-            // PE of the allocation only accesses atomically.
-            let cnt = unsafe { AtomicIsize::from_ptr(shmem.base_ptr().cast::<isize>()) };
-            if sub_alloc_pe_id == 0 {
-                cnt.fetch_add(pes.len() as isize, Ordering::SeqCst);
-            }
-            cnt.fetch_sub(1, Ordering::SeqCst);
-            while cnt.load(Ordering::SeqCst) != 0 {}
-            (shmem, my_base_ptr, coll_meta_offset, size * n)
-        };
-        let addrs = barrier2.iter().map(|a| a.load(Ordering::SeqCst)).collect::<Vec<usize>>();
+                //temporarily use the first element of the shared segment as a counter barrier
+                // SAFETY: the segment base is non-null, page aligned and large enough for one `AtomicIsize`, which every
+                // PE of the allocation only accesses atomically.
+                let cnt = unsafe { AtomicIsize::from_ptr(shmem.base_ptr().cast::<isize>()) };
+                if sub_alloc_pe_id == 0 {
+                    cnt.fetch_add(pes.len() as isize, Ordering::SeqCst);
+                }
+                cnt.fetch_sub(1, Ordering::SeqCst);
+                while cnt.load(Ordering::SeqCst) != 0 {}
+                (shmem, my_base_ptr, coll_meta_offset, size * n)
+            };
+        let addrs = barrier2
+            .iter()
+            .map(|a| a.load(Ordering::SeqCst))
+            .collect::<Vec<usize>>();
         trace!(
             "attached {:?} {:?} my offset: {:?}",
             self.my_pe,
@@ -972,7 +1070,9 @@ impl ShmemDistEmuAllocator {
         barrier2[self.my_pe].store(0, Ordering::SeqCst);
         if sub_alloc_pe_id == 0 {
             // SAFETY: `self.mutex` is non-null (base of the shared `alloc` segment, kept mapped by `_shmem`) and points to an aligned `AtomicIsize` that is only accessed atomically.
-            unsafe { self.mutex.as_ref() }.unwrap().store(0, Ordering::SeqCst);
+            unsafe { self.mutex.as_ref() }
+                .unwrap()
+                .store(0, Ordering::SeqCst);
         }
 
         let alloc = ShmemDistEmuAlloc::new(
@@ -1048,7 +1148,12 @@ impl ShmemDistEmuAllocator {
         let sync = |i: usize| {
             // SAFETY: `i` is one of the few counter indices (0..=2) that fit before `XP_META_OFF`; the counter is aligned
             // and only accessed atomically.
-            let c = unsafe { AtomicIsize::from_ptr(sb.add(i * std::mem::size_of::<AtomicIsize>()).cast::<isize>()) };
+            let c = unsafe {
+                AtomicIsize::from_ptr(
+                    sb.add(i * std::mem::size_of::<AtomicIsize>())
+                        .cast::<isize>(),
+                )
+            };
             if leader {
                 c.fetch_add(n as isize, Ordering::SeqCst);
             }
@@ -1066,15 +1171,30 @@ impl ShmemDistEmuAllocator {
             let (o, t) = create_xpmem_segment(size);
             (Some(o), t)
         } else {
-            match quiet(&mut || attach_memfd_segment(self.job_id, size, align, &pe_seg_id(self.my_pe), alloc_id, true)) {
+            match quiet(&mut || {
+                attach_memfd_segment(
+                    self.job_id,
+                    size,
+                    align,
+                    &pe_seg_id(self.my_pe),
+                    alloc_id,
+                    true,
+                )
+            }) {
                 Some(o) => (Some(o), 1),
                 None => (None, NO_TOKEN),
             }
         };
-        let my_base = owner.as_ref().map_or(std::ptr::null_mut(), |o| o.base_ptr());
+        let my_base = owner
+            .as_ref()
+            .map_or(std::ptr::null_mut(), |o| o.base_ptr());
         let mut ok = token != NO_TOKEN;
         // test hook: LAMELLAR_SHMEM_XPMEM_FAIL_PE=<world pe> makes that PE report a failed setup (exercises the fallback)
-        if std::env::var("LAMELLAR_SHMEM_XPMEM_FAIL_PE").ok().and_then(|v| v.parse::<usize>().ok()) == Some(self.my_pe) {
+        if std::env::var("LAMELLAR_SHMEM_XPMEM_FAIL_PE")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            == Some(self.my_pe)
+        {
             ok = false;
         }
         tokens[self.my_pe].store(token, Ordering::SeqCst);
@@ -1101,7 +1221,16 @@ impl ShmemDistEmuAllocator {
                 } else if tokens[*pe].load(Ordering::SeqCst) == NO_TOKEN {
                     None
                 } else {
-                    quiet(&mut || attach_memfd_segment(self.job_id, size, align, &pe_seg_id(*pe), alloc_id, false))
+                    quiet(&mut || {
+                        attach_memfd_segment(
+                            self.job_id,
+                            size,
+                            align,
+                            &pe_seg_id(*pe),
+                            alloc_id,
+                            false,
+                        )
+                    })
                 }
             } else {
                 None
@@ -1122,7 +1251,9 @@ impl ShmemDistEmuAllocator {
         let all_ok = pes.iter().all(|pe| status[*pe].load(Ordering::SeqCst) == 1);
         if !all_ok {
             if self.my_pe == pes[0] {
-                eprintln!("lamellar: per-PE setup ({mode:?}) of a shmem allocation failed on some PE; using a shared segment for it");
+                eprintln!(
+                    "lamellar: per-PE setup ({mode:?}) of a shmem allocation failed on some PE; using a shared segment for it"
+                );
             }
             // detach everywhere, wait for all, and only then remove the exports
             for p in peers.iter().flatten() {
@@ -1138,7 +1269,13 @@ impl ShmemDistEmuAllocator {
         let handle = ShmemDistEmuHandle {
             base_addr: sb,
             shmem,
-            xp: Some(XpmemSet { deferred: mode == Layout::Xpmem, pe_bases: bases, owner, peers, n }),
+            xp: Some(XpmemSet {
+                deferred: mode == Layout::Xpmem,
+                pe_bases: bases,
+                owner,
+                peers,
+                n,
+            }),
         };
         Some((handle, my_base))
     }

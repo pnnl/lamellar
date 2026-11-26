@@ -1,7 +1,8 @@
 use crate::{
+    Darc,
     active_messaging::{
         batching::{
-            simple_batcher::io_task_stats, BATCHER_AM_PE_RECV_CNTS, BATCHER_AM_PE_SEND_CNTS,
+            BATCHER_AM_PE_RECV_CNTS, BATCHER_AM_PE_SEND_CNTS, simple_batcher::io_task_stats,
         },
         handle::AmHandleInner,
         *,
@@ -14,18 +15,17 @@ use crate::{
     lamellar_request::*,
     lamellar_world::LamellarWorld,
     memregion::{
+        LamellarMemoryRegion, MemoryRegion, RemoteMemoryRegion,
         handle::{FallibleSharedMemoryRegionHandle, SharedMemoryRegionHandle},
         one_sided::OneSidedMemoryRegion,
         shared::SharedMemoryRegion,
-        LamellarMemoryRegion, MemoryRegion, RemoteMemoryRegion,
     },
     scheduler::{
-        work_stealing::{task_finished_to_string, task_launched_to_string},
         LamellarTask, ReqId, Scheduler,
+        work_stealing::{task_finished_to_string, task_launched_to_string},
     },
     utils::print_stats,
     warnings::RuntimeWarning,
-    Darc,
 };
 
 // #[cfg(feature = "nightly")]
@@ -40,8 +40,8 @@ use futures_util::future::join_all;
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashMap;
 use std::marker::PhantomPinned;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc; //, Weak};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use tracing::{debug, trace};
 
@@ -1199,8 +1199,8 @@ impl LamellarTeamRT {
 
         // println!("entering lamellae barrier");
         lamellae.comm().barrier(); // need to make sure barriers are done before we return
-                                   // println!("entering team barrier");
-                                   // team.barrier.barrier();
+        // println!("entering team barrier");
+        // team.barrier.barrier();
         scheduler
             .block_on(Darc::async_try_new_team_darc(team))
             .expect("Failed to create team Darc")
@@ -1511,13 +1511,17 @@ impl LamellarTeamRT {
                             .enumerate()
                             .map(|(i, elem)| (i, *elem == hash))
                             .collect::<Vec<_>>();
-                        println!("[WARNING]  Potential deadlock detected when trying construct a new LamellarTeam.\n\
+                        println!(
+                            "[WARNING]  Potential deadlock detected when trying construct a new LamellarTeam.\n\
                         Creating a team is a collective operation requiring all PEs associated with the Parent Team (or LamellarWorld) to enter the call, not just the PEs that will be part of the new team.\n\
                         The following indicates which PEs have not entered the call: {:?}\n\
                         The deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
                         To view backtrace set RUST_LIB_BACKTRACE=1\n\
-                        {}",status,config().deadlock_warning_timeout,std::backtrace::Backtrace::capture()
-                    );
+                        {}",
+                            status,
+                            config().deadlock_warning_timeout,
+                            std::backtrace::Backtrace::capture()
+                        );
                         trace!(
                             "[{:?}] ({:?})  hash: {:?}",
                             self.world_pe,
@@ -1534,7 +1538,9 @@ impl LamellarTeamRT {
                         hash,
                         hash_buf.as_slice()
                     );
-                    panic!("team creating mismatch! Ensure teams are constructed in same order on every pe");
+                    panic!(
+                        "team creating mismatch! Ensure teams are constructed in same order on every pe"
+                    );
                 } else {
                     std::thread::yield_now();
                     cnt = cnt + 1;
@@ -1593,14 +1599,16 @@ impl LamellarTeamRT {
                 while *pe != 1 {
                     // std::thread::yield_now();
                     if s.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
-                        println!("[WARNING]  Potential deadlock detected when trying to drop a LamellarTeam.\n\
+                        println!(
+                            "[WARNING]  Potential deadlock detected when trying to drop a LamellarTeam.\n\
                             The following indicates the dropped status on each PE: {:?}\n\
                             The deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
                             To view backtrace set RUST_LIB_BACKTRACE=1\n\
                             {}",
                             self.dropped.as_slice(),
                             config().deadlock_warning_timeout,
-                            std::backtrace::Backtrace::capture());
+                            std::backtrace::Backtrace::capture()
+                        );
                         s = Instant::now();
                     }
                 }
@@ -2886,8 +2894,7 @@ impl Drop for LamellarTeam {
                     // parent.print();
                     trace!(
                         "removed team {:?} from parent {:?}",
-                        self.team.team_hash,
-                        parent.team_hash
+                        self.team.team_hash, parent.team_hash
                     );
                 }
 

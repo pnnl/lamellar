@@ -1,13 +1,13 @@
 use std::{ops::Range, sync::Arc};
 
 use crate::{
+    LamellarTeam,
     array::{LamellarArrayRdmaInput, TeamFrom},
     lamellae::{CommAllocInner, CommSlice, Remote},
     memregion::{
         Dist, LamellarMemoryRegion, OneSidedMemoryRegion, RegisteredMemoryRegion,
         SharedMemoryRegion, SubRegion,
     },
-    LamellarTeam,
 };
 
 #[doc(hidden)]
@@ -152,7 +152,9 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
             MemregionRdmaInputInner::LamellarMemRegion(m) => unsafe { m.as_slice() },
             MemregionRdmaInputInner::SharedMemRegion(m) => unsafe { m.as_slice() },
             MemregionRdmaInputInner::LocalMemRegion(m) => unsafe { m.as_slice() },
-            MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => s.as_slice(),
+            MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => {
+                s.as_slice()
+            }
             MemregionRdmaInputInner::Owned(v) => std::slice::from_ref(v),
             MemregionRdmaInputInner::ArcVec((v, r)) => &v[r.clone()],
         }
@@ -191,7 +193,9 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
             MemregionRdmaInputInner::LamellarMemRegion(m) => unsafe { m.as_ptr().unwrap() },
             MemregionRdmaInputInner::SharedMemRegion(m) => unsafe { m.as_ptr().unwrap() },
             MemregionRdmaInputInner::LocalMemRegion(m) => unsafe { m.as_ptr().unwrap() },
-            MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => s.as_ptr(),
+            MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => {
+                s.as_ptr()
+            }
             MemregionRdmaInputInner::Owned(v) => std::ptr::from_ref::<T>(v),
             MemregionRdmaInputInner::ArcVec((v, r)) => v[r.clone()].as_ptr(),
         }
@@ -214,7 +218,9 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
                 let end = start + m.len() * std::mem::size_of::<T>();
                 (*addr >= start) && (*addr < end)
             }
-            MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => s.contains(addr),
+            MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => {
+                s.contains(addr)
+            }
             MemregionRdmaInputInner::Owned(v) => std::ptr::from_ref::<T>(v) as usize == *addr,
             MemregionRdmaInputInner::ArcVec((_v, r)) => r.contains(addr),
         }

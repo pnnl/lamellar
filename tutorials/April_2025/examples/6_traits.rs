@@ -14,13 +14,10 @@ impl Complex {
     }
 }
 
-
-
 //The Add trait has a single required function "add"
 impl Add for Complex {
-
     type Output = Self; // this is a trait "associated type" another type of generic within Rust
-                        // in this example we are specifying a generic type called "Output" and setting each to "Self" which is data structure this trait is being implemented for
+    // in this example we are specifying a generic type called "Output" and setting each to "Self" which is data structure this trait is being implemented for
 
     fn add(self, other: Self) -> Self::Output {
         //The associated type is used to specify the return of the add function
@@ -32,7 +29,8 @@ impl Add for Complex {
 }
 
 // Traits may also have generic parameters assocated with them, in this case the generic parameter is implicit i.e. Mul<rhs=Self>
-impl Mul for Complex { // this is syntatical sugar for `impl Mul<rhs=Complex> for Complex`
+impl Mul for Complex {
+    // this is syntatical sugar for `impl Mul<rhs=Complex> for Complex`
     type Output = Self;
     fn mul(self, other: Self) -> Self::Output {
         Complex {
@@ -67,18 +65,17 @@ impl MyPrint for Complex {
 // can implement for external types
 impl MyPrint for f64 {
     fn print(&self) -> String {
-        //only show four decimal places 
+        //only show four decimal places
         format!("{:.4}", self)
     }
 }
 
 // Generic and Traits commonly are used together in the form of "Trait Bounds"
 // in this function we are specifying that the generic type T must implement both the Debug and MyPrint traits
-fn compare_outputs<T: std::fmt::Debug + MyPrint>(obj: T){
+fn compare_outputs<T: std::fmt::Debug + MyPrint>(obj: T) {
     println!("Debug: {obj:?}");
     println!("MyPrint: {}", obj.print());
 }
-
 
 fn main() {
     let num_0 = Complex::new(0.5, 0.5);
@@ -86,6 +83,6 @@ fn main() {
     println!("{num_0:?} + {num_1:?} = {:?}", num_0 + num_1);
     println!("{num_0:?} * {num_1:?} = {:?}", num_0 * num_1);
     println!("{num_0:?} * 2 = {:?}", num_0 * 2.0);
-    compare_outputs(num_0); 
+    compare_outputs(num_0);
     compare_outputs(2.0);
 }

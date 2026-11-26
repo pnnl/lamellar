@@ -1,17 +1,3 @@
-#[cfg(feature = "enable-rofi-c")]
-use crate::lamellae::rofi_c_lamellae::collective::RofiCCollectiveFuture;
-#[cfg(feature = "enable-libfabric-safe-basic")]
-use crate::lamellae::libfabric_safe_basic_lamellae::collective::{
-    LibfabricSafeBasicCollectiveAllGatherFuture, LibfabricSafeBasicCollectiveAllGatherIntoBufferFuture,
-    LibfabricSafeBasicCollectiveAllReduceFuture, LibfabricSafeBasicCollectiveAllReduceInPlaceFuture,
-    LibfabricSafeBasicCollectiveAllReduceIntoBufferFuture, LibfabricSafeBasicCollectiveAllToAllFuture,
-    LibfabricSafeBasicCollectiveAllToAllIntoBufferFuture, LibfabricSafeBasicCollectiveBroadcastFuture,
-    LibfabricSafeBasicCollectiveBroadcastIntoBufferFuture, LibfabricSafeBasicCollectiveGatherFuture,
-    LibfabricSafeBasicCollectiveGatherIntoBufferFuture, LibfabricSafeBasicCollectiveReduceFuture,
-    LibfabricSafeBasicCollectiveReduceIntoBufferFuture, LibfabricSafeBasicCollectiveReduceScatterFuture,
-    LibfabricSafeBasicCollectiveReduceScatterIntoBufferFuture, LibfabricSafeBasicCollectiveScatterFuture,
-    LibfabricSafeBasicCollectiveScatterIntoBufferFuture,
-};
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::collective::{
     LibfabricBasicCollectiveAllGatherFuture, LibfabricBasicCollectiveAllGatherIntoBufferFuture,
@@ -36,11 +22,29 @@ use crate::lamellae::libfabric_lamellae::collective::{
     LibfabricCollectiveReduceScatterIntoBufferFuture, LibfabricCollectiveScatterFuture,
     LibfabricCollectiveScatterIntoBufferFuture,
 };
-use crate::{
-    active_messaging::AMCounters, scheduler::Scheduler, AsLamellarBuffer, LamellarBuffer,
-    LamellarTask, Remote,
+#[cfg(feature = "enable-libfabric-safe-basic")]
+use crate::lamellae::libfabric_safe_basic_lamellae::collective::{
+    LibfabricSafeBasicCollectiveAllGatherFuture,
+    LibfabricSafeBasicCollectiveAllGatherIntoBufferFuture,
+    LibfabricSafeBasicCollectiveAllReduceFuture,
+    LibfabricSafeBasicCollectiveAllReduceInPlaceFuture,
+    LibfabricSafeBasicCollectiveAllReduceIntoBufferFuture,
+    LibfabricSafeBasicCollectiveAllToAllFuture,
+    LibfabricSafeBasicCollectiveAllToAllIntoBufferFuture,
+    LibfabricSafeBasicCollectiveBroadcastFuture,
+    LibfabricSafeBasicCollectiveBroadcastIntoBufferFuture,
+    LibfabricSafeBasicCollectiveGatherFuture, LibfabricSafeBasicCollectiveGatherIntoBufferFuture,
+    LibfabricSafeBasicCollectiveReduceFuture, LibfabricSafeBasicCollectiveReduceIntoBufferFuture,
+    LibfabricSafeBasicCollectiveReduceScatterFuture,
+    LibfabricSafeBasicCollectiveReduceScatterIntoBufferFuture,
+    LibfabricSafeBasicCollectiveScatterFuture, LibfabricSafeBasicCollectiveScatterIntoBufferFuture,
 };
-
+#[cfg(feature = "enable-rofi-c")]
+use crate::lamellae::rofi_c_lamellae::collective::RofiCCollectiveFuture;
+use crate::{
+    AsLamellarBuffer, LamellarBuffer, LamellarTask, Remote, active_messaging::AMCounters,
+    scheduler::Scheduler,
+};
 
 #[cfg(feature = "enable-ucx-basic")]
 use crate::lamellae::ucx_basic_lamellae::collective::{
@@ -2078,12 +2082,23 @@ mod broadcast_padded_tests {
         let mut padded_len = 0;
         broadcast_padded(&mut buf, 3, true, false, |b, blocking| {
             padded_len = b.len();
-            assert!(blocking, "a padded broadcast has to complete before the copy back");
-            assert_eq!(&b[..7], &[1, 2, 3, 4, 5, 6, 7], "the root's data goes out first");
+            assert!(
+                blocking,
+                "a padded broadcast has to complete before the copy back"
+            );
+            assert_eq!(
+                &b[..7],
+                &[1, 2, 3, 4, 5, 6, 7],
+                "the root's data goes out first"
+            );
             assert!(b[7..].iter().all(|e| *e == 0), "the padding is zeroed");
         });
         assert_eq!(padded_len, 9);
-        assert_eq!(buf, [1, 2, 3, 4, 5, 6, 7], "the root's buffer is left as it was");
+        assert_eq!(
+            buf,
+            [1, 2, 3, 4, 5, 6, 7],
+            "the root's buffer is left as it was"
+        );
     }
 
     #[test]
@@ -2121,7 +2136,8 @@ mod broadcast_padded_tests {
 pub(crate) fn local_reduce<T: crate::Remote>(op: &ReduceOp, acc: &mut [T], src: &[T]) {
     macro_rules! int {
         ($t:ty) => {{
-            let acc = unsafe { std::slice::from_raw_parts_mut(acc.as_mut_ptr().cast::<$t>(), acc.len()) };
+            let acc =
+                unsafe { std::slice::from_raw_parts_mut(acc.as_mut_ptr().cast::<$t>(), acc.len()) };
             let src = unsafe { std::slice::from_raw_parts(src.as_ptr().cast::<$t>(), src.len()) };
             let it = acc.iter_mut().zip(src.iter());
             match op {
@@ -2138,7 +2154,8 @@ pub(crate) fn local_reduce<T: crate::Remote>(op: &ReduceOp, acc: &mut [T], src: 
     }
     macro_rules! float {
         ($t:ty) => {{
-            let acc = unsafe { std::slice::from_raw_parts_mut(acc.as_mut_ptr().cast::<$t>(), acc.len()) };
+            let acc =
+                unsafe { std::slice::from_raw_parts_mut(acc.as_mut_ptr().cast::<$t>(), acc.len()) };
             let src = unsafe { std::slice::from_raw_parts(src.as_ptr().cast::<$t>(), src.len()) };
             let it = acc.iter_mut().zip(src.iter());
             match op {
@@ -2152,20 +2169,48 @@ pub(crate) fn local_reduce<T: crate::Remote>(op: &ReduceOp, acc: &mut [T], src: 
         }};
     }
     let id = std::any::TypeId::of::<T>();
-    if id == std::any::TypeId::of::<u8>() { int!(u8) }
-    if id == std::any::TypeId::of::<u16>() { int!(u16) }
-    if id == std::any::TypeId::of::<u32>() { int!(u32) }
-    if id == std::any::TypeId::of::<u64>() { int!(u64) }
-    if id == std::any::TypeId::of::<u128>() { int!(u128) }
-    if id == std::any::TypeId::of::<usize>() { int!(usize) }
-    if id == std::any::TypeId::of::<i8>() { int!(i8) }
-    if id == std::any::TypeId::of::<i16>() { int!(i16) }
-    if id == std::any::TypeId::of::<i32>() { int!(i32) }
-    if id == std::any::TypeId::of::<i64>() { int!(i64) }
-    if id == std::any::TypeId::of::<i128>() { int!(i128) }
-    if id == std::any::TypeId::of::<isize>() { int!(isize) }
-    if id == std::any::TypeId::of::<f32>() { float!(f32) }
-    if id == std::any::TypeId::of::<f64>() { float!(f64) }
+    if id == std::any::TypeId::of::<u8>() {
+        int!(u8)
+    }
+    if id == std::any::TypeId::of::<u16>() {
+        int!(u16)
+    }
+    if id == std::any::TypeId::of::<u32>() {
+        int!(u32)
+    }
+    if id == std::any::TypeId::of::<u64>() {
+        int!(u64)
+    }
+    if id == std::any::TypeId::of::<u128>() {
+        int!(u128)
+    }
+    if id == std::any::TypeId::of::<usize>() {
+        int!(usize)
+    }
+    if id == std::any::TypeId::of::<i8>() {
+        int!(i8)
+    }
+    if id == std::any::TypeId::of::<i16>() {
+        int!(i16)
+    }
+    if id == std::any::TypeId::of::<i32>() {
+        int!(i32)
+    }
+    if id == std::any::TypeId::of::<i64>() {
+        int!(i64)
+    }
+    if id == std::any::TypeId::of::<i128>() {
+        int!(i128)
+    }
+    if id == std::any::TypeId::of::<isize>() {
+        int!(isize)
+    }
+    if id == std::any::TypeId::of::<f32>() {
+        float!(f32)
+    }
+    if id == std::any::TypeId::of::<f64>() {
+        float!(f64)
+    }
     panic!("unsupported reduction type {}", std::any::type_name::<T>());
 }
 
@@ -2376,7 +2421,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RootSrcOrLamellarBufferInner<T, B> {
             RootSrcOrLamellarBufferInner::NotRoot(lamellar_buffer, pe) => {
                 let buf_slice = lamellar_buffer.as_mut_slice();
                 if buf_slice.len() < len {
-                    panic!("RootSrcOrLamellarBufferInner::NotRoot buffer size {} is smaller than required len {}", buf_slice.len(), len);
+                    panic!(
+                        "RootSrcOrLamellarBufferInner::NotRoot buffer size {} is smaller than required len {}",
+                        buf_slice.len(),
+                        len
+                    );
                 }
                 RootSrcOrSliceMut::NotRoot(&mut buf_slice[..len], *pe)
             }

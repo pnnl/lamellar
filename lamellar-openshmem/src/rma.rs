@@ -1,7 +1,7 @@
 use std::os::raw::{c_int, c_void};
 
 use crate::heap::{data_off, offset_of};
-use crate::state::{put_local_complete, state, DATA_FLAG};
+use crate::state::{DATA_FLAG, put_local_complete, state};
 
 fn fail_unregistered(what: &str, p: *const u8) -> ! {
     let why = if state().data.is_some() {
@@ -47,7 +47,10 @@ pub(crate) unsafe fn put_off(doff: usize, src: *const u8, n: usize, pe: usize) {
     } else if put_local_complete() {
         // ucx: the runtime's unmanaged put returns once `src` is reusable; remote completion waits for quiet
         if doff & DATA_FLAG != 0 {
-            s.data.as_ref().unwrap().put_nbi(pe, doff & !DATA_FLAG, src, n);
+            s.data
+                .as_ref()
+                .unwrap()
+                .put_nbi(pe, doff & !DATA_FLAG, src, n);
         } else {
             s.heap.put_nbi(pe, doff, src, n);
         }
@@ -83,7 +86,10 @@ pub(crate) unsafe fn put_nbi_off(doff: usize, src: *const u8, n: usize, pe: usiz
     if pe == s.my_pe {
         std::ptr::copy(src, local_ptr(doff), n);
     } else if doff & DATA_FLAG != 0 {
-        s.data.as_ref().unwrap().put_nbi(pe, doff & !DATA_FLAG, src, n);
+        s.data
+            .as_ref()
+            .unwrap()
+            .put_nbi(pe, doff & !DATA_FLAG, src, n);
     } else {
         s.heap.put_nbi(pe, doff, src, n);
     }
@@ -98,7 +104,10 @@ pub(crate) unsafe fn get_nbi_off(soff: usize, dest: *mut u8, n: usize, pe: usize
     if pe == s.my_pe {
         std::ptr::copy(local_ptr(soff) as *const u8, dest, n);
     } else if soff & DATA_FLAG != 0 {
-        s.data.as_ref().unwrap().get_nbi(pe, soff & !DATA_FLAG, dest, n);
+        s.data
+            .as_ref()
+            .unwrap()
+            .get_nbi(pe, soff & !DATA_FLAG, dest, n);
     } else {
         s.heap.get_nbi(pe, soff, dest, n);
     }

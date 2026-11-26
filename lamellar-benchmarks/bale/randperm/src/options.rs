@@ -1,5 +1,5 @@
-use crate::array::ArrayDistribution;
 use crate::Variant;
+use crate::array::ArrayDistribution;
 use clap::{Args, Parser, ValueEnum};
 
 #[derive(Parser)]

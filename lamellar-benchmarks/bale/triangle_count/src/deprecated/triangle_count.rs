@@ -1,4 +1,4 @@
-use benchmark_record::{embed_build_time_info, BenchmarkInformation};
+use benchmark_record::{BenchmarkInformation, embed_build_time_info};
 use lamellar::active_messaging::prelude::*;
 use lamellar::darc::prelude::*;
 use lamellar_graph::{Graph, GraphData, GraphType};

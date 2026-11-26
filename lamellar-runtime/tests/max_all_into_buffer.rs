@@ -70,7 +70,9 @@ macro_rules! create_max_all_into_buffer_tests {
 create_max_all_into_buffer_tests!(
     (AtomicArray, GlobalLockArray),
     ("Block", "Cyclic"),
-    (u8, u16, u32, u128, usize, i8, i16, i32, i128, isize, f32, f64),
+    (
+        u8, u16, u32, u128, usize, i8, i16, i32, i128, isize, f32, f64
+    ),
     (2, 3, 4),
     (4, 19, 128)
 );

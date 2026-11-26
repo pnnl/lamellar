@@ -1,8 +1,8 @@
 mod create_inlined_wrappers;
+use std::env;
 use std::fs::{File, ReadDir};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::env;
 
 /// Vendored libfabric release: the official "make dist" tarball from a
 /// libfabric GitHub release (v2.7.0), NOT a git checkout. It ships with
@@ -21,7 +21,10 @@ const LIBFABRIC_VERSION: &str = "2.7.0";
 fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
     println!("cargo::rerun-if-env-changed={}", env_var);
     let (dir, origin) = match env::var_os(env_var) {
-        Some(v) if !v.is_empty() => (PathBuf::from(v), format!("{} environment variable", env_var)),
+        Some(v) if !v.is_empty() => (
+            PathBuf::from(v),
+            format!("{} environment variable", env_var),
+        ),
         _ => (
             Path::new(env!("CARGO_MANIFEST_DIR")).join(subdir),
             "default location baked in when lamellar-libfabric-src was compiled".to_string(),
@@ -34,7 +37,9 @@ fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
              \x20 - lamellar-libfabric-src was resolved from crates.io or a stale/moved registry copy instead of the Lamellar repo checkout; add the [patch.crates-io] block from lamellar-runtime/Cargo.toml to your top-level Cargo.toml and run `cargo update`.\n\
              \x20 - the source directory was moved or deleted after lamellar-libfabric-src was compiled; run `cargo clean -p lamellar-libfabric-src`.\n\
              To use a tree elsewhere, set {} to its path.",
-            dir.display(), origin, env_var
+            dir.display(),
+            origin,
+            env_var
         );
     }
     dir
@@ -55,7 +60,6 @@ pub struct Build {
     host: Option<String>,
 }
 
-
 #[allow(dead_code)]
 pub struct Artifacts {
     include_dir: PathBuf,
@@ -67,8 +71,6 @@ pub struct Artifacts {
     #[allow(dead_code)]
     target: String,
 }
-
-
 
 impl Artifacts {
     pub fn include_dir(&self) -> &Path {
@@ -101,7 +103,6 @@ impl Artifacts {
         &self.generated_header
     }
 }
-
 
 fn copy_rec(src: &Path, dst: &Path) -> std::io::Result<()> {
     if src.is_dir() {
@@ -175,8 +176,7 @@ impl Build {
                 std::path::PathBuf::from(val)
             }
             Err(_) => {
-                let ofi_src_path =
-                    std::fs::canonicalize(ofi_dir.unwrap()).unwrap();
+                let ofi_src_path = std::fs::canonicalize(ofi_dir.unwrap()).unwrap();
 
                 // No autogen.sh / autoreconf here: the vendored tree came from the
                 // official release tarball, which ships a pre-generated `configure`
@@ -194,7 +194,12 @@ impl Build {
                 #[cfg(not(feature = "shared"))]
                 let install_dest = {
                     let dest = autotools::Config::new(ofi_src_path)
-                        .out_dir(self.out_dir.as_ref().unwrap().join(format!("libfabric-{LIBFABRIC_VERSION}")))
+                        .out_dir(
+                            self.out_dir
+                                .as_ref()
+                                .unwrap()
+                                .join(format!("libfabric-{LIBFABRIC_VERSION}")),
+                        )
                         .disable_shared()
                         .enable_static()
                         .enable("embedded", None)
@@ -220,7 +225,12 @@ impl Build {
 
                 #[cfg(feature = "shared")]
                 let install_dest = autotools::Config::new(ofi_src_path)
-                    .out_dir(self.out_dir.as_ref().unwrap().join(format!("libfabric-{LIBFABRIC_VERSION}")))
+                    .out_dir(
+                        self.out_dir
+                            .as_ref()
+                            .unwrap()
+                            .join(format!("libfabric-{LIBFABRIC_VERSION}")),
+                    )
                     .enable_shared()
                     .disable_static()
                     .cflag("-O3")
@@ -243,10 +253,17 @@ impl Build {
             // Only libfabric's own headers (fabric.h, fi_*.h, providers/). A system OFI_DIR such as /usr also holds
             // rdma-core's headers in rdma/ (rdma_cma.h, rdma_user_cm.h, *-abi.h, ...), which redefine each other when
             // they are all included in one translation unit and are not part of the libfabric API.
-            let name = file.as_ref().unwrap().file_name().to_string_lossy().into_owned();
+            let name = file
+                .as_ref()
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .into_owned();
             // metadata() follows symlinks (DirEntry::file_type() does not), for installs that link their headers in
-            let is_file = std::fs::metadata(file.as_ref().unwrap().path()).map_or(false, |m| m.is_file());
-            let is_libfabric_header = name == "fabric.h" || (name.starts_with("fi_") && name.ends_with(".h"));
+            let is_file =
+                std::fs::metadata(file.as_ref().unwrap().path()).map_or(false, |m| m.is_file());
+            let is_libfabric_header =
+                name == "fabric.h" || (name.starts_with("fi_") && name.ends_with(".h"));
             if (is_file && !is_libfabric_header) || (!is_file && name != "providers") {
                 continue;
             }
@@ -266,7 +283,9 @@ impl Build {
 
                 // #include the header to fabric_sys.h
                 let _ = writer.write_all(
-                    ("#include<".to_owned() + file.as_ref().unwrap().path().to_str().unwrap() + ">\n")
+                    ("#include<".to_owned()
+                        + file.as_ref().unwrap().path().to_str().unwrap()
+                        + ">\n")
                         .as_bytes(),
                 );
             } else {
@@ -279,7 +298,7 @@ impl Build {
                 )
             }
         }
-}
+    }
 
     pub fn build(&self) -> Artifacts {
         // Explicit external-prefix changes (including unsetting the variable)
@@ -303,7 +322,8 @@ impl Build {
 
         let include_dir = libfabric_build.join("include");
         let mut lib_dir = libfabric_build.join("lib");
-        let has_lib = |dir: &Path| dir.join("libfabric.a").exists() || dir.join("libfabric.so").exists();
+        let has_lib =
+            |dir: &Path| dir.join("libfabric.a").exists() || dir.join("libfabric.so").exists();
         let using_ofi_dir = std::env::var_os("OFI_DIR").is_some();
         // RHEL-style system installs (OFI_DIR=/usr) keep libraries in lib64
         if using_ofi_dir && !has_lib(&lib_dir) && has_lib(&libfabric_build.join("lib64")) {
@@ -324,7 +344,11 @@ impl Build {
             println!(
                 "cargo::warning=linking the shared libfabric.so from {}{}. Set OFI_LINK=static to link libfabric.a instead.",
                 lib_dir.display(),
-                if archive.exists() { " (a libfabric.a is there too, but a static link needs the libraries of every provider compiled into it)" } else { " (there is no libfabric.a)" }
+                if archive.exists() {
+                    " (a libfabric.a is there too, but a static link needs the libraries of every provider compiled into it)"
+                } else {
+                    " (there is no libfabric.a)"
+                }
             );
         }
         let bin_dir = libfabric_build.join("bin");
@@ -335,8 +359,7 @@ impl Build {
         // OUT_DIR (not include_dir) since include_dir may be a system OFI_DIR install that we
         // shouldn't write into (and may not even be writable).
         let generated_header = out_dir.join("fabric_sys.h");
-        let header_file =
-            std::fs::File::create(&generated_header).unwrap();
+        let header_file = std::fs::File::create(&generated_header).unwrap();
         let mut writer = std::io::BufWriter::new(header_file);
         // Newer system libfabric (2.x, e.g. HPE Slingshot installs) has rdma/fi_profile.h use container_of()
         // before any header in this list defines it, so provide the same fallback fabric.h uses.
@@ -359,7 +382,7 @@ impl Build {
         let inlined_file = std::fs::File::create(inlined_file_path.clone()).unwrap();
         let mut writer_inlined = std::io::BufWriter::new(inlined_file);
         let _ = writer_inlined.write_all(b"#include<fabric_sys.h>\n");
-    
+
         // We keep the prototypes of all the wrappers for inline functions here and will append them to fabric_sys.h
         // so that they are visible to bindgen
         let mut inlined_funcs: Vec<String> = Vec::new();
@@ -372,7 +395,6 @@ impl Build {
             &mut writer,
             &mut writer_inlined,
         );
-
 
         // Append the prototypes of the wrappers for the inline functions to fabric_sys.h
         for f in inlined_funcs {
@@ -393,9 +415,7 @@ impl Build {
             .include(out_dir.clone())
             .compile("inlined");
 
-        let libs = vec![
-            "libfabric".to_string(),
-        ];
+        let libs = vec!["libfabric".to_string()];
 
         Artifacts {
             include_dir,
@@ -406,6 +426,5 @@ impl Build {
             shared,
             target: target.to_string(),
         }
-
     }
 }

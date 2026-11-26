@@ -1,15 +1,15 @@
-use crate::domain::DomainImplBase;
 use crate::UnspecMappedAddress;
+use crate::domain::DomainImplBase;
 use crate::{
+    Context, MyRc, MyRefCell, SyncSend,
     domain::{DomainBase, DomainImplT},
     fid::AsTypedFid,
-    Context, MyRc, MyRefCell, SyncSend,
 };
 use crate::{
+    MappedAddress, RawMappedAddress,
     enums::{CompletionFlags, WaitObjType},
     error::Error,
     fid::{AsRawFid, AsRawTypedFid, CqRawFid, OwnedCqFid, RawFid},
-    MappedAddress, RawMappedAddress,
 };
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, RawFd};
 //================== CompletionQueue (fi_cq) ==================//
@@ -111,25 +111,25 @@ impl Completion {
     pub(crate) unsafe fn set_len(&mut self, new_len: usize) {
         match self {
             Completion::Unspec(v) =>
-                // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
-                // first `new_len` entries are initialized (contract of `Vec::set_len`).
-                unsafe { v.set_len(new_len) },
+            // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
+            // first `new_len` entries are initialized (contract of `Vec::set_len`).
+            unsafe { v.set_len(new_len) },
             Completion::Ctx(v) =>
-                // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
-                // first `new_len` entries are initialized (contract of `Vec::set_len`).
-                unsafe { v.set_len(new_len) },
+            // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
+            // first `new_len` entries are initialized (contract of `Vec::set_len`).
+            unsafe { v.set_len(new_len) },
             Completion::Msg(v) =>
-                // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
-                // first `new_len` entries are initialized (contract of `Vec::set_len`).
-                unsafe { v.set_len(new_len) },
+            // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
+            // first `new_len` entries are initialized (contract of `Vec::set_len`).
+            unsafe { v.set_len(new_len) },
             Completion::Data(v) =>
-                // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
-                // first `new_len` entries are initialized (contract of `Vec::set_len`).
-                unsafe { v.set_len(new_len) },
+            // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
+            // first `new_len` entries are initialized (contract of `Vec::set_len`).
+            unsafe { v.set_len(new_len) },
             Completion::Tagged(v) =>
-                // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
-                // first `new_len` entries are initialized (contract of `Vec::set_len`).
-                unsafe { v.set_len(new_len) },
+            // SAFETY: the caller of this unsafe fn guarantees `new_len <= capacity` and that the
+            // first `new_len` entries are initialized (contract of `Vec::set_len`).
+            unsafe { v.set_len(new_len) },
         }
     }
 
@@ -181,7 +181,10 @@ pub struct CompletionQueueImpl<const WAIT: bool, const RETRIEVE: bool, const FD:
     pub(crate) _domain_rc: MyRc<dyn DomainImplT>,
 }
 
-impl<const WAIT: bool, const RETRIEVE: bool, const FD: bool> SyncCq for CompletionQueueImpl<WAIT, RETRIEVE, FD>{}
+impl<const WAIT: bool, const RETRIEVE: bool, const FD: bool> SyncCq
+    for CompletionQueueImpl<WAIT, RETRIEVE, FD>
+{
+}
 
 /// Owned wrapper around a libfabric `fid_cq`.
 ///

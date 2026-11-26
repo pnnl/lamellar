@@ -7,7 +7,7 @@
 use hpc_launch_codegen::{self as codegen, ExtraFlag, LaunchConfig, Launcher, MainBody};
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, ItemFn};
+use syn::{ItemFn, parse_macro_input};
 
 #[cfg(not(any(feature = "use-prterun", feature = "use-srun")))]
 compile_error!(
@@ -34,11 +34,31 @@ fn config(explicit_backend: Option<&str>) -> LaunchConfig {
         cfg!(feature = "with-salloc"),
     );
     cfg.extra_flags = vec![
-        ExtraFlag { flag: "--lamellae", local: "lamellae", env_var: "LAMELLAR_BACKEND" },
-        ExtraFlag { flag: "--cmd-queue", local: "cmd_queue", env_var: "LAMELLAR_CMD_QUEUE" },
-        ExtraFlag { flag: "--batcher", local: "batcher", env_var: "LAMELLAR_BATCHER" },
-        ExtraFlag { flag: "--executor", local: "executor", env_var: "LAMELLAR_EXECUTOR" },
-        ExtraFlag { flag: "--heap-size", local: "heap_size", env_var: "LAMELLAR_HEAP_SIZE" },
+        ExtraFlag {
+            flag: "--lamellae",
+            local: "lamellae",
+            env_var: "LAMELLAR_BACKEND",
+        },
+        ExtraFlag {
+            flag: "--cmd-queue",
+            local: "cmd_queue",
+            env_var: "LAMELLAR_CMD_QUEUE",
+        },
+        ExtraFlag {
+            flag: "--batcher",
+            local: "batcher",
+            env_var: "LAMELLAR_BATCHER",
+        },
+        ExtraFlag {
+            flag: "--executor",
+            local: "executor",
+            env_var: "LAMELLAR_EXECUTOR",
+        },
+        ExtraFlag {
+            flag: "--heap-size",
+            local: "heap_size",
+            env_var: "LAMELLAR_HEAP_SIZE",
+        },
     ];
     cfg.help_extra = quote! {
         println!("  --lamellae <name>      lamellae backend for the launched job [env: LAMELLAR_BACKEND]");
@@ -214,7 +234,7 @@ pub fn test(_args: TokenStream, item: TokenStream) -> TokenStream {
 
 #[cfg(test)]
 mod tests {
-    use super::{codegen, config, explicit_backend, ItemFn};
+    use super::{ItemFn, codegen, config, explicit_backend};
 
     #[test]
     fn literal_backend_hints_include_rofi() {
@@ -231,8 +251,12 @@ mod tests {
             )).unwrap();
             assert_eq!(explicit_backend(&func), Some(expected));
             let cfg = config(explicit_backend(&func));
-            syn::parse2::<ItemFn>(codegen::expand_main(&cfg, &func, codegen::default_main_body(&cfg, &func)))
-                .expect("main environment setup must expand to valid Rust");
+            syn::parse2::<ItemFn>(codegen::expand_main(
+                &cfg,
+                &func,
+                codegen::default_main_body(&cfg, &func),
+            ))
+            .expect("main environment setup must expand to valid Rust");
         }
         let func: ItemFn = syn::parse_quote! { fn main() { builder.with_lamellae(backend); } };
         assert_eq!(explicit_backend(&func), None);

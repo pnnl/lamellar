@@ -89,7 +89,11 @@ fn main() {
             "destinations: {} of {} peers ({})",
             other_pes.len(),
             num_pes - 1,
-            if any_dst { "any host" } else { "remote hosts only" }
+            if any_dst {
+                "any host"
+            } else {
+                "remote hosts only"
+            }
         );
     }
 
@@ -103,7 +107,11 @@ fn main() {
         println!(
             "==================Bandwidth test (multi-threaded: {} threads, {})===========================",
             num_threads,
-            if single_dst { "single dst" } else { "spread dsts" }
+            if single_dst {
+                "single dst"
+            } else {
+                "spread dsts"
+            }
         );
     }
     let mut bws = vec![];

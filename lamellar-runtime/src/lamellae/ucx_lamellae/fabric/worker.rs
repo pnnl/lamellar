@@ -222,15 +222,19 @@ impl Worker {
         let n = workers.len();
         for (i, w) in workers.iter().enumerate() {
             let addr = w.address().unwrap();
-            pmi.put(&format!("worker_address_{i}"), addr.as_ref()).unwrap();
+            pmi.put(&format!("worker_address_{i}"), addr.as_ref())
+                .unwrap();
         }
-        pmi.put("ucx_num_workers", &(n as u64).to_ne_bytes()).unwrap();
+        pmi.put("ucx_num_workers", &(n as u64).to_ne_bytes())
+            .unwrap();
         pmi.exchange().unwrap();
         let num_pes = pmi.ranks().len();
         let mut all = vec![Vec::with_capacity(num_pes); n];
         for pe in 0..num_pes {
             let peer_n = u64::from_ne_bytes(
-                pmi.get("ucx_num_workers", &pe).unwrap()[..8].try_into().unwrap(),
+                pmi.get("ucx_num_workers", &pe).unwrap()[..8]
+                    .try_into()
+                    .unwrap(),
             ) as usize;
             assert_eq!(
                 peer_n, n,

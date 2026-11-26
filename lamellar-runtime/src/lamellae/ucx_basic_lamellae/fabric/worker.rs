@@ -97,9 +97,9 @@ impl Worker {
                 if UCS_PTR_IS_PTR(request)
                     && unsafe { ucp_request_check_status(request.cast()) }
                         != ucs_status_t::UCS_INPROGRESS
-                    {
-                        break;
-                    }
+                {
+                    break;
+                }
             }
             unsafe { ucp_request_free(request.cast()) };
             Ok(())

@@ -30,7 +30,16 @@ struct Run<'a, T: Dist + ElementArithmeticOps + 'static> {
 
 impl<'a, T> Run<'a, T>
 where
-    T: Num + Dist + ElementArithmeticOps + ElementBitWiseOps + ElementShiftOps + ElementMinMaxOps + ElementCompareEqOps + ArrayOps + Default + 'static,
+    T: Num
+        + Dist
+        + ElementArithmeticOps
+        + ElementBitWiseOps
+        + ElementShiftOps
+        + ElementMinMaxOps
+        + ElementCompareEqOps
+        + ArrayOps
+        + Default
+        + 'static,
 {
     /// Every PE compares every element against the model.
     fn check(&mut self, phase: &str) {
@@ -51,7 +60,11 @@ where
                 println!("  [{phase}] OK");
             }
         } else {
-            println!("  [{phase}] FAILED on PE {}: {bad} of {} elements wrong", self.my_pe, self.array.len());
+            println!(
+                "  [{phase}] FAILED on PE {}: {bad} of {} elements wrong",
+                self.my_pe,
+                self.array.len()
+            );
             self.ok = false;
         }
         self.array.barrier();
@@ -184,7 +197,9 @@ where
             self.array.max_unmanaged(i, T::n(20 + pe));
         }
         self.array.wait_all();
-        self.model.iter_mut().for_each(|m| *m = (*m).max(20 + p - 1));
+        self.model
+            .iter_mut()
+            .for_each(|m| *m = (*m).max(20 + p - 1));
         self.check("max");
 
         // swap: PE 0 swaps in a marker and gets the old value back
@@ -211,19 +226,28 @@ where
                 let _ = match j % 3 {
                     0 => local.at(j).fetch_add(T::n(1)),
                     1 => local.at_ref(j).fetch_add(T::n(1)),
-                    _ => local.get_ref(j).expect("index in bounds").fetch_add(T::n(1)),
+                    _ => local
+                        .get_ref(j)
+                        .expect("index in bounds")
+                        .fetch_add(T::n(1)),
                 };
             }
         }
         self.array.wait_all();
-        self.model.iter_mut().for_each(|m| *m += iters as i128 * (p + 1));
+        self.model
+            .iter_mut()
+            .for_each(|m| *m += iters as i128 * (p + 1));
         self.check("element_ref");
 
         // compare_exchange: every PE races for every word; exactly one wins, and all PEs agree on the result
         self.reset(0);
         let mut wins = 0usize;
         for i in 0..len {
-            if self.array.blocking_compare_exchange(i, T::n(0), T::n(1 + pe)).is_ok() {
+            if self
+                .array
+                .blocking_compare_exchange(i, T::n(0), T::n(1 + pe))
+                .is_ok()
+            {
                 wins += 1;
             }
         }
@@ -241,7 +265,10 @@ where
         tally.barrier();
         let total: i128 = (0..num_pes).map(|q| tally.blocking_load(q).v()).sum();
         if total != len as i128 {
-            println!("  [compare_exchange] PE {}: {total} winners for {len} words", self.my_pe);
+            println!(
+                "  [compare_exchange] PE {}: {total} winners for {len} words",
+                self.my_pe
+            );
             self.ok = false;
         } else if self.my_pe == 0 {
             println!("  [compare_exchange] OK");
@@ -252,7 +279,16 @@ where
 
 fn main_for<T>(world: &lamellar::LamellarWorld, name: &str) -> bool
 where
-    T: Num + Dist + ElementArithmeticOps + ElementBitWiseOps + ElementShiftOps + ElementMinMaxOps + ElementCompareEqOps + ArrayOps + Default + 'static,
+    T: Num
+        + Dist
+        + ElementArithmeticOps
+        + ElementBitWiseOps
+        + ElementShiftOps
+        + ElementMinMaxOps
+        + ElementCompareEqOps
+        + ArrayOps
+        + Default
+        + 'static,
 {
     let num_pes = world.num_pes();
     let my_pe = world.my_pe();
@@ -262,12 +298,20 @@ where
         println!("network_atomic_matrix<{name}>, {num_pes} PEs:");
         array.print_network_atomic_avail();
     }
-    let mut run = Run::<T> { array: &array, model: vec![0; len], ok: true, my_pe };
+    let mut run = Run::<T> {
+        array: &array,
+        model: vec![0; len],
+        ok: true,
+        my_pe,
+    };
     run.run(world);
     array.barrier();
     let ok = run.ok;
     if my_pe == 0 {
-        println!("network_atomic_matrix<{name}>: {}", if ok { "PASSED" } else { "FAILED" });
+        println!(
+            "network_atomic_matrix<{name}>: {}",
+            if ok { "PASSED" } else { "FAILED" }
+        );
     }
     ok
 }
@@ -280,7 +324,9 @@ fn main() {
     let device_backend = std::env::var("LAMELLAR_BACKEND").is_ok_and(|b| b.starts_with("ucx"));
     if device_backend && matches!(elem.as_str(), "u8" | "i8" | "u16" | "i16") {
         if world.my_pe() == 0 {
-            println!("network_atomic_matrix<{elem}>: SKIPPED (8 and 16-bit elements have no device atomics on the UCX backends)");
+            println!(
+                "network_atomic_matrix<{elem}>: SKIPPED (8 and 16-bit elements have no device atomics on the UCX backends)"
+            );
         }
         return;
     }

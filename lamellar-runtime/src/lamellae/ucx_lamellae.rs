@@ -7,18 +7,18 @@ pub(crate) mod rdma;
 pub(crate) mod ucc;
 
 use super::{
+    Comm, Lamellae, LamellaeInit, LamellaeShutdown, LamellaeUtil, SERIALIZE_HEADER_LEN, Ser,
+    SerializeHeader, SerializedData,
     comm::{CmdQStatus, CommInfo, CommShutdown},
     command_queues::CommandQueue,
-    Comm, Lamellae, LamellaeInit, LamellaeShutdown, LamellaeUtil, Ser, SerializeHeader,
-    SerializedData, SERIALIZE_HEADER_LEN,
 };
 use crate::{config, env_var::HeapMode, lamellar_arch::LamellarArchRT, scheduler::Scheduler};
 use comm::UcxComm;
 
-use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use std::sync::atomic::{AtomicU8, Ordering};
+use futures_util::stream::FuturesUnordered;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use tracing::trace;
 use zerocopy::IntoBytes;
 
@@ -97,7 +97,12 @@ impl std::fmt::Debug for Ucx {
 }
 
 impl Ucx {
-    fn new(my_pe: usize, num_pes: usize, ucx_basic_comm: Arc<Comm>, scheduler: Arc<Scheduler>) -> Ucx {
+    fn new(
+        my_pe: usize,
+        num_pes: usize,
+        ucx_basic_comm: Arc<Comm>,
+        scheduler: Arc<Scheduler>,
+    ) -> Ucx {
         // println!("my_pe {:?} num_pes {:?}",my_pe,num_pes);
         let active = Arc::new(AtomicU8::new(CmdQStatus::Active as u8));
         Ucx {
@@ -106,7 +111,11 @@ impl Ucx {
             ucx_basic_comm: ucx_basic_comm.clone(),
             active: active.clone(),
             cq: Arc::new(CommandQueue::new(
-                ucx_basic_comm, scheduler, my_pe, num_pes, active,
+                ucx_basic_comm,
+                scheduler,
+                my_pe,
+                num_pes,
+                active,
             )),
         }
     }
@@ -171,7 +180,9 @@ impl LamellaeUtil for Ucx {
     }
     async fn request_new_alloc(&self, min_size: usize) {
         if config().heap_mode == HeapMode::Static {
-            panic!("Error: request_new_alloc should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable");
+            panic!(
+                "Error: request_new_alloc should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable"
+            );
         }
         // println!("Requesting new pool of size: {} bytes", min_size);
         self.cq.send_alloc(min_size).await;

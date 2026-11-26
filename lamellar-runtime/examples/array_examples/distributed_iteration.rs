@@ -306,11 +306,7 @@ fn main() {
         .dist_iter()
         .filter_map(|elem| {
             let e = *elem;
-            if e % 8 == 0 {
-                Some(e as u8)
-            } else {
-                None
-            }
+            if e % 8 == 0 { Some(e as u8) } else { None }
         })
         .collect::<ReadOnlyArray<u8>>(Distribution::Block)
         .block();

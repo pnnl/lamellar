@@ -6,20 +6,20 @@ pub(crate) mod mem;
 pub(crate) mod rdma;
 
 use super::{
+    Comm, Lamellae, LamellaeInit, LamellaeShutdown, LamellaeUtil, SERIALIZE_HEADER_LEN, Ser,
+    SerializeHeader, SerializedData,
     comm::{CmdQStatus, CommInfo, CommShutdown},
     command_queues::CommandQueue,
-    Comm, Lamellae, LamellaeInit, LamellaeShutdown, LamellaeUtil, Ser, SerializeHeader,
-    SerializedData, SERIALIZE_HEADER_LEN,
 };
 use crate::{
     config, env_var::HeapMode, lamellae::libfabric_lamellae::comm::LibfabricComm,
     lamellar_arch::LamellarArchRT, scheduler::Scheduler,
 };
 
-use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use std::sync::atomic::{AtomicU8, Ordering};
+use futures_util::stream::FuturesUnordered;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use tracing::trace;
 use zerocopy::IntoBytes;
 
@@ -41,8 +41,7 @@ impl LibfabricBuilder {
         } else {
             None
         };
-        let libfabric_basic_comm: Arc<Comm> =
-            Arc::new(LibfabricComm::new(provider, domain).into());
+        let libfabric_basic_comm: Arc<Comm> = Arc::new(LibfabricComm::new(provider, domain).into());
         LibfabricBuilder {
             my_pe: libfabric_basic_comm.my_pe(),
             num_pes: libfabric_basic_comm.num_pes(),
@@ -188,7 +187,9 @@ impl LamellaeUtil for Libfabric {
 
     async fn request_new_alloc(&self, min_size: usize) {
         if config().heap_mode == HeapMode::Static {
-            panic!("Error: request_new_alloc should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable");
+            panic!(
+                "Error: request_new_alloc should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable"
+            );
         }
         // println!("Requesting new pool of size: {} bytes", min_size);
         self.cq.send_alloc(min_size).await;

@@ -1,4 +1,4 @@
-use crate::{error, MyRc};
+use crate::{MyRc, error};
 use std::marker::PhantomData;
 #[cfg(feature = "threading-completion")]
 use std::sync::OnceLock;
@@ -283,9 +283,7 @@ impl<FID: AsRawFid + AsRawTypedFid<Output = FID>> AsRawTypedFid for BorrowedType
     }
 }
 
-impl<FID: AsRawFid + AsRawTypedFid<Output = FID>> AsRawTypedFid
-    for MutBorrowedTypedFid<'_, FID>
-{
+impl<FID: AsRawFid + AsRawTypedFid<Output = FID>> AsRawTypedFid for MutBorrowedTypedFid<'_, FID> {
     type Output = FID;
     #[inline]
     fn as_raw_typed_fid(&self) -> Self::Output {

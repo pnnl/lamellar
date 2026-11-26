@@ -1,12 +1,12 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 use crate::array::{
+    LamellarArray,
     iterator::{
+        IterLockFuture,
         local_iterator::{IndexedLocalIterator, LocalIterator},
         private::{InnerIter, Sealed},
-        IterLockFuture,
     },
     r#unsafe::UnsafeArray,
-    LamellarArray,
 };
 use crate::memregion::Dist;
 

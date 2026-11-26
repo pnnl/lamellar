@@ -52,7 +52,10 @@ impl LamellarAM for PutAm {
 }
 
 fn env_usize(name: &str, default: usize) -> usize {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    std::env::var(name)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(default)
 }
 
 #[lamellar::main]
@@ -80,14 +83,20 @@ fn main() {
     let remote: Vec<usize> = if my_pe == 0 {
         let my_host = hostname();
         let hosts = world.exec_am_all(HostAm {}).block();
-        (0..num_pes).filter(|p| *p != 0 && hosts[*p] != my_host).collect()
+        (0..num_pes)
+            .filter(|p| *p != 0 && hosts[*p] != my_host)
+            .collect()
     } else {
         vec![]
     };
     if my_pe == 0 {
         println!(
             "put_small_mt: size={}B iters/thread={} threads={} remote_peers={} single_dst={}",
-            size, iters, num_threads, remote.len(), single
+            size,
+            iters,
+            num_threads,
+            remote.len(),
+            single
         );
     }
     for round in 0..rounds {
@@ -102,7 +111,11 @@ fn main() {
                 .map(|_| {
                     if private {
                         let d = world.alloc_one_sided_mem_region::<u8>(size.max(64));
-                        unsafe { for i in d.as_mut_slice() { *i = my_pe as u8; } }
+                        unsafe {
+                            for i in d.as_mut_slice() {
+                                *i = my_pe as u8;
+                            }
+                        }
                         d
                     } else {
                         data.clone()
@@ -114,7 +127,11 @@ fn main() {
             let done: Vec<usize> = world.block_on(async move {
                 let handles: Vec<_> = (0..num_threads)
                     .map(|t| {
-                        let dst_pe = if single { remote_c[0] } else { remote_c[t % remote_c.len()] };
+                        let dst_pe = if single {
+                            remote_c[0]
+                        } else {
+                            remote_c[t % remote_c.len()]
+                        };
                         team.exec_am_local_thread(
                             PutAm {
                                 array: array_c.clone(),

@@ -60,10 +60,7 @@ fn process_nums_short_circuit(nums: &[Complex]) -> Result<(), &'static str> {
 }
 
 fn main() {
-    let nums_0 = vec![
-        Complex { re: 1.0, im: 2.0 },
-        Complex { re: 3.0, im: 4.0 },
-    ];
+    let nums_0 = vec![Complex { re: 1.0, im: 2.0 }, Complex { re: 3.0, im: 4.0 }];
     let nums_2: Vec<Complex> = vec![];
 
     // avoid unwrap/expect on inputs that might be empty; match or `?` handle it safely

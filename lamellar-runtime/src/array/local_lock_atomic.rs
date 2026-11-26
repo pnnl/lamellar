@@ -1,8 +1,8 @@
 //! This module provides the implementation of the `LocalLockArray` type, which is a distributed array with local locking semantics.
 
 mod iteration;
-mod shared_view;
 pub(crate) mod local_chunks;
+mod shared_view;
 pub use local_chunks::{LocalLockLocalChunks, LocalLockLocalChunksMut};
 pub(crate) mod handle;
 use handle::{
@@ -11,20 +11,20 @@ use handle::{
 };
 pub(crate) mod operations;
 mod rdma;
+use crate::Remote;
+use crate::array::AsyncFrom;
 use crate::array::private::ArrayExecAm;
 use crate::array::r#unsafe::__UnsafeByteArray;
-use crate::array::AsyncFrom;
 use crate::barrier::BarrierHandle;
+use crate::darc::DarcMode;
 use crate::darc::local_rw_darc::LocalRwDarcWriteGuard;
 use crate::darc::local_rw_darc::{LocalRwDarc, LocalRwDarcReadGuard};
-use crate::darc::DarcMode;
 use crate::lamellar_request::LamellarRequest;
 use crate::lamellar_team::{IntoLamellarTeam, LamellarTeamRT};
 use crate::memregion::Dist;
 use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
-use crate::Remote;
-use crate::{array::*, Darc};
+use crate::{Darc, array::*};
 
 // use parking_lot::{
 //     lock_api::{ArcRwLockReadGuard, ArcRwLockWriteGuard},

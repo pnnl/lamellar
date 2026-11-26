@@ -2,6 +2,7 @@ use std::os::fd::BorrowedFd;
 
 // use crate::fid::AsFid;
 use crate::{
+    MyRc, Waitable,
     enums::{self, WaitObjType2},
     fabric::FabricImpl,
     fid::{
@@ -9,7 +10,6 @@ use crate::{
         PollRawFid, WaitRawFid,
     },
     utils::check_error,
-    MyRc, Waitable,
 };
 
 //================== Wait (fi_wait) ==================//

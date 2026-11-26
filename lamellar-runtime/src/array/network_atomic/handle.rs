@@ -6,8 +6,8 @@ use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
 use crate::{Darc, Dist, LamellarTeamRT, UnsafeArray};
 
-use std::task::ready;
 use pin_project::{pin_project, pinned_drop};
+use std::task::ready;
 
 /// A handle to the creation of a [NetworkAtomicArray](crate::array::NetworkAtomicArray), returned by
 /// [`NetworkAtomicArray::new`](crate::array::NetworkAtomicArray::new).

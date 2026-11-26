@@ -316,7 +316,6 @@ impl Build {
         let lib_dir = libfabric_build.join("lib");
         let bin_dir = libfabric_build.join("bin");
 
-    
         let libs = vec!["sma".to_string()];
 
         Artifacts {

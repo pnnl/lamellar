@@ -86,7 +86,10 @@ pub fn ensure_example_built(name: &str) {
     // `.rlib`. A runner that has already built every example sets this, and then nothing is built from in here.
     if std::env::var_os("LAMELLAR_TEST_EXAMPLES_PREBUILT").is_some() {
         // The tests launch examples as `./target/<profile>/examples/<name>` from the crate root, so look there.
-        let built = std::path::Path::new("target").join(profile()).join("examples").join(name);
+        let built = std::path::Path::new("target")
+            .join(profile())
+            .join("examples")
+            .join(name);
         match built.exists().then_some(()) {
             Some(_) => return,
             None => panic!(

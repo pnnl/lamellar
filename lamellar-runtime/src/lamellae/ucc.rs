@@ -3,7 +3,7 @@ use lamellar_ucc_sys::*;
 use std::{
     mem::MaybeUninit,
     os::raw::c_void,
-    sync::{atomic::AtomicUsize, Arc},
+    sync::{Arc, atomic::AtomicUsize},
 };
 
 /// What the out-of-band bootstrap collective (an allgather over the lamellae's own allocation) needs from a UCX
@@ -20,7 +20,6 @@ pub(crate) trait UccOobAlloc {
     /// Get from `pe` at byte `offset` into `dst`.
     unsafe fn get_u8(&self, pe: usize, offset: usize, blocking: bool, dst: &mut [u8]);
 }
-
 
 #[derive(Debug)]
 pub(crate) struct LibConfig {
@@ -156,7 +155,10 @@ unsafe impl Send for UccContext {}
 unsafe impl Sync for UccContext {}
 
 impl UccContext {
-    pub(crate) fn new(ucc_lib: Arc<UccLib>, ucx_alloc: Arc<dyn UccOobAlloc>) -> Result<Self, Error> {
+    pub(crate) fn new(
+        ucc_lib: Arc<UccLib>,
+        ucx_alloc: Arc<dyn UccOobAlloc>,
+    ) -> Result<Self, Error> {
         let config = CtxConfig::new(&ucc_lib);
         let mut params = Box::new(UccTeamParams {
             my_pe: ucx_alloc.my_pe(),
@@ -187,7 +189,12 @@ impl UccContext {
         let mut ctx = MaybeUninit::uninit();
 
         let status = unsafe {
-            ucc_context_create(ucc_lib.handle, &raw const ctx_params, config.handle, ctx.as_mut_ptr())
+            ucc_context_create(
+                ucc_lib.handle,
+                &raw const ctx_params,
+                config.handle,
+                ctx.as_mut_ptr(),
+            )
         };
         Error::from_status(status)?;
 
@@ -357,8 +364,9 @@ impl UccTeam {
         // Avoids UCC's service-team allreduce for ID allocation (which requires all world PEs).
         // UCC_TEAM_ID_MAX = 0x7FFF; use lower 14 bits (nonzero) to avoid reserved values.
         let creation_seq = {
-            static COUNTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Vec<usize>, u64>>> =
-                std::sync::OnceLock::new();
+            static COUNTS: std::sync::OnceLock<
+                std::sync::Mutex<std::collections::HashMap<Vec<usize>, u64>>,
+            > = std::sync::OnceLock::new();
             let mut counts = COUNTS.get_or_init(Default::default).lock().unwrap();
             let count = counts.entry(pes.to_vec()).or_insert(0);
             *count += 1;
@@ -373,11 +381,7 @@ impl UccTeam {
             h ^= creation_seq;
             h = h.wrapping_mul(0x100000001b3);
             let id = h & 0x3FFF; // 14 bits
-            if id == 0 {
-                1
-            } else {
-                id
-            }
+            if id == 0 { 1 } else { id }
         };
 
         let team_params = ucc_team_params {
@@ -608,10 +612,7 @@ fn generate_coll_args<T: 'static>(
     args
 }
 
-fn generate_allreduce_inplace_args<T: 'static>(
-    res: &mut [T],
-    op: AllReduceOp,
-) -> ucc_coll_args_t {
+fn generate_allreduce_inplace_args<T: 'static>(res: &mut [T], op: AllReduceOp) -> ucc_coll_args_t {
     // UCC reads the input from dst for an in-place collective. Do not construct
     // a shared slice aliasing res or describe this as an out-of-place operation.
     let mut args = generate_coll_args::<T>(
@@ -636,8 +637,14 @@ mod inplace_tests {
         let mut values = [1u64; 4096];
         let pointer = values.as_mut_ptr().cast();
         let args = generate_allreduce_inplace_args(&mut values, AllReduceOp::Sum);
-        assert_ne!(args.mask & ucc_coll_args_field_UCC_COLL_ARGS_FIELD_FLAGS as u64, 0);
-        assert_ne!(args.flags & ucc_coll_args_flags_t_UCC_COLL_ARGS_FLAG_IN_PLACE as u64, 0);
+        assert_ne!(
+            args.mask & ucc_coll_args_field_UCC_COLL_ARGS_FIELD_FLAGS as u64,
+            0
+        );
+        assert_ne!(
+            args.flags & ucc_coll_args_flags_t_UCC_COLL_ARGS_FLAG_IN_PLACE as u64,
+            0
+        );
         assert_eq!(args.coll_type, ucc_coll_type_t_UCC_COLL_TYPE_ALLREDUCE);
         assert_eq!(args.op, ucc_reduction_op_t_UCC_OP_SUM);
         // SAFETY: the argument builder initialized these union members as buffer info.
@@ -669,9 +676,17 @@ mod inplace_tests {
         let mut destination = [0u64; 2];
         let source_pointer = source.as_ptr().cast::<c_void>().cast_mut();
         let destination_pointer = destination.as_mut_ptr().cast();
-        let args = generate_coll_args(&source, &mut destination,
-            ucc_coll_type_t_UCC_COLL_TYPE_ALLREDUCE, None, Some(AllReduceOp::Sum));
-        assert_eq!(args.flags & ucc_coll_args_flags_t_UCC_COLL_ARGS_FLAG_IN_PLACE as u64, 0);
+        let args = generate_coll_args(
+            &source,
+            &mut destination,
+            ucc_coll_type_t_UCC_COLL_TYPE_ALLREDUCE,
+            None,
+            Some(AllReduceOp::Sum),
+        );
+        assert_eq!(
+            args.flags & ucc_coll_args_flags_t_UCC_COLL_ARGS_FLAG_IN_PLACE as u64,
+            0
+        );
         unsafe {
             assert_eq!(args.src.info.buffer, source_pointer);
             assert_eq!(args.src.info.count, 2);
@@ -827,12 +842,12 @@ impl UccTeam {
             | ucc_coll_args_flags_t_UCC_COLL_ARGS_FLAG_DISPLACEMENTS_64BIT)
             as u64;
         scatterv_args.src.info_v = ucc_coll_buffer_info_v_t {
-                buffer: buff.as_ptr() as *mut ::std::os::raw::c_void,
-                counts: counts.as_ptr().cast_mut(),
-                displacements: displacements.as_ptr().cast_mut(),
-                datatype: rust_type_to_ucc_dtype::<T>(),
-                mem_type: ucc_memory_type_UCC_MEMORY_TYPE_HOST,
-            };
+            buffer: buff.as_ptr() as *mut ::std::os::raw::c_void,
+            counts: counts.as_ptr().cast_mut(),
+            displacements: displacements.as_ptr().cast_mut(),
+            datatype: rust_type_to_ucc_dtype::<T>(),
+            mem_type: ucc_memory_type_UCC_MEMORY_TYPE_HOST,
+        };
         self.post_coll_req_keeping(scatterv_args, vec![counts, displacements])
     }
 
@@ -893,7 +908,9 @@ unsafe extern "C" fn oob_collective(
         }
         // println!("PE[{}]: Putting data to self", params.my_pe);
         // SAFETY: src_buf is a live slice of `size` bytes and remains valid for the (non-blocking) put to self at offset 1 within the allocation.
-        unsafe { alloc.put_u8(params.my_pe, 1, src_buf, false, false); }
+        unsafe {
+            alloc.put_u8(params.my_pe, 1, src_buf, false, false);
+        }
         // println!("PE[{}]: Done Putting data to self", params.my_pe);
         // alloc.wait_all();
 
@@ -901,7 +918,9 @@ unsafe extern "C" fn oob_collective(
             // println!("PE[{}]: Getting from PE: {}", params.my_pe, i);
 
             // SAFETY: the get is blocking and dst is a live, exclusively borrowed `size`-byte subslice of recv_buf, so it is valid for the whole transfer.
-            unsafe { alloc.get_u8(*pe, 1, true, &mut dst_addr[i * size..(i + 1) * size]); }
+            unsafe {
+                alloc.get_u8(*pe, 1, true, &mut dst_addr[i * size..(i + 1) * size]);
+            }
             // println!("PE[{}]: Done getting from PE: {}", params.my_pe, i);
         }
         // alloc.wait_all();
@@ -909,12 +928,16 @@ unsafe extern "C" fn oob_collective(
         let one = [1u8];
         for (i, pe) in params.pes.iter().skip(1).enumerate() {
             // SAFETY: root marks the flag for PE i+1 in its own local bytes; no other reference to the flags is live here.
-            unsafe { alloc.flags_u8()[i + 1] = u8::MAX; }
+            unsafe {
+                alloc.flags_u8()[i + 1] = u8::MAX;
+            }
             // println!("PE[{}]: Putting data to PE: {}", params.my_pe, pe);
             // must complete before the "done" flag put below, else remote may
             // read the flag and consume stale data (races at high PE counts)
             // SAFETY: the put is blocking and dst_addr is a live slice, so the source stays valid until the put completes.
-            unsafe { alloc.put_u8(*pe, 1, &dst_addr, true, false); }
+            unsafe {
+                alloc.put_u8(*pe, 1, &dst_addr, true, false);
+            }
             // println!("PE[{}]: Done data Putting  to PE: {}", params.my_pe, pe);
         }
         // `put_u8(.., blocking = true, managed = false)` returns once the source buffer is reusable (local completion), not once the data is
@@ -925,7 +948,9 @@ unsafe extern "C" fn oob_collective(
         for pe in params.pes.iter().skip(1) {
             // println!("PE[{}]: Putting done to PE: {}", params.my_pe, pe);
             // SAFETY: `one` is a live local array; the put is non-blocking and `one` is not dropped until the end of this fn's else/if block (code assumes the put has been consumed by then).
-            unsafe { alloc.put_u8(*pe, 0, &one, false, false); }
+            unsafe {
+                alloc.put_u8(*pe, 0, &one, false, false);
+            }
             // println!("PE[{}]: Done Putting done to PE: {}", params.my_pe, pe);
         }
         // These puts are non-blocking and unmanaged, and their source `one` is a stack array that is dropped when this
@@ -935,12 +960,16 @@ unsafe extern "C" fn oob_collective(
         let alloc = params.ucx_alloc.as_ref().unwrap();
         // println!("PE[{}]: Putting data to self", params.my_pe);
         // SAFETY: this PE writes its own local flag bytes (staging area); no other reference to them is live.
-        unsafe { alloc.flags_u8()[1..src_buf.len() + 1].copy_from_slice(src_buf); }
+        unsafe {
+            alloc.flags_u8()[1..src_buf.len() + 1].copy_from_slice(src_buf);
+        }
         // println!("PE[{}]: Done Putting data to self", params.my_pe);
         let one = [1u8];
         // println!("PE[{}]: Putting data to Root", params.my_pe);
         // SAFETY: `one` is a live local array; the put is non-blocking and the code assumes it completes before `one` goes out of scope.
-        unsafe { alloc.put_u8(params.pes[0], my_team_idx, &one, false, false); }
+        unsafe {
+            alloc.put_u8(params.pes[0], my_team_idx, &one, false, false);
+        }
         // println!("PE[{}]: Done Putting data to Root", params.my_pe);
         // println!("PE[{}]: Waiting data from root", params.my_pe);
         // SAFETY: only reads flag byte 0 of this PE's local bytes while polling for root's write.
@@ -950,7 +979,9 @@ unsafe extern "C" fn oob_collective(
         }
         // println!("PE[{}]: Done waiting data from root", params.my_pe);
         // SAFETY: resets flag byte 0 in this PE's local bytes; no other reference to them is live.
-        unsafe { alloc.flags_u8()[0] = u8::MAX; }
+        unsafe {
+            alloc.flags_u8()[0] = u8::MAX;
+        }
         // SAFETY: reads this PE's local bytes (filled by root's put); no other reference to them is live.
         dst_addr.copy_from_slice(unsafe { &alloc.flags_u8()[1..(1 + size * params.pes.len())] });
     }

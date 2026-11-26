@@ -9,7 +9,7 @@ pub trait LamellarArch: Send + Sync {
     fn start_pe(&self) -> usize; //with respect to parent (maybe this should be min possible pe?)
     /// The id of the last (highest numbered) PE in the team
     fn end_pe(&self) -> usize; //with respect to parent (maybe this should be max possible pe?)
-                               //TODO expand example
+    //TODO expand example
     /// Converts a (sub)team PE id into the id space of the Parent team
     ///
     /// Returns an error if the pe does not exist in the team

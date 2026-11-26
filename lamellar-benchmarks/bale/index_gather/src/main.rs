@@ -85,7 +85,6 @@ fn main() {
             );
 
             match variant {
-                
                 Variant::UnsafeAM => {
                     for idx_size in &am_index_size {
                         let times = active_message::am::index_gather(

@@ -16,6 +16,7 @@
 //! This is a low-level module, unless you are very comfortable/confident in low level distributed memory (and even then) it is highly recommended you use the [LamellarArrays][crate::array] and [Active Messaging][crate::active_messaging] interfaces to perform distributed communications and computation.
 #![deny(unsafe_op_in_unsafe_fn)]
 use crate::{
+    LamellarEnv,
     active_messaging::{AMCounters, AmDist, RemotePtr},
     array::{
         LamellarArrayRdmaInput, LamellarArrayRdmaOutput, LamellarRead, LamellarWrite, TeamFrom,
@@ -23,6 +24,9 @@ use crate::{
     },
     darc::Darc,
     lamellae::{
+        AllocationType, AtomicFetchOpHandle, AtomicOp, AtomicOpHandle, Backend, CommAlloc,
+        CommAllocAddr, CommAllocAtomic, CommAllocRdma, CommInfo, CommMem, CommProgress, CommSlice,
+        Lamellae, RdmaGetBufferHandle, RdmaGetHandle, RdmaGetIntoBufferHandle, RdmaHandle, Remote,
         collective::{
             BroadcastInput, CollectiveAllGatherIntoBufferOpHandle, CollectiveAllGatherOpHandle,
             CollectiveAllReduceInPlaceOpHandle, CollectiveAllReduceIntoBufferOpHandle,
@@ -38,13 +42,9 @@ use crate::{
             CommAllocCollectiveScatter, ReduceOp, RootOrLamellarBuffer, RootSrcOrLamellarBuffer,
             ScatterInput,
         },
-        AllocationType, AtomicFetchOpHandle, AtomicOp, AtomicOpHandle, Backend, CommAlloc,
-        CommAllocAddr, CommAllocAtomic, CommAllocRdma, CommInfo, CommMem, CommProgress, CommSlice,
-        Lamellae, RdmaGetBufferHandle, RdmaGetHandle, RdmaGetIntoBufferHandle, RdmaHandle, Remote,
     },
     lamellar_team::{LamellarTeam, LamellarTeamRT},
     scheduler::Scheduler,
-    LamellarEnv,
 };
 use core::marker::PhantomData;
 use std::sync::Arc;
@@ -851,14 +851,16 @@ impl CollTicketGate {
 
     /// Finishes the current ticket and wakes the holder of the next one.
     pub(crate) fn release(&self) {
-        let next = self.now_serving.fetch_add(1, std::sync::atomic::Ordering::AcqRel) + 1;
+        let next = self
+            .now_serving
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+            + 1;
         let waker = self.waiters.lock().remove(&next);
         if let Some(w) = waker {
             w.wake();
         }
     }
 }
-
 
 // this is not intended to be accessed directly by a user
 // it will be wrapped in either a shared region or local region
@@ -948,7 +950,10 @@ impl<T: Remote> MemoryRegion<T> {
         let alloc = if num_elems > 0 {
             if let AllocationType::Local = alloc {
                 mode = Mode::Local;
-                let (size, align) = (num_elems * std::mem::size_of::<T>(), std::mem::align_of::<T>());
+                let (size, align) = (
+                    num_elems * std::mem::size_of::<T>(),
+                    std::mem::align_of::<T>(),
+                );
                 if zero {
                     lamellae.comm().rt_alloc(size, align)?
                 } else {
@@ -1017,9 +1022,7 @@ impl<T: Remote> MemoryRegion<T> {
     ) -> Result<MemoryRegion<T>, anyhow::Error> {
         trace!(
             "creating new lamellar memory region from remote addr: {:?} pe: {:?} num_bytes: {:?}",
-            addr,
-            pe,
-            num_bytes
+            addr, pe, num_bytes
         );
         let mem_region = Ok(MemoryRegion {
             alloc: lamellae.comm().one_sided_alloc_from_remote_pe_and_addr(
@@ -1123,8 +1126,7 @@ impl<T: Remote> MemoryRegion<T> {
         // }
         trace!(
             "put unmanaged memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
         self.alloc.inner_alloc.put_unmanaged(data, pe, index)
     }
@@ -1188,8 +1190,7 @@ impl<T: Remote> MemoryRegion<T> {
         // }
         trace!(
             "put all unmanaged memregion {:?} index: {:?}",
-            self.alloc,
-            offset
+            self.alloc, offset
         );
         self.alloc.inner_alloc.put_all_unmanaged(data, offset);
     }
@@ -1205,8 +1206,7 @@ impl<T: Remote> MemoryRegion<T> {
         // }
         trace!(
             "put all buffer memregion {:?} index: {:?}",
-            self.alloc,
-            offset
+            self.alloc, offset
         );
         let data = data.into();
 
@@ -1226,8 +1226,7 @@ impl<T: Remote> MemoryRegion<T> {
         // }
         trace!(
             "put all buffer unmanaged memregion {:?} index: {:?}",
-            self.alloc,
-            offset
+            self.alloc, offset
         );
         let data = data.into();
 
@@ -1279,21 +1278,22 @@ impl<T: Remote> MemoryRegion<T> {
         // }
         trace!(
             "get buffer memregion pe: {:?} index: {:?} num_elems: {:?} alloc {:?}",
-            pe,
-            index,
-            len,
-            self.alloc
+            pe, index, len, self.alloc
         );
 
         self.alloc
             .inner_alloc
             .get_buffer(&self.scheduler, self.counters.clone(), pe, index, len)
     }
-    pub(crate) unsafe fn blocking_get_buffer<E: Remote>(&self, pe: usize, index: usize, len: usize) -> Vec<E> {
+    pub(crate) unsafe fn blocking_get_buffer<E: Remote>(
+        &self,
+        pe: usize,
+        index: usize,
+        len: usize,
+    ) -> Vec<E> {
         trace!(
             "get buffer blocking memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
 
         self.alloc
@@ -1309,8 +1309,7 @@ impl<T: Remote> MemoryRegion<T> {
     ) -> RdmaGetIntoBufferHandle<E, B> {
         trace!(
             "get into buffer memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
 
         self.alloc.inner_alloc.get_into_buffer(
@@ -1330,8 +1329,7 @@ impl<T: Remote> MemoryRegion<T> {
     ) {
         trace!(
             "get into buffer blocking memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
 
         self.alloc
@@ -1350,8 +1348,7 @@ impl<T: Remote> MemoryRegion<T> {
         // }
         trace!(
             "get into buffer unmanaged memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
 
         self.alloc
@@ -1359,7 +1356,12 @@ impl<T: Remote> MemoryRegion<T> {
             .get_into_buffer_unmanaged(pe, index, data);
     }
 
-    pub(crate) fn atomic_op<E: Remote>(&self, pe: usize, index: usize, op: AtomicOp<E>) -> AtomicOpHandle<E> {
+    pub(crate) fn atomic_op<E: Remote>(
+        &self,
+        pe: usize,
+        index: usize,
+        op: AtomicOp<E>,
+    ) -> AtomicOpHandle<E> {
         trace!("atomic_op memregion {:?} index: {:?}", self.alloc, index);
         self.alloc
             .inner_alloc
@@ -1368,8 +1370,7 @@ impl<T: Remote> MemoryRegion<T> {
     pub(crate) fn atomic_op_blocking<E: Remote>(&self, pe: usize, index: usize, op: AtomicOp<E>) {
         trace!(
             "atomic_op blocking memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
         self.alloc
             .inner_alloc
@@ -1378,17 +1379,19 @@ impl<T: Remote> MemoryRegion<T> {
     pub(crate) fn atomic_op_unmanaged<E: Remote>(&self, pe: usize, index: usize, op: AtomicOp<E>) {
         trace!(
             "atomic_op unmanaged memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
         self.alloc.inner_alloc.atomic_op_unmanaged(op, pe, index)
     }
 
-    pub(crate) fn atomic_op_all<E: Remote>(&self, offset: usize, op: AtomicOp<E>) -> AtomicOpHandle<E> {
+    pub(crate) fn atomic_op_all<E: Remote>(
+        &self,
+        offset: usize,
+        op: AtomicOp<E>,
+    ) -> AtomicOpHandle<E> {
         trace!(
             "atomic_op_all memregion {:?} index: {:?}",
-            self.alloc,
-            offset
+            self.alloc, offset
         );
         self.alloc
             .inner_alloc
@@ -1397,8 +1400,7 @@ impl<T: Remote> MemoryRegion<T> {
     pub(crate) fn atomic_op_all_unmanaged<E: Remote>(&self, offset: usize, op: AtomicOp<E>) {
         trace!(
             "atomic_op_all unmanaged memregion {:?} index: {:?}",
-            self.alloc,
-            offset
+            self.alloc, offset
         );
         self.alloc.inner_alloc.atomic_op_all_unmanaged(op, offset)
     }
@@ -1411,8 +1413,7 @@ impl<T: Remote> MemoryRegion<T> {
     ) -> AtomicFetchOpHandle<E> {
         trace!(
             "atomic_fetch_op memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
         self.alloc.inner_alloc.atomic_fetch_op(
             &self.scheduler,
@@ -1423,11 +1424,15 @@ impl<T: Remote> MemoryRegion<T> {
         )
     }
 
-    pub(crate) fn atomic_fetch_op_blocking<E: Remote>(&self, pe: usize, index: usize, op: AtomicOp<E>) -> E {
+    pub(crate) fn atomic_fetch_op_blocking<E: Remote>(
+        &self,
+        pe: usize,
+        index: usize,
+        op: AtomicOp<E>,
+    ) -> E {
         trace!(
             "atomic_fetch_op memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
         self.alloc
             .inner_alloc
@@ -1487,8 +1492,7 @@ impl<T: Remote> MemoryRegion<T> {
     ) -> CollectiveReduceOpHandle<T> {
         trace!(
             "reduce at root memregion {:?} root_pe: {:?}",
-            self.alloc,
-            root_pe
+            self.alloc, root_pe
         );
 
         self.alloc.inner_alloc.reduce(
@@ -1572,8 +1576,7 @@ impl<T: Remote> MemoryRegion<T> {
     ) -> CollectiveGatherOpHandle<T> {
         trace!(
             "gather at root memregion {:?} root_pe: {:?}",
-            self.alloc,
-            root_pe
+            self.alloc, root_pe
         );
 
         self.alloc
@@ -1778,7 +1781,11 @@ impl<T: Remote> MemoryRegion<T> {
         if self.mode == Mode::Remote {
             return Ok(&mut []);
         }
-        if !self.alloc.num_bytes().is_multiple_of(std::mem::size_of::<R>()) {
+        if !self
+            .alloc
+            .num_bytes()
+            .is_multiple_of(std::mem::size_of::<R>())
+        {
             return Err(MemRegionError::MemNotAlignedError);
         }
         // SAFETY: the allocation is local and valid for `num_bytes()` bytes; the check above ensures the byte length
@@ -1818,8 +1825,7 @@ impl<T: Remote> MemoryRegion<T> {
     ) -> crate::lamellae::AtomicCompareExchangeOpHandle<E> {
         trace!(
             "atomic_compare_exchange memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
         self.alloc.inner_alloc.atomic_compare_exchange(
             &self.scheduler,
@@ -1840,8 +1846,7 @@ impl<T: Remote> MemoryRegion<T> {
     ) -> Result<E, E> {
         trace!(
             "atomic_compare_exchange blocking memregion {:?} index: {:?}",
-            self.alloc,
-            index
+            self.alloc, index
         );
         self.alloc.inner_alloc.atomic_compare_exchange_blocking(
             &self.scheduler,
@@ -1997,7 +2002,9 @@ impl<T: Remote> MemoryRegion<T> {
     ) -> Result<MemoryRegion<T>, anyhow::Error> {
         let size = num_elems * std::mem::size_of::<T>();
         if size == 0 {
-            return Err(anyhow::anyhow!("cannot register an empty external memory range"));
+            return Err(anyhow::anyhow!(
+                "cannot register an empty external memory range"
+            ));
         }
         let start = ptr as usize;
         if !start.is_multiple_of(std::mem::align_of::<T>()) {
@@ -2008,7 +2015,10 @@ impl<T: Remote> MemoryRegion<T> {
         }
         {
             let mut ranges = EXTERNAL_RANGES.lock().unwrap();
-            if let Some((s, l)) = ranges.iter().find(|&&(s, l)| start < s + l && s < start + size) {
+            if let Some((s, l)) = ranges
+                .iter()
+                .find(|&&(s, l)| start < s + l && s < start + size)
+            {
                 return Err(anyhow::anyhow!(
                     "external memory {start:#x}+{size} overlaps the already registered range {s:#x}+{l}"
                 ));

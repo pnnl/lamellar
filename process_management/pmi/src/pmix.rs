@@ -1,11 +1,11 @@
 use std::{
-    collections::{hash_map::DefaultHasher, HashMap},
+    collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     sync::RwLock,
     thread::panicking,
 };
 
-use crate::pmi::{numeric_job_id, EncDec, ErrorKind, Pmi, PmiError};
+use crate::pmi::{EncDec, ErrorKind, Pmi, PmiError, numeric_job_id};
 macro_rules! check_error {
     ($err_code: expr) => {
         if $err_code as u32 != pmix_sys::PMIX_SUCCESS {

@@ -28,7 +28,13 @@ struct RdmaLocalMRAM {
 impl LamellarAM for RdmaAM {
     async fn exec(&self) {
         unsafe {
-            println!("\t in RdmaAM on pe {:?}, originating from pe {:?}\n\tlocal segement of array: {:?}..{:?}",lamellar::current_pe, self.orig_pe,  &self.array.as_slice()[0..10], &self.array.as_slice()[ARRAY_LEN-10..]);
+            println!(
+                "\t in RdmaAM on pe {:?}, originating from pe {:?}\n\tlocal segement of array: {:?}..{:?}",
+                lamellar::current_pe,
+                self.orig_pe,
+                &self.array.as_slice()[0..10],
+                &self.array.as_slice()[ARRAY_LEN - 10..]
+            );
         }
 
         let mut local = unsafe { self.array.get_buffer(self.orig_pe, 0, ARRAY_LEN).await };
@@ -37,7 +43,15 @@ impl LamellarAM for RdmaAM {
         }
 
         let my_index = self.index * lamellar::num_pes + lamellar::current_pe;
-        println!("\tcurrent view of remote segment on pe {:?}: {:?}..{:?}\n\tpe: {:?} updating index {:?} on pe  {:?}", self.orig_pe, &local[0..10], &local[ARRAY_LEN-10..],lamellar::current_pe, my_index, self.orig_pe);
+        println!(
+            "\tcurrent view of remote segment on pe {:?}: {:?}..{:?}\n\tpe: {:?} updating index {:?} on pe  {:?}",
+            self.orig_pe,
+            &local[0..10],
+            &local[ARRAY_LEN - 10..],
+            lamellar::current_pe,
+            my_index,
+            self.orig_pe
+        );
 
         //update an element on the original node
         local[0] = lamellar::current_pe as u8;

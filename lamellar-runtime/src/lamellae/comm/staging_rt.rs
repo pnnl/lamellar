@@ -14,7 +14,7 @@
 use parking_lot::Mutex;
 use std::sync::Arc;
 
-use super::staging::{RawBlock, Staging, StagingBacking, StagingPool, Try, BLOCK_ALIGN};
+use super::staging::{BLOCK_ALIGN, RawBlock, Staging, StagingBacking, StagingPool, Try};
 
 /// Slabs are this big (or one block, if bigger) until the pool's capacity is reached.
 const SLAB_BYTES: usize = 4 << 20;
@@ -76,7 +76,11 @@ impl<H: Send + Sync + 'static> StagingBacking for RtSlabBacking<H> {
         if s.next + len <= s.end {
             let ptr = s.next as *mut u8;
             s.next += len;
-            return Some(RawBlock { ptr, len, token: s.cur });
+            return Some(RawBlock {
+                ptr,
+                len,
+                token: s.cur,
+            });
         }
         // The newest slab is full: add another, as big as the capacity left allows. A forced block (its size class has
         // nothing cached or checked out) goes past the capacity, with a modest slab, so that no size class can be
@@ -99,7 +103,11 @@ impl<H: Send + Sync + 'static> StagingBacking for RtSlabBacking<H> {
         s.total += request;
         s.held.push(Arc::new(handle));
         s.cur = s.held.len() - 1;
-        Some(RawBlock { ptr: base as *mut u8, len, token: s.cur })
+        Some(RawBlock {
+            ptr: base as *mut u8,
+            len,
+            token: s.cur,
+        })
     }
 }
 
@@ -126,7 +134,9 @@ impl<H: Send + Sync + 'static> RtStagingPool<H> {
         let max_bytes = cfg.rdma_staging_max.unwrap_or(DEFAULT_MAX_BYTES);
         let backing = RtSlabBacking {
             // The slabs come out of the runtime heap, and these backends used to stage out of all of it: cap at half.
-            cap: cfg.rdma_staging_pool.unwrap_or_else(|| cfg.heap_size.unwrap_or(4 << 30) / 2),
+            cap: cfg
+                .rdma_staging_pool
+                .unwrap_or_else(|| cfg.heap_size.unwrap_or(4 << 30) / 2),
             grow: Box::new(alloc.clone()),
             inner: Mutex::new(Slabs {
                 held: Vec::new(),
@@ -141,14 +151,25 @@ impl<H: Send + Sync + 'static> RtStagingPool<H> {
             enabled,
             max_bytes,
             // Every size is staged by default: the provider must never register the caller's buffer itself.
-            pool: StagingPool::new(name, backing, enabled, cfg.rdma_staging_min.unwrap_or(1), max_bytes),
+            pool: StagingPool::new(
+                name,
+                backing,
+                enabled,
+                cfg.rdma_staging_min.unwrap_or(1),
+                max_bytes,
+            ),
             direct: Box::new(alloc),
         }
     }
 
     /// A registered block for a buffer of `bytes` bytes, aligned for `align`. `None`: use the caller's own buffer
     /// (staging off, nothing to transfer, or no memory even after `progress` had let operations in flight finish).
-    pub(crate) fn alloc(&self, bytes: usize, align: usize, mut progress: impl FnMut()) -> Option<RtStaging<H>> {
+    pub(crate) fn alloc(
+        &self,
+        bytes: usize,
+        align: usize,
+        mut progress: impl FnMut(),
+    ) -> Option<RtStaging<H>> {
         if !self.enabled || bytes == 0 {
             return None;
         }
@@ -172,13 +193,18 @@ impl<H: Send + Sync + 'static> RtStagingPool<H> {
             }
         }
         // Notes the fallback (and warns once); a block may have come back meanwhile.
-        self.pool.acquire(bytes).and_then(|block| self.pooled(block, bytes))
+        self.pool
+            .acquire(bytes)
+            .and_then(|block| self.pooled(block, bytes))
     }
 
     fn pooled(&self, block: Staging<RtSlabBacking<H>>, bytes: usize) -> Option<RtStaging<H>> {
         // None only after `release_all`, when there is no staging any more.
         let slab = self.pool.backing().slab(block.token())?;
-        Some(RtStaging { kind: Kind::Pooled { block, slab }, bytes })
+        Some(RtStaging {
+            kind: Kind::Pooled { block, slab },
+            bytes,
+        })
     }
 
     /// How many operations fell back to the caller's buffer because no block could be had.
@@ -197,8 +223,14 @@ impl<H: Send + Sync + 'static> RtStagingPool<H> {
 #[expect(dead_code)]
 enum Kind<H: Send + Sync + 'static> {
     /// A block of a slab; `slab` is the runtime-heap allocation it lies in.
-    Pooled { block: Staging<RtSlabBacking<H>>, slab: Arc<H> },
-    Direct { start: usize, handle: H },
+    Pooled {
+        block: Staging<RtSlabBacking<H>>,
+        slab: Arc<H>,
+    },
+    Direct {
+        start: usize,
+        handle: H,
+    },
 }
 
 /// A registered scratch buffer of `bytes` bytes for one RDMA operation. The memory goes back to the pool (or, for a
@@ -210,7 +242,10 @@ pub(crate) struct RtStaging<H: Send + Sync + 'static> {
 
 impl<H: Send + Sync + 'static> RtStaging<H> {
     fn direct(start: usize, handle: H, bytes: usize) -> Self {
-        RtStaging { kind: Kind::Direct { start, handle }, bytes }
+        RtStaging {
+            kind: Kind::Direct { start, handle },
+            bytes,
+        }
     }
 
     pub(crate) fn start(&self) -> usize {
@@ -224,14 +259,20 @@ impl<H: Send + Sync + 'static> RtStaging<H> {
     pub(crate) unsafe fn as_slice<T>(&self) -> &[T] {
         // SAFETY: `start()` is the address of the `bytes` requested bytes of this buffer; the caller must ensure that region is initialized, aligned for `T` and not mutated while the slice is alive.
         unsafe {
-            std::slice::from_raw_parts(self.start() as *const T, self.bytes / std::mem::size_of::<T>())
+            std::slice::from_raw_parts(
+                self.start() as *const T,
+                self.bytes / std::mem::size_of::<T>(),
+            )
         }
     }
 
     pub(crate) unsafe fn as_mut_slice<T>(&self) -> &mut [T] {
         // SAFETY: `start()` is the address of the `bytes` requested bytes of this buffer; the caller must ensure that region is aligned for `T` and that no other reference to it exists while the slice is alive.
         unsafe {
-            std::slice::from_raw_parts_mut(self.start() as *mut T, self.bytes / std::mem::size_of::<T>())
+            std::slice::from_raw_parts_mut(
+                self.start() as *mut T,
+                self.bytes / std::mem::size_of::<T>(),
+            )
         }
     }
 }

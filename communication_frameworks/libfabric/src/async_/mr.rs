@@ -2,12 +2,12 @@ use crate::domain::DomainBase;
 use crate::enums::{MrMode, MrRegOpt};
 use crate::eq::Event;
 use crate::fid::{AsRawTypedFid, AsTypedFid, Fid, OwnedMrFid};
-use crate::mr::{mr_key, MemoryRegionAttr, MemoryRegionBuilder, OwnedMemoryRegionDesc};
+use crate::mr::{MemoryRegionAttr, MemoryRegionBuilder, OwnedMemoryRegionDesc, mr_key};
+use crate::{Context, MyOnceCell, MyRc};
 use crate::{
     enums::MrAccess,
     mr::{MemoryRegion, MemoryRegionImpl},
 };
-use crate::{Context, MyOnceCell, MyRc};
 
 use super::eq::AsyncReadEq;
 
@@ -40,7 +40,9 @@ impl MemoryRegionImpl {
         if err == 0 {
             if let Some((eq, mem_reg)) = domain._eq_rc.get() {
                 if !mem_reg {
-                    panic!("Domain has to be bound with async_mem_reg to an event queue to use async memory registration");
+                    panic!(
+                        "Domain has to be bound with async_mem_reg to an event queue to use async memory registration"
+                    );
                 } else {
                     // let res = crate::async_::eq::EventQueueFut::<{libfabric_sys::FI_MR_COMPLETE}>::new(std::ptr::null_mut(), eq.clone(),&mut async_ctx as *mut AsyncCtx as usize).await?;
                     let res = eq
@@ -67,7 +69,9 @@ impl MemoryRegionImpl {
                     ));
                 }
             } else {
-                panic!("Domain has to be bound with async_mem_reg to an event queue to use async memory registration");
+                panic!(
+                    "Domain has to be bound with async_mem_reg to an event queue to use async memory registration"
+                );
             }
         }
 
@@ -101,7 +105,9 @@ impl MemoryRegionImpl {
         if err == 0 {
             if let Some((eq, mem_reg)) = domain._eq_rc.get() {
                 if !mem_reg {
-                    panic!("Domain has to be bound with async_mem_reg to an event queue to use async memory registration");
+                    panic!(
+                        "Domain has to be bound with async_mem_reg to an event queue to use async memory registration"
+                    );
                 } else {
                     // let res = crate::async_::eq::EventQueueFut::<{libfabric_sys::FI_MR_COMPLETE}>::new(std::ptr::null_mut(), eq.clone(), attr.c_attr.context as usize).await?;
                     let res = eq
@@ -129,7 +135,9 @@ impl MemoryRegionImpl {
                     ));
                 }
             } else {
-                panic!("Domain has to be bound with async_mem_reg to an event queue to use async memory registration");
+                panic!(
+                    "Domain has to be bound with async_mem_reg to an event queue to use async memory registration"
+                );
             }
         }
 
@@ -167,7 +175,9 @@ impl MemoryRegionImpl {
         if err == 0 {
             if let Some((eq, mem_reg)) = domain._eq_rc.get() {
                 if !mem_reg {
-                    panic!("Domain has to be bound with async_mem_reg to an event queue to use async memory registration");
+                    panic!(
+                        "Domain has to be bound with async_mem_reg to an event queue to use async memory registration"
+                    );
                 } else {
                     // let res = crate::async_::eq::EventQueueFut::<{libfabric_sys::FI_MR_COMPLETE}>::new(std::ptr::null_mut(), eq.clone(), &mut async_ctx as *mut AsyncCtx as usize).await?;
                     let res = eq
@@ -175,7 +185,6 @@ impl MemoryRegionImpl {
                         .await?;
 
                     let c_desc = unsafe { libfabric_sys::inlined_fi_mr_desc(c_mr) };
-
 
                     return Ok((
                         res,
@@ -193,7 +202,9 @@ impl MemoryRegionImpl {
                     ));
                 }
             } else {
-                panic!("Domain has to be bound with async_mem_reg to an event queue to use async memory registration");
+                panic!(
+                    "Domain has to be bound with async_mem_reg to an event queue to use async memory registration"
+                );
             }
         }
 
@@ -226,7 +237,7 @@ impl MemoryRegion {
             event,
             Self {
                 inner: MyRc::new(mr),
-                backing_buffer_range : (buf.as_ptr() as usize, std::mem::size_of_val(buf)),
+                backing_buffer_range: (buf.as_ptr() as usize, std::mem::size_of_val(buf)),
             },
         ))
     }
@@ -242,14 +253,13 @@ impl MemoryRegion {
         let backing_buffer_range = attr.backing_buffer_range();
         let (event, mr) =
             MemoryRegionImpl::from_attr_async(&domain.inner, attr, flags, ctx).await?;
-        
+
         Ok((
             event,
             Self {
                 inner: MyRc::new(mr),
-                backing_buffer_range
+                backing_buffer_range,
             },
-            
         ))
     }
 
@@ -272,7 +282,7 @@ impl MemoryRegion {
         )
         .await?;
         let backing_buffer_range = (iov[0].get().iov_base as usize, iov[0].get().iov_len);
-        
+
         Ok((
             event,
             Self {
@@ -294,7 +304,9 @@ impl<'a> MemoryRegionBuilder<'a> {
         domain: &DomainBase<dyn AsyncReadEq>,
         ctx: &mut Context,
     ) -> Result<(Event, MemoryRegion), crate::error::Error> {
-        panic!("Async memory registration is currently not supported due to a potential bug in libfabric");
+        panic!(
+            "Async memory registration is currently not supported due to a potential bug in libfabric"
+        );
         match &self.backing_buf {
             crate::mr::MRBackingBuf::IoVs(vec) => self.mr_attr.iov(vec),
             crate::mr::MRBackingBuf::DmaBuf(dmabuf) => self.mr_attr.dmabuf(dmabuf),

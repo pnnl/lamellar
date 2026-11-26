@@ -3,8 +3,8 @@ use std::{
     collections::HashMap,
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     },
     task::{Context, Poll, Waker},
 };
@@ -14,10 +14,10 @@ use pin_project::{pin_project, pinned_drop};
 use tracing::{debug, trace, warn};
 
 use crate::{
+    Darc, LamellarArchRT,
     lamellar_request::{InternalResult, LamellarRequest, LamellarRequestAddResult},
     scheduler::{LamellarTask, Scheduler},
     warnings::RuntimeWarning,
-    Darc, LamellarArchRT,
 };
 
 use super::{AMCounters, Am, AmDist, RemotePtr};
@@ -35,8 +35,17 @@ pub(crate) struct AmHandleInner {
 
 impl std::fmt::Debug for AmHandleInner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "AmHandleInner {{ ready: {:?}, team_outstanding_reqs: {:?}  world_outstanding_reqs {:?} tg_outstanding_reqs {:?} user_handle{:?} }}", self.ready.load(Ordering::Relaxed),  
-        self.team_counters.outstanding_reqs.load(Ordering::Relaxed), self.world_counters.outstanding_reqs.load(Ordering::Relaxed), self.tg_counters.as_ref().map(|x| x.outstanding_reqs.load(Ordering::Relaxed)), self.user_handle.load(Ordering::Relaxed))
+        write!(
+            f,
+            "AmHandleInner {{ ready: {:?}, team_outstanding_reqs: {:?}  world_outstanding_reqs {:?} tg_outstanding_reqs {:?} user_handle{:?} }}",
+            self.ready.load(Ordering::Relaxed),
+            self.team_counters.outstanding_reqs.load(Ordering::Relaxed),
+            self.world_counters.outstanding_reqs.load(Ordering::Relaxed),
+            self.tg_counters
+                .as_ref()
+                .map(|x| x.outstanding_reqs.load(Ordering::Relaxed)),
+            self.user_handle.load(Ordering::Relaxed)
+        )
     }
 }
 
@@ -528,9 +537,10 @@ impl LamellarRequestAddResult for MultiAmHandleInner {
         self.cnt.fetch_sub(1, Ordering::SeqCst);
 
         if self.cnt.load(Ordering::SeqCst) == 0
-            && let Some(waker) = self.waker.lock().take() {
-                waker.wake();
-            }
+            && let Some(waker) = self.waker.lock().take()
+        {
+            waker.wake();
+        }
     }
     fn update_counters(&self, _sub_id: usize) {
         self.team_counters.dec_outstanding(1);

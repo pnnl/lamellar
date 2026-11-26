@@ -44,6 +44,8 @@ pub(crate) const FI_MR_SCALABLE: u32 = 0;
 
 // 1.x: FI_INT128 == FI_DATATYPE_LAST (a compatibility alias); releases that dropped the alias use FI_INT128 itself.
 #[cfg(ofi_const_fi_datatype_last)]
-pub(crate) const FI_DATATYPE_LAST: libfabric_sys::fi_datatype = libfabric_sys::fi_datatype_FI_DATATYPE_LAST;
+pub(crate) const FI_DATATYPE_LAST: libfabric_sys::fi_datatype =
+    libfabric_sys::fi_datatype_FI_DATATYPE_LAST;
 #[cfg(not(ofi_const_fi_datatype_last))]
-pub(crate) const FI_DATATYPE_LAST: libfabric_sys::fi_datatype = libfabric_sys::fi_datatype_FI_INT128;
+pub(crate) const FI_DATATYPE_LAST: libfabric_sys::fi_datatype =
+    libfabric_sys::fi_datatype_FI_INT128;

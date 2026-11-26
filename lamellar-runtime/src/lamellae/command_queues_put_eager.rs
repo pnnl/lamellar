@@ -375,11 +375,13 @@ impl InnerCQ {
             let mut min_size = 0;
             for pe in 0..self.num_pes {
                 if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock()
-                    && alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
-                        info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
-                        do_alloc = true;
-                        min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
-                    }
+                    && alloc_buf[0].cmd == Cmd::Alloc
+                    && alloc_buf[0].check_hash()
+                {
+                    info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
+                    do_alloc = true;
+                    min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
+                }
             }
             if do_alloc {
                 info!(
@@ -510,15 +512,17 @@ impl InnerCQ {
         debug!("want to send data {:?} {:x}", dst, hash);
 
         // Eager path: small messages that fit in a ring slot.
-        if data.len() > 0 && data.len() <= EAGER_DATA_SIZE
-            && let Some(slot_idx) = self.try_claim_eager_slot(dst) {
-                debug!(
-                    "eager send to dst({dst}) size={} slot={slot_idx}",
-                    data.len()
-                );
-                self.send_eager(data, dst, slot_idx).await;
-                return;
-            }
+        if data.len() > 0
+            && data.len() <= EAGER_DATA_SIZE
+            && let Some(slot_idx) = self.try_claim_eager_slot(dst)
+        {
+            debug!(
+                "eager send to dst({dst}) size={} slot={slot_idx}",
+                data.len()
+            );
+            self.send_eager(data, dst, slot_idx).await;
+            return;
+        }
 
         let mut printed = false;
 
@@ -609,15 +613,17 @@ impl InnerCQ {
         debug!("want to send vec data {:?} {:x}", dst, hash);
 
         // Eager path: small Vec messages.
-        if data.len() > 0 && data.len() <= EAGER_DATA_SIZE
-            && let Some(slot_idx) = self.try_claim_eager_slot(dst) {
-                debug!(
-                    "eager send_vec to dst({dst}) size={} slot={slot_idx}",
-                    data.len()
-                );
-                self.send_eager_vec(data, dst, slot_idx).await;
-                return;
-            }
+        if data.len() > 0
+            && data.len() <= EAGER_DATA_SIZE
+            && let Some(slot_idx) = self.try_claim_eager_slot(dst)
+        {
+            debug!(
+                "eager send_vec to dst({dst}) size={} slot={slot_idx}",
+                data.len()
+            );
+            self.send_eager_vec(data, dst, slot_idx).await;
+            return;
+        }
 
         let mut printed = false;
 
@@ -702,7 +708,8 @@ impl InnerCQ {
                     let dst_data = dst_data_full.comm_slice_at_byte_offset::<u8>(0, data_len);
                     let magic_data = dst_data_full.comm_slice_at_byte_offset::<u64>(data_len, 1);
 
-                    if let Ok(rt_data) = comm.rt_alloc_uninit(data_len, std::mem::align_of::<u8>()) {
+                    if let Ok(rt_data) = comm.rt_alloc_uninit(data_len, std::mem::align_of::<u8>())
+                    {
                         let mut data_slice = rt_data.as_comm_slice::<u8>();
                         data_slice.copy_from_slice(&data);
                         put_amt.fetch_add(data_len, Ordering::Relaxed);
@@ -821,21 +828,19 @@ impl InnerCQ {
             for pe in 0..self.num_pes {
                 if pe == self.my_pe {
                     while !my_alloc_buf[0].check_hash() || my_alloc_buf[0].cmd != Cmd::Clear {
-                        if my_alloc_buf[0].cmd == Cmd::Alloc
-                            && my_alloc_buf[0].daddr > alloc_id {
-                                new_alloc = true;
-                                break;
-                            }
+                        if my_alloc_buf[0].cmd == Cmd::Alloc && my_alloc_buf[0].daddr > alloc_id {
+                            new_alloc = true;
+                            break;
+                        }
                         crate::utils::yield_now().await;
                     }
                 } else {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Clear {
-                        if alloc_buf[0].cmd == Cmd::Alloc
-                            && alloc_buf[0].daddr > alloc_id {
-                                new_alloc = true;
-                                break;
-                            }
+                        if alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].daddr > alloc_id {
+                            new_alloc = true;
+                            break;
+                        }
                         crate::utils::yield_now().await;
                     }
                 }
@@ -1198,9 +1203,7 @@ impl CQPutEager {
                                         debug!(
                                             "recv_data: waiting for alloc size={size} src={src} msg_id={msg_id}"
                                         );
-                                        self.cq
-                                            .send_alloc(size + std::mem::size_of::<u64>())
-                                            .await;
+                                        self.cq.send_alloc(size + std::mem::size_of::<u64>()).await;
                                         self.cq.comm.thread_flush();
                                         crate::utils::yield_now().await;
                                     }

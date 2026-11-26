@@ -48,11 +48,11 @@ use std::ops::RangeFull;
 use std::ops::RangeTo;
 #[cfg(not(feature = "thread-safe"))]
 use std::rc::Rc;
-use std::sync::atomic::AtomicBool;
 #[cfg(feature = "thread-safe")]
 use std::sync::Arc;
 #[cfg(feature = "thread-safe")]
 use std::sync::OnceLock;
+use std::sync::atomic::AtomicBool;
 
 use cq::SingleCompletion;
 use domain::DomainBase;
@@ -87,12 +87,12 @@ use std::sync::atomic;
 use av::AddressVectorImplT;
 use av_set::AddressVectorSetImpl;
 
-pub(crate) mod compat;
 pub mod av;
 pub mod av_set;
 pub mod cntr;
 pub mod cntroptions;
 pub mod comm;
+pub(crate) mod compat;
 pub mod conn_ep;
 pub mod cq;
 pub mod cqoptions;
@@ -258,14 +258,10 @@ impl MemAddressInfo {
 
         let mut bytes = key.to_bytes();
         bytes.extend(unsafe {
-            std::slice::from_raw_parts(
-                &addr as *const u64 as *const u8,
-                std::mem::size_of::<u64>(),
-            )
+            std::slice::from_raw_parts(&addr as *const u64 as *const u8, std::mem::size_of::<u64>())
         });
 
-        let addr_size =
-            std::mem::size_of_val(slice_base) - offset * std::mem::size_of::<T>();
+        let addr_size = std::mem::size_of_val(slice_base) - offset * std::mem::size_of::<T>();
         bytes.extend(unsafe {
             std::slice::from_raw_parts(
                 &addr_size as *const usize as *const u8,
@@ -599,13 +595,20 @@ impl<T: Copy> RemoteMemAddressInfo<T> {
     /// # Safety
     /// `range` must lie within this remote region (`start` and `end` are not bounds-checked), so
     /// that the offset address stays within the same remote allocation.
-    pub unsafe fn slice_unchecked<U: Copy>(&self, range: impl MemoryRange) -> RemoteMemAddrSlice<'_, U> {
+    pub unsafe fn slice_unchecked<U: Copy>(
+        &self,
+        range: impl MemoryRange,
+    ) -> RemoteMemAddrSlice<'_, U> {
         let (start, end) = range.bounds(self.len / std::mem::size_of::<U>().max(1)); // `range` counts elements of `U`; `self.len` is in bytes
         let len = end - start;
         let start = start * std::mem::size_of::<U>();
         // SAFETY: the caller guarantees the range is within the region, so the byte offset `start` stays
         // inside the remote allocation.
-        RemoteMemAddrSlice::new(unsafe { self.mem_address.add(start) }, len, self.key.clone())
+        RemoteMemAddrSlice::new(
+            unsafe { self.mem_address.add(start) },
+            len,
+            self.key.clone(),
+        )
     }
 
     #[track_caller]
@@ -637,7 +640,10 @@ impl<T: Copy> RemoteMemAddressInfo<T> {
         )
     }
 
-    pub unsafe fn slice_mut_unchecked<U: Copy>(&mut self, range: impl MemoryRange) -> RemoteMemAddrSliceMut<'_, U> {
+    pub unsafe fn slice_mut_unchecked<U: Copy>(
+        &mut self,
+        range: impl MemoryRange,
+    ) -> RemoteMemAddrSliceMut<'_, U> {
         let (start, end) = range.bounds(self.len / std::mem::size_of::<U>().max(1)); // `range` counts elements of `U`; `self.len` is in bytes
         let len = end - start;
         let start = start * std::mem::size_of::<U>();
@@ -1364,7 +1370,7 @@ pub trait AsFiType: AsFiOrBoolType {
     fn as_fi_datatype() -> libfabric_sys::fi_datatype;
 }
 
-pub trait AsFiBoolType: AsFiOrBoolType{
+pub trait AsFiBoolType: AsFiOrBoolType {
     fn as_fi_bool_datatype() -> libfabric_sys::fi_datatype;
 }
 
@@ -1394,9 +1400,9 @@ macro_rules! impl_as_fi_type {
 
 impl AsFiBoolType for bool {
     fn as_fi_bool_datatype() -> libfabric_sys::fi_datatype {
-        return bool::as_fi_or_bool_datatype()
+        return bool::as_fi_or_bool_datatype();
     }
-} 
+}
 
 impl_as_fi_or_bool_type!(
     ((), libfabric_sys::fi_datatype_FI_VOID),

@@ -14,7 +14,10 @@ pub(super) unsafe fn shared_slice<'a, T>(
     start: usize,
     end: usize,
 ) -> &'a [T] {
-    assert!(start <= end && end <= local_len, "local data range out of bounds");
+    assert!(
+        start <= end && end <= local_len,
+        "local data range out of bounds"
+    );
     // SAFETY: the caller supplies one initialized allocation spanning local_len elements; the checked range
     // permits a one-past pointer only for an empty projection. No reference to any other element is constructed.
     let ptr = unsafe { base.add(start) };
@@ -46,7 +49,10 @@ mod tests {
         #[derive(Clone, Copy, Debug, PartialEq)]
         #[repr(align(32))]
         struct Aligned(NonZeroU64);
-        let data = [Aligned(NonZeroU64::new(7).unwrap()), Aligned(NonZeroU64::new(19).unwrap())];
+        let data = [
+            Aligned(NonZeroU64::new(7).unwrap()),
+            Aligned(NonZeroU64::new(19).unwrap()),
+        ];
         // SAFETY: both views borrow initialized aligned elements; no writes occur.
         let a = unsafe { shared_slice(data.as_ptr(), 2, 0, 2) };
         let b = unsafe { shared_slice(data.as_ptr(), 2, 1, 2) };

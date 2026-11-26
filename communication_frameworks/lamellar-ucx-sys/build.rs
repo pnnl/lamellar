@@ -228,7 +228,9 @@ fn build_bindings() {
     let static_ucx = ucx_lib_dir_base.join("libucp.a").exists()
         && !(system_ucx && ucx_lib_dir_base.join("libucp.so").exists());
     if system_ucx && ucx_lib_dir_base.join("libucp.a").exists() && !static_ucx {
-        println!("cargo::warning=UCX_DIR has both libucp.a and libucp.so; linking the shared libraries.");
+        println!(
+            "cargo::warning=UCX_DIR has both libucp.a and libucp.so; linking the shared libraries."
+        );
     }
     if static_ucx {
         // UCX initializes itself entirely from constructors: ucs_init()

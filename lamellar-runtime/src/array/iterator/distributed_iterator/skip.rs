@@ -1,4 +1,4 @@
-use crate::array::iterator::{distributed_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, distributed_iterator::*};
 
 /// `Skip` is an iterator that skips a specified number of elements from the input iterator.
 #[derive(Clone, Debug)]
@@ -66,7 +66,7 @@ where
         } else {
             iter.advance_index(len);
             let val = Skip::new(iter, self.count, in_start_i); // nothing to iterate so set len to 0
-                                                               // println!("{:?} Skip nothing init {in_start_i} {len} {:?} {in_start_i}",std::thread::current().id(),self.count);
+            // println!("{:?} Skip nothing init {in_start_i} {len} {:?} {in_start_i}",std::thread::current().id(),self.count);
             val
         }
     }

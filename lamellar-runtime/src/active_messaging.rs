@@ -634,10 +634,10 @@
 //! Other than the addition of `#[AmGroup(static)]` the rest of the code as the previous example would be the same.
 
 use crate::barrier::BarrierHandle;
+use crate::darc::__NetworkDarc;
 use crate::darc::Darc;
 use crate::darc::DarcInner;
-use crate::darc::__NetworkDarc;
-use crate::lamellae::{comm::CommMem, Lamellae, SerializedData};
+use crate::lamellae::{Lamellae, SerializedData, comm::CommMem};
 use crate::lamellar_arch::IdError;
 use crate::lamellar_request::{InternalResult, LamellarRequestResult};
 use crate::lamellar_team::{LamellarTeam, LamellarTeamRT};
@@ -645,8 +645,8 @@ use crate::memregion::one_sided::NetMemRegionHandle;
 use crate::scheduler::{Executor, LamellarExecutor, LamellarTask, ReqId};
 
 use futures_util::future::join_all;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::trace;
 
 // //#[doc(hidden)]
@@ -1180,13 +1180,13 @@ impl std::fmt::Debug for Am {
 pub(crate) enum Cmd {
     #[default]
     Am = 0, //a single am
-    ReturnAm = 1, //a single return am
-    Data = 2,     //a single data result
-    Unit = 3,     //a single unit result
+    ReturnAm = 1,   //a single return am
+    Data = 2,       //a single data result
+    Unit = 3,       //a single unit result
     BatchedMsg = 4, //a batched message, can contain a variety of am types
     Stream = 5,     //a frame of wire.rs records (stream/adaptive batchers)
-                  // BatchedReturnAm, //a batched message, only containing return ams -- not sure this can happen
-                  // BatchedData, //a batched message, only containing data results
+                    // BatchedReturnAm, //a batched message, only containing return ams -- not sure this can happen
+                    // BatchedData, //a batched message, only containing data results
 }
 // // SAFETY: `Cmd` is `#[repr(C)]` with `Am = 0` as the default/zero value,
 // // making Zeroable sound. Pod is required for use in bytemuck-cast structs
@@ -1710,15 +1710,16 @@ pub(crate) trait ActiveMessageEngine {
     ) -> (Arc<LamellarTeam>, Arc<LamellarTeam>) {
         trace!(
             "get_team_and_world: pe: {:?} team_addr: {:x} ",
-            pe,
-            team_addr
+            pe, team_addr
         );
         trace!(target: "lamellae_debug", "get_team_and_world: pe: {:?}  lamellae_cnt: {:?}", pe, Arc::strong_count(lamellae));
         // A sub-team is named by its (tagged) team hash, not by the sender's address: the address of a dropped sub-team's
         // Darc can be reused by a later allocation while this PE still has the old table entry (see lamellar_team.rs).
         let local_team_addr = if team_addr & crate::lamellar_team::TEAM_KEY_TAG != 0 {
             crate::lamellar_team::sub_team_darc_addr(team_addr)
-                .expect("received an active message for a sub-team that is not registered on this PE")
+                .expect(
+                    "received an active message for a sub-team that is not registered on this PE",
+                )
                 .into()
         } else {
             lamellae.comm().local_addr(pe, team_addr)

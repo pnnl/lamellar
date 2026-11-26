@@ -3,6 +3,7 @@ use std::marker::PhantomData;
 #[expect(unused_imports)]
 // use crate::fid::AsFid;
 use crate::{
+    Context, MyOnceCell, MyRc, SyncSend,
     cntr::ReadCntr,
     domain::DomainImplT,
     enums::{MrAccess, MrRegOpt},
@@ -10,12 +11,12 @@ use crate::{
     fid::{self, AsRawFid, AsRawTypedFid, MrRawFid, OwnedMrFid, RawFid},
     iovec::IoVec,
     utils::check_error,
-    Context, MyOnceCell, MyRc, SyncSend,
 };
 use crate::{
+    MemoryRange,
     ep::ActiveEndpoint,
     error::Error,
-    fid::{AsTypedFid, BorrowedTypedFid}, MemoryRange,
+    fid::{AsTypedFid, BorrowedTypedFid},
 };
 
 /// Represents a DMA buffer.
@@ -139,7 +140,9 @@ pub struct MappedMemoryRegionKey {
 impl MappedMemoryRegionKey {
     #[cfg(test)]
     pub(crate) fn for_atomic_test(key: u64) -> Self {
-        Self { inner: MyRc::new(MappedMemoryRegionKeyImpl::Key(key)) }
+        Self {
+            inner: MyRc::new(MappedMemoryRegionKeyImpl::Key(key)),
+        }
     }
 
     /// Construct a new [MappedMemoryRegionKey] from a slice of bytes, usually received
@@ -195,8 +198,8 @@ pub(crate) struct MemoryRegionImpl {
 #[derive(Clone)]
 pub struct MemoryRegion {
     pub(crate) inner: MyRc<MemoryRegionImpl>,
-    // pub(crate) backing_buffers_ranges : Vec<(usize, usize)>, 
-    pub(crate) backing_buffer_range : (usize, usize), 
+    // pub(crate) backing_buffers_ranges : Vec<(usize, usize)>,
+    pub(crate) backing_buffer_range: (usize, usize),
 }
 
 pub(crate) fn mr_key(
@@ -359,7 +362,6 @@ impl MemoryRegionImpl {
                 (-err).try_into().unwrap(),
             ))
         } else {
-
             let c_desc = unsafe { libfabric_sys::inlined_fi_mr_desc(c_mr) };
             Ok(Self {
                 #[cfg(feature = "threading-domain")]
@@ -474,16 +476,14 @@ impl MemoryRegionImpl {
         }
     }
 
-
     // pub(crate) fn slice_mut(&mut self, range: impl RemoteMemRange)  -> MemoryRegionSliceMut<'_, u8> {
     //     let owned_memory = self.owned_memory.as_mut().unwrap();
     //     let owned_memory_len = owned_memory.len();
     //     MemoryRegionSliceMut {
     //         mr_desc: self.mr_desc.c_desc,
     //         mem_slice: &mut owned_memory[range.bounds(owned_memory_len).0..range.bounds(owned_memory_len).1],
-    //     }   
+    //     }
     // }
-
 
     pub(crate) fn descriptor(&self) -> MemoryRegionDesc<'_> {
         self.mr_desc.as_borrowed()
@@ -491,7 +491,6 @@ impl MemoryRegionImpl {
 }
 
 impl MemoryRegion {
-
     #[expect(dead_code)]
     fn from_buffer<T, EQ: 'static + SyncSend>(
         domain: &crate::domain::DomainBase<EQ>,
@@ -515,7 +514,7 @@ impl MemoryRegion {
                 flags,
                 c_void,
             )?),
-            backing_buffer_range : (buf.as_ptr() as usize, std::mem::size_of_val(buf)),
+            backing_buffer_range: (buf.as_ptr() as usize, std::mem::size_of_val(buf)),
         })
     }
 
@@ -529,7 +528,7 @@ impl MemoryRegion {
         // [TODO] Add context version
         Ok(Self {
             inner: MyRc::new(MemoryRegionImpl::from_attr(&domain.inner, attr, flags)?),
-            backing_buffer_range
+            backing_buffer_range,
         })
     }
 
@@ -610,16 +609,22 @@ impl MemoryRegion {
     /// as part of a MemoryRegion.
     // pub unsafe fn slice(&self, index: usize, range: impl MemoryRange)  -> MemoryRegionSlice<'_> {
     #[track_caller]
-    pub unsafe fn slice(&self, range: impl MemoryRange)  -> MemoryRegionSlice<'_> {
+    pub unsafe fn slice(&self, range: impl MemoryRange) -> MemoryRegionSlice<'_> {
         let bounds = range.bounds(self.backing_buffer_range.1);
-        assert!(bounds.0 < bounds.1, "Invalid range");        
-        assert!(bounds.0 < self.backing_buffer_range.1, "Out of bounds access");        
-        assert!(bounds.1 - 1 < self.backing_buffer_range.1, "Out of bounds access");        
-        
+        assert!(bounds.0 < bounds.1, "Invalid range");
+        assert!(
+            bounds.0 < self.backing_buffer_range.1,
+            "Out of bounds access"
+        );
+        assert!(
+            bounds.1 - 1 < self.backing_buffer_range.1,
+            "Out of bounds access"
+        );
+
         MemoryRegionSlice {
             mr_desc: self.descriptor(),
             mem_base: bounds.0 + self.backing_buffer_range.0,
-            mem_len : bounds.1,
+            mem_len: bounds.1,
             phantom: PhantomData,
         }
     }
@@ -630,34 +635,39 @@ impl MemoryRegion {
     /// as part of a MemoryRegion.
     // pub unsafe fn slice(&self, index: usize, range: impl MemoryRange)  -> MemoryRegionSlice<'_> {
     #[track_caller]
-    pub unsafe fn slice_mut(&mut self, range: impl MemoryRange)  -> MemoryRegionSliceMut<'_> {
+    pub unsafe fn slice_mut(&mut self, range: impl MemoryRange) -> MemoryRegionSliceMut<'_> {
         let bounds = range.bounds(self.backing_buffer_range.1);
-        assert!(bounds.0 < bounds.1, "Invalid range");        
-        assert!(bounds.0 < self.backing_buffer_range.1, "Out of bounds access");        
-        assert!(bounds.1 - 1 < self.backing_buffer_range.1, "Out of bounds access");        
-        
+        assert!(bounds.0 < bounds.1, "Invalid range");
+        assert!(
+            bounds.0 < self.backing_buffer_range.1,
+            "Out of bounds access"
+        );
+        assert!(
+            bounds.1 - 1 < self.backing_buffer_range.1,
+            "Out of bounds access"
+        );
+
         MemoryRegionSliceMut {
             mr_desc: self.descriptor(),
             mem_base: bounds.0 + self.backing_buffer_range.0,
-            mem_len : bounds.1,
+            mem_len: bounds.1,
             phantom: PhantomData,
         }
     }
 }
 
-
 pub struct MemoryRegionSlice<'a> {
     mr_desc: MemoryRegionDesc<'a>,
     mem_base: usize,
     mem_len: usize,
-    phantom: PhantomData<&'a ()>
+    phantom: PhantomData<&'a ()>,
 }
 
 pub struct MemoryRegionSliceMut<'a> {
     mr_desc: MemoryRegionDesc<'a>,
     mem_base: usize,
     mem_len: usize,
-    phantom: PhantomData<&'a mut ()>
+    phantom: PhantomData<&'a mut ()>,
 }
 
 impl<'a> MemoryRegionSlice<'a> {
@@ -672,19 +682,19 @@ impl<'a> MemoryRegionSlice<'a> {
 
     #[track_caller]
     pub fn split_at(&self, mid: usize) -> (Self, Self) {
-        let first_start  = self.mem_base;
+        let first_start = self.mem_base;
         assert!(mid <= self.mem_len, "Split index out of bounds");
         let second_start = self.mem_base + mid;
 
         let first = Self::new(first_start, mid, self.mr_desc.clone());
-        
+
         let second = Self::new(second_start, self.mem_len - mid, self.mr_desc.clone());
 
         (first, second)
     }
 
     pub fn as_slice(&self) -> &[u8] {
-        unsafe {std::slice::from_raw_parts(self.mem_base as *const u8, self.mem_len)}
+        unsafe { std::slice::from_raw_parts(self.mem_base as *const u8, self.mem_len) }
     }
 
     pub(crate) fn desc(&self) -> MemoryRegionDesc<'_> {
@@ -704,19 +714,19 @@ impl<'a> MemoryRegionSliceMut<'a> {
 
     #[track_caller]
     pub fn split_at_mut(&'a mut self, mid: usize) -> (Self, Self) {
-        let first_start  = self.mem_base;
+        let first_start = self.mem_base;
         assert!(mid <= self.mem_len, "Split index out of bounds");
         let second_start = self.mem_base + mid;
 
         let first = Self::new(first_start, mid, self.mr_desc.clone());
-        
+
         let second = Self::new(second_start, self.mem_len - mid, self.mr_desc.clone());
 
         (first, second)
     }
 
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        unsafe {std::slice::from_raw_parts_mut(self.mem_base as *mut u8, self.mem_len)}
+        unsafe { std::slice::from_raw_parts_mut(self.mem_base as *mut u8, self.mem_len) }
     }
 
     // pub fn as_mut_slice_raw(&mut self) -> &'a mut [u8] {
@@ -732,9 +742,6 @@ impl<'a> MemoryRegionSliceMut<'a> {
 //     mr_desc: MemoryRegionDesc<'a>,
 //     mem_slice: &'a mut [T],
 // }
-
-
-
 
 /// An opaque wrapper for the descriptor of a [MemoryRegion] as obtained from
 /// `fi_mr_desc`.
@@ -770,7 +777,10 @@ impl MemoryRegionDesc<'_> {
 
     #[expect(dead_code)]
     pub(crate) fn from_raw(c_desc: *mut std::ffi::c_void) -> Self {
-        MemoryRegionDesc { c_desc, phantom: PhantomData }
+        MemoryRegionDesc {
+            c_desc,
+            phantom: PhantomData,
+        }
     }
 }
 
@@ -1239,7 +1249,9 @@ impl<'a> MemoryRegionBuilder<'a> {
         if domain.inner._eq_rc.get().is_some() {
             let (_eq, async_reg) = domain.inner._eq_rc.get().unwrap();
             if *async_reg {
-                panic!("Manual async memory registration is not supported. Use the ::async_::mr::MemoryRegionBuilder for that.")
+                panic!(
+                    "Manual async memory registration is not supported. Use the ::async_::mr::MemoryRegionBuilder for that."
+                )
             }
         }
         match &mut self.backing_buf {

@@ -3,31 +3,57 @@ use std::ops::Range;
 use std::time::Instant;
 
 use libfabric::async_::av::{AddressVector, AddressVectorBuilder};
-use libfabric::async_::comm::atomic::{AsyncAtomicCASEp, AsyncAtomicCASRemoteMemAddrSliceEp, AsyncAtomicFetchEp, AsyncAtomicFetchRemoteMemAddrSliceEp, AsyncAtomicWriteEp, AsyncAtomicWriteRemoteMemAddrSliceEp, ConnectedAsyncAtomicCASEp, ConnectedAsyncAtomicCASRemoteMemAddrSliceEp, ConnectedAsyncAtomicFetchEp, ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp, ConnectedAsyncAtomicWriteEp, ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp};
-use libfabric::async_::comm::message::{AsyncRecvEp, AsyncSendEp, ConnectedAsyncRecvEp, ConnectedAsyncSendEp};
-use libfabric::async_::comm::rma::{AsyncReadEp, AsyncReadRemoteMemAddrSliceEp, AsyncWriteEp, AsyncWriteRemoteMemAddrSliceEp, ConnectedAsyncReadEp, ConnectedAsyncReadRemoteMemAddrSliceEp, ConnectedAsyncWriteEp, ConnectedAsyncWriteRemoteMemAddrSliceEp};
-use libfabric::async_::comm::tagged::{AsyncTagRecvEp, AsyncTagSendEp, ConnectedAsyncTagRecvEp, ConnectedAsyncTagSendEp as _};
+use libfabric::async_::comm::atomic::{
+    AsyncAtomicCASEp, AsyncAtomicCASRemoteMemAddrSliceEp, AsyncAtomicFetchEp,
+    AsyncAtomicFetchRemoteMemAddrSliceEp, AsyncAtomicWriteEp, AsyncAtomicWriteRemoteMemAddrSliceEp,
+    ConnectedAsyncAtomicCASEp, ConnectedAsyncAtomicCASRemoteMemAddrSliceEp,
+    ConnectedAsyncAtomicFetchEp, ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp,
+    ConnectedAsyncAtomicWriteEp, ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp,
+};
+use libfabric::async_::comm::message::{
+    AsyncRecvEp, AsyncSendEp, ConnectedAsyncRecvEp, ConnectedAsyncSendEp,
+};
+use libfabric::async_::comm::rma::{
+    AsyncReadEp, AsyncReadRemoteMemAddrSliceEp, AsyncWriteEp, AsyncWriteRemoteMemAddrSliceEp,
+    ConnectedAsyncReadEp, ConnectedAsyncReadRemoteMemAddrSliceEp, ConnectedAsyncWriteEp,
+    ConnectedAsyncWriteRemoteMemAddrSliceEp,
+};
+use libfabric::async_::comm::tagged::{
+    AsyncTagRecvEp, AsyncTagSendEp, ConnectedAsyncTagRecvEp, ConnectedAsyncTagSendEp as _,
+};
 use libfabric::async_::conn_ep::ConnectedEndpoint;
 use libfabric::async_::connless_ep::ConnectionlessEndpoint;
+use libfabric::async_::cq::{CompletionQueue, CompletionQueueBuilder};
 use libfabric::async_::domain::Domain;
 use libfabric::async_::ep::{Endpoint, EndpointBuilder};
 use libfabric::async_::eq::{EventQueue, EventQueueBuilder};
 use libfabric::cq::SingleCompletion;
-use libfabric::enums::{AtomicMsgOptions, AtomicOp, CompareAtomicOp, CqFormat, EndpointType, FetchAtomicOp, ReadMsgOptions, TferOptions, WriteMsgOptions};
 use libfabric::domain::DomainBuilder;
-use libfabric::error::Error;
-use libfabric::infocapsoptions::{AtomicDefaultCap, Caps, MsgDefaultCap, RmaDefaultCap, TagDefaultCap};
-use libfabric::iovec::{IoVec, IoVecMut};
-use libfabric::mr::{EpBindingMemoryRegion, MemoryRegionBuilder, MemoryRegionDesc};
 use libfabric::enums::AVOptions;
+use libfabric::enums::{
+    AtomicMsgOptions, AtomicOp, CompareAtomicOp, CqFormat, EndpointType, FetchAtomicOp,
+    ReadMsgOptions, TferOptions, WriteMsgOptions,
+};
 use libfabric::ep::{Address, BaseEndpoint};
+use libfabric::error::Error;
 use libfabric::fabric::FabricBuilder;
-use libfabric::mr::MemoryRegion;
 use libfabric::info::{Info, InfoBuilder, InfoEntry};
-use libfabric::async_::cq::{CompletionQueue, CompletionQueueBuilder};
-use libfabric::msg::{Msg, MsgAtomic, MsgAtomicConnected, MsgCompareAtomic, MsgCompareAtomicConnected, MsgConnected, MsgConnectedMut, MsgFetchAtomic, MsgFetchAtomicConnected, MsgMut, MsgRma, MsgRmaConnected, MsgRmaConnectedMut, MsgRmaMut, MsgTagged, MsgTaggedConnected, MsgTaggedConnectedMut, MsgTaggedMut};
-use libfabric::{AsFiType, Context, EqCaps, MappedAddress, MemAddressInfo, MyRc, RemoteMemAddrSlice, RemoteMemAddrSliceMut, RemoteMemAddressInfo};
-
+use libfabric::infocapsoptions::{
+    AtomicDefaultCap, Caps, MsgDefaultCap, RmaDefaultCap, TagDefaultCap,
+};
+use libfabric::iovec::{IoVec, IoVecMut};
+use libfabric::mr::MemoryRegion;
+use libfabric::mr::{EpBindingMemoryRegion, MemoryRegionBuilder, MemoryRegionDesc};
+use libfabric::msg::{
+    Msg, MsgAtomic, MsgAtomicConnected, MsgCompareAtomic, MsgCompareAtomicConnected, MsgConnected,
+    MsgConnectedMut, MsgFetchAtomic, MsgFetchAtomicConnected, MsgMut, MsgRma, MsgRmaConnected,
+    MsgRmaConnectedMut, MsgRmaMut, MsgTagged, MsgTaggedConnected, MsgTaggedConnectedMut,
+    MsgTaggedMut,
+};
+use libfabric::{
+    AsFiType, Context, EqCaps, MappedAddress, MemAddressInfo, MyRc, RemoteMemAddrSlice,
+    RemoteMemAddrSliceMut, RemoteMemAddressInfo,
+};
 
 pub type SpinCq = libfabric::async_cq_caps_type!(CqCaps::WAIT);
 pub type WaitableEq = libfabric::eq_caps_type!(EqCaps::FD);
@@ -149,7 +175,7 @@ impl<I: MsgDefaultCap + Caps + 'static> Ofi<I> {
         // server: bool,
         // name: &str,
     ) -> Result<Self, Error> {
-        if config.server && !config.name.is_empty(){
+        if config.server && !config.name.is_empty() {
             unsafe { std::env::set_var(&config.name, "1") };
         } else if !config.server && !config.name.is_empty() {
             while std::env::var(&config.name).is_err() {
@@ -196,12 +222,10 @@ impl<I: MsgDefaultCap + Caps + 'static> Ofi<I> {
                         .build_passive(&fabric)
                         .unwrap();
                     pep.bind(&eq, 0).unwrap();
-                    async_std::task::block_on(async {
-                        pep.listen_async().unwrap().next().await
-                    })
-                    .unwrap()
-                    .info()
-                    .unwrap()
+                    async_std::task::block_on(async { pep.listen_async().unwrap().next().await })
+                        .unwrap()
+                        .info()
+                        .unwrap()
                 } else {
                     info_entry
                 }
@@ -307,7 +331,7 @@ impl<I: MsgDefaultCap + Caps + 'static> Ofi<I> {
                             &mut ctx,
                         ))
                         .unwrap();
-                    
+
                         async_std::task::block_on(ep.recv_from_any_async(
                             std::slice::from_mut(&mut reg_mem[0]),
                             None,
@@ -380,10 +404,10 @@ impl<I: MsgDefaultCap + Caps + 'static> Ofi<I> {
                                 ep.connect_async(info_entry.dest_addr().unwrap()).await
                             })
                             .unwrap()
-                        },
-                        libfabric::conn_ep::EnabledConnectionOrientedEndpoint::AcceptPending(ep) => {
-                            async_std::task::block_on(async { ep.accept_async().await }).unwrap()
-                        },
+                        }
+                        libfabric::conn_ep::EnabledConnectionOrientedEndpoint::AcceptPending(
+                            ep,
+                        ) => async_std::task::block_on(async { ep.accept_async().await }).unwrap(),
                     };
 
                     mr = if info_entry.domain_attr().mr_mode().is_local()
@@ -426,7 +450,7 @@ impl<I: MsgDefaultCap + Caps + 'static> Ofi<I> {
         if config.server && !config.name.is_empty() {
             unsafe { std::env::remove_var(&config.name) };
         }
-        
+
         let ctx = info_entry.allocate_context();
         Ok(Self {
             info_entry,
@@ -441,51 +465,54 @@ impl<I: MsgDefaultCap + Caps + 'static> Ofi<I> {
             eq,
             ctx: RefCell::new(ctx),
             server: config.server,
-             // tx_pending_cnt,
-                // tx_complete_cnt,
-                // rx_pending_cnt,
-                // rx_complete_cnt,
+            // tx_pending_cnt,
+            // tx_complete_cnt,
+            // rx_pending_cnt,
+            // rx_complete_cnt,
         })
     }
 
     pub fn exchange_keys(&mut self) {
         let mr = self.mr.borrow();
         let key = mr.as_ref().unwrap().key().unwrap();
-        let mem_info = libfabric::MemAddressInfo::from_slice(&self.reg_mem.borrow(), 0, &key, &self.info_entry);
+        let mem_info = libfabric::MemAddressInfo::from_slice(
+            &self.reg_mem.borrow(),
+            0,
+            &key,
+            &self.info_entry,
+        );
         let mem_bytes = mem_info.to_bytes();
 
-
-        println!("Local addr: {:?}, size: {}", self.reg_mem.borrow().as_ptr(), self.reg_mem.borrow().len());
-
+        println!(
+            "Local addr: {:?}, size: {}",
+            self.reg_mem.borrow().as_ptr(),
+            self.reg_mem.borrow().len()
+        );
 
         self.reg_mem.borrow_mut()[..mem_bytes.len()].copy_from_slice(mem_bytes);
 
-        self.send(
-            0..mem_bytes.len(),
-            None,
-        );
+        self.send(0..mem_bytes.len(), None);
 
-        self.recv(
-            mem_bytes.len()..2*mem_bytes.len(),
-        );
+        self.recv(mem_bytes.len()..2 * mem_bytes.len());
 
         // self.wait_rx(1);
 
-        let mem_info = unsafe { MemAddressInfo::from_bytes(&self.reg_mem.borrow()[mem_bytes.len()..2*mem_bytes.len()]) };
+        let mem_info = unsafe {
+            MemAddressInfo::from_bytes(&self.reg_mem.borrow()[mem_bytes.len()..2 * mem_bytes.len()])
+        };
         let remote_mem_info = mem_info.into_remote_info(&self.domain).unwrap();
-        println!("Remote addr: {:?}, size: {}", remote_mem_info.mem_address().as_ptr(), remote_mem_info.mem_len());
+        println!(
+            "Remote addr: {:?}, size: {}",
+            remote_mem_info.mem_address().as_ptr(),
+            remote_mem_info.mem_len()
+        );
 
         self.remote_mem_info = Some(RefCell::new(remote_mem_info));
     }
 }
 
-
 impl<I: MsgDefaultCap + 'static> Ofi<I> {
-    pub fn send(
-        &self,
-        range: Range<usize>,
-        data: Option<u64>,
-    ) {
+    pub fn send(&self, range: Range<usize>, data: Option<u64>) {
         let borrow = &self.reg_mem.borrow();
         let buf = &borrow[range];
         let mr = self.mr.borrow();
@@ -547,7 +574,6 @@ impl<I: MsgDefaultCap + 'static> Ofi<I> {
                 }
             };
         })
-        
     }
 
     pub fn sendv(&self, iov: &[IoVec], desc: Option<&[MemoryRegionDesc]>) {
@@ -565,11 +591,7 @@ impl<I: MsgDefaultCap + 'static> Ofi<I> {
         .unwrap();
     }
 
-    pub fn recvv(
-        &self,
-        iov: &[IoVecMut],
-        desc: Option<&[MemoryRegionDesc]>,
-    ) {
+    pub fn recvv(&self, iov: &[IoVecMut], desc: Option<&[MemoryRegionDesc]>) {
         let ctx = &mut self.ctx.borrow_mut();
 
         async_std::task::block_on(async {
@@ -584,10 +606,7 @@ impl<I: MsgDefaultCap + 'static> Ofi<I> {
         .unwrap();
     }
 
-    pub fn recv(
-        &self,
-        range: Range<usize>,
-    ) {
+    pub fn recv(&self, range: Range<usize>) {
         let borrow = &mut self.reg_mem.borrow_mut();
         let buf = &mut borrow[range];
         let mr = self.mr.borrow();
@@ -645,14 +664,8 @@ impl<I: MsgDefaultCap + 'static> Ofi<I> {
     }
 }
 
-
 impl<I: TagDefaultCap> Ofi<I> {
-    pub fn tsend(
-        &self,
-        range: Range<usize>,
-        tag: u64,
-        data: Option<u64>,
-    ) {
+    pub fn tsend(&self, range: Range<usize>, tag: u64, data: Option<u64>) {
         let buf = &self.reg_mem.borrow()[range];
         let borrow = self.mr.borrow();
         let desc = borrow.as_ref().map_or(None, |mr| Some(mr.descriptor()));
@@ -671,12 +684,8 @@ impl<I: TagDefaultCap> Ofi<I> {
                             )
                             .await
                         } else {
-                            ep.tinject_to_async(
-                                &buf,
-                                &self.mapped_addr.as_ref().unwrap()[1],
-                                tag,
-                            )
-                            .await
+                            ep.tinject_to_async(&buf, &self.mapped_addr.as_ref().unwrap()[1], tag)
+                                .await
                         }
                     } else {
                         if data.is_some() {
@@ -724,24 +733,13 @@ impl<I: TagDefaultCap> Ofi<I> {
         .unwrap()
     }
 
-    pub fn tsendv(
-        &self,
-        iov: &[IoVec],
-        desc: Option<&[MemoryRegionDesc]>,
-        tag: u64,
-    ) {
+    pub fn tsendv(&self, iov: &[IoVec], desc: Option<&[MemoryRegionDesc]>, tag: u64) {
         let ctx = &mut self.ctx.borrow_mut();
         async_std::task::block_on(async {
             match &self.ep {
                 MyEndpoint::Connectionless(ep) => {
-                    ep.tsendv_to_async(
-                        iov,
-                        desc,
-                        &self.mapped_addr.as_ref().unwrap()[1],
-                        tag,
-                        ctx,
-                    )
-                    .await
+                    ep.tsendv_to_async(iov, desc, &self.mapped_addr.as_ref().unwrap()[1], tag, ctx)
+                        .await
                 }
                 MyEndpoint::Connected(ep) => ep.tsendv_async(iov, desc, tag, ctx).await,
             }
@@ -749,12 +747,7 @@ impl<I: TagDefaultCap> Ofi<I> {
         .unwrap();
     }
 
-    pub fn trecvv(
-        &self,
-        iov: &[IoVecMut],
-        desc: Option<&[MemoryRegionDesc]>,
-        tag: u64,
-    ) {
+    pub fn trecvv(&self, iov: &[IoVecMut], desc: Option<&[MemoryRegionDesc]>, tag: u64) {
         let ctx = &mut self.ctx.borrow_mut();
 
         async_std::task::block_on(async {
@@ -776,11 +769,7 @@ impl<I: TagDefaultCap> Ofi<I> {
         .unwrap();
     }
 
-    pub fn trecv(
-        &self,
-        range: Range<usize>,
-        tag: u64,
-    ) {
+    pub fn trecv(&self, range: Range<usize>, tag: u64) {
         let buf = &mut self.reg_mem.borrow_mut()[range];
         let borrow = self.mr.borrow();
         let desc = borrow.as_ref().map_or(None, |mr| Some(mr.descriptor()));
@@ -844,14 +833,8 @@ impl<I: TagDefaultCap> Ofi<I> {
     }
 }
 
-
 impl<I: MsgDefaultCap + RmaDefaultCap> Ofi<I> {
-    pub fn write(
-        &self,
-        range: Range<usize>,
-        dest_addr: usize,
-        data: Option<u64>,
-    ) {
+    pub fn write(&self, range: Range<usize>, dest_addr: usize, data: Option<u64>) {
         let mut remote_mem_info = self.remote_mem_info.as_ref().unwrap().borrow_mut();
         let buf = &self.reg_mem.borrow()[range];
         let dest_slice = remote_mem_info.slice_mut(dest_addr..dest_addr + buf.len());
@@ -924,14 +907,8 @@ impl<I: MsgDefaultCap + RmaDefaultCap> Ofi<I> {
                     } else {
                         if data.is_some() {
                             unsafe {
-                                ep.writedata_slice_async(
-                                    buf,
-                                    desc,
-                                    data.unwrap(),
-                                    &dest_slice,
-                                    ctx,
-                                )
-                                .await
+                                ep.writedata_slice_async(buf, desc, data.unwrap(), &dest_slice, ctx)
+                                    .await
                             }
                         } else {
                             unsafe { ep.write_slice_async(buf, desc, &dest_slice, ctx).await }
@@ -944,11 +921,7 @@ impl<I: MsgDefaultCap + RmaDefaultCap> Ofi<I> {
         .unwrap();
     }
 
-    pub fn read(
-        &self,
-        range: Range<usize>,
-        dest_addr: usize,
-    ) {
+    pub fn read(&self, range: Range<usize>, dest_addr: usize) {
         let buf = &mut self.reg_mem.borrow_mut()[range];
         let remote_mem_info = self.remote_mem_info.as_ref().unwrap().borrow();
         let src_slice = remote_mem_info.slice(dest_addr..dest_addr + buf.len());
@@ -971,21 +944,14 @@ impl<I: MsgDefaultCap + RmaDefaultCap> Ofi<I> {
                     }
                 },
                 MyEndpoint::Connected(ep) => unsafe {
-                    {
-                        ep.read_slice_async(buf, desc, &src_slice, ctx).await
-                    }
+                    { ep.read_slice_async(buf, desc, &src_slice, ctx).await }
                 },
             }
         })
         .unwrap();
     }
 
-    pub fn writev(
-        &self,
-        iov: &[IoVec],
-        dest_addr: usize,
-        desc: Option<&[MemoryRegionDesc]>,
-    ) {
+    pub fn writev(&self, iov: &[IoVec], dest_addr: usize, desc: Option<&[MemoryRegionDesc]>) {
         let mut remote_mem_info = self.remote_mem_info.as_ref().unwrap().borrow_mut();
         let dst_slice = remote_mem_info
             .slice_mut::<u8>(dest_addr..dest_addr + iov.iter().fold(0, |acc, x| acc + x.len()));
@@ -1006,21 +972,14 @@ impl<I: MsgDefaultCap + RmaDefaultCap> Ofi<I> {
                     }
                 },
                 MyEndpoint::Connected(ep) => unsafe {
-                    {
-                        ep.writev_slice_async(iov, desc, &dst_slice, ctx).await
-                    }
+                    { ep.writev_slice_async(iov, desc, &dst_slice, ctx).await }
                 },
             }
         })
         .unwrap();
     }
 
-    pub fn readv(
-        &self,
-        iov: &[IoVecMut],
-        dest_addr: usize,
-        desc: Option<&[MemoryRegionDesc]>,
-    ) {
+    pub fn readv(&self, iov: &[IoVecMut], dest_addr: usize, desc: Option<&[MemoryRegionDesc]>) {
         let remote_mem_info = self.remote_mem_info.as_ref().unwrap().borrow();
         let src_slice = remote_mem_info
             .slice::<u8>(dest_addr..dest_addr + iov.iter().fold(0, |acc, x| acc + x.len()));
@@ -1043,9 +1002,7 @@ impl<I: MsgDefaultCap + RmaDefaultCap> Ofi<I> {
                     }
                 },
                 MyEndpoint::Connected(ep) => unsafe {
-                    {
-                        ep.readv_slice_async(iov, desc, &src_slice, ctx).await
-                    }
+                    { ep.readv_slice_async(iov, desc, &src_slice, ctx).await }
                 },
             }
         })
@@ -1059,18 +1016,14 @@ impl<I: MsgDefaultCap + RmaDefaultCap> Ofi<I> {
             match &self.ep {
                 MyEndpoint::Connectionless(ep) => match msg {
                     Either::Left(msg) => unsafe {
-                        {
-                            ep.writemsg_to_async(msg, WriteMsgOptions::new()).await
-                        }
+                        { ep.writemsg_to_async(msg, WriteMsgOptions::new()).await }
                     },
                     Either::Right(_) => panic!("Wrong message type"),
                 },
                 MyEndpoint::Connected(ep) => match msg {
                     Either::Left(_) => panic!("Wrong message type"),
                     Either::Right(msg) => unsafe {
-                        {
-                            ep.writemsg_async(msg, WriteMsgOptions::new()).await
-                        }
+                        { ep.writemsg_async(msg, WriteMsgOptions::new()).await }
                     },
                 },
             }
@@ -1083,18 +1036,14 @@ impl<I: MsgDefaultCap + RmaDefaultCap> Ofi<I> {
             match &self.ep {
                 MyEndpoint::Connectionless(ep) => match msg {
                     Either::Left(msg) => unsafe {
-                        {
-                            ep.readmsg_from_async(msg, ReadMsgOptions::new()).await
-                        }
+                        { ep.readmsg_from_async(msg, ReadMsgOptions::new()).await }
                     },
                     Either::Right(_) => todo!(),
                 },
                 MyEndpoint::Connected(ep) => match msg {
                     Either::Left(_) => panic!("Wrong message type"),
                     Either::Right(msg) => unsafe {
-                        {
-                            ep.readmsg_async(msg, ReadMsgOptions::new()).await
-                        }
+                        { ep.readmsg_async(msg, ReadMsgOptions::new()).await }
                     },
                 },
             }
@@ -1103,212 +1052,609 @@ impl<I: MsgDefaultCap + RmaDefaultCap> Ofi<I> {
     }
 }
 
-
-async unsafe fn atomic_op<T, A>(op: libfabric::enums::AtomicOp, ep: &A, buf: &[T], desc: Option<MemoryRegionDesc<'_>>, dest: &MappedAddress, slice: &RemoteMemAddrSliceMut<'_, T>, context: &mut Context) -> Result<SingleCompletion, libfabric::error::Error>
+async unsafe fn atomic_op<T, A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    buf: &[T],
+    desc: Option<MemoryRegionDesc<'_>>,
+    dest: &MappedAddress,
+    slice: &RemoteMemAddrSliceMut<'_, T>,
+    context: &mut Context,
+) -> Result<SingleCompletion, libfabric::error::Error>
 where
     T: AsFiType,
-    A: AsyncAtomicWriteEp, 
+    A: AsyncAtomicWriteEp,
 {
-
     match op {
-        AtomicOp::Min => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_min_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
-        AtomicOp::Max => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_max_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
-        AtomicOp::Sum => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_sum_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
-        AtomicOp::Prod => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_prod_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
+        AtomicOp::Min => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_min_mr_slice_to_async(
+                ep, buf, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Max => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_max_mr_slice_to_async(
+                ep, buf, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Sum => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_sum_mr_slice_to_async(
+                ep, buf, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Prod => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_prod_mr_slice_to_async(
+                ep, buf, desc, dest, slice, context,
+            )
+            .await
+        }
         // AtomicOp::Lor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_lor_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
         // AtomicOp::Land => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_land_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
-        AtomicOp::Bor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_bor_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
-        AtomicOp::Band => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_band_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
+        AtomicOp::Bor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_bor_mr_slice_to_async(
+                ep, buf, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Band => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_band_mr_slice_to_async(
+                ep, buf, desc, dest, slice, context,
+            )
+            .await
+        }
         // AtomicOp::Lxor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_lxor_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
-        AtomicOp::Bxor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_bxor_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
-        AtomicOp::AtomicWrite => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_write_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
+        AtomicOp::Bxor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_bxor_mr_slice_to_async(
+                ep, buf, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::AtomicWrite => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_write_mr_slice_to_async(
+                ep, buf, desc, dest, slice, context,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn atomic_bool_op<A>(op: libfabric::enums::AtomicOp, ep: &A, buf: &[bool], desc: Option<MemoryRegionDesc<'_>>, dest: &MappedAddress, slice: &RemoteMemAddrSliceMut<'_, bool>, context: &mut Context) -> Result<SingleCompletion, libfabric::error::Error>
+async unsafe fn atomic_bool_op<A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    buf: &[bool],
+    desc: Option<MemoryRegionDesc<'_>>,
+    dest: &MappedAddress,
+    slice: &RemoteMemAddrSliceMut<'_, bool>,
+    context: &mut Context,
+) -> Result<SingleCompletion, libfabric::error::Error>
 where
-    A: AsyncAtomicWriteEp, 
+    A: AsyncAtomicWriteEp,
 {
-
     match op {
-        AtomicOp::Lor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_lor_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
-        AtomicOp::Land => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_land_mr_slice_to_async(ep, buf, desc, dest, slice, context).await,
+        AtomicOp::Lor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_lor_mr_slice_to_async(
+                ep, buf, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Land => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_land_mr_slice_to_async(
+                ep, buf, desc, dest, slice, context,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn atomicv_op<T, A>(op: libfabric::enums::AtomicOp, ep: &A, ioc: &[libfabric::iovec::Ioc<'_, T>], desc: Option<&[MemoryRegionDesc<'_>]>, dest: &MappedAddress, slice: &RemoteMemAddrSliceMut<'_, T>, context: &mut Context) -> Result<SingleCompletion, libfabric::error::Error>
+async unsafe fn atomicv_op<T, A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    ioc: &[libfabric::iovec::Ioc<'_, T>],
+    desc: Option<&[MemoryRegionDesc<'_>]>,
+    dest: &MappedAddress,
+    slice: &RemoteMemAddrSliceMut<'_, T>,
+    context: &mut Context,
+) -> Result<SingleCompletion, libfabric::error::Error>
 where
     T: AsFiType,
-    A: AsyncAtomicWriteEp, 
+    A: AsyncAtomicWriteEp,
 {
-
     match op {
-        AtomicOp::Min => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_min_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
-        AtomicOp::Max => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_max_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
-        AtomicOp::Sum => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_sum_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
-        AtomicOp::Prod => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_prod_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
+        AtomicOp::Min => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_min_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Max => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_max_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Sum => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_sum_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Prod => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_prod_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
         // AtomicOp::Lor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lor_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
         // AtomicOp::Land => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_land_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
-        AtomicOp::Bor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_bor_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
-        AtomicOp::Band => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_band_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
+        AtomicOp::Bor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_bor_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Band => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_band_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
         // AtomicOp::Lxor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lxor_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
-        AtomicOp::Bxor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_bxor_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
-        AtomicOp::AtomicWrite => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_write_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
+        AtomicOp::Bxor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_bxor_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::AtomicWrite => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_write_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn atomicv_bool_op<A>(op: libfabric::enums::AtomicOp, ep: &A, ioc: &[libfabric::iovec::Ioc<'_, bool>], desc: Option<&[MemoryRegionDesc<'_>]>, dest: &MappedAddress, slice: &RemoteMemAddrSliceMut<'_, bool>, context: &mut Context) -> Result<SingleCompletion, libfabric::error::Error>
+async unsafe fn atomicv_bool_op<A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    ioc: &[libfabric::iovec::Ioc<'_, bool>],
+    desc: Option<&[MemoryRegionDesc<'_>]>,
+    dest: &MappedAddress,
+    slice: &RemoteMemAddrSliceMut<'_, bool>,
+    context: &mut Context,
+) -> Result<SingleCompletion, libfabric::error::Error>
 where
-    A: AsyncAtomicWriteEp, 
+    A: AsyncAtomicWriteEp,
 {
-
     match op {
-        AtomicOp::Lor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lor_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
-        AtomicOp::Land => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_land_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
-        AtomicOp::Lxor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lxor_mr_slice_to_async(ep, ioc, desc, dest, slice, context).await,
+        AtomicOp::Lor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lor_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Land => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_land_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Lxor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lxor_mr_slice_to_async(
+                ep, ioc, desc, dest, slice, context,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn conn_atomicv_op<T, A>(op: libfabric::enums::AtomicOp, ep: &A, ioc: &[libfabric::iovec::Ioc<'_, T>], desc: Option<&[MemoryRegionDesc<'_>]>, slice: &RemoteMemAddrSliceMut<'_, T>, context: &mut Context) -> Result<SingleCompletion, libfabric::error::Error>
+async unsafe fn conn_atomicv_op<T, A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    ioc: &[libfabric::iovec::Ioc<'_, T>],
+    desc: Option<&[MemoryRegionDesc<'_>]>,
+    slice: &RemoteMemAddrSliceMut<'_, T>,
+    context: &mut Context,
+) -> Result<SingleCompletion, libfabric::error::Error>
 where
     T: AsFiType,
-    A: ConnectedAsyncAtomicWriteEp, 
+    A: ConnectedAsyncAtomicWriteEp,
 {
-
     match op {
-        AtomicOp::Min => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_min_mr_slice_async(ep, ioc, desc, slice, context).await,
-        AtomicOp::Max => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_max_mr_slice_async(ep, ioc, desc, slice, context).await,
-        AtomicOp::Sum => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_sum_mr_slice_async(ep, ioc, desc, slice, context).await,
-        AtomicOp::Prod => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_prod_mr_slice_async(ep, ioc, desc, slice, context).await,
+        AtomicOp::Min => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_min_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Max => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_max_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Sum => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_sum_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Prod => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_prod_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
         // AtomicOp::Lor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lor_mr_slice_async(ep, ioc, desc, slice, context).await,
         // AtomicOp::Land => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_land_mr_slice_async(ep, ioc, desc, slice, context).await,
-        AtomicOp::Bor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_bor_mr_slice_async(ep, ioc, desc, slice, context).await,
-        AtomicOp::Band => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_band_mr_slice_async(ep, ioc, desc, slice, context).await,
+        AtomicOp::Bor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_bor_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Band => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_band_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
         // AtomicOp::Lxor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lxor_mr_slice_async(ep, ioc, desc, slice, context).await,
-        AtomicOp::Bxor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_bxor_mr_slice_async(ep, ioc, desc, slice, context).await,
-        AtomicOp::AtomicWrite => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_write_mr_slice_async(ep, ioc, desc, slice, context).await,
+        AtomicOp::Bxor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_bxor_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::AtomicWrite => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_write_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn conn_atomicv_bool_op<A>(op: libfabric::enums::AtomicOp, ep: &A, ioc: &[libfabric::iovec::Ioc<'_, bool>], desc: Option<&[MemoryRegionDesc<'_>]>, slice: &RemoteMemAddrSliceMut<'_, bool>, context: &mut Context) -> Result<SingleCompletion, libfabric::error::Error>
+async unsafe fn conn_atomicv_bool_op<A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    ioc: &[libfabric::iovec::Ioc<'_, bool>],
+    desc: Option<&[MemoryRegionDesc<'_>]>,
+    slice: &RemoteMemAddrSliceMut<'_, bool>,
+    context: &mut Context,
+) -> Result<SingleCompletion, libfabric::error::Error>
 where
-    A: ConnectedAsyncAtomicWriteEp, 
+    A: ConnectedAsyncAtomicWriteEp,
 {
-
     match op {
-        AtomicOp::Lor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lor_mr_slice_async(ep, ioc, desc, slice, context).await,
-        AtomicOp::Land => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_land_mr_slice_async(ep, ioc, desc, slice, context).await,
-        AtomicOp::Lxor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lxor_mr_slice_async(ep, ioc, desc, slice, context).await,
+        AtomicOp::Lor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lor_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Land => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_land_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Lxor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomicv_lxor_mr_slice_async(
+                ep, ioc, desc, slice, context,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn conn_atomic_op<T, A>(op: libfabric::enums::AtomicOp, ep: &A, buf: &[T], desc: Option<MemoryRegionDesc<'_>>, slice: &RemoteMemAddrSliceMut<'_, T>, context: &mut Context) -> Result<SingleCompletion, libfabric::error::Error>
+async unsafe fn conn_atomic_op<T, A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    buf: &[T],
+    desc: Option<MemoryRegionDesc<'_>>,
+    slice: &RemoteMemAddrSliceMut<'_, T>,
+    context: &mut Context,
+) -> Result<SingleCompletion, libfabric::error::Error>
 where
     T: AsFiType,
-    A: ConnectedAsyncAtomicWriteEp, 
+    A: ConnectedAsyncAtomicWriteEp,
 {
-
     match op {
-        AtomicOp::Min => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_min_mr_slice_async(ep, buf, desc, slice, context).await,
-        AtomicOp::Max => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_max_mr_slice_async(ep, buf, desc, slice, context).await,
-        AtomicOp::Sum => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_sum_mr_slice_async(ep, buf, desc, slice, context).await,
-        AtomicOp::Prod => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_prod_mr_slice_async(ep, buf, desc, slice, context).await,
+        AtomicOp::Min => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_min_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Max => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_max_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Sum => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_sum_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Prod => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_prod_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
         // AtomicOp::Lor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_lor_mr_slice_async(ep, buf, desc, slice, context).await,
         // AtomicOp::Land => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_land_mr_slice_async(ep, buf, desc, slice, context).await,
-        AtomicOp::Bor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_bor_mr_slice_async(ep, buf, desc, slice, context).await,
-        AtomicOp::Band => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_band_mr_slice_async(ep, buf, desc, slice, context).await,
+        AtomicOp::Bor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_bor_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Band => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_band_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
         // AtomicOp::Lxor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_lxor_mr_slice_async(ep, buf, desc, slice, context).await,
-        AtomicOp::Bxor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_bxor_mr_slice_async(ep, buf, desc, slice, context).await,
-        AtomicOp::AtomicWrite => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_write_mr_slice_async(ep, buf, desc, slice, context).await,
+        AtomicOp::Bxor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_bxor_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::AtomicWrite => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_write_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn conn_atomic_bool_op<A>(op: libfabric::enums::AtomicOp, ep: &A, buf: &[bool], desc: Option<MemoryRegionDesc<'_>>, slice: &RemoteMemAddrSliceMut<'_, bool>, context: &mut Context) -> Result<SingleCompletion, libfabric::error::Error>
+async unsafe fn conn_atomic_bool_op<A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    buf: &[bool],
+    desc: Option<MemoryRegionDesc<'_>>,
+    slice: &RemoteMemAddrSliceMut<'_, bool>,
+    context: &mut Context,
+) -> Result<SingleCompletion, libfabric::error::Error>
 where
-    A: ConnectedAsyncAtomicWriteEp, 
+    A: ConnectedAsyncAtomicWriteEp,
 {
-
     match op {
-        AtomicOp::Lor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_lor_mr_slice_async(ep, buf, desc, slice, context).await,
-        AtomicOp::Land => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_land_mr_slice_async(ep, buf, desc, slice, context).await,
-        AtomicOp::Lxor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_lxor_mr_slice_async(ep, buf, desc, slice, context).await,
+        AtomicOp::Lor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_lor_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Land => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_land_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
+        AtomicOp::Lxor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_lxor_mr_slice_async(
+                ep, buf, desc, slice, context,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn atomic_inject_op<T, A>(op: libfabric::enums::AtomicOp, ep: &A, buf: &[T], dest: &MappedAddress, slice: &RemoteMemAddrSliceMut<'_, T>) -> Result<(), libfabric::error::Error>
+async unsafe fn atomic_inject_op<T, A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    buf: &[T],
+    dest: &MappedAddress,
+    slice: &RemoteMemAddrSliceMut<'_, T>,
+) -> Result<(), libfabric::error::Error>
 where
     T: AsFiType,
     A: AsyncAtomicWriteEp,
 {
     match op {
-        AtomicOp::Min => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_min_mr_slice_to_async(ep, buf, dest, slice).await,
-        AtomicOp::Max => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_max_mr_slice_to_async(ep, buf, dest, slice).await,
-        AtomicOp::Sum => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_sum_mr_slice_to_async(ep, buf, dest, slice).await,
-        AtomicOp::Prod => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_prod_mr_slice_to_async(ep, buf, dest, slice).await,
+        AtomicOp::Min => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_min_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
+        AtomicOp::Max => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_max_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
+        AtomicOp::Sum => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_sum_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
+        AtomicOp::Prod => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_prod_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
         // AtomicOp::Lor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lor_mr_slice_to_async(ep, buf, dest, slice).await,
         // AtomicOp::Land => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_land_mr_slice_to_async(ep, buf, dest, slice).await,
-        AtomicOp::Bor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_bor_mr_slice_to_async(ep, buf, dest, slice).await,
-        AtomicOp::Band => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_band_mr_slice_to_async(ep, buf, dest, slice).await,
+        AtomicOp::Bor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_bor_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
+        AtomicOp::Band => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_band_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
         // AtomicOp::Lxor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lxor_mr_slice_to_async(ep, buf, dest, slice).await,
-        AtomicOp::Bxor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_bxor_mr_slice_to_async(ep, buf, dest, slice).await,
-        AtomicOp::AtomicWrite => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_write_mr_slice_to_async(ep, buf, dest, slice).await,
+        AtomicOp::Bxor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_bxor_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
+        AtomicOp::AtomicWrite => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_write_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn atomic_inject_bool_op<A>(op: libfabric::enums::AtomicOp, ep: &A, buf: &[bool], dest: &MappedAddress, slice: &RemoteMemAddrSliceMut<'_, bool>) -> Result<(), libfabric::error::Error>
+async unsafe fn atomic_inject_bool_op<A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    buf: &[bool],
+    dest: &MappedAddress,
+    slice: &RemoteMemAddrSliceMut<'_, bool>,
+) -> Result<(), libfabric::error::Error>
 where
     A: AsyncAtomicWriteEp,
 {
     match op {
-        AtomicOp::Lor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lor_mr_slice_to_async(ep, buf, dest, slice).await,
-        AtomicOp::Land => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_land_mr_slice_to_async(ep, buf, dest, slice).await,
-        AtomicOp::Lxor => AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lxor_mr_slice_to_async(ep, buf, dest, slice).await,
+        AtomicOp::Lor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lor_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
+        AtomicOp::Land => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_land_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
+        AtomicOp::Lxor => {
+            AsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lxor_mr_slice_to_async(
+                ep, buf, dest, slice,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn conn_atomic_inject_op<T, A>(op: libfabric::enums::AtomicOp, ep: &A, buf: &[T], slice: &RemoteMemAddrSliceMut<'_, T>) -> Result<(), libfabric::error::Error>
+async unsafe fn conn_atomic_inject_op<T, A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    buf: &[T],
+    slice: &RemoteMemAddrSliceMut<'_, T>,
+) -> Result<(), libfabric::error::Error>
 where
     T: AsFiType,
     A: ConnectedAsyncAtomicWriteEp,
 {
     match op {
-        AtomicOp::Min => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_min_mr_slice_async(ep, buf,slice).await,
-        AtomicOp::Max => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_max_mr_slice_async(ep, buf,slice).await,
-        AtomicOp::Sum => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_sum_mr_slice_async(ep, buf,slice).await,
-        AtomicOp::Prod => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_prod_mr_slice_async(ep, buf,slice).await,
+        AtomicOp::Min => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_min_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
+        AtomicOp::Max => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_max_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
+        AtomicOp::Sum => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_sum_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
+        AtomicOp::Prod => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_prod_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
         // AtomicOp::Lor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lor_mr_slice_async(ep, buf,slice).await,
         // AtomicOp::Land => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_land_mr_slice_async(ep, buf,slice).await,
-        AtomicOp::Bor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_bor_mr_slice_async(ep, buf,slice).await,
-        AtomicOp::Band => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_band_mr_slice_async(ep, buf,slice).await,
+        AtomicOp::Bor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_bor_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
+        AtomicOp::Band => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_band_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
         // AtomicOp::Lxor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lxor_mr_slice_async(ep, buf,slice).await,
-        AtomicOp::Bxor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_bxor_mr_slice_async(ep, buf,slice).await,
-        AtomicOp::AtomicWrite => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_write_mr_slice_async(ep, buf,slice).await,
+        AtomicOp::Bxor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_bxor_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
+        AtomicOp::AtomicWrite => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_write_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
 
-async unsafe fn conn_atomic_inject_bool_op<A>(op: libfabric::enums::AtomicOp, ep: &A, buf: &[bool], slice: &RemoteMemAddrSliceMut<'_, bool>) -> Result<(), libfabric::error::Error>
+async unsafe fn conn_atomic_inject_bool_op<A>(
+    op: libfabric::enums::AtomicOp,
+    ep: &A,
+    buf: &[bool],
+    slice: &RemoteMemAddrSliceMut<'_, bool>,
+) -> Result<(), libfabric::error::Error>
 where
     A: ConnectedAsyncAtomicWriteEp,
 {
     match op {
-        AtomicOp::Lor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lor_mr_slice_async(ep, buf,slice).await,
-        AtomicOp::Land => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_land_mr_slice_async(ep, buf,slice).await,
-        AtomicOp::Lxor => ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lxor_mr_slice_async(ep, buf,slice).await,
+        AtomicOp::Lor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lor_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
+        AtomicOp::Land => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_land_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
+        AtomicOp::Lxor => {
+            ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp::atomic_inject_lxor_mr_slice_async(
+                ep, buf, slice,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
-
 
 async unsafe fn get_atomic_fetch_op<T, A>(
     op: libfabric::enums::FetchAtomicOp,
@@ -1319,25 +1665,68 @@ async unsafe fn get_atomic_fetch_op<T, A>(
     res_desc: Option<MemoryRegionDesc<'_>>,
     dest: &MappedAddress,
     slice: &RemoteMemAddrSlice<'_, T>,
-    ctx: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    ctx: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
     T: AsFiType,
-    A: AsyncAtomicFetchEp, 
+    A: AsyncAtomicFetchEp,
 {
-
     match op {
-        FetchAtomicOp::Min => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_min_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Max => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_max_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Sum => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_sum_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Prod => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_prod_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Bor => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_bor_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Band => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_band_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
+        FetchAtomicOp::Min => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_min_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Max => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_max_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Sum => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_sum_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Prod => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_prod_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Bor => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_bor_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Band => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_band_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
         // FetchAtomicOp::Lxor => AsyncAtomicFetchRemoteMemAddrSliceEp::atommr_slice_ic_lxor_to(ep, buf, desc, res, res_desc, dest, slice),
-        FetchAtomicOp::Bxor => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_bxor_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::AtomicWrite => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_write_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::AtomicRead => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_read_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
+        FetchAtomicOp::Bxor => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_bxor_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::AtomicWrite => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_write_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::AtomicRead => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_read_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
@@ -1351,17 +1740,30 @@ async unsafe fn get_atomic_fetch_bool_op<A>(
     res_desc: Option<MemoryRegionDesc<'_>>,
     dest: &MappedAddress,
     slice: &RemoteMemAddrSlice<'_, bool>,
-    ctx: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    ctx: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
-    A: AsyncAtomicFetchEp, 
+    A: AsyncAtomicFetchEp,
 {
-
     match op {
-        FetchAtomicOp::Lor => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_lor_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Land => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_land_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Lxor => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_lxor_mr_slice_from_async(ep, buf, desc, res, res_desc, dest, slice, ctx).await,
+        FetchAtomicOp::Lor => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_lor_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Land => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_land_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Lxor => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_lxor_mr_slice_from_async(
+                ep, buf, desc, res, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
@@ -1369,30 +1771,73 @@ where
 async unsafe fn get_atomicv_fetch_op<T, A>(
     op: libfabric::enums::FetchAtomicOp,
     ep: &A,
-    ioc: &[libfabric::iovec::Ioc<'_, T>], 
+    ioc: &[libfabric::iovec::Ioc<'_, T>],
     desc: Option<&[MemoryRegionDesc<'_>]>,
-    resioc: &mut [libfabric::iovec::IocMut<'_,T>], 
+    resioc: &mut [libfabric::iovec::IocMut<'_, T>],
     res_desc: Option<&[MemoryRegionDesc<'_>]>,
     dest: &MappedAddress,
     slice: &RemoteMemAddrSlice<'_, T>,
-    ctx: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    ctx: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
     T: AsFiType,
-    A: AsyncAtomicFetchEp, 
+    A: AsyncAtomicFetchEp,
 {
-
     match op {
-        FetchAtomicOp::Min => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_min_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Max => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_max_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Sum => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_sum_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Prod => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_prod_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Bor => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_bor_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Band => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_band_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Bxor => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_bxor_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::AtomicWrite => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_write_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::AtomicRead => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_read_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
+        FetchAtomicOp::Min => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_min_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Max => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_max_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Sum => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_sum_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Prod => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_prod_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Bor => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_bor_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Band => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_band_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Bxor => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_bxor_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::AtomicWrite => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_write_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::AtomicRead => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_read_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
@@ -1405,24 +1850,67 @@ async unsafe fn get_conn_atomic_fetch_op<T, A>(
     res: &mut [T],
     res_desc: Option<MemoryRegionDesc<'_>>,
     slice: &RemoteMemAddrSlice<'_, T>,
-    ctx: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    ctx: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
     T: AsFiType,
-    A: ConnectedAsyncAtomicFetchEp, 
+    A: ConnectedAsyncAtomicFetchEp,
 {
-
     match op {
-        FetchAtomicOp::Min => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_min_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
-        FetchAtomicOp::Max => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_max_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
-        FetchAtomicOp::Sum => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_sum_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
-        FetchAtomicOp::Prod => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_prod_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
-        FetchAtomicOp::Bor => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_bor_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
-        FetchAtomicOp::Band => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_band_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
-        FetchAtomicOp::Bxor => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_bxor_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
-        FetchAtomicOp::AtomicWrite => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_write_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
-        FetchAtomicOp::AtomicRead => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_read_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
+        FetchAtomicOp::Min => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_min_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Max => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_max_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Sum => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_sum_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Prod => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_prod_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Bor => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_bor_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Band => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_band_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Bxor => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_bxor_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::AtomicWrite => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_write_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::AtomicRead => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_read_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
@@ -1430,29 +1918,72 @@ where
 async unsafe fn get_conn_atomicv_fetch_op<T, A>(
     op: libfabric::enums::FetchAtomicOp,
     ep: &A,
-    ioc: &[libfabric::iovec::Ioc<'_, T>], 
+    ioc: &[libfabric::iovec::Ioc<'_, T>],
     desc: Option<&[MemoryRegionDesc<'_>]>,
-    resioc: &mut [libfabric::iovec::IocMut<'_, T>], 
+    resioc: &mut [libfabric::iovec::IocMut<'_, T>],
     res_desc: Option<&[MemoryRegionDesc<'_>]>,
     slice: &RemoteMemAddrSlice<'_, T>,
-    ctx: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    ctx: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
     T: AsFiType,
-    A: ConnectedAsyncAtomicFetchEp, 
+    A: ConnectedAsyncAtomicFetchEp,
 {
-
     match op {
-        FetchAtomicOp::Min => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_min_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
-        FetchAtomicOp::Max => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_max_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
-        FetchAtomicOp::Sum => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_sum_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
-        FetchAtomicOp::Prod => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_prod_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
-        FetchAtomicOp::Bor => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_bor_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
-        FetchAtomicOp::Band => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_band_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
-        FetchAtomicOp::Bxor => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_bxor_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
-        FetchAtomicOp::AtomicWrite => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_write_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
-        FetchAtomicOp::AtomicRead => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_read_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
+        FetchAtomicOp::Min => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_min_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Max => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_max_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Sum => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_sum_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Prod => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_prod_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Bor => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_bor_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Band => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_band_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Bxor => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_bxor_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::AtomicWrite => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_write_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::AtomicRead => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_read_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
@@ -1460,23 +1991,36 @@ where
 async unsafe fn get_atomicv_fetch_bool_op<A>(
     op: libfabric::enums::FetchAtomicOp,
     ep: &A,
-    ioc: &[libfabric::iovec::Ioc<'_, bool>], 
+    ioc: &[libfabric::iovec::Ioc<'_, bool>],
     desc: Option<&[MemoryRegionDesc<'_>]>,
-    resioc: &mut [libfabric::iovec::IocMut<'_,bool>], 
+    resioc: &mut [libfabric::iovec::IocMut<'_, bool>],
     res_desc: Option<&[MemoryRegionDesc<'_>]>,
     dest: &MappedAddress,
     slice: &RemoteMemAddrSlice<'_, bool>,
-    ctx: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    ctx: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
-    A: AsyncAtomicFetchEp, 
+    A: AsyncAtomicFetchEp,
 {
-
     match op {
-        FetchAtomicOp::Lor => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_lor_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Land => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_land_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
-        FetchAtomicOp::Lxor => AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_lxor_mr_slice_from_async(ep, ioc, desc, resioc, res_desc, dest, slice, ctx).await,
+        FetchAtomicOp::Lor => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_lor_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Land => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_land_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Lxor => {
+            AsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_lxor_mr_slice_from_async(
+                ep, ioc, desc, resioc, res_desc, dest, slice, ctx,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
@@ -1489,17 +2033,30 @@ async unsafe fn get_conn_atomic_fetch_bool_op<A>(
     res: &mut [bool],
     res_desc: Option<MemoryRegionDesc<'_>>,
     slice: &RemoteMemAddrSlice<'_, bool>,
-    ctx: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    ctx: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
-    A: ConnectedAsyncAtomicFetchEp, 
+    A: ConnectedAsyncAtomicFetchEp,
 {
-
     match op {
-        FetchAtomicOp::Lor => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_lor_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
-        FetchAtomicOp::Land => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_land_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
-        FetchAtomicOp::Lxor => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_lxor_mr_slice_async(ep, buf, desc, res, res_desc, slice, ctx).await,
+        FetchAtomicOp::Lor => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_lor_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Land => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_land_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Lxor => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomic_lxor_mr_slice_async(
+                ep, buf, desc, res, res_desc, slice, ctx,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
@@ -1507,22 +2064,35 @@ where
 async unsafe fn get_conn_atomicv_fetch_bool_op<A>(
     op: libfabric::enums::FetchAtomicOp,
     ep: &A,
-    ioc: &[libfabric::iovec::Ioc<'_, bool>], 
+    ioc: &[libfabric::iovec::Ioc<'_, bool>],
     desc: Option<&[MemoryRegionDesc<'_>]>,
-    resioc: &mut [libfabric::iovec::IocMut<'_, bool>], 
+    resioc: &mut [libfabric::iovec::IocMut<'_, bool>],
     res_desc: Option<&[MemoryRegionDesc<'_>]>,
     slice: &RemoteMemAddrSlice<'_, bool>,
-    ctx: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    ctx: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
-    A: ConnectedAsyncAtomicFetchEp, 
+    A: ConnectedAsyncAtomicFetchEp,
 {
-
     match op {
-        FetchAtomicOp::Lor => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_lor_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
-        FetchAtomicOp::Land => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_land_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
-        FetchAtomicOp::Lxor => ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_lxor_mr_slice_async(ep, ioc, desc, resioc, res_desc, slice, ctx).await,
+        FetchAtomicOp::Lor => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_lor_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Land => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_land_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
+        FetchAtomicOp::Lxor => {
+            ConnectedAsyncAtomicFetchRemoteMemAddrSliceEp::fetch_atomicv_lxor_mr_slice_async(
+                ep, ioc, desc, resioc, res_desc, slice, ctx,
+            )
+            .await
+        }
         _ => todo!(),
     }
 }
@@ -1537,53 +2107,245 @@ async unsafe fn get_atomic_compare_op<T, A>(
     result: &mut [T],
     result_desc: Option<MemoryRegionDesc<'_>>,
     dest_addr: &MappedAddress,
-    dst_slice: &RemoteMemAddrSliceMut<'_, T>, 
-    context: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    dst_slice: &RemoteMemAddrSliceMut<'_, T>,
+    context: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
     T: AsFiType,
-    A: AsyncAtomicCASEp, 
+    A: AsyncAtomicCASEp,
 {
-
     match op {
-        CompareAtomicOp::Cswap => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_mr_slice_to_async(ep, buf, desc, compare, compare_desc, result, result_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::CswapGe => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_ge_mr_slice_to_async(ep, buf, desc, compare, compare_desc, result, result_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::CswapGt => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_gt_mr_slice_to_async(ep, buf, desc, compare, compare_desc, result, result_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::CswapLe => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_le_mr_slice_to_async(ep, buf, desc, compare, compare_desc, result, result_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::CswapLt => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_lt_mr_slice_to_async(ep, buf, desc, compare, compare_desc, result, result_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::CswapNe => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_ne_mr_slice_to_async(ep, buf, desc, compare, compare_desc, result, result_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::Mswap => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_mswap_mr_slice_to_async(ep, buf, desc, compare, compare_desc, result, result_desc, dest_addr, dst_slice, context).await,
+        CompareAtomicOp::Cswap => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_mr_slice_to_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapGe => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_ge_mr_slice_to_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapGt => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_gt_mr_slice_to_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapLe => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_le_mr_slice_to_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapLt => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_lt_mr_slice_to_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapNe => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_ne_mr_slice_to_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::Mswap => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_mswap_mr_slice_to_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
     }
 }
 
 async unsafe fn get_atomicv_compare_op<T, A>(
     op: libfabric::enums::CompareAtomicOp,
     ep: &A,
-    ioc: &[libfabric::iovec::Ioc<'_, T>], 
-    desc: Option<&[MemoryRegionDesc<'_>]>, 
-    comparetv: &[libfabric::iovec::Ioc<'_, T>], 
-    compare_desc: Option<&[MemoryRegionDesc<'_>]>, 
-    resultv: &mut [libfabric::iovec::IocMut<'_, T>], 
-    res_desc: Option<&[MemoryRegionDesc<'_>]>, 
-    dest_addr: &MappedAddress, 
-    dst_slice: &RemoteMemAddrSliceMut<'_, T>, 
-    context: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    ioc: &[libfabric::iovec::Ioc<'_, T>],
+    desc: Option<&[MemoryRegionDesc<'_>]>,
+    comparetv: &[libfabric::iovec::Ioc<'_, T>],
+    compare_desc: Option<&[MemoryRegionDesc<'_>]>,
+    resultv: &mut [libfabric::iovec::IocMut<'_, T>],
+    res_desc: Option<&[MemoryRegionDesc<'_>]>,
+    dest_addr: &MappedAddress,
+    dst_slice: &RemoteMemAddrSliceMut<'_, T>,
+    context: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
     T: AsFiType,
-    A: AsyncAtomicCASEp, 
+    A: AsyncAtomicCASEp,
 {
-
     match op {
-        CompareAtomicOp::Cswap => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_mr_slice_to_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::CswapGe => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_ge_mr_slice_to_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::CswapGt => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_gt_mr_slice_to_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::CswapLe => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_le_mr_slice_to_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::CswapLt => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_lt_mr_slice_to_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::CswapNe => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_ne_mr_slice_to_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dest_addr, dst_slice, context).await,
-        CompareAtomicOp::Mswap => AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_mswap_mr_slice_to_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dest_addr, dst_slice, context).await,
+        CompareAtomicOp::Cswap => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_mr_slice_to_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapGe => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_ge_mr_slice_to_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapGt => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_gt_mr_slice_to_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapLe => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_le_mr_slice_to_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapLt => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_lt_mr_slice_to_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapNe => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_ne_mr_slice_to_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::Mswap => {
+            AsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_mswap_mr_slice_to_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dest_addr,
+                dst_slice,
+                context,
+            )
+            .await
+        }
     }
 }
 
@@ -1596,63 +2358,235 @@ async unsafe fn get_conn_atomic_compare_op<T, A>(
     compare_desc: Option<MemoryRegionDesc<'_>>,
     result: &mut [T],
     result_desc: Option<MemoryRegionDesc<'_>>,
-    dst_slice: &RemoteMemAddrSliceMut<'_, T>, 
-    context: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    dst_slice: &RemoteMemAddrSliceMut<'_, T>,
+    context: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
     T: AsFiType,
-    A: ConnectedAsyncAtomicCASEp, 
+    A: ConnectedAsyncAtomicCASEp,
 {
-
     match op {
-        CompareAtomicOp::Cswap => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_mr_slice_async(ep, buf, desc, compare, compare_desc, result, result_desc, dst_slice, context).await,
-        CompareAtomicOp::CswapGe => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_ge_mr_slice_async(ep, buf, desc, compare, compare_desc, result, result_desc, dst_slice, context).await,
-        CompareAtomicOp::CswapGt => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_gt_mr_slice_async(ep, buf, desc, compare, compare_desc, result, result_desc, dst_slice, context).await,
-        CompareAtomicOp::CswapLe => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_le_mr_slice_async(ep, buf, desc, compare, compare_desc, result, result_desc, dst_slice, context).await,
-        CompareAtomicOp::CswapLt => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_lt_mr_slice_async(ep, buf, desc, compare, compare_desc, result, result_desc, dst_slice, context).await,
-        CompareAtomicOp::CswapNe => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_ne_mr_slice_async(ep, buf, desc, compare, compare_desc, result, result_desc, dst_slice, context).await,
-        CompareAtomicOp::Mswap => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_mswap_mr_slice_async(ep, buf, desc, compare, compare_desc, result, result_desc, dst_slice, context).await,
+        CompareAtomicOp::Cswap => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_mr_slice_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapGe => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_ge_mr_slice_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapGt => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_gt_mr_slice_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapLe => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_le_mr_slice_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapLt => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_lt_mr_slice_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapNe => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_swap_ne_mr_slice_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::Mswap => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomic_mswap_mr_slice_async(
+                ep,
+                buf,
+                desc,
+                compare,
+                compare_desc,
+                result,
+                result_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
     }
 }
 
 async unsafe fn get_conn_atomicv_compare_op<T, A>(
     op: libfabric::enums::CompareAtomicOp,
     ep: &A,
-    ioc: &[libfabric::iovec::Ioc<'_, T>], 
-    desc: Option<&[MemoryRegionDesc<'_>]>, 
-    comparetv: &[libfabric::iovec::Ioc<'_, T>], 
-    compare_desc: Option<&[MemoryRegionDesc<'_>]>, 
-    resultv: &mut [libfabric::iovec::IocMut<'_, T>], 
-    res_desc: Option<&[MemoryRegionDesc<'_>]>, 
-    dst_slice: &RemoteMemAddrSliceMut<'_, T>, 
-    context: &mut Context
-) 
--> Result<SingleCompletion, Error>
+    ioc: &[libfabric::iovec::Ioc<'_, T>],
+    desc: Option<&[MemoryRegionDesc<'_>]>,
+    comparetv: &[libfabric::iovec::Ioc<'_, T>],
+    compare_desc: Option<&[MemoryRegionDesc<'_>]>,
+    resultv: &mut [libfabric::iovec::IocMut<'_, T>],
+    res_desc: Option<&[MemoryRegionDesc<'_>]>,
+    dst_slice: &RemoteMemAddrSliceMut<'_, T>,
+    context: &mut Context,
+) -> Result<SingleCompletion, Error>
 where
     T: AsFiType,
-    A: ConnectedAsyncAtomicCASEp, 
+    A: ConnectedAsyncAtomicCASEp,
 {
-
     match op {
-        CompareAtomicOp::Cswap => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_mr_slice_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dst_slice, context).await,
-        CompareAtomicOp::CswapGe => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_ge_mr_slice_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dst_slice, context).await,
-        CompareAtomicOp::CswapGt => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_gt_mr_slice_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dst_slice, context).await,
-        CompareAtomicOp::CswapLe => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_le_mr_slice_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dst_slice, context).await,
-        CompareAtomicOp::CswapLt => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_lt_mr_slice_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dst_slice, context).await,
-        CompareAtomicOp::CswapNe => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_ne_mr_slice_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dst_slice, context).await,
-        CompareAtomicOp::Mswap => ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_mswap_mr_slice_async(ep, ioc, desc, comparetv, compare_desc, resultv, res_desc, dst_slice, context).await,
+        CompareAtomicOp::Cswap => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_mr_slice_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapGe => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_ge_mr_slice_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapGt => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_gt_mr_slice_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapLe => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_le_mr_slice_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapLt => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_lt_mr_slice_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::CswapNe => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_swap_ne_mr_slice_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
+        CompareAtomicOp::Mswap => {
+            ConnectedAsyncAtomicCASRemoteMemAddrSliceEp::compare_atomicv_mswap_mr_slice_async(
+                ep,
+                ioc,
+                desc,
+                comparetv,
+                compare_desc,
+                resultv,
+                res_desc,
+                dst_slice,
+                context,
+            )
+            .await
+        }
     }
 }
 
-
 impl<I: AtomicDefaultCap> Ofi<I> {
-    pub fn atomic(
-        &self,
-        range: Range<usize>,
-        dest_addr: usize,
-        op: AtomicOp,
-    ) {
+    pub fn atomic(&self, range: Range<usize>, dest_addr: usize, op: AtomicOp) {
         let buf = &self.reg_mem.borrow()[range];
         let mut remote_mem_info = self.remote_mem_info.as_ref().unwrap().borrow_mut();
         let dst_slice = remote_mem_info.slice_mut(dest_addr..dest_addr + buf.len());
@@ -1667,12 +2601,26 @@ impl<I: AtomicDefaultCap> Ofi<I> {
                 MyEndpoint::Connectionless(ep) => {
                     if buf.len() <= self.info_entry.tx_attr().inject_size() {
                         unsafe {
-                            atomic_inject_op(op, ep, buf, &self.mapped_addr.as_ref().unwrap()[1], &dst_slice)
+                            atomic_inject_op(
+                                op,
+                                ep,
+                                buf,
+                                &self.mapped_addr.as_ref().unwrap()[1],
+                                &dst_slice,
+                            )
                             .await
                         }
                     } else {
                         unsafe {
-                            atomic_op(op, ep, buf, desc, &self.mapped_addr.as_ref().unwrap()[1], &dst_slice, ctx)
+                            atomic_op(
+                                op,
+                                ep,
+                                buf,
+                                desc,
+                                &self.mapped_addr.as_ref().unwrap()[1],
+                                &dst_slice,
+                                ctx,
+                            )
                             .await
                         }
                         .map(|_| {})
@@ -1709,12 +2657,26 @@ impl<I: AtomicDefaultCap> Ofi<I> {
                 MyEndpoint::Connectionless(ep) => {
                     if buf.len() <= self.info_entry.tx_attr().inject_size() {
                         unsafe {
-                            atomic_inject_bool_op(op, ep, buf, &self.mapped_addr.as_ref().unwrap()[1], &dst_slice)
+                            atomic_inject_bool_op(
+                                op,
+                                ep,
+                                buf,
+                                &self.mapped_addr.as_ref().unwrap()[1],
+                                &dst_slice,
+                            )
                             .await
                         }
                     } else {
                         unsafe {
-                            atomic_bool_op(op, ep, buf, desc, &self.mapped_addr.as_ref().unwrap()[1], &dst_slice, ctx)
+                            atomic_bool_op(
+                                op,
+                                ep,
+                                buf,
+                                desc,
+                                &self.mapped_addr.as_ref().unwrap()[1],
+                                &dst_slice,
+                                ctx,
+                            )
                             .await
                         }
                         .map(|_| {})
@@ -1749,12 +2711,19 @@ impl<I: AtomicDefaultCap> Ofi<I> {
         async_std::task::block_on(async {
             match &self.ep {
                 MyEndpoint::Connectionless(ep) => unsafe {
-                    atomicv_op(op, ep, ioc, desc, &self.mapped_addr.as_ref().unwrap()[1], &dest_slice, ctx) 
+                    atomicv_op(
+                        op,
+                        ep,
+                        ioc,
+                        desc,
+                        &self.mapped_addr.as_ref().unwrap()[1],
+                        &dest_slice,
+                        ctx,
+                    )
                     .await
                 },
                 MyEndpoint::Connected(ep) => unsafe {
-                    conn_atomicv_op(op, ep, ioc, desc, &dest_slice, ctx)
-                        .await
+                    conn_atomicv_op(op, ep, ioc, desc, &dest_slice, ctx).await
                 },
             }
         })
@@ -1777,12 +2746,19 @@ impl<I: AtomicDefaultCap> Ofi<I> {
         async_std::task::block_on(async {
             match &self.ep {
                 MyEndpoint::Connectionless(ep) => unsafe {
-                    atomicv_bool_op(op, ep, ioc, desc, &self.mapped_addr.as_ref().unwrap()[1], &dest_slice, ctx) 
+                    atomicv_bool_op(
+                        op,
+                        ep,
+                        ioc,
+                        desc,
+                        &self.mapped_addr.as_ref().unwrap()[1],
+                        &dest_slice,
+                        ctx,
+                    )
                     .await
                 },
                 MyEndpoint::Connected(ep) => unsafe {
-                    conn_atomicv_bool_op(op, ep, ioc, desc, &dest_slice, ctx)
-                        .await
+                    conn_atomicv_bool_op(op, ep, ioc, desc, &dest_slice, ctx).await
                 },
             }
         })
@@ -1872,18 +2848,27 @@ impl<I: AtomicDefaultCap> Ofi<I> {
         let _ = async_std::task::block_on(async {
             match &self.ep {
                 MyEndpoint::Connectionless(ep) => unsafe {
-                    get_atomicv_fetch_op(op,ep,ioc,desc,res_ioc,res_desc,&self.mapped_addr.as_ref().unwrap()[1],&src_slice,ctx)
+                    get_atomicv_fetch_op(
+                        op,
+                        ep,
+                        ioc,
+                        desc,
+                        res_ioc,
+                        res_desc,
+                        &self.mapped_addr.as_ref().unwrap()[1],
+                        &src_slice,
+                        ctx,
+                    )
                     .await
                 },
                 MyEndpoint::Connected(ep) => unsafe {
-                    get_conn_atomicv_fetch_op(op,ep,ioc, desc, res_ioc, res_desc, &src_slice, ctx)
-                    .await
+                    get_conn_atomicv_fetch_op(op, ep, ioc, desc, res_ioc, res_desc, &src_slice, ctx)
+                        .await
                 },
             }
         })
         .unwrap();
     }
-
 
     pub fn fetch_atomic_bool(
         &self,
@@ -1942,11 +2927,23 @@ impl<I: AtomicDefaultCap> Ofi<I> {
         let _ = async_std::task::block_on(async {
             match &self.ep {
                 MyEndpoint::Connectionless(ep) => unsafe {
-                    get_atomicv_fetch_bool_op(op,ep,ioc,desc,res_ioc,res_desc,&self.mapped_addr.as_ref().unwrap()[1],&src_slice,ctx)
+                    get_atomicv_fetch_bool_op(
+                        op,
+                        ep,
+                        ioc,
+                        desc,
+                        res_ioc,
+                        res_desc,
+                        &self.mapped_addr.as_ref().unwrap()[1],
+                        &src_slice,
+                        ctx,
+                    )
                     .await
                 },
                 MyEndpoint::Connected(ep) => unsafe {
-                    get_conn_atomicv_fetch_bool_op(op,ep,ioc, desc, res_ioc, res_desc, &src_slice, ctx)
+                    get_conn_atomicv_fetch_bool_op(
+                        op, ep, ioc, desc, res_ioc, res_desc, &src_slice, ctx,
+                    )
                     .await
                 },
             }
@@ -2000,10 +2997,26 @@ impl<I: AtomicDefaultCap> Ofi<I> {
         async_std::task::block_on(async {
             match &self.ep {
                 MyEndpoint::Connectionless(ep) => unsafe {
-                    get_atomic_compare_op(op, ep, buf, desc, comp, comp_desc, res, res_desc, &self.mapped_addr.as_ref().unwrap()[1], &dst_slice, ctx).await
+                    get_atomic_compare_op(
+                        op,
+                        ep,
+                        buf,
+                        desc,
+                        comp,
+                        comp_desc,
+                        res,
+                        res_desc,
+                        &self.mapped_addr.as_ref().unwrap()[1],
+                        &dst_slice,
+                        ctx,
+                    )
+                    .await
                 },
                 MyEndpoint::Connected(ep) => unsafe {
-                    get_conn_atomic_compare_op(op, ep, buf, desc, comp, comp_desc, res, res_desc, &dst_slice, ctx).await
+                    get_conn_atomic_compare_op(
+                        op, ep, buf, desc, comp, comp_desc, res, res_desc, &dst_slice, ctx,
+                    )
+                    .await
                 },
             }
         })
@@ -2025,13 +3038,14 @@ impl<I: AtomicDefaultCap> Ofi<I> {
         let dst_slice = remote_mem_info
             .slice_mut(dest_addr..dest_addr + ioc.iter().fold(0, |acc, x| acc + x.len()));
         let ctx = &mut self.ctx.borrow_mut();
-      
+
         // let key = &remote_mem_info.key();
         // let base_addr = remote_mem_info.mem_address();
         async_std::task::block_on(async {
             match &self.ep {
                 MyEndpoint::Connectionless(ep) => unsafe {
-                    get_atomicv_compare_op(op,
+                    get_atomicv_compare_op(
+                        op,
                         ep,
                         ioc,
                         desc,
@@ -2046,7 +3060,9 @@ impl<I: AtomicDefaultCap> Ofi<I> {
                     .await
                 },
                 MyEndpoint::Connected(ep) => unsafe {
-                    get_conn_atomicv_compare_op(op, ep, ioc, desc, comp_ioc, comp_desc, res_ioc, res_desc, &dst_slice, ctx,)
+                    get_conn_atomicv_compare_op(
+                        op, ep, ioc, desc, comp_ioc, comp_desc, res_ioc, res_desc, &dst_slice, ctx,
+                    )
                     .await
                 },
             }
@@ -2108,17 +3124,15 @@ pub fn handshake<I: Caps + MsgDefaultCap + 'static>(
     if let Some(user_ip) = user_ip {
         ip = user_ip.to_string();
     }
-    
+
     let mut configbuilder = TestConfigBuilder::new(Some(&ip), None, server, caps, ep_type);
     configbuilder.name = name.to_string();
 
     let config = configbuilder.build(|_| true);
 
-
     let info = Ofi::new(config).unwrap();
     info
 }
-
 
 pub fn handshake_connectionless<I: MsgDefaultCap + Caps + 'static>(
     user_ip: Option<&str>,
@@ -2145,7 +3159,6 @@ pub fn handshake_connectionless<I: MsgDefaultCap + Caps + 'static>(
 
     let config = configbuilder.build(|_| true);
 
-
     let info = Ofi::new(config).unwrap();
     info
 }
@@ -2156,8 +3169,6 @@ pub fn enable_ep_mr<E: 'static>(ep: &MyEndpoint<E>, mr: EpBindingMemoryRegion) -
         MyEndpoint::Connectionless(ep) => mr.enable(ep).unwrap(),
     }
 }
-
-
 
 impl<I: MsgDefaultCap + 'static> Ofi<I> {
     pub fn pingpong(&self, warmup: usize, iters: usize, size: usize) {
@@ -2207,11 +3218,9 @@ impl<I: MsgDefaultCap + 'static> Ofi<I> {
 impl<I: MsgDefaultCap + 'static> Ofi<I> {
     pub fn sync(&self) -> Result<(), Error> {
         if self.server {
-
             self.send(0..1, None);
             self.recv(0..1);
-        }
-        else {
+        } else {
             self.recv(0..1);
             self.send(0..1, None);
         }
@@ -2230,9 +3239,7 @@ impl<I: MsgDefaultCap + TagDefaultCap + 'static> Ofi<I> {
                 }
 
                 self.tsend(0..size, 0, None);
-                if size > self.info_entry.tx_attr().inject_size() {
-
-                }
+                if size > self.info_entry.tx_attr().inject_size() {}
                 self.trecv(0..size, 0);
             }
         } else {
@@ -2243,7 +3250,6 @@ impl<I: MsgDefaultCap + TagDefaultCap + 'static> Ofi<I> {
 
                 self.trecv(0..size, 0);
                 self.tsend(0..size, 0, None);
-
             }
         }
 
@@ -2279,17 +3285,17 @@ impl<I: MsgDefaultCap + RmaDefaultCap + 'static> Ofi<I> {
             }
 
             self.write(0..size, 0, None);
-                        
+
             // j += 1;
             // if j == window_size  {
 
-                // j = 0;
+            // j = 0;
             // }
         }
         // if size > self.info_entry.tx_attr().inject_size() {
         //     self.cq_type.tx_cq().sread(1, -1).unwrap();
         // }
-        
+
         let elapsed = now.elapsed();
 
         if size == 1 {
@@ -2311,8 +3317,6 @@ impl<I: MsgDefaultCap + RmaDefaultCap + 'static> Ofi<I> {
     }
 }
 
-
-
 pub struct TestConfigBuilder<I> {
     info_builder: InfoBuilder<I>,
     pub use_shared_cqs: bool,
@@ -2330,40 +3334,47 @@ pub struct TestConfig<I> {
 }
 
 impl<I: Caps> TestConfigBuilder<I> {
-    pub fn new(node: Option<&str>, service: Option<&str>, server: bool, caps: I, eptype: EndpointType) -> Self {
+    pub fn new(
+        node: Option<&str>,
+        service: Option<&str>,
+        server: bool,
+        caps: I,
+        eptype: EndpointType,
+    ) -> Self {
         let info_builder = Info::new(&libfabric::info::libfabric_version())
-                    .enter_hints()
-                    .enter_ep_attr()
-                        .type_(eptype)
-                    // .tx_ctx_cnt(1)
-                    // .rx_ctx_cnt(1)
-                    .leave_ep_attr()
-                    .enter_domain_attr()
-                    .mr_mode(
-                        libfabric::enums::MrMode::new()
-                            .prov_key()
-                            .allocated()
-                            .virt_addr()
-                            .local()
-                            .endpoint()
-                            .raw(),
-                    )
-                    .leave_domain_attr()
-                    .enter_tx_attr()
-                    .traffic_class(libfabric::enums::TrafficClass::LowLatency)
-                    // .op_flags(libfabric::enums::TransferOptions::new().delivery_complete())
-                    .leave_tx_attr()
-                    .enter_rx_attr()
-                    // .caps(RxCaps::new().recv().collective())
-                    .leave_rx_attr()
-                    .addr_format(libfabric::enums::AddressFormat::Unspec)
-                    .caps(caps)
-                    .leave_hints();
-        
+            .enter_hints()
+            .enter_ep_attr()
+            .type_(eptype)
+            // .tx_ctx_cnt(1)
+            // .rx_ctx_cnt(1)
+            .leave_ep_attr()
+            .enter_domain_attr()
+            .mr_mode(
+                libfabric::enums::MrMode::new()
+                    .prov_key()
+                    .allocated()
+                    .virt_addr()
+                    .local()
+                    .endpoint()
+                    .raw(),
+            )
+            .leave_domain_attr()
+            .enter_tx_attr()
+            .traffic_class(libfabric::enums::TrafficClass::LowLatency)
+            // .op_flags(libfabric::enums::TransferOptions::new().delivery_complete())
+            .leave_tx_attr()
+            .enter_rx_attr()
+            // .caps(RxCaps::new().recv().collective())
+            .leave_rx_attr()
+            .addr_format(libfabric::enums::AddressFormat::Unspec)
+            .caps(caps)
+            .leave_hints();
+
         let info_builder = if server {
-            info_builder.source(libfabric::info::ServiceAddress::Service(service.unwrap_or("9222").to_owned()))
-        }
-        else {
+            info_builder.source(libfabric::info::ServiceAddress::Service(
+                service.unwrap_or("9222").to_owned(),
+            ))
+        } else {
             info_builder
                 .node(node.expect("Error: No server IP specified"))
                 .service(service.unwrap_or("9222"))
@@ -2372,33 +3383,37 @@ impl<I: Caps> TestConfigBuilder<I> {
         Self {
             info_builder,
             use_shared_cqs: false,
-            buf_size: 1024* 1024 * 2,
+            buf_size: 1024 * 1024 * 2,
             server,
             name: "".to_string(),
         }
     }
 
-    pub fn modify_info<F>(self, mut closure: F)  -> Self where F: FnMut(InfoBuilder<I>) -> InfoBuilder<I> {
+    pub fn modify_info<F>(self, mut closure: F) -> Self
+    where
+        F: FnMut(InfoBuilder<I>) -> InfoBuilder<I>,
+    {
         let new_info = closure(self.info_builder);
-        
+
         Self {
             info_builder: new_info,
             ..self
         }
     }
 
-
-    pub fn build<F>(self, filter: F) -> TestConfig<I> where F: Fn(&InfoEntry<I>) -> bool {
+    pub fn build<F>(self, filter: F) -> TestConfig<I>
+    where
+        F: Fn(&InfoEntry<I>) -> bool,
+    {
         let info = self.info_builder.get().unwrap();
         let info_entry = info.into_iter().find(filter).unwrap();
-        
+
         TestConfig {
             info_entry,
-            use_shared_cqs:  self.use_shared_cqs,
+            use_shared_cqs: self.use_shared_cqs,
             buf_size: self.buf_size,
             server: self.server,
             name: self.name,
         }
     }
 }
-

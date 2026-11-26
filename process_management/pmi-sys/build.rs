@@ -2,7 +2,6 @@ extern crate bindgen;
 #[cfg(feature = "vendored")]
 extern crate pmi_mpich_src;
 
-
 fn env_inner(name: &str) -> Option<String> {
     let var = std::env::var(name);
     println!("cargo::rerun-if-env-changed={name}");
@@ -35,7 +34,11 @@ fn find_pmi_normal(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::p
             let link = external.join(name);
             match std::fs::symlink_metadata(&link) {
                 Ok(metadata) => {
-                    assert!(metadata.file_type().is_symlink(), "PMI selection path is not a symlink: {}", link.display());
+                    assert!(
+                        metadata.file_type().is_symlink(),
+                        "PMI selection path is not a symlink: {}",
+                        link.display()
+                    );
                     if std::fs::read_link(&link).expect("read PMI selection link") == *target {
                         continue;
                     }
@@ -48,9 +51,10 @@ fn find_pmi_normal(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::p
         }
         println!("cargo::metadata=root={}", external.display());
         return (external.join("lib"), external.join("include"));
-    }
-    else {
-        panic!("PMI_LIB_DIR and PMI_INCLUDE_DIR must be set to use a non-vendored PMI implementation");
+    } else {
+        panic!(
+            "PMI_LIB_DIR and PMI_INCLUDE_DIR must be set to use a non-vendored PMI implementation"
+        );
     }
 }
 
@@ -58,7 +62,7 @@ fn find_pmi(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::path::Pa
     #[cfg(feature = "vendored")]
     {
         if env_inner("PMI_NO_VENDORED").map_or(true, |v| v == "0") {
-            let artifacts =  pmi_mpich_src::Build::new().build(pmi_mpich_src::Protocol::V1);
+            let artifacts = pmi_mpich_src::Build::new().build(pmi_mpich_src::Protocol::V1);
             return (
                 artifacts.lib_dir().to_path_buf(),
                 artifacts.include_dir().to_path_buf(),
@@ -68,7 +72,7 @@ fn find_pmi(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::path::Pa
     find_pmi_normal(out_path)
 }
 
-fn main(){
+fn main() {
     let out_path = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     println!("cargo::rerun-if-changed={}", "build.rs");
@@ -91,8 +95,8 @@ fn main(){
     // Instruct cargo to rerun the build script if any of the relevant files change
     println!("cargo::rerun-if-changed=build.rs");
 
-    // Link with the pmi to access its symbols. 
+    // Link with the pmi to access its symbols.
     println!("cargo::rustc-link-lib=pmi");
     println!("cargo::rustc-link-search=native={}", artifacts.0.display());
-    println!("cargo::rustc-link-arg=-Wl,-rpath,{}",  artifacts.0.display());
+    println!("cargo::rustc-link-arg=-Wl,-rpath,{}", artifacts.0.display());
 }

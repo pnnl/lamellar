@@ -7,29 +7,31 @@ mod worker;
 use super::ucc::UccLib;
 use crate::config;
 use crate::lamellae::CollectiveOpKind;
+use crate::lamellae::comm::staging::Try as StagingTry;
+pub(crate) use crate::lamellae::comm::ucx_staging::{
+    GetWait, StagedGet, UcxSlabBacking, UcxStagingWait,
+};
 use context::Context;
 use endpoint::Endpoint;
 pub(crate) use endpoint::UcxRequest;
-pub(crate) use crate::lamellae::comm::ucx_staging::{GetWait, StagedGet, UcxSlabBacking, UcxStagingWait};
-use crate::lamellae::comm::staging::Try as StagingTry;
 use memory_region::{MemoryHandle, MemoryHandleInner, RKey, RemoteAddressInfo, SLOT_TOKEN_BYTES};
-pub(crate) use worker::Worker;
 use worker::FlushState;
+pub(crate) use worker::Worker;
 
 use crate::{
     lamellae::{
+        AllocError, AllocResult, AllocationType, AtomicOp, CommAlloc, CommAllocAddr,
+        CommAllocInner, FabricError,
         collective::{AllReduceOp, RootOrSliceMut, RootSrcOrSliceMut, RootSrcSliceOrNone},
         comm::alloc::*,
         ucx_lamellae::ucc::{self, Error, UccContext, UccRequest, UccTeam},
-        AllocError, AllocResult, AllocationType, AtomicOp, CommAlloc, CommAllocAddr,
-        CommAllocInner, FabricError,
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
 
 #[cfg(feature = "enable-on-node-shmem")]
 use crate::lamellae::shmem_utils::{
-    attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem, ShmemSegment,
+    ShmemSegment, attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem,
 };
 
 use pmi::pmi::{Pmi, PmiBuilder};
@@ -40,8 +42,8 @@ use lamellar_ucx_sys::ucp_atomic_op_t;
 
 use std::{
     sync::{
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     task::Poll,
 };
@@ -298,7 +300,13 @@ impl UcxWorld {
         let my_pe = my_pmi.rank();
         let num_pes = my_pmi.ranks().len();
         // which PEs share this node, so the executor threads of co-located PEs do not all pin to the same cores
-        crate::scheduler::placement::record_node_pes(my_pmi.ranks_on_node(my_pmi.node()).into_iter().map(|pe| pe as usize).collect());
+        crate::scheduler::placement::record_node_pes(
+            my_pmi
+                .ranks_on_node(my_pmi.node())
+                .into_iter()
+                .map(|pe| pe as usize)
+                .collect(),
+        );
         #[cfg(feature = "enable-on-node-shmem")]
         let disable_on_node_shmem = config().disable_on_node_shmem.unwrap_or(false);
         #[cfg(feature = "enable-on-node-shmem")]
@@ -438,7 +446,11 @@ impl UcxWorld {
         // Flush the shard being warmed while progressing EVERY shard: a peer that is still
         // warming shard j needs this PE to keep progressing shard j even after this PE has
         // moved on to a later shard.
-        let target = if shard == 0 { worker } else { &extra[shard - 1].worker };
+        let target = if shard == 0 {
+            worker
+        } else {
+            &extra[shard - 1].worker
+        };
         let mut state = FlushState::default();
         loop {
             worker.try_progress(32);
@@ -475,7 +487,15 @@ impl UcxWorld {
                     continue;
                 }
                 unsafe {
-                    buffer.put_inner_on(shard, pe, 0, std::slice::from_ref(&my_pe), false, false, false);
+                    buffer.put_inner_on(
+                        shard,
+                        pe,
+                        0,
+                        std::slice::from_ref(&my_pe),
+                        false,
+                        false,
+                        false,
+                    );
                 }
             }
             Self::warmup_flush_all(worker, extra, shard);
@@ -582,8 +602,7 @@ impl UcxWorld {
             || id == std::any::TypeId::of::<isize>();
         // ucc.rs's rust_type_to_ucc_dtype maps f32/f64 to UCC_DT_FLOAT32/64, so the UCC binding
         // layer already supports them; only bitwise reduce ops are semantically invalid on floats.
-        let is_float =
-            id == std::any::TypeId::of::<f32>() || id == std::any::TypeId::of::<f64>();
+        let is_float = id == std::any::TypeId::of::<f32>() || id == std::any::TypeId::of::<f64>();
 
         if !is_int && !is_float {
             return false;
@@ -616,11 +635,7 @@ impl UcxWorld {
             return false;
         }
 
-        if is_bitwise_reduce {
-            is_int
-        } else {
-            true
-        }
+        if is_bitwise_reduce { is_int } else { true }
     }
     fn initial_alloc(
         exchange_buffer: bool,
@@ -663,43 +678,50 @@ impl UcxWorld {
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let mem_handle = MemoryHandleInner::alloc(context, size);
         #[cfg(feature = "enable-on-node-shmem")]
-        let (mem_handle, mut same_node_bases, mut same_node_segments, token) = if disable_on_node_shmem {
-            (
-                MemoryHandleInner::alloc(context, size * num_pes),
-                vec![None; num_pes],
-                vec![None; num_pes],
-                0u64,
-            )
-        } else if use_xpmem() {
-            // owner: ordinary anonymous memory, exported with xpmem_make; the segid travels in the key exchange
-            let (local_segment, token) = create_xpmem_segment(size * num_pes);
-            let mem_handle = MemoryHandleInner::map_existing(
-                context,
-                local_segment.base_ptr().cast::<c_void>(),
-                size * num_pes,
-            );
-            let mut same_node_bases = vec![None; num_pes];
-            let mut same_node_segments = vec![None; num_pes];
-            same_node_bases[my_pe] = Some(local_segment.base_ptr() as usize);
-            same_node_segments[my_pe] = Some(Arc::new(local_segment));
-            (mem_handle, same_node_bases, same_node_segments, token)
-        } else {
-            let alloc_id = UCX_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
-            let shmem_id = format!("ucx_alloc_{}_pe_{}", alloc_id, my_pe);
-            let local_segment =
-                attach_shmem_segment(job_id, size * num_pes, 8, &shmem_id, alloc_id, true);
-            let mem_handle = MemoryHandleInner::map_existing(
-                context,
-                local_segment.base_ptr().cast::<c_void>(),
-                size * num_pes,
-            );
-            let (mut same_node_bases, same_node_segments) =
-                build_same_node_segments(same_node_pes, job_id, size * num_pes, 8, alloc_id, my_pe);
-            let mut same_node_segments = same_node_segments;
-            same_node_bases[my_pe] = Some(local_segment.base_ptr() as usize);
-            same_node_segments[my_pe] = Some(Arc::new(local_segment));
-            (mem_handle, same_node_bases, same_node_segments, 0u64)
-        };
+        let (mem_handle, mut same_node_bases, mut same_node_segments, token) =
+            if disable_on_node_shmem {
+                (
+                    MemoryHandleInner::alloc(context, size * num_pes),
+                    vec![None; num_pes],
+                    vec![None; num_pes],
+                    0u64,
+                )
+            } else if use_xpmem() {
+                // owner: ordinary anonymous memory, exported with xpmem_make; the segid travels in the key exchange
+                let (local_segment, token) = create_xpmem_segment(size * num_pes);
+                let mem_handle = MemoryHandleInner::map_existing(
+                    context,
+                    local_segment.base_ptr().cast::<c_void>(),
+                    size * num_pes,
+                );
+                let mut same_node_bases = vec![None; num_pes];
+                let mut same_node_segments = vec![None; num_pes];
+                same_node_bases[my_pe] = Some(local_segment.base_ptr() as usize);
+                same_node_segments[my_pe] = Some(Arc::new(local_segment));
+                (mem_handle, same_node_bases, same_node_segments, token)
+            } else {
+                let alloc_id = UCX_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
+                let shmem_id = format!("ucx_alloc_{}_pe_{}", alloc_id, my_pe);
+                let local_segment =
+                    attach_shmem_segment(job_id, size * num_pes, 8, &shmem_id, alloc_id, true);
+                let mem_handle = MemoryHandleInner::map_existing(
+                    context,
+                    local_segment.base_ptr().cast::<c_void>(),
+                    size * num_pes,
+                );
+                let (mut same_node_bases, same_node_segments) = build_same_node_segments(
+                    same_node_pes,
+                    job_id,
+                    size * num_pes,
+                    8,
+                    alloc_id,
+                    my_pe,
+                );
+                let mut same_node_segments = same_node_segments;
+                same_node_bases[my_pe] = Some(local_segment.base_ptr() as usize);
+                same_node_segments[my_pe] = Some(Arc::new(local_segment));
+                (mem_handle, same_node_bases, same_node_segments, 0u64)
+            };
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let token = 0u64;
         let (buffer_keys, tokens) = mem_handle
@@ -707,7 +729,14 @@ impl UcxWorld {
             .unwrap();
         #[cfg(feature = "enable-on-node-shmem")]
         if !disable_on_node_shmem && use_xpmem() {
-            attach_xpmem_peers(&mut same_node_bases, &mut same_node_segments, same_node_pes, &tokens, size * num_pes, my_pe);
+            attach_xpmem_peers(
+                &mut same_node_bases,
+                &mut same_node_segments,
+                same_node_pes,
+                &tokens,
+                size * num_pes,
+                my_pe,
+            );
         }
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let _ = tokens;
@@ -758,10 +787,15 @@ impl UcxWorld {
     /// was sized at startup from the key of a `ucp_mem_map`-allocated region. Every PE computes the
     /// same key size for the same kind of memory, so all PEs take the error path together.
     pub(crate) fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<UcxAlloc> {
-        let mem_handle =
-            MemoryHandleInner::register_external(&self.context, ptr.cast::<std::ffi::c_void>(), len);
+        let mem_handle = MemoryHandleInner::register_external(
+            &self.context,
+            ptr.cast::<std::ffi::c_void>(),
+            len,
+        );
         let exchange_buffer = self.exchange_buffer.as_ref().unwrap();
-        let needed = (std::mem::size_of::<usize>() + mem_handle.pack().as_ref().len() + SLOT_TOKEN_BYTES) * self.num_pes;
+        let needed =
+            (std::mem::size_of::<usize>() + mem_handle.pack().as_ref().len() + SLOT_TOKEN_BYTES)
+                * self.num_pes;
         if needed > exchange_buffer.num_bytes() {
             return Err(AllocError::Unsupported(
                 "packed rkey of external memory is larger than the key-exchange buffer",
@@ -833,49 +867,50 @@ impl UcxWorld {
         let mem_handle = MemoryHandleInner::alloc(&self.context, size);
 
         #[cfg(feature = "enable-on-node-shmem")]
-        let (mem_handle, mut same_node_bases, mut same_node_segments, token) = if self.disable_on_node_shmem {
-            (
-                MemoryHandleInner::alloc(&self.context, size),
-                vec![None; self.num_pes],
-                vec![None; self.num_pes],
-                0u64,
-            )
-        } else if use_xpmem() {
-            // owner: ordinary anonymous memory exported with xpmem_make BEFORE the exchange; peers attach after it
-            let (local_segment, token) = create_xpmem_segment(size);
-            let mem_handle = MemoryHandleInner::map_existing(
-                &self.context,
-                local_segment.base_ptr().cast::<c_void>(),
-                size,
-            );
-            let mut same_node_bases = vec![None; self.num_pes];
-            let mut same_node_segments = vec![None; self.num_pes];
-            same_node_bases[self.my_pe] = Some(local_segment.base_ptr() as usize);
-            same_node_segments[self.my_pe] = Some(Arc::new(local_segment));
-            (mem_handle, same_node_bases, same_node_segments, token)
-        } else {
-            let alloc_id = UCX_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
-            let shmem_id = format!("ucx_alloc_{}_pe_{}", alloc_id, self.my_pe);
-            let local_segment =
-                attach_shmem_segment(self.job_id, size, align, &shmem_id, alloc_id, true);
-            let mem_handle = MemoryHandleInner::map_existing(
-                &self.context,
-                local_segment.base_ptr().cast::<c_void>(),
-                size,
-            );
-            let (mut same_node_bases, same_node_segments) = build_same_node_segments(
-                &self.same_node_pes,
-                self.job_id,
-                size,
-                align,
-                alloc_id,
-                self.my_pe,
-            );
-            let mut same_node_segments = same_node_segments;
-            same_node_bases[self.my_pe] = Some(local_segment.base_ptr() as usize);
-            same_node_segments[self.my_pe] = Some(Arc::new(local_segment));
-            (mem_handle, same_node_bases, same_node_segments, 0u64)
-        };
+        let (mem_handle, mut same_node_bases, mut same_node_segments, token) =
+            if self.disable_on_node_shmem {
+                (
+                    MemoryHandleInner::alloc(&self.context, size),
+                    vec![None; self.num_pes],
+                    vec![None; self.num_pes],
+                    0u64,
+                )
+            } else if use_xpmem() {
+                // owner: ordinary anonymous memory exported with xpmem_make BEFORE the exchange; peers attach after it
+                let (local_segment, token) = create_xpmem_segment(size);
+                let mem_handle = MemoryHandleInner::map_existing(
+                    &self.context,
+                    local_segment.base_ptr().cast::<c_void>(),
+                    size,
+                );
+                let mut same_node_bases = vec![None; self.num_pes];
+                let mut same_node_segments = vec![None; self.num_pes];
+                same_node_bases[self.my_pe] = Some(local_segment.base_ptr() as usize);
+                same_node_segments[self.my_pe] = Some(Arc::new(local_segment));
+                (mem_handle, same_node_bases, same_node_segments, token)
+            } else {
+                let alloc_id = UCX_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
+                let shmem_id = format!("ucx_alloc_{}_pe_{}", alloc_id, self.my_pe);
+                let local_segment =
+                    attach_shmem_segment(self.job_id, size, align, &shmem_id, alloc_id, true);
+                let mem_handle = MemoryHandleInner::map_existing(
+                    &self.context,
+                    local_segment.base_ptr().cast::<c_void>(),
+                    size,
+                );
+                let (mut same_node_bases, same_node_segments) = build_same_node_segments(
+                    &self.same_node_pes,
+                    self.job_id,
+                    size,
+                    align,
+                    alloc_id,
+                    self.my_pe,
+                );
+                let mut same_node_segments = same_node_segments;
+                same_node_bases[self.my_pe] = Some(local_segment.base_ptr() as usize);
+                same_node_segments[self.my_pe] = Some(Arc::new(local_segment));
+                (mem_handle, same_node_bases, same_node_segments, 0u64)
+            };
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let token = 0u64;
         let (buffer_keys, tokens) = mem_handle
@@ -890,7 +925,14 @@ impl UcxWorld {
             .unwrap();
         #[cfg(feature = "enable-on-node-shmem")]
         if !self.disable_on_node_shmem && use_xpmem() {
-            attach_xpmem_peers(&mut same_node_bases, &mut same_node_segments, &self.same_node_pes, &tokens, size, self.my_pe);
+            attach_xpmem_peers(
+                &mut same_node_bases,
+                &mut same_node_segments,
+                &self.same_node_pes,
+                &tokens,
+                size,
+                self.my_pe,
+            );
         }
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let _ = tokens;
@@ -1359,8 +1401,14 @@ impl From<UcxAlloc> for CommAlloc {
 impl std::fmt::Debug for UcxAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
-                .load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(
+                self.mem
+                    .inner
+                    .ref_cnt_ptr(self.fabric_ref_cnt_offset, 0)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+            .load(Ordering::SeqCst)
         };
 
         let mut temp = f.debug_struct("UcxAlloc");
@@ -1382,15 +1430,24 @@ impl std::fmt::Debug for UcxAlloc {
                 "{} ({:?}) cnt: {}",
                 self.fabric_ref_cnt_offset,
                 {
-                    self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast::<AtomicUsize>()
+                    self.mem
+                        .inner
+                        .ref_cnt_ptr(self.fabric_ref_cnt_offset, 0)
+                        .cast::<AtomicUsize>()
                 },
                 fabric_ref_count
             ),
         );
         if let AllocTable::Runtime(_, _, _, _) = &self.alloc_table {
             let rt_ref_count = unsafe {
-                AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
-                    .load(Ordering::SeqCst)
+                AtomicUsize::from_ptr(
+                    self.mem
+                        .inner
+                        .ref_cnt_ptr(self.rt_ref_cnt_offset, 1)
+                        .cast_mut()
+                        .cast::<usize>(),
+                )
+                .load(Ordering::SeqCst)
             };
             let padding = decode_padding(rt_ref_count);
             let rt_ref_count = decode_ref_count(rt_ref_count);
@@ -1400,7 +1457,10 @@ impl std::fmt::Debug for UcxAlloc {
                     "{} ({:?}) cnt: {}, padding: {}",
                     self.rt_ref_cnt_offset,
                     {
-                        self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast::<AtomicUsize>()
+                        self.mem
+                            .inner
+                            .ref_cnt_ptr(self.rt_ref_cnt_offset, 1)
+                            .cast::<AtomicUsize>()
                     },
                     rt_ref_count,
                     padding,
@@ -1524,8 +1584,15 @@ impl UcxAlloc {
         };
 
         unsafe {
-            AtomicUsize::from_ptr(alloc.mem.inner.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
-                .store(encoded, Ordering::SeqCst);
+            AtomicUsize::from_ptr(
+                alloc
+                    .mem
+                    .inner
+                    .ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+            .store(encoded, Ordering::SeqCst);
         }
         debug!(target: "ucx", "Created UCX allocation: {:?}", alloc);
         Ok(alloc)
@@ -1536,7 +1603,9 @@ impl UcxAlloc {
     /// This PE's team PE among the allocation's PEs (its UCC team PE), which is what the collectives' roots are in terms of.
     /// Equal to the world PE for a world allocation.
     pub(crate) fn team_pe(&self) -> usize {
-        self.ucc_team.as_ref().map_or(self.my_pe, |team| team.team_pe())
+        self.ucc_team
+            .as_ref()
+            .map_or(self.my_pe, |team| team.team_pe())
     }
     /// The world PEs the allocation spans, in order: those with a remote key (a sub-team's allocation only has its own
     /// members') and the local PE, which is handled without one.
@@ -1580,9 +1649,9 @@ impl UcxAlloc {
     }
     #[cfg(feature = "enable-on-node-shmem")]
     pub(crate) fn same_node_addr(&self, pe: usize, offset_bytes: usize) -> Option<CommAllocAddr> {
-        self.same_node_bases
-            .get(pe)
-            .and_then(|base| base.map(|addr| CommAllocAddr(addr + self.node_base_offset + offset_bytes)))
+        self.same_node_bases.get(pe).and_then(|base| {
+            base.map(|addr| CommAllocAddr(addr + self.node_base_offset + offset_bytes))
+        })
     }
     pub(crate) fn sub_alloc(&self, offset: usize, size: usize) -> AllocResult<Self> {
         if offset + size > self.num_bytes() {
@@ -1682,8 +1751,15 @@ impl UcxAlloc {
         };
 
         unsafe {
-            AtomicUsize::from_ptr(alloc.mem.inner.ref_cnt_ptr(alloc.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
-                .store(encoded, Ordering::SeqCst);
+            AtomicUsize::from_ptr(
+                alloc
+                    .mem
+                    .inner
+                    .ref_cnt_ptr(alloc.rt_ref_cnt_offset, 1)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+            .store(encoded, Ordering::SeqCst);
         }
         debug!(target: "ucx", "Created UCX rt-sub-allocation: {:?}", alloc);
         Ok(alloc)
@@ -1706,8 +1782,14 @@ impl UcxAlloc {
             - std::mem::size_of::<AtomicUsize>();
 
         let encoded_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(ref_cnt_offset, 1).cast_mut().cast::<usize>())
-                .load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(
+                self.mem
+                    .inner
+                    .ref_cnt_ptr(ref_cnt_offset, 1)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+            .load(Ordering::SeqCst)
         };
 
         let padding = decode_padding(encoded_ref_count);
@@ -1761,27 +1843,51 @@ impl UcxAlloc {
 
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
         let ref_count = unsafe {
-            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
+            AtomicUsize::from_ptr(
+                self.mem
+                    .inner
+                    .ref_cnt_ptr(self.fabric_ref_cnt_offset, 0)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
         };
         increment_ref_count(ref_count)
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
         let ref_count = unsafe {
-            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
+            AtomicUsize::from_ptr(
+                self.mem
+                    .inner
+                    .ref_cnt_ptr(self.fabric_ref_cnt_offset, 0)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
         };
         decrement_ref_count(ref_count)
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {
         let ref_count = unsafe {
-            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
+            AtomicUsize::from_ptr(
+                self.mem
+                    .inner
+                    .ref_cnt_ptr(self.rt_ref_cnt_offset, 1)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
         };
         increment_ref_count(ref_count)
     }
     pub(crate) fn decrement_rt_ref_count(&self) -> usize {
         let ref_count = unsafe {
-            AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
+            AtomicUsize::from_ptr(
+                self.mem
+                    .inner
+                    .ref_cnt_ptr(self.rt_ref_cnt_offset, 1)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
         };
         decrement_ref_count(ref_count)
     }
@@ -1858,15 +1964,17 @@ impl UcxAlloc {
         managed: bool,
     ) -> Option<UcxRequest> {
         // SAFETY: put_inner_on's contract (src_addr valid until the put completes) is inherited from put_inner's own contract; src_addr is passed through unchanged.
-        unsafe { self.put_inner_on(
-            self.shard_idx_sized(pe, src_addr.len() * std::mem::size_of::<T>(), false),
-            pe,
-            offset,
-            src_addr,
-            blocking,
-            managed,
-            false,
-        ) }
+        unsafe {
+            self.put_inner_on(
+                self.shard_idx_sized(pe, src_addr.len() * std::mem::size_of::<T>(), false),
+                pe,
+                offset,
+                src_addr,
+                blocking,
+                managed,
+                false,
+            )
+        }
     }
 
     /// Unmanaged put whose source may be registered memory. A put of at least
@@ -1882,15 +1990,17 @@ impl UcxAlloc {
         let bytes = std::mem::size_of_val(src_addr);
         let nowait = registered && bytes >= endpoint::UNMANAGED_NOWAIT_MIN_BYTES;
         // SAFETY: put_inner_on's contract (src_addr valid until the put completes) is inherited from this fn's contract; src_addr is passed through unchanged.
-        unsafe { self.put_inner_on(
-            self.shard_idx_sized(pe, bytes, false),
-            pe,
-            offset,
-            src_addr,
-            false,
-            false,
-            nowait,
-        ) }
+        unsafe {
+            self.put_inner_on(
+                self.shard_idx_sized(pe, bytes, false),
+                pe,
+                offset,
+                src_addr,
+                false,
+                false,
+                nowait,
+            )
+        }
     }
 
     pub(crate) unsafe fn put_inner_on<T: Copy>(
@@ -1918,28 +2028,37 @@ impl UcxAlloc {
         trace!(target: "ucx", "put_inner pe {} offset {} src_addr {:p} local addr {:p}", pe, offset, src_addr.as_ptr(), (self.start() + offset) as *mut u8);
         if pe == self.my_pe {
             // SAFETY: local put: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the destination lies in this PE's allocation; src_addr is a live slice.
-            unsafe { std::ptr::copy(
-                src_addr.as_ptr().cast::<u8>(),
-                (self.start() + offset) as *mut u8,
-                src_addr.len() * std::mem::size_of::<T>(),
-            ) };
+            unsafe {
+                std::ptr::copy(
+                    src_addr.as_ptr().cast::<u8>(),
+                    (self.start() + offset) as *mut u8,
+                    src_addr.len() * std::mem::size_of::<T>(),
+                )
+            };
             trace!(target: "ucx", "Completed local put to pe {} at offset {}", pe, offset);
             return None;
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
             // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
-            unsafe { std::ptr::copy(
-                src_addr.as_ptr().cast::<u8>(),
-                addr.as_ptr::<u8>().cast_mut(),
-                src_addr.len() * std::mem::size_of::<T>(),
-            ); }
+            unsafe {
+                std::ptr::copy(
+                    src_addr.as_ptr().cast::<u8>(),
+                    addr.as_ptr::<u8>().cast_mut(),
+                    src_addr.len() * std::mem::size_of::<T>(),
+                );
+            }
             trace!(target: "ucx", "Completed same-node put to pe {} at offset {}", pe, offset);
             return None;
         }
-        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
+        let (remote_addr, rkey) = if let Some(remote_info) =
+            self.remote_keys.get(pe).and_then(|o| o.as_ref())
+        {
             trace!(target: "ucx", "Found remote key for pe {}: addr {:x} rkey {:?}", pe, remote_info.addr, remote_info.rkeys[0]);
-            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
+            (
+                remote_info.addr + self.key_offset,
+                remote_info.rkey_for(shard),
+            )
         } else {
             trace!(target: "ucx", "Missing remote key for pe {}", pe);
             panic!("put_inner missing remote key for pe {}", pe);
@@ -2001,28 +2120,36 @@ impl UcxAlloc {
         assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
         if pe == self.my_pe {
             // SAFETY: local get: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the source lies in this PE's allocation; dst_addr is a live exclusive slice.
-            unsafe { std::ptr::copy(
-                (self.start() + offset) as *const u8,
-                dst_addr.as_mut_ptr().cast::<u8>(),
-                dst_addr.len() * std::mem::size_of::<T>(),
-            ) };
+            unsafe {
+                std::ptr::copy(
+                    (self.start() + offset) as *const u8,
+                    dst_addr.as_mut_ptr().cast::<u8>(),
+                    dst_addr.len() * std::mem::size_of::<T>(),
+                )
+            };
             return None;
         }
         #[cfg(feature = "enable-on-node-shmem")]
         if let Some(addr) = self.same_node_addr(pe, offset) {
             // SAFETY: `same_node_addr` yields an address inside the peer's mapped on-node region, valid for `len * size_of::<T>()` bytes (offset checked against `num_bytes()` above), and the local buffer is valid for the same length; `ptr::copy` permits overlap.
-            unsafe { std::ptr::copy(
-                addr.as_ptr::<u8>(),
-                dst_addr.as_mut_ptr().cast::<u8>(),
-                dst_addr.len() * std::mem::size_of::<T>(),
-            ); }
+            unsafe {
+                std::ptr::copy(
+                    addr.as_ptr::<u8>(),
+                    dst_addr.as_mut_ptr().cast::<u8>(),
+                    dst_addr.len() * std::mem::size_of::<T>(),
+                );
+            }
             return None;
         }
-        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
-        } else {
-            panic!("inner_get missing remote key for pe {}", pe);
-        };
+        let (remote_addr, rkey) =
+            if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
+                (
+                    remote_info.addr + self.key_offset,
+                    remote_info.rkey_for(shard),
+                )
+            } else {
+                panic!("inner_get missing remote key for pe {}", pe);
+            };
         Some((shard, remote_addr + offset, rkey))
     }
 
@@ -2071,7 +2198,10 @@ impl UcxAlloc {
         let pool = self.context.staging();
         if dst_registered || !pool.wants(bytes) {
             // SAFETY: inner_get's contract (dst_addr valid until the get completes) is inherited from this fn's contract; arguments are passed through unchanged.
-            return Some((unsafe { self.inner_get(pe, offset, blocking, dst_addr) }, None));
+            return Some((
+                unsafe { self.inner_get(pe, offset, blocking, dst_addr) },
+                None,
+            ));
         }
         // A local or same-node get is a plain copy and needs no staging.
         // SAFETY: prepare_get's contract is inherited from this fn's contract; arguments are passed through unchanged.
@@ -2094,9 +2224,9 @@ impl UcxAlloc {
         match acquired {
             Some(staging) => {
                 let memh = UcxSlabBacking::memh(staging.token());
-                let req = self
-                    .ep(shard, pe)
-                    .get_with_memh(staging.ptr(), bytes, remote_addr, rkey, memh);
+                let req =
+                    self.ep(shard, pe)
+                        .get_with_memh(staging.ptr(), bytes, remote_addr, rkey, memh);
                 let staged = StagedGet::new(staging, dst_addr.as_mut_ptr(), dst_addr.len());
                 if blocking {
                     req.wait().expect("blocking_get failed");
@@ -2108,9 +2238,9 @@ impl UcxAlloc {
             }
             // No staging block (not applicable, or the pool could not provide one): the caller's buffer, as `inner_get` does.
             None => {
-                let req = self
-                    .ep(shard, pe)
-                    .get(dst_addr.as_mut_ptr() as _, bytes, remote_addr, rkey);
+                let req =
+                    self.ep(shard, pe)
+                        .get(dst_addr.as_mut_ptr() as _, bytes, remote_addr, rkey);
                 if blocking {
                     req.wait().expect("blocking_get failed");
                     Some((None, None))
@@ -2122,9 +2252,15 @@ impl UcxAlloc {
     }
 
     /// Fire-and-forget get for the unmanaged API: completion is observed only through `wait_all`.
-    pub(crate) unsafe fn inner_get_unmanaged<T: Copy>(&self, pe: usize, offset: usize, dst_addr: &mut [T]) {
+    pub(crate) unsafe fn inner_get_unmanaged<T: Copy>(
+        &self,
+        pe: usize,
+        offset: usize,
+        dst_addr: &mut [T],
+    ) {
         // SAFETY: prepare_get's contract is inherited from this fn's contract; arguments are passed through unchanged.
-        if let Some((shard, remote_addr, rkey)) = unsafe { self.prepare_get(pe, offset, dst_addr) } {
+        if let Some((shard, remote_addr, rkey)) = unsafe { self.prepare_get(pe, offset, dst_addr) }
+        {
             self.ep(shard, pe)
                 .get_untracked(
                     dst_addr.as_mut_ptr() as _,
@@ -2158,11 +2294,15 @@ impl UcxAlloc {
     ) -> Option<UcxRequest> {
         let offset = offset * std::mem::size_of::<T>();
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
-        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
-        } else {
-            panic!("inner_atomic_op missing remote key for pe {}", pe);
-        };
+        let (remote_addr, rkey) =
+            if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
+                (
+                    remote_info.addr + self.key_offset,
+                    remote_info.rkey_for(shard),
+                )
+            } else {
+                panic!("inner_atomic_op missing remote key for pe {}", pe);
+            };
         let req = match op {
             AtomicOp::Write(val) => self.ep(shard, pe).atomic_swap(
                 val.as_ref().get_ref(),
@@ -2176,7 +2316,8 @@ impl UcxAlloc {
             | AtomicOp::BitOr(_)
             | AtomicOp::BitXor(_) => {
                 let (ucx_op, val) = Self::ucx_atomic_update(op);
-                self.ep(shard, pe).atomic_op(ucx_op, val, remote_addr + offset, rkey, managed)
+                self.ep(shard, pe)
+                    .atomic_op(ucx_op, val, remote_addr + offset, rkey, managed)
             }
             AtomicOp::FetchMin(_)
             | AtomicOp::FetchMax(_)
@@ -2216,14 +2357,18 @@ impl UcxAlloc {
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let req = match op {
             AtomicOp::Read(zero) => {
-                let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-                    (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
-                } else {
-                    panic!(
-                        "inner_atomic_fetch_op missing remote key for pe {} (read)",
-                        pe
-                    );
-                };
+                let (remote_addr, rkey) =
+                    if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
+                        (
+                            remote_info.addr + self.key_offset,
+                            remote_info.rkey_for(shard),
+                        )
+                    } else {
+                        panic!(
+                            "inner_atomic_fetch_op missing remote key for pe {} (read)",
+                            pe
+                        );
+                    };
                 self.ep(shard, pe).atomic_get(
                     &raw const **zero,
                     result.as_mut_ptr(),
@@ -2238,11 +2383,15 @@ impl UcxAlloc {
             | AtomicOp::FetchBitOr(_)
             | AtomicOp::FetchBitXor(_) => {
                 let (ucx_op, val) = Self::ucx_atomic_update(op);
-                let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-                    (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
-                } else {
-                    panic!("inner_atomic_fetch_op missing remote key for pe {}", pe);
-                };
+                let (remote_addr, rkey) =
+                    if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
+                        (
+                            remote_info.addr + self.key_offset,
+                            remote_info.rkey_for(shard),
+                        )
+                    } else {
+                        panic!("inner_atomic_fetch_op missing remote key for pe {}", pe);
+                    };
                 self.ep(shard, pe).atomic_fetch_op(
                     ucx_op,
                     val,
@@ -2285,14 +2434,18 @@ impl UcxAlloc {
         let shard = self.shard_idx(pe);
         let offset = offset * std::mem::size_of::<T>();
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
-        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
-        } else {
-            panic!(
-                "inner_atomic_compare_exchange_op missing remote key for pe {}",
-                pe
-            );
-        };
+        let (remote_addr, rkey) =
+            if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
+                (
+                    remote_info.addr + self.key_offset,
+                    remote_info.rkey_for(shard),
+                )
+            } else {
+                panic!(
+                    "inner_atomic_compare_exchange_op missing remote key for pe {}",
+                    pe
+                );
+            };
         // result[0] must be pre-initialized to `new` (Z) before calling;
         // after completion it holds the original remote value (old Y).
         let req = self.ep(shard, pe).atomic_compare_swap(
@@ -2594,7 +2747,9 @@ impl UcxAlloc {
     ) -> Poll<Result<(), error::Error>> {
         let mut pending = false;
         if state.extra.len() != self.extra_shards.len() {
-            state.extra.resize(self.extra_shards.len(), FlushState::default());
+            state
+                .extra
+                .resize(self.extra_shards.len(), FlushState::default());
         }
         match self.worker.poll_wait_all(&mut state.worker) {
             Poll::Pending => pending = true,
@@ -2669,8 +2824,10 @@ impl Drop for UcxAlloc {
                     let mem_handles_count = Arc::strong_count(&mem_handles);
                     let mem_handle_count = Arc::strong_count(&self.mem.inner);
                     let remote_keys_count = Arc::strong_count(&remote_keys);
-                    debug!("Dropping UCX alloc:  mem_handles_count: {}, mem_handle_count: {}, remote_keys_count: {}",
-                    mem_handles_count, mem_handle_count, remote_keys_count);
+                    debug!(
+                        "Dropping UCX alloc:  mem_handles_count: {}, mem_handle_count: {}, remote_keys_count: {}",
+                        mem_handles_count, mem_handle_count, remote_keys_count
+                    );
                 }
             }
             AllocTable::Runtime(rt_alloc_table, addr, mem_handles, remote_keys) => {

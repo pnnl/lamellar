@@ -1,16 +1,16 @@
 use crate::{
+    LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::{
+        CommAllocAddr, CommAllocAtomic,
         comm::atomic::{
             AtomicCompareExchangeFuture, AtomicCompareExchangeOpHandle, AtomicFetchOpFuture,
             AtomicFetchOpHandle, AtomicOp, AtomicOpFuture, AtomicOpHandle,
         },
         net_atomic_compare_exchange, net_atomic_fetch_op, net_atomic_op,
         shmem_dist_emu_lamellae::fabric::{OneSidedShmemDistEmuAlloc, ShmemDistEmuAlloc},
-        CommAllocAddr, CommAllocAtomic,
     },
     warnings::RuntimeWarning,
-    LamellarTask, Remote,
 };
 
 use super::Scheduler;
@@ -92,13 +92,21 @@ pub(crate) struct ShmemDistEmuAtomicFetchFuture<T> {
 
 impl<T: Remote> ShmemDistEmuAtomicFetchFuture<T> {
     pub(crate) fn block(mut self) -> T {
-        net_atomic_fetch_op(&self.op, &self.dst, std::ptr::from_mut::<T>(self.result.as_mut()));
+        net_atomic_fetch_op(
+            &self.op,
+            &self.dst,
+            std::ptr::from_mut::<T>(self.result.as_mut()),
+        );
         self.spawned = true;
         *self.result
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
-        net_atomic_fetch_op(&self.op, &self.dst, std::ptr::from_mut::<T>(self.result.as_mut()));
+        net_atomic_fetch_op(
+            &self.op,
+            &self.dst,
+            std::ptr::from_mut::<T>(self.result.as_mut()),
+        );
         self.spawned = true;
         let counters = self.counters.clone();
         self.scheduler

@@ -7,6 +7,7 @@ mod iteration;
 pub(crate) mod local_chunks;
 pub use local_chunks::ReadOnlyLocalChunks;
 mod rdma;
+use crate::Remote;
 use crate::array::private::ArrayExecAm;
 use crate::array::*;
 use crate::barrier::BarrierHandle;
@@ -15,7 +16,6 @@ use crate::darc::DarcMode;
 use crate::lamellar_team::{IntoLamellarTeam, LamellarTeamRT};
 use crate::memregion::Dist;
 use crate::scheduler::LamellarTask;
-use crate::Remote;
 
 use std::sync::Arc;
 

@@ -1,18 +1,17 @@
 use std::{
     mem::MaybeUninit,
-    sync::{atomic::AtomicUsize, Arc},
+    sync::{Arc, atomic::AtomicUsize},
     task::Poll,
 };
 
 // use ucx1_sys::*;
 
 use lamellar_ucx_sys::{
-    ucp_atomic_op_nbx, ucp_atomic_op_t, ucp_dt_make_contig, ucp_ep_close_nbx, ucp_ep_create,
-    ucp_ep_flush_nbx, ucp_ep_h, ucp_ep_params, ucp_ep_params_field, ucp_err_handler,
-    ucp_err_handling_mode_t, ucp_get_nbx, ucp_mem_h, ucp_op_attr_t, ucp_put_nbx, ucp_request_check_status,
-    ucp_request_free, ucp_request_param_t,
-    ucs_memory_type, ucs_sock_addr, ucs_status_ptr_t,
-    ucs_status_t, UCS_PTR_IS_PTR,
+    UCS_PTR_IS_PTR, ucp_atomic_op_nbx, ucp_atomic_op_t, ucp_dt_make_contig, ucp_ep_close_nbx,
+    ucp_ep_create, ucp_ep_flush_nbx, ucp_ep_h, ucp_ep_params, ucp_ep_params_field, ucp_err_handler,
+    ucp_err_handling_mode_t, ucp_get_nbx, ucp_mem_h, ucp_op_attr_t, ucp_put_nbx,
+    ucp_request_check_status, ucp_request_free, ucp_request_param_t, ucs_memory_type,
+    ucs_sock_addr, ucs_status_ptr_t, ucs_status_t,
 };
 
 use super::{
@@ -145,7 +144,8 @@ impl Endpoint {
         };
         let mut handle = MaybeUninit::uninit();
         // let lock_handle = worker.lock.lock();
-        let status = unsafe { ucp_ep_create(worker.handle, &raw const params, handle.as_mut_ptr()) };
+        let status =
+            unsafe { ucp_ep_create(worker.handle, &raw const params, handle.as_mut_ptr()) };
         Error::from_status(status)?;
         // let request_size = worker.request_size();
         // drop(lock_handle);
@@ -296,11 +296,7 @@ impl Endpoint {
             )
         };
         let req = UcxBasicRequest::new(request, self.worker.clone(), false);
-        if managed {
-            Some(req)
-        } else {
-            None
-        }
+        if managed { Some(req) } else { None }
     }
 
     pub(crate) fn atomic_get<T>(
@@ -367,11 +363,7 @@ impl Endpoint {
             )
         };
         let req = UcxBasicRequest::new(request, self.worker.clone(), false);
-        if managed {
-            Some(req)
-        } else {
-            None
-        }
+        if managed { Some(req) } else { None }
     }
 
     pub(crate) fn atomic_compare_swap<T>(
@@ -444,14 +436,11 @@ impl Drop for Endpoint {
         // println!("dropping endpoint");
         debug!("Dropping Endpoint");
         unsafe {
-            let request = ucp_ep_close_nbx(
-                self.handle,
-                &{
-                    let mut p: ucp_request_param_t = std::mem::zeroed();
-                    p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
-                    p
-                },
-            );
+            let request = ucp_ep_close_nbx(self.handle, &{
+                let mut p: ucp_request_param_t = std::mem::zeroed();
+                p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
+                p
+            });
             if request.is_null() {
                 // println!("Close return null");
             } else if UCS_PTR_IS_PTR(request) {
@@ -459,7 +448,8 @@ impl Drop for Endpoint {
                     let _ = self.worker.progress();
                     if UCS_PTR_IS_PTR(request) {
                         // println!("Close request in progress");
-                        if ucp_request_check_status(request.cast()) != ucs_status_t::UCS_INPROGRESS {
+                        if ucp_request_check_status(request.cast()) != ucs_status_t::UCS_INPROGRESS
+                        {
                             // println!("Close request completed");
                             break;
                         }

@@ -6,8 +6,8 @@ use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
 use crate::{Darc, Dist, LamellarTeamRT, UnsafeArray};
 
-use std::task::ready;
 use pin_project::{pin_project, pinned_drop};
+use std::task::ready;
 
 #[must_use = " ReadOnlyArray 'new' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]
 #[pin_project(PinnedDrop)]

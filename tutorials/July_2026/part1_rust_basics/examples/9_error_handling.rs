@@ -55,10 +55,7 @@ fn process_nums_unwrap(nums: &[Complex]) {
 }
 
 fn main() {
-    let nums_0 = vec![
-        Complex { re: 1.0, im: 2.0 },
-        Complex { re: 3.0, im: 4.0 },
-    ];
+    let nums_0 = vec![Complex { re: 1.0, im: 2.0 }, Complex { re: 3.0, im: 4.0 }];
     let nums_2: Vec<Complex> = vec![];
 
     process_nums_unwrap(&nums_0);

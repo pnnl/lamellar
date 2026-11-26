@@ -1,6 +1,6 @@
-use lamellar::active_messaging::prelude::*;
-use lamellar::active_messaging::LamellarSerde;
 use lamellar::TryFromBytes;
+use lamellar::active_messaging::LamellarSerde;
+use lamellar::active_messaging::prelude::*;
 
 #[AmData(Pod, Debug, Clone, PartialEq)]
 struct SmallPod {

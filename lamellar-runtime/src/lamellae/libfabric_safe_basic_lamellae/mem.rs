@@ -1,21 +1,20 @@
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::{
     config,
     env_var::HeapMode,
     lamellae::{
-        comm::{
-            calc_alloc_padding_size_align,
-            error::{AllocError, AllocResult},
-            CommAlloc, CommAllocAddr, CommAllocInner, CommMem,
-        },
         AllocationType,
+        comm::{
+            CommAlloc, CommAllocAddr, CommAllocInner, CommMem, calc_alloc_padding_size_align,
+            error::{AllocError, AllocResult},
+        },
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
 
-use super::comm::{LibfabricSafeBasicComm, HEAP_SIZE};
+use super::comm::{HEAP_SIZE, LibfabricSafeBasicComm};
 
 use tracing::{debug, trace};
 
@@ -168,7 +167,9 @@ impl CommMem for LibfabricSafeBasicComm {
     //#[tracing::instrument(skip(self), level = "debug")]
     fn alloc_pool(&self, min_size: usize) {
         if config().heap_mode == HeapMode::Static {
-            panic!("Error: alloc_pool should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable");
+            panic!(
+                "Error: alloc_pool should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable"
+            );
         }
         let size = std::cmp::max(
             min_size * 2 * self.num_pes,
@@ -178,11 +179,13 @@ impl CommMem for LibfabricSafeBasicComm {
         if let Ok(alloc) = self.alloc(size, AllocationType::Global, 0) {
             // println!("addr: {:x} - {:x}",addr, addr+size);
 
-            if let CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) = alloc.inner_alloc.as_ref() {
+            if let CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) = alloc.inner_alloc.as_ref()
+            {
                 println!("Allocated new libfabric alloc pool: {:?}", inner_alloc);
                 let mut new_alloc = BTreeAlloc::new("libfabric_safe_basic_mem".to_string());
                 new_alloc.init(inner_alloc.start(), size);
-                self.ofi.runtime_allocs
+                self.ofi
+                    .runtime_allocs
                     .write()
                     .push((inner_alloc.clone(), new_alloc));
             } else {

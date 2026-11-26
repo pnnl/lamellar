@@ -278,14 +278,22 @@ impl ShmemHeap {
             if !backing_xpmem && my_pe == 0 {
                 eprintln!(
                     "lamellar shmem: LAMELLAR_SHMEM_BACKING=xpmem failed ({}); falling back to tmpfs for all PEs",
-                    if my_reason.is_empty() { "an xpmem attach at the exact address failed on some PE" } else { &my_reason }
+                    if my_reason.is_empty() {
+                        "an xpmem attach at the exact address failed on some PE"
+                    } else {
+                        &my_reason
+                    }
                 );
             }
         } else if n_want > 0 && my_pe == 0 {
             eprintln!(
                 "lamellar shmem: LAMELLAR_SHMEM_BACKING=xpmem requested on {n_want}/{num_pes} PEs, \
                  unusable on {n_unusable} ({}); falling back to tmpfs for all PEs",
-                if my_reason.is_empty() { "see other PEs" } else { &my_reason }
+                if my_reason.is_empty() {
+                    "see other PEs"
+                } else {
+                    &my_reason
+                }
             );
         }
         if !backing_xpmem {
@@ -392,14 +400,23 @@ impl ShmemHeap {
             unsafe { libc::madvise(own as *mut libc::c_void, region_len, libc::MADV_HUGEPAGE) };
             // 2. export it; publish the segid (or the failure) for the peers
             // SAFETY: exports the range mapped above; the permit value is the mode word by xpmem's convention.
-            segid = unsafe { xpmem_make(own as *mut _, region_len, XPMEM_PERMIT_MODE as i32, 0o600usize as *mut _) };
+            segid = unsafe {
+                xpmem_make(
+                    own as *mut _,
+                    region_len,
+                    XPMEM_PERMIT_MODE as i32,
+                    0o600usize as *mut _,
+                )
+            };
             if segid == -1 {
                 *reason = format!("xpmem_make failed: {}", errno_str());
                 my_fail = true;
             }
         }
-        self.segid_slot(me)
-            .store(if my_fail { SEG_FAILED } else { segid as u64 }, Ordering::Release);
+        self.segid_slot(me).store(
+            if my_fail { SEG_FAILED } else { segid as u64 },
+            Ordering::Release,
+        );
         if my_fail {
             hdr.xp_attach_fail.fetch_add(1, Ordering::AcqRel);
         }
@@ -419,7 +436,14 @@ impl ShmemHeap {
                     break;
                 }
                 // SAFETY: `seg` is a segid published by that PE; a failure is reported through the return value.
-                let apid = unsafe { xpmem_get(seg as i64, XPMEM_RDWR as i32, XPMEM_PERMIT_MODE as i32, std::ptr::null_mut()) };
+                let apid = unsafe {
+                    xpmem_get(
+                        seg as i64,
+                        XPMEM_RDWR as i32,
+                        XPMEM_PERMIT_MODE as i32,
+                        std::ptr::null_mut(),
+                    )
+                };
                 if apid == -1 {
                     *reason = format!("xpmem_get(PE {pe}): {}", errno_str());
                     my_fail = true;
@@ -427,7 +451,13 @@ impl ShmemHeap {
                 }
                 let want_addr = self.region_base(pe);
                 // SAFETY: `want_addr` is the peer's slot of our reservation; attach either maps there or fails.
-                let att = unsafe { xpmem_attach(xpmem_addr { apid, offset: 0 }, region_len, want_addr as *mut _) };
+                let att = unsafe {
+                    xpmem_attach(
+                        xpmem_addr { apid, offset: 0 },
+                        region_len,
+                        want_addr as *mut _,
+                    )
+                };
                 if att as isize == -1 {
                     *reason = format!("xpmem_attach(PE {pe}) at {want_addr:#x}: {}", errno_str());
                     // SAFETY: `apid` came from the successful `xpmem_get` above and is released once.
@@ -436,7 +466,10 @@ impl ShmemHeap {
                     break;
                 }
                 if att as usize != want_addr {
-                    *reason = format!("xpmem_attach(PE {pe}) returned {:#x}, wanted {want_addr:#x}", att as usize);
+                    *reason = format!(
+                        "xpmem_attach(PE {pe}) returned {:#x}, wanted {want_addr:#x}",
+                        att as usize
+                    );
                     // SAFETY: `att` is the attachment just made and `apid` the access permit it came from; each is released once.
                     unsafe {
                         xpmem_detach(att);
@@ -478,7 +511,9 @@ impl ShmemHeap {
     #[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
     fn segid_slot(&self, pe: usize) -> &AtomicU64 {
         unsafe {
-            let p = self.ctl.cast::<u8>()
+            let p = self
+                .ctl
+                .cast::<u8>()
                 .add(std::mem::size_of::<CtlHeader>())
                 .add(self.num_pes * self.num_pes * std::mem::size_of::<CachePadded<AllocSlot>>())
                 .cast::<u64>();
@@ -494,7 +529,8 @@ impl ShmemHeap {
         let generation = hdr.bar_gen.load(Ordering::Acquire);
         if hdr.bar_count.fetch_add(1, Ordering::AcqRel) + 1 == self.num_pes {
             hdr.bar_count.store(0, Ordering::Relaxed);
-            hdr.bar_gen.store(generation.wrapping_add(1), Ordering::Release);
+            hdr.bar_gen
+                .store(generation.wrapping_add(1), Ordering::Release);
             return true;
         }
         let start = Instant::now();
@@ -535,11 +571,13 @@ impl ShmemHeap {
             // SAFETY: `name` is a live NUL-terminated `CString`, so `name.as_ptr()` is a valid C string for the duration of the call; a missing name only yields an ignored error.
             unsafe { libc::shm_unlink(name.as_ptr()) }; // stale segment from a crashed run
             // SAFETY: `name` is a live NUL-terminated `CString`, so `name.as_ptr()` is a valid C string for the duration of the call; flags and mode are plain integers and the result is checked by the assert below.
-            let fd = unsafe { libc::shm_open(
-                name.as_ptr(),
-                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
-                0o600,
-            ) };
+            let fd = unsafe {
+                libc::shm_open(
+                    name.as_ptr(),
+                    libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                    0o600,
+                )
+            };
             assert!(
                 fd >= 0,
                 "shm_open({name:?}) failed: {} (if this is 'File exists', several processes claim to be PE 0 of job {job_id}: \
@@ -578,14 +616,16 @@ impl ShmemHeap {
             }
         };
         // SAFETY: null hint without MAP_FIXED, so the kernel picks an unused range; `fd` is an open shm file of at least `len` bytes (PE0 truncated it, other PEs waited for `st_size >= len`) and the result is checked against MAP_FAILED below.
-        let ptr = unsafe { libc::mmap(
-            std::ptr::null_mut(),
-            len,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED,
-            fd,
-            0,
-        ) };
+        let ptr = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                fd,
+                0,
+            )
+        };
         assert!(ptr != libc::MAP_FAILED, "mmap ctl failed: {}", errno_str());
         // SAFETY: `fd` is an open descriptor owned here and not used again; the mapping stays valid after the close.
         unsafe { libc::close(fd) };
@@ -625,11 +665,13 @@ impl ShmemHeap {
         // SAFETY: `name` is a live NUL-terminated `CString`, so `name.as_ptr()` is a valid C string for the duration of the call; a missing name only yields an ignored error.
         unsafe { libc::shm_unlink(name.as_ptr()) }; // stale segment from a crashed run
         // SAFETY: `name` is a live NUL-terminated `CString`, so `name.as_ptr()` is a valid C string for the duration of the call; flags and mode are plain integers and the result is checked by the assert below.
-        let fd = unsafe { libc::shm_open(
-            name.as_ptr(),
-            libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
-            0o600,
-        ) };
+        let fd = unsafe {
+            libc::shm_open(
+                name.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                0o600,
+            )
+        };
         assert!(fd >= 0, "shm_open({name:?}) failed: {}", errno_str());
         // sparse: only touched pages consume memory
         // SAFETY: `fd` was just returned by a successful `shm_open` (asserted above) and is still open; `ftruncate` takes only the descriptor and a length.
@@ -686,14 +728,16 @@ impl ShmemHeap {
         if attempt == 0 {
             // let the kernel choose; usually free everywhere
             // SAFETY: null hint, anonymous PROT_NONE mapping without MAP_FIXED, so it cannot affect existing mappings; the result is checked against MAP_FAILED.
-            let p = unsafe { libc::mmap(
-                std::ptr::null_mut(),
-                len,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
-                -1,
-                0,
-            ) };
+            let p = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_NONE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE,
+                    -1,
+                    0,
+                )
+            };
             if p == libc::MAP_FAILED {
                 return 0;
             }
@@ -729,14 +773,16 @@ impl ShmemHeap {
     /// On success the caller owns a PROT_NONE mapping of `len` bytes at `base` and must unmap it or use it; it never replaces an existing mapping.
     unsafe fn reserve_at(base: usize, len: usize) -> bool {
         // SAFETY: MAP_FIXED_NOREPLACE fails rather than replacing an existing mapping, so `base` can only be mapped if it was free; the result is checked below.
-        let p = unsafe { libc::mmap(
-            base as *mut libc::c_void,
-            len,
-            libc::PROT_NONE,
-            libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | MAP_FIXED_NOREPLACE,
-            -1,
-            0,
-        ) };
+        let p = unsafe {
+            libc::mmap(
+                base as *mut libc::c_void,
+                len,
+                libc::PROT_NONE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE | MAP_FIXED_NOREPLACE,
+                -1,
+                0,
+            )
+        };
         if p == libc::MAP_FAILED {
             return false;
         }
@@ -767,14 +813,16 @@ impl ShmemHeap {
             let addr = self.region_base(pe);
             // MAP_FIXED is safe here: the range is our own PROT_NONE reservation
             // SAFETY: MAP_FIXED over `addr`, which lies inside this PE's own PROT_NONE window reservation (`region_base(pe)`, `region_len` bytes), so only our reservation is replaced; `fd` is an open shm file of `region_len` bytes and the result is checked } below.
-            let p = unsafe { libc::mmap(
-                addr as *mut libc::c_void,
-                region_len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED | libc::MAP_FIXED | libc::MAP_NORESERVE,
-                fd,
-                0,
-            ) };
+            let p = unsafe {
+                libc::mmap(
+                    addr as *mut libc::c_void,
+                    region_len,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_SHARED | libc::MAP_FIXED | libc::MAP_NORESERVE,
+                    fd,
+                    0,
+                )
+            };
             assert!(
                 p as usize == addr,
                 "mmap region of pe {pe} at {addr:#x} failed: {}",
@@ -785,11 +833,13 @@ impl ShmemHeap {
         }
         // effective when /sys/kernel/mm/transparent_hugepage/shmem_enabled is advise/always
         // SAFETY: the range is this heap's own mapped window (`base`, `window_len`); `madvise` with MADV_HUGEPAGE is only a hint.
-        unsafe { libc::madvise(
-            self.base as *mut libc::c_void,
-            self.window_len,
-            libc::MADV_HUGEPAGE,
-        ) };
+        unsafe {
+            libc::madvise(
+                self.base as *mut libc::c_void,
+                self.window_len,
+                libc::MADV_HUGEPAGE,
+            )
+        };
     }
 
     #[inline(always)]
@@ -846,7 +896,8 @@ impl ShmemHeap {
         let generation = hdr.bar_gen.load(Ordering::Acquire);
         if hdr.bar_count.fetch_add(1, Ordering::AcqRel) + 1 == self.num_pes {
             hdr.bar_count.store(0, Ordering::Relaxed);
-            hdr.bar_gen.store(generation.wrapping_add(1), Ordering::Release);
+            hdr.bar_gen
+                .store(generation.wrapping_add(1), Ordering::Release);
         } else {
             spin_until(|| hdr.bar_gen.load(Ordering::Acquire) != generation);
         }

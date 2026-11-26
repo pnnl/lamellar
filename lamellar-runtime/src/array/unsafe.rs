@@ -10,6 +10,8 @@ mod rdma;
 
 pub use handle::UnsafeArrayHandle;
 
+use crate::LamellarTaskGroup;
+use crate::Remote;
 use crate::active_messaging::ActiveMessaging;
 use crate::array::private::{ArrayExecAm, LamellarArrayPrivate};
 use crate::array::*;
@@ -23,14 +25,12 @@ use crate::lamellar_team::{IntoLamellarTeam, LamellarTeamRT};
 use crate::memregion::{Dist, MemoryRegion};
 use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
-use crate::LamellarTaskGroup;
-use crate::Remote;
 
 use core::marker::PhantomData;
-use futures_util::{future, StreamExt};
+use futures_util::{StreamExt, future};
 use std::ops::Bound;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use tracing::trace;
 
@@ -51,7 +51,13 @@ impl std::fmt::Debug for UnsafeArrayData {
         write!(
             f,
             "UnsafeArrayData{{ mem_region: {:?}, array_counters: {:?}, team: {:?}, task_group: {:?}, my_pe: {:?}, num_pes: {:?} req_cnt: {:?} }}",
-            self.mem_region, self.array_counters, self.team, self.task_group, self.my_pe, self.num_pes, self.req_cnt
+            self.mem_region,
+            self.array_counters,
+            self.team,
+            self.task_group,
+            self.my_pe,
+            self.num_pes,
+            self.req_cnt
         )
     }
 }
@@ -412,7 +418,9 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
 
         trace!(target: "new", "finished async new UnsafeArray");
         if full_array_size != array_size {
-            println!("WARNING: Array size {array_size} is less than number of pes {full_array_size}, each PE will not contain data");
+            println!(
+                "WARNING: Array size {array_size} is less than number of pes {full_array_size}, each PE will not contain data"
+            );
             array.sub_array(0..array_size)
         } else {
             array
@@ -680,7 +688,9 @@ impl<T: Dist + 'static> UnsafeArray<T> {
         if team.num_pes == team.num_world_pes {
             team_pe
         } else {
-            team.arch.world_pe(team_pe).expect("the PE is in the array's team")
+            team.arch
+                .world_pe(team_pe)
+                .expect("the PE is in the array's team")
         }
     }
 
@@ -2118,11 +2128,7 @@ impl UnsafeArrayInner {
         match self.distribution {
             Distribution::Block => {
                 if start_pe == pe {
-                    if index < self.size {
-                        Some(index)
-                    } else {
-                        None
-                    }
+                    if index < self.size { Some(index) } else { None }
                 } else {
                     self.pe_full_offset_for_dist_index(pe, index)
                 }
@@ -2455,9 +2461,8 @@ impl UnsafeArrayInner {
     // //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) unsafe fn local_as_mut_slice(&self) -> &mut [u8] {
         // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
-        let slice = unsafe { self.data.mem_region.as_casted_mut_slice::<u8>() }.expect(
-            "memory doesnt exist on this pe (this should not happen for arrays currently)",
-        );
+        let slice = unsafe { self.data.mem_region.as_casted_mut_slice::<u8>() }
+            .expect("memory doesnt exist on this pe (this should not happen for arrays currently)");
         let num_elems_local = self.num_elems_local();
         let start_index = self.local_start_index_for_pe(self.data.my_pe);
         let end_index = start_index + num_elems_local;

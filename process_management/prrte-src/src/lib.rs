@@ -1,5 +1,5 @@
-use std::path::{Path, PathBuf};
 use std::env;
+use std::path::{Path, PathBuf};
 
 /// Vendored PRRTE release: the official "make dist" tarball from a PRRTE
 /// GitHub release (v3.0.14), NOT a git checkout. It ships with `configure`
@@ -18,7 +18,10 @@ const PRRTE_VERSION: &str = "3.0.14";
 fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
     println!("cargo::rerun-if-env-changed={}", env_var);
     let (dir, origin) = match env::var_os(env_var) {
-        Some(v) if !v.is_empty() => (PathBuf::from(v), format!("{} environment variable", env_var)),
+        Some(v) if !v.is_empty() => (
+            PathBuf::from(v),
+            format!("{} environment variable", env_var),
+        ),
         _ => (
             Path::new(env!("CARGO_MANIFEST_DIR")).join(subdir),
             "default location baked in when prrte-src was compiled".to_string(),
@@ -31,7 +34,9 @@ fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
              \x20 - prrte-src was resolved from crates.io or a stale/moved registry copy instead of the Lamellar repo checkout; add the [patch.crates-io] block from lamellar-runtime/Cargo.toml to your top-level Cargo.toml and run `cargo update`.\n\
              \x20 - the source directory was moved or deleted after prrte-src was compiled; run `cargo clean -p prrte-src`.\n\
              To use a tree elsewhere, set {} to its path.",
-            dir.display(), origin, env_var
+            dir.display(),
+            origin,
+            env_var
         );
     }
     dir
@@ -52,7 +57,6 @@ pub struct Build {
     host: Option<String>,
 }
 
-
 #[allow(dead_code)]
 pub struct Artifacts {
     include_dir: PathBuf,
@@ -62,8 +66,6 @@ pub struct Artifacts {
     #[allow(dead_code)]
     target: String,
 }
-
-
 
 impl Artifacts {
     pub fn include_dir(&self) -> &Path {
@@ -104,7 +106,10 @@ fn install_help_files(src_tree: &Path, prefix: &Path) {
         }
     };
     if let Err(e) = std::fs::create_dir_all(&to) {
-        println!("cargo::warning=prrte-src: cannot create {} ({e})", to.display());
+        println!(
+            "cargo::warning=prrte-src: cannot create {} ({e})",
+            to.display()
+        );
         return;
     }
     for entry in entries.flatten() {
@@ -115,7 +120,10 @@ fn install_help_files(src_tree: &Path, prefix: &Path) {
         let dst = to.join(&name);
         if is_help && !dst.exists() {
             if let Err(e) = std::fs::copy(&path, &dst) {
-                println!("cargo::warning=prrte-src: cannot install {} ({e})", dst.display());
+                println!(
+                    "cargo::warning=prrte-src: cannot install {} ({e})",
+                    dst.display()
+                );
             }
         }
     }
@@ -307,9 +315,7 @@ impl Build {
         let lib_dir = prrte_build.join("lib");
         let bin_dir = prrte_build.join("bin");
 
-        let libs = vec![
-            "prrte".to_string(),
-        ];
+        let libs = vec!["prrte".to_string()];
 
         Artifacts {
             include_dir,
@@ -318,6 +324,5 @@ impl Build {
             libs,
             target: target.to_string(),
         }
-
     }
 }

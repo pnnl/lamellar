@@ -4,8 +4,8 @@ use core::marker::PhantomData;
 use indexmap::IndexSet;
 use parking_lot::{Condvar, Mutex};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::trace;
 
 pub(crate) trait LamellarAlloc {
@@ -24,11 +24,7 @@ pub(crate) trait LamellarAlloc {
 
 fn calc_padding(addr: usize, align: usize) -> usize {
     let rem = addr % align;
-    if rem == 0 {
-        0
-    } else {
-        align - rem
-    }
+    if rem == 0 { 0 } else { align - rem }
 }
 
 #[derive(Clone, Debug)]
@@ -128,10 +124,14 @@ impl LamellarAlloc for BTreeAlloc {
         while let None = val {
             val = self.try_malloc(size, align);
             if timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
-                println!("[WARNING]  Potential deadlock detected when trying to allocate more memory.\n\
+                println!(
+                    "[WARNING]  Potential deadlock detected when trying to allocate more memory.\n\
                 The deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
                 To view backtrace set RUST_LIB_BACKTRACE=1\n\
-                {}",config().deadlock_warning_timeout,std::backtrace::Backtrace::capture());
+                {}",
+                    config().deadlock_warning_timeout,
+                    std::backtrace::Backtrace::capture()
+                );
                 timer = std::time::Instant::now();
             }
         }
@@ -239,7 +239,7 @@ impl LamellarAlloc for BTreeAlloc {
         let &(ref lock, ref _cvar) = &*self.free_entries;
         let mut free_entries = lock.lock();
         let upper_size = size + align - 1; //max size we would need
-                                           //find smallest memory segment greater than or equal to size
+        //find smallest memory segment greater than or equal to size
         if let Some((_, _)) = free_entries.sizes.range_mut(upper_size..).next() {
             return true;
         } else {
@@ -442,11 +442,7 @@ impl<T: Copy> LamellarAlloc for ObjAlloc<T> {
         );
         let &(ref lock, ref _cvar) = &*self.free_entries;
         let free_entries = lock.lock();
-        if free_entries.len() > 1 {
-            true
-        } else {
-            false
-        }
+        if free_entries.len() > 1 { true } else { false }
     }
 
     fn free(&self, addr: usize) -> Result<(), usize> {
@@ -481,7 +477,7 @@ impl<T: Copy> LamellarAlloc for ObjAlloc<T> {
 mod tests {
     use super::*;
     use rand::seq::SliceRandom;
-    use rand::{rngs::StdRng, Rng, SeedableRng};
+    use rand::{Rng, SeedableRng, rngs::StdRng};
 
     fn test_malloc(alloc: &mut impl LamellarAlloc) {
         alloc.init(0, 100);

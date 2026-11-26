@@ -4,13 +4,13 @@
 use std::{ffi::CStr, ffi::c_void};
 
 use crate::{
+    Context,
     enums::{DataType, ProfileDataType, Type},
     fid::{
         AsRawFid, AsRawTypedFid, AsTypedFid, BorrowedTypedFid, DomainRawFid, EpRawFid,
         OwnedProfileFid, ProfileRawFid, RawFid,
     },
     utils::check_error,
-    Context,
 };
 
 /// Represents a profile in the system.
@@ -104,10 +104,7 @@ impl Profile {
         }
 
         unsafe { descs.set_len(err as usize) };
-        Ok(descs
-            .into_iter()
-            .map(ProfileDesc::from_raw)
-            .collect())
+        Ok(descs.into_iter().map(ProfileDesc::from_raw).collect())
     }
 
     /// Queries the events of the profile.
@@ -140,10 +137,7 @@ impl Profile {
         }
 
         unsafe { descs.set_len(err as usize) };
-        Ok(descs
-            .into_iter()
-            .map(ProfileDesc::from_raw)
-            .collect())
+        Ok(descs.into_iter().map(ProfileDesc::from_raw).collect())
     }
 
     /// Reads a 64-bit unsigned integer variable from the profile.

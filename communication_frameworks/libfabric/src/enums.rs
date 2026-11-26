@@ -32,14 +32,14 @@ gen_enum!(
     /// A traffic class for network packets.
     Dscp,
     u8,
-    (CS0 ,0),
-    (CS1 ,8),
-    (CS2 ,16),
-    (CS3 ,24),
-    (CS4 ,32),
-    (CS5 ,40),
-    (CS6 ,48),
-    (CS7 ,56),
+    (CS0, 0),
+    (CS1, 8),
+    (CS2, 16),
+    (CS3, 24),
+    (CS4, 32),
+    (CS5, 40),
+    (CS6, 48),
+    (CS7, 56),
     (AF11, 10),
     (AF12, 12),
     (AF13, 14),
@@ -569,11 +569,7 @@ impl MrMode {
     }
 
     gen_set_get_flag!(basic, is_basic, crate::compat::FI_MR_BASIC);
-    gen_set_get_flag!(
-        scalable,
-        is_scalable,
-        crate::compat::FI_MR_SCALABLE
-    );
+    gen_set_get_flag!(scalable, is_scalable, crate::compat::FI_MR_SCALABLE);
     gen_set_get_flag!(local, is_local, libfabric_sys::FI_MR_LOCAL);
     gen_set_get_flag!(raw, is_raw, libfabric_sys::FI_MR_RAW);
     gen_set_get_flag!(virt_addr, is_virt_addr, libfabric_sys::FI_MR_VIRT_ADDR);
@@ -815,19 +811,23 @@ impl AVOptions {
 
     gen_set_get_flag!(
         /// Hint to the provider that more insertion requests will follow, allowing the provider to aggregate insertion requests if desired.
-        /// 
+        ///
         /// Corresponds to setting the bitflag `FI_MORE`.
         more,
         /// Check if the `FI_MORE` bitflag is set.
-        is_more, libfabric_sys::FI_MORE as u64);
+        is_more,
+        libfabric_sys::FI_MORE as u64
+    );
 
     gen_set_get_flag!(
         /// This flag applies to synchronous insertions only, and is used to retrieve error details of failed insertions.alloc
-        /// 
+        ///
         /// Corrsponds to setting the bitflag `FI_SYNC_ERR`.
         sync_err,
         /// Check if the `FI_SYNC_ERR` bitflag is set.
-        is_sync_err, libfabric_sys::FI_SYNC_ERR);
+        is_sync_err,
+        libfabric_sys::FI_SYNC_ERR
+    );
     gen_set_get_flag!(user_id, is_user_id, libfabric_sys::FI_AV_USER_ID);
 
     pub(crate) fn as_raw(&self) -> u64 {
@@ -854,13 +854,13 @@ pub struct TferOptions<
 }
 
 impl<
-        const OUT: bool,
-        const MSG: bool,
-        const RMA: bool,
-        const DATA: bool,
-        const TAGGED: bool,
-        const ATOMIC: bool,
-    > TferOptions<OUT, MSG, RMA, DATA, TAGGED, ATOMIC>
+    const OUT: bool,
+    const MSG: bool,
+    const RMA: bool,
+    const DATA: bool,
+    const TAGGED: bool,
+    const ATOMIC: bool,
+> TferOptions<OUT, MSG, RMA, DATA, TAGGED, ATOMIC>
 {
     // All transfer types
     pub fn new() -> Self {
@@ -880,13 +880,13 @@ impl<
 }
 
 impl<
-        const OUT: bool,
-        const MSG: bool,
-        const RMA: bool,
-        const DATA: bool,
-        const TAGGED: bool,
-        const ATOMIC: bool,
-    > Default for TferOptions<OUT, MSG, RMA, DATA, TAGGED, ATOMIC>
+    const OUT: bool,
+    const MSG: bool,
+    const RMA: bool,
+    const DATA: bool,
+    const TAGGED: bool,
+    const ATOMIC: bool,
+> Default for TferOptions<OUT, MSG, RMA, DATA, TAGGED, ATOMIC>
 {
     fn default() -> Self {
         Self::new()
@@ -903,13 +903,8 @@ impl<const OUT: bool> TferOptions<OUT, true, false, false, false, true> {
     gen_set_get_flag!(inject, is_inject, libfabric_sys::FI_INJECT as u64);
 }
 
-impl<
-        const MSG: bool,
-        const RMA: bool,
-        const DATA: bool,
-        const TAGGED: bool,
-        const ATOMIC: bool,
-    > TferOptions<true, MSG, RMA, DATA, TAGGED, ATOMIC>
+impl<const MSG: bool, const RMA: bool, const DATA: bool, const TAGGED: bool, const ATOMIC: bool>
+    TferOptions<true, MSG, RMA, DATA, TAGGED, ATOMIC>
 {
     // All transmits
     gen_set_get_flag!(fence, is_fence, libfabric_sys::FI_FENCE as u64);

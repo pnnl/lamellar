@@ -1,4 +1,4 @@
-use crate::array::iterator::{local_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, local_iterator::*};
 
 /// `Monotonic` is an iterator that returns elements with a monotonically increasing index.
 #[derive(Clone, Debug)]

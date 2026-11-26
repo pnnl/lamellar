@@ -16,9 +16,19 @@ fn main() {
     let data = base as *mut u64;
     unsafe { data.write(0xfeed_beef_u64) };
     unsafe {
-        let segid = xpmem_make(base as *mut c_void, page, XPMEM_PERMIT_MODE as i32, 0o600 as usize as *mut c_void);
+        let segid = xpmem_make(
+            base as *mut c_void,
+            page,
+            XPMEM_PERMIT_MODE as i32,
+            0o600 as usize as *mut c_void,
+        );
         assert!(segid != -1, "xpmem_make failed");
-        let apid = xpmem_get(segid, XPMEM_RDWR as i32, XPMEM_PERMIT_MODE as i32, 0o600 as usize as *mut c_void);
+        let apid = xpmem_get(
+            segid,
+            XPMEM_RDWR as i32,
+            XPMEM_PERMIT_MODE as i32,
+            0o600 as usize as *mut c_void,
+        );
         assert!(apid != -1, "xpmem_get failed");
         let mut addr = xpmem_addr { apid, offset: 0 };
         let att = xpmem_attach(addr, page, std::ptr::null_mut());

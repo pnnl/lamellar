@@ -177,11 +177,7 @@ pub fn rand_perm(
                 .dist_iter()
                 .filter_map(|x| {
                     let x = x.load();
-                    if x == usize::MAX {
-                        None
-                    } else {
-                        Some(x)
-                    }
+                    if x == usize::MAX { None } else { Some(x) }
                 })
                 .collect::<ReadOnlyArray<usize>>(distribution.into())
                 .block();

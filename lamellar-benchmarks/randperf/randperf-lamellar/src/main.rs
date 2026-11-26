@@ -1,29 +1,26 @@
-use std::time::Instant;
 use std::marker::PhantomData;
 use std::mem::size_of;
 use std::pin::Pin;
 use std::ptr::null_mut;
+use std::time::Instant;
 
 use anyhow::Result;
 use clap::{Parser, ValueEnum};
 use lamellar::SharedMemoryRegion;
-use paste::paste;
-use rand::{rngs::StdRng, Rng, SeedableRng};
 use lamellar::array::prelude::*;
 use lamellar::memregion::prelude::*;
+use paste::paste;
+use rand::{Rng, SeedableRng, rngs::StdRng};
 
 use randperf_core::{OperationGet, OperationPut, OperationSwap, TestArray, TestWorld, run_optest};
 
 use tracing_subscriber::prelude::*;
-
 
 type TestType = isize;
 //////////////////////////////////////////////////////////////////////////
 // THE IMPLEMENTATIONS
 //////////////////////////////////////////////////////////////////////////
 ////////////////////////////////////////////////////////////////////////
-
-
 
 // Lamellar wrapper to satisfy Rust's orphan rules:
 // we define a local type `LamellarWorldLocal` and implement the
@@ -145,8 +142,12 @@ where
     fn xnew(world: &Self::World, size_per_pes: usize) -> Self {
         let num_pes = world.num_pes();
         XAtomicArray {
-            array: AtomicArray::<T>::new(&world.inner, size_per_pes * num_pes, Distribution::Cyclic)
-                .block(),
+            array: AtomicArray::<T>::new(
+                &world.inner,
+                size_per_pes * num_pes,
+                Distribution::Cyclic,
+            )
+            .block(),
             context: Vec::new(),
         }
     }
@@ -193,7 +194,6 @@ where
     }
 }
 
-
 // Single-element operations through the NIC atomics (AtomicArray stopped using them when the NetworkAtomicArray split merged).
 struct XNetworkAtomicArray<T>
 where
@@ -218,8 +218,12 @@ where
     fn xnew(world: &Self::World, size_per_pes: usize) -> Self {
         let num_pes = world.num_pes();
         XNetworkAtomicArray {
-            array: NetworkAtomicArray::<T>::new(&world.inner, size_per_pes * num_pes, Distribution::Cyclic)
-                .block(),
+            array: NetworkAtomicArray::<T>::new(
+                &world.inner,
+                size_per_pes * num_pes,
+                Distribution::Cyclic,
+            )
+            .block(),
             context: Vec::new(),
         }
     }
@@ -265,7 +269,6 @@ where
         self.array.wait_all();
     }
 }
-
 
 ////////////////////////////////////////////////////////////////////////
 // MAIN

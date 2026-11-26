@@ -11,7 +11,10 @@ const XPMEM_COMMIT: &str = "8ef21a81de33397352c9d8973b0d3102c84c139a";
 enum Source {
     Vendored,
     /// `include` directory (may be empty if the header is on the default path) and `lib` directory.
-    System { include: Option<PathBuf>, lib: Option<PathBuf> },
+    System {
+        include: Option<PathBuf>,
+        lib: Option<PathBuf>,
+    },
 }
 
 fn find_system() -> Source {
@@ -22,7 +25,10 @@ fn find_system() -> Source {
             .map(|l| dir.join(l))
             .find(|l| l.join("libxpmem.so").exists() || l.join("libxpmem.a").exists())
             .unwrap_or_else(|| dir.join("lib"));
-        return Source::System { include: Some(dir.join("include")), lib: Some(lib) };
+        return Source::System {
+            include: Some(dir.join("include")),
+            lib: Some(lib),
+        };
     }
     // pkg-config (the upstream .pc file is named cray-xpmem; some distros ship xpmem.pc)
     for name in ["cray-xpmem", "xpmem"] {
@@ -35,11 +41,20 @@ fn find_system() -> Source {
                 .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
         };
         if let (Some(cflags), Some(libs)) = (query("--cflags"), query("--libs-only-L")) {
-            let strip = |s: &str, p: &str| s.split_whitespace().find_map(|w| w.strip_prefix(p).map(PathBuf::from));
-            return Source::System { include: strip(&cflags, "-I"), lib: strip(&libs, "-L") };
+            let strip = |s: &str, p: &str| {
+                s.split_whitespace()
+                    .find_map(|w| w.strip_prefix(p).map(PathBuf::from))
+            };
+            return Source::System {
+                include: strip(&cflags, "-I"),
+                lib: strip(&libs, "-L"),
+            };
         }
     }
-    Source::System { include: None, lib: None }
+    Source::System {
+        include: None,
+        lib: None,
+    }
 }
 
 fn main() {
@@ -57,8 +72,15 @@ fn main() {
     let mut clang_args = Vec::new();
     match &source {
         Source::Vendored => {
-            println!("cargo:warning=building vendored XPMEM user-space library (hjelmn/xpmem {})", &XPMEM_COMMIT[..12]);
-            for f in ["xpmem/lib/libxpmem.c", "xpmem/include/xpmem.h", "xpmem/include/xpmem_internal.h"] {
+            println!(
+                "cargo:warning=building vendored XPMEM user-space library (hjelmn/xpmem {})",
+                &XPMEM_COMMIT[..12]
+            );
+            for f in [
+                "xpmem/lib/libxpmem.c",
+                "xpmem/include/xpmem.h",
+                "xpmem/include/xpmem_internal.h",
+            ] {
                 println!("cargo:rerun-if-changed={f}");
             }
             cc::Build::new()
@@ -72,7 +94,10 @@ fn main() {
                 .compile("xpmem");
             clang_args.push("-Ixpmem/include".to_string());
             println!("cargo:root={}", out_path.display());
-            println!("cargo:include={}", std::fs::canonicalize("xpmem/include").unwrap().display());
+            println!(
+                "cargo:include={}",
+                std::fs::canonicalize("xpmem/include").unwrap().display()
+            );
         }
         Source::System { include, lib } => {
             if let Some(inc) = include {
@@ -96,5 +121,7 @@ fn main() {
         .allowlist_var("XPMEM_.*")
         .generate()
         .expect("Unable to generate bindings for XPMEM (is xpmem.h reachable? set XPMEM_DIR for a system install)");
-    bindings.write_to_file(out_path.join("bindings.rs")).expect("Couldn't write bindings!");
+    bindings
+        .write_to_file(out_path.join("bindings.rs"))
+        .expect("Couldn't write bindings!");
 }

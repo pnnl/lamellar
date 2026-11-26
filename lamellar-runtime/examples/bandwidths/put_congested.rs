@@ -23,7 +23,10 @@ fn main() {
     let num_pes = world.num_pes();
     let half = (num_pes / 2).max(1);
     let onnode = std::env::var("ONNODE").is_ok_and(|v| v == "1");
-    assert!(onnode || num_pes % 2 == 0, "needs an even PE count over two nodes");
+    assert!(
+        onnode || num_pes % 2 == 0,
+        "needs an even PE count over two nodes"
+    );
     let array = world.alloc_shared_mem_region::<u8>(ARRAY_LEN).block();
     let data = world.alloc_one_sided_mem_region::<u8>(2 * 1024 * 1024);
     unsafe {

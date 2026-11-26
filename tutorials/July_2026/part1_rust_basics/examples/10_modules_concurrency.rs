@@ -16,8 +16,8 @@ mod counters {
 // This is the local (single-process) analog of Lamellar's `Darc<T>` in part 2 -
 // same idea (shared ownership + safe concurrent access), but Darc works across PEs
 // (separate processes/nodes) instead of just across threads in one process.
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 fn main() {

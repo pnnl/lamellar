@@ -1,4 +1,4 @@
-use crate::array::iterator::{local_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, local_iterator::*};
 
 /// `Filter` is an iterator that filters elements based on a predicate function.
 #[derive(Clone, Debug)]

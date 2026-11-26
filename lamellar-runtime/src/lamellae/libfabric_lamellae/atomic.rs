@@ -1,16 +1,16 @@
 use crate::{
+    LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::comm::atomic::{
         AtomicCompareExchangeFuture, AtomicCompareExchangeOpHandle, AtomicFetchOpFuture,
         AtomicFetchOpHandle, AtomicOp, AtomicOpFuture, AtomicOpHandle, CommAllocAtomic,
     },
     warnings::RuntimeWarning,
-    LamellarTask, Remote,
 };
 
 use super::{
-    fabric::{LibfabricAlloc, OneSidedLibfabricAlloc, Ticket},
     Scheduler,
+    fabric::{LibfabricAlloc, OneSidedLibfabricAlloc, Ticket},
 };
 
 use pin_project::{pin_project, pinned_drop};
@@ -25,20 +25,15 @@ use tracing::trace;
 
 fn poll_all(tickets: &[Arc<Ticket>], cx: &mut Context<'_>) -> Poll<()> {
     for t in tickets {
-        if !t.is_done()
-            && !t.register_waker(cx.waker()) {
-                return Poll::Pending;
-            }
+        if !t.is_done() && !t.register_waker(cx.waker()) {
+            return Poll::Pending;
+        }
     }
     Poll::Ready(())
 }
 
 fn compare_exchange_result<T: PartialEq>(old: T, current: T) -> Result<T, T> {
-    if old == current {
-        Ok(old)
-    } else {
-        Err(old)
-    }
+    if old == current { Ok(old) } else { Err(old) }
 }
 
 #[pin_project(PinnedDrop)]
@@ -57,8 +52,7 @@ impl<T: Send + 'static> LibfabricAtomicFuture<T> {
     fn exec_op(&mut self) {
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
-            self.op,
-            self.offset
+            self.op, self.offset
         );
         let mut tickets = Vec::with_capacity(self.remote_pes.len());
         for pe in &self.remote_pes {
@@ -132,9 +126,7 @@ impl<T: Remote> LibfabricAtomicFetchFuture<T> {
         let result_ptr = std::ptr::from_mut::<T>(self.result.as_mut());
         trace!(
             "performing atomic op: {:?} offset: {:?} result ptr: {:?} ",
-            self.op,
-            self.offset,
-            result_ptr
+            self.op, self.offset, result_ptr
         );
         self.ticket = Some(LibfabricAlloc::atomic_fetch_op_ticketed(
             &self.alloc,
@@ -184,10 +176,9 @@ impl<T: Remote> Future for LibfabricAtomicFetchFuture<T> {
             self.exec_op();
         }
         let ticket = self.ticket.clone().unwrap();
-        if !ticket.is_done()
-            && !ticket.register_waker(cx.waker()) {
-                return Poll::Pending;
-            }
+        if !ticket.is_done() && !ticket.register_waker(cx.waker()) {
+            return Poll::Pending;
+        }
         Poll::Ready(*self.result)
     }
 }
@@ -258,10 +249,9 @@ impl<T: Remote + PartialEq> Future for LibfabricAtomicCompareExchangeFuture<T> {
             self.exec_op();
         }
         let ticket = self.ticket.clone().unwrap();
-        if !ticket.is_done()
-            && !ticket.register_waker(cx.waker()) {
-                return Poll::Pending;
-            }
+        if !ticket.is_done() && !ticket.register_waker(cx.waker()) {
+            return Poll::Pending;
+        }
         Poll::Ready(compare_exchange_result(*self.result, *self.current))
     }
 }
@@ -358,14 +348,7 @@ impl CommAllocAtomic for LibfabricAlloc {
     ) -> T {
         let mut result: T = unsafe { std::mem::zeroed() };
         let mut_result_slice = std::slice::from_mut(&mut result);
-        LibfabricAlloc::atomic_fetch_op_inner(
-            self,
-            pe,
-            offset,
-            &mut op,
-            mut_result_slice,
-            true,
-        );
+        LibfabricAlloc::atomic_fetch_op_inner(self, pe, offset, &mut op, mut_result_slice, true);
         result
     }
 

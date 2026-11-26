@@ -16,14 +16,23 @@ fn stats(mut v: Vec<f64>) -> (f64, f64) {
 fn main() {
     let world = LamellarWorldBuilder::new().build();
     let (me, np) = (world.my_pe(), world.num_pes());
-    let iters: usize = std::env::var("PROBE_ITERS").ok().and_then(|s| s.parse().ok()).unwrap_or(200);
+    let iters: usize = std::env::var("PROBE_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(200);
     let array: GlobalLockArray<u64> =
         GlobalLockArray::new(&world, np * MAXN, Distribution::Block).block();
     let guard = array.collective_write_local_data().block();
     // the same collectives called directly on a SharedMemoryRegion (what the shim's own heap region is)
     let mr: SharedMemoryRegion<u64> = world.alloc_shared_mem_region(MAXN).block();
     // Root(i): this PE is the root and the data is at local index i; NotRoot(pe): the root is `pe`
-    let bin = || if me == 0 { BroadcastInput::Root(0) } else { BroadcastInput::NotRoot(0) };
+    let bin = || {
+        if me == 0 {
+            BroadcastInput::Root(0)
+        } else {
+            BroadcastInput::NotRoot(0)
+        }
+    };
     // per-iteration time of the slowest PE (a root-only timing would stop the clock when the root's sends
     // are issued, not when the last PE has the data): element-wise max of every PE's times
     let scratch: SharedMemoryRegion<u64> = world.alloc_shared_mem_region(iters).block();
@@ -33,7 +42,12 @@ fn main() {
             for (i, v) in t.iter().enumerate() {
                 sl[i] = (*v * 1000.0) as u64; // ns
             }
-            scratch.max_all(0, t.len()).block().into_iter().map(|n| n as f64 / 1000.0).collect()
+            scratch
+                .max_all(0, t.len())
+                .block()
+                .into_iter()
+                .map(|n| n as f64 / 1000.0)
+                .collect()
         }
     };
     let report = |name: &str, bytes: usize, t: Vec<f64>| {
@@ -63,11 +77,23 @@ fn main() {
     time!("barrier", 0, world.barrier());
     for &n in &[1usize, 128, MAXN] {
         let b = n * 8;
-        time!("sum_all", b, { std::hint::black_box(guard.sum_all(0, n).block()); });
-        time!("broadcast", b, { std::hint::black_box(guard.broadcast_from_pe(bin(), n).block()); });
-        time!("gather_all", b, { std::hint::black_box(guard.gather_all(0, n).block()); });
-        time!("region_sum_all", b, { std::hint::black_box(unsafe { mr.sum_all(0, n) }.block()); });
-        time!("region_broadcast", b, { std::hint::black_box(unsafe { mr.broadcast_from_pe(bin(), n) }.block()); });
-        time!("region_gather_all", b, { std::hint::black_box(unsafe { mr.gather_all(0, n) }.block()); });
+        time!("sum_all", b, {
+            std::hint::black_box(guard.sum_all(0, n).block());
+        });
+        time!("broadcast", b, {
+            std::hint::black_box(guard.broadcast_from_pe(bin(), n).block());
+        });
+        time!("gather_all", b, {
+            std::hint::black_box(guard.gather_all(0, n).block());
+        });
+        time!("region_sum_all", b, {
+            std::hint::black_box(unsafe { mr.sum_all(0, n) }.block());
+        });
+        time!("region_broadcast", b, {
+            std::hint::black_box(unsafe { mr.broadcast_from_pe(bin(), n) }.block());
+        });
+        time!("region_gather_all", b, {
+            std::hint::black_box(unsafe { mr.gather_all(0, n) }.block());
+        });
     }
 }

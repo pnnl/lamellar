@@ -2,8 +2,8 @@ use std::{
     mem::MaybeUninit,
     pin::Pin,
     sync::{
-        atomic::{fence, Ordering},
         Arc,
+        atomic::{Ordering, fence},
     },
     task::{Context, Poll},
 };
@@ -12,16 +12,16 @@ use pin_project::{pin_project, pinned_drop};
 use tracing::trace;
 
 use crate::{
+    LamellarTask,
     active_messaging::AMCounters,
     lamellae::{
-        comm::rdma::{RdmaHandle, RdmaPutFuture, Remote},
-        shmem_lamellae::fabric::{OneSidedShmemAlloc, ShmemAlloc},
         CommAllocAddr, CommAllocRdma, RdmaGetBufferFuture, RdmaGetBufferHandle, RdmaGetFuture,
         RdmaGetHandle, RdmaGetIntoBufferFuture, RdmaGetIntoBufferHandle,
+        comm::rdma::{RdmaHandle, RdmaPutFuture, Remote},
+        shmem_lamellae::fabric::{OneSidedShmemAlloc, ShmemAlloc},
     },
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
     warnings::RuntimeWarning,
-    LamellarTask,
 };
 
 use super::Scheduler;
@@ -39,7 +39,6 @@ pub(crate) struct ShmemFuture<T: Remote> {
     scheduler: Arc<Scheduler>,
     spawned: bool,
 }
-
 
 /// Copy between a remote PE's mapping and a local buffer. Overlapping ranges use memmove. Otherwise memcpy, except when
 /// `dst - src` is a small positive number of bytes modulo 4096 (a malloc'd buffer, which sits 16 bytes into its page, against a
@@ -176,7 +175,8 @@ impl<T: Remote> ShmemGetFuture<T> {
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
         self.exec_at();
-        self.scheduler.ready_task(unsafe { self.result.assume_init() })
+        self.scheduler
+            .ready_task(unsafe { self.result.assume_init() })
     }
 }
 
@@ -716,7 +716,11 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         pe: usize,
         offset: usize,
     ) {
-        assert_eq!(pe, self.remote_pe, "put_buffer_unmanaged called on OneSidedShmemAlloc with incorrect pe: {} expected pe: {}", pe, self.remote_pe);
+        assert_eq!(
+            pe, self.remote_pe,
+            "put_buffer_unmanaged called on OneSidedShmemAlloc with incorrect pe: {} expected pe: {}",
+            pe, self.remote_pe
+        );
         let offset = offset * std::mem::size_of::<T>();
         let src = src.into();
         assert!(offset + src.len() * std::mem::size_of::<T>() <= self.num_bytes());
@@ -910,7 +914,11 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         offset: usize,
         mut dst: LamellarBuffer<T, B>,
     ) {
-        assert_eq!(pe, self.remote_pe, "get_into_buffer_unmanaged called on OneSidedShmemAlloc with incorrect pe: {} expected pe: {}", pe, self.remote_pe);
+        assert_eq!(
+            pe, self.remote_pe,
+            "get_into_buffer_unmanaged called on OneSidedShmemAlloc with incorrect pe: {} expected pe: {}",
+            pe, self.remote_pe
+        );
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + dst.len() * std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.start();

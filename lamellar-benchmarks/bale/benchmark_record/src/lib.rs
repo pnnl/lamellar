@@ -419,7 +419,8 @@ mod tests {
             ("OTHER_VARIABLE", "not captured"),
         ];
         let captured = BenchmarkInformation::filter_env_vars(
-            vars.into_iter().map(|(key, value)| (key.to_owned(), value.to_owned())),
+            vars.into_iter()
+                .map(|(key, value)| (key.to_owned(), value.to_owned())),
             PREFIX,
         );
         assert_eq!(captured.len(), 2);

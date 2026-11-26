@@ -1,12 +1,12 @@
 use super::eq::{AsyncReadEq, EventQueue};
 use crate::{
+    Context, MappedAddress, MyRc, RawMappedAddress, SyncSend,
     av::{AddressVectorAttr, AddressVectorBase, AddressVectorImplBase, NoBlock},
     domain::DomainBase,
     enums::AVOptions,
     ep::Address,
     eq::Event,
     fid::{AsRawFid, AsRawTypedFid, AsTypedFid, Fid},
-    Context, MappedAddress, MyRc, RawMappedAddress, SyncSend,
 };
 
 pub(crate) type AsyncAddressVectorImpl = AddressVectorImplBase<dyn AsyncReadEq>;

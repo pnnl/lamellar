@@ -11,8 +11,6 @@ use sos_src;
 #[cfg(feature = "ompi-ucx")]
 use ompi_src;
 
-
-
 fn main() {
     if let Ok(ofi_root) = env::var("DEP_OFI_ROOT") {
         println!("cargo:ofi_root={}", ofi_root);
@@ -21,12 +19,19 @@ fn main() {
     let project_dir =
         env::var("CARGO_MANIFEST_DIR").expect("ERROR: CARGO_MANIFEST_DIR not defined?!");
 
-    let mut shmemdir: Option<String> = None;// = env::var("CRAY_SHMEM_DIR").ok();
+    let mut shmemdir: Option<String> = None; // = env::var("CRAY_SHMEM_DIR").ok();
     let outdir = env::var("OUT_DIR").expect("ERROR: OUT_DIR not defined?!");
 
     // lamellar-openshmem is a normal cargo dependency (the `lamellar-openshmem` crate, an rlib): it provides the shmem_* symbols, so
     // nothing is built or linked here. Only the bindings are generated, from a copy of its generated shmem.h (c-src/lamellar-openshmem).
-    if ["LAMELLAR_OPENSHMEM", "LAMELLAR_OPENSHMEM_UCX", "LAMELLAR_OPENSHMEM_LIBFABRIC"].iter().any(|f| env::var_os(format!("CARGO_FEATURE_{f}")).is_some()) {
+    if [
+        "LAMELLAR_OPENSHMEM",
+        "LAMELLAR_OPENSHMEM_UCX",
+        "LAMELLAR_OPENSHMEM_LIBFABRIC",
+    ]
+    .iter()
+    .any(|f| env::var_os(format!("CARGO_FEATURE_{f}")).is_some())
+    {
         println!("cargo:rerun-if-changed=c-src/lamellar-openshmem/shmem.h");
         bindgen::Builder::default()
             .header(format!("{project_dir}/c-src/shim.h"))
@@ -105,10 +110,7 @@ fn main() {
                 let ucx_lib_dir = Path::new(&ucx_dir).join("lib");
                 let ucx_module_dir = ucx_lib_dir.join("ucx");
                 if ucx_lib_dir.join("libucp.a").exists() {
-                    println!(
-                        "cargo:rustc-link-search=native={}",
-                        ucx_lib_dir.display()
-                    );
+                    println!("cargo:rustc-link-search=native={}", ucx_lib_dir.display());
                     println!(
                         "cargo:rustc-link-search=native={}",
                         ucx_module_dir.display()
@@ -118,9 +120,7 @@ fn main() {
                     }
                     for module in ["uct_ib", "uct_ib_mlx5", "uct_rdmacm", "uct_cma", "uct_knem"] {
                         if ucx_module_dir.join(format!("lib{module}.a")).exists() {
-                            println!(
-                                "cargo:rustc-link-lib=static:+whole-archive,-bundle={module}"
-                            );
+                            println!("cargo:rustc-link-lib=static:+whole-archive,-bundle={module}");
                         }
                     }
                     println!("cargo:rustc-link-lib=static:+whole-archive,-bundle=ucp");
@@ -156,12 +156,16 @@ fn main() {
     {
         // Open MPI is not built here: OMPI_DIR is an existing installation (bin/, lib/liboshmem, include/).
         println!("cargo:rerun-if-env-changed=OMPI_DIR");
-        let root = env::var("OMPI_DIR").expect("feature ompi-system needs OMPI_DIR=<Open MPI install prefix>");
-        assert!(Path::new(&root).join("lib").exists(), "OMPI_DIR={root} has no lib/");
+        let root = env::var("OMPI_DIR")
+            .expect("feature ompi-system needs OMPI_DIR=<Open MPI install prefix>");
+        assert!(
+            Path::new(&root).join("lib").exists(),
+            "OMPI_DIR={root} has no lib/"
+        );
         println!("cargo:rustc-link-search=native={root}/lib");
         println!("cargo:rustc-link-arg=-Wl,-rpath,{root}/lib");
         println!("cargo:rustc-link-lib=oshmem");
-        println!("cargo:root={root}");   // DEP_SHMEM_ROOT: hamr-openshmem/build.rs puts it in the binary's rpath
+        println!("cargo:root={root}"); // DEP_SHMEM_ROOT: hamr-openshmem/build.rs puts it in the binary's rpath
         include_arg = Some(format!("-I{root}/include"));
         shmemdir = Some(root);
     }
@@ -169,18 +173,21 @@ fn main() {
     #[cfg(feature = "hpcx-ucx")]
     {
         //check if PMIX_NO_VENDORED is set, if not set it to avoid picking up PMIx from the system.
-        match env::var("PMIX_NO_VENDORED")
-        {
+        match env::var("PMIX_NO_VENDORED") {
             Ok(val) => {
                 if val != "1" {
-                    panic!("PMIX_NO_VENDORED environment variable is not set. Please set it to '1' to avoid picking up PMIx from the system.");
+                    panic!(
+                        "PMIX_NO_VENDORED environment variable is not set. Please set it to '1' to avoid picking up PMIx from the system."
+                    );
                 }
-            },
+            }
             Err(_) => {
-                panic!("PMIX_NO_VENDORED environment variable is not set. Please set it to '1' to avoid picking up PMIx from the system.");
+                panic!(
+                    "PMIX_NO_VENDORED environment variable is not set. Please set it to '1' to avoid picking up PMIx from the system."
+                );
             }
         }
-        
+
         if let Ok(ucx_dir) = env::var("HPCX_UCX_DIR") {
             println!("cargo:rustc-link-search=native={}/lib", ucx_dir);
             println!("cargo:rustc-link-arg=-Wl,-rpath,{}/lib", ucx_dir);
@@ -191,7 +198,11 @@ fn main() {
             println!("cargo:rustc-link-arg=-Wl,-rpath,{}/lib", osh_dir);
             println!("cargo:rustc-link-lib=oshmem");
             println!("cargo:rustc-link-lib=pmix");
-            include_arg = Some(format!("{} -I{}/include", include_arg.unwrap_or_default(), osh_dir));
+            include_arg = Some(format!(
+                "{} -I{}/include",
+                include_arg.unwrap_or_default(),
+                osh_dir
+            ));
             shmemdir = Some(osh_dir);
         }
     }
@@ -230,7 +241,6 @@ fn main() {
     print!("cargo:rustc-link-search=native={}\n", outdir);
     print!("cargo:rustc-link-arg=-Wl,-rpath,{}\n", outdir);
     print!("cargo:rustc-link-lib=static=rpgasc\n");
-    
 
     let mut bindings = bindgen::Builder::default().header(format!("{}/c-src/shim.h", project_dir));
     if let Some(shinc) = shmeminc.as_ref() {

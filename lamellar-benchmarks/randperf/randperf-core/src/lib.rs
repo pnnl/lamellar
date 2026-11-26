@@ -186,7 +186,6 @@ where
     if my_pe == 0 {
         eprintln!("launch time: {:?}", start.elapsed().as_secs_f64());
     }
-    
 
     OpTest::finish(array);
 
@@ -255,7 +254,10 @@ where
     let num_nodes = match nodes {
         Some(n) if n > 0 => n,
         _ => {
-            let from_env = std::env::var("SLURM_NNODES").ok().and_then(|s| s.parse::<usize>().ok()).unwrap_or(1);
+            let from_env = std::env::var("SLURM_NNODES")
+                .ok()
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(1);
             if my_pe == 0 {
                 eprintln!(
                     "warning: no --scale-nodes given; scaling the array by SLURM_NNODES={} as seen by PE 0. Other PEs may see a \
@@ -279,7 +281,7 @@ where
         if my_pe == 0 {
             println!("{}/{}: Optest iteration {}", my_pe, num_pes, i);
         }
-        
+
         world.xbarrier();
 
         array = init_array(my_pe, num_pes, array);

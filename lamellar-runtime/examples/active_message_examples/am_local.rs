@@ -7,8 +7,8 @@
 // use lamellar::ActiveMessaging;
 use lamellar::active_messaging::prelude::*;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 // use lamellar::{Backend, SchedulerType};
 

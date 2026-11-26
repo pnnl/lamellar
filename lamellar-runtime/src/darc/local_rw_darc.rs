@@ -3,14 +3,14 @@
 use async_lock::{RwLock, RwLockReadGuardArc, RwLockWriteGuardArc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::{
-    active_messaging::RemotePtr,
-    darc::{Darc, DarcInner, DarcMode, __NetworkDarc},
-    lamellar_team::IntoLamellarTeam,
     LamellarEnv, LamellarTeam,
+    active_messaging::RemotePtr,
+    darc::{__NetworkDarc, Darc, DarcInner, DarcMode},
+    lamellar_team::IntoLamellarTeam,
 };
 
 use super::handle::LocalRwDarcHandle;
@@ -181,7 +181,7 @@ impl<T> LocalRwDarc<T> {
             self.inner()
         );
         self.inner().inc_pe_ref_count(self.darc.src_pe, 1); // we need to increment by 2 cause bincode calls the serialize function twice when serializing...
-                                                            // }
+        // }
         self.inner().local_cnt.fetch_add(1, Ordering::SeqCst);
         // self.print();
         // println!("done deserialize darc cnts");

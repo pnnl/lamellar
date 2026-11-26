@@ -48,7 +48,12 @@ pub struct Plan {
 }
 
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Plan {
-    let mut plan = Plan { mode: Mode::Run, is_static: false, link: true, args: Vec::new() };
+    let mut plan = Plan {
+        mode: Mode::Run,
+        is_static: false,
+        link: true,
+        args: Vec::new(),
+    };
     for a in args {
         match a.as_str() {
             "--showme" | "-show" => plan.mode = Mode::ShowAll,
@@ -71,11 +76,15 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Plan {
 pub fn driver(name: &str) -> Result<String, String> {
     let get = |k: &str| env::var(k).ok().filter(|v| !v.is_empty());
     if name.contains("c++") || name.contains("cxx") {
-        Ok(get("OSHCC_CXX").or_else(|| get("CXX")).unwrap_or_else(|| "c++".into()))
+        Ok(get("OSHCC_CXX")
+            .or_else(|| get("CXX"))
+            .unwrap_or_else(|| "c++".into()))
     } else if name.contains("fort") || name.contains("f90") || name.contains("f77") {
         Err(format!("{name}: Fortran is not supported yet"))
     } else {
-        Ok(get("OSHCC_CC").or_else(|| get("CC")).unwrap_or_else(|| "cc".into()))
+        Ok(get("OSHCC_CC")
+            .or_else(|| get("CC"))
+            .unwrap_or_else(|| "cc".into()))
     }
 }
 
@@ -84,7 +93,11 @@ fn has_lib(dir: &Path) -> bool {
 }
 
 fn pkg_config_var(var: &str) -> Option<PathBuf> {
-    let out = Command::new("pkg-config").arg(format!("--variable={var}")).arg("shmem").output().ok()?;
+    let out = Command::new("pkg-config")
+        .arg(format!("--variable={var}"))
+        .arg("shmem")
+        .output()
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -100,23 +113,40 @@ pub fn locate(exe: &Path) -> Result<Layout, String> {
     if let Some(prefix) = nonempty("SHMEM_PREFIX") {
         for lib in [prefix.join("lib"), prefix.join("lib64")] {
             if has_lib(&lib) {
-                layout = Some(Layout { include: prefix.join("include"), lib });
+                layout = Some(Layout {
+                    include: prefix.join("include"),
+                    lib,
+                });
                 break;
             }
         }
     }
     if layout.is_none() {
-        if let Some(root) = exe.canonicalize().ok().as_deref().and_then(|p| p.parent()).and_then(|p| p.parent()) {
-            for lib in [root.join("lib"), root.join("lib64"), root.join("target").join("release")] {
+        if let Some(root) = exe
+            .canonicalize()
+            .ok()
+            .as_deref()
+            .and_then(|p| p.parent())
+            .and_then(|p| p.parent())
+        {
+            for lib in [
+                root.join("lib"),
+                root.join("lib64"),
+                root.join("target").join("release"),
+            ] {
                 if has_lib(&lib) {
-                    layout = Some(Layout { include: root.join("include"), lib });
+                    layout = Some(Layout {
+                        include: root.join("include"),
+                        lib,
+                    });
                     break;
                 }
             }
         }
     }
     if layout.is_none() {
-        if let (Some(include), Some(lib)) = (pkg_config_var("includedir"), pkg_config_var("libdir")) {
+        if let (Some(include), Some(lib)) = (pkg_config_var("includedir"), pkg_config_var("libdir"))
+        {
             if has_lib(&lib) {
                 layout = Some(Layout { include, lib });
             }
@@ -137,7 +167,9 @@ pub fn locate(exe: &Path) -> Result<Layout, String> {
 }
 
 fn words(var: &str) -> Vec<String> {
-    env::var(var).map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default()
+    env::var(var)
+        .map(|v| v.split_whitespace().map(String::from).collect())
+        .unwrap_or_default()
 }
 
 /// The libraries a static link of libshmem.a needs after it: `lib/shmem.libs` if present, then pkg-config's private
@@ -146,7 +178,10 @@ fn static_extra(lib: &Path) -> Vec<String> {
     if let Ok(s) = std::fs::read_to_string(lib.join("shmem.libs")) {
         return s.split_whitespace().map(String::from).collect();
     }
-    if let Ok(out) = Command::new("pkg-config").args(["--static", "--libs-only-l", "shmem"]).output() {
+    if let Ok(out) = Command::new("pkg-config")
+        .args(["--static", "--libs-only-l", "shmem"])
+        .output()
+    {
         if out.status.success() {
             let v: Vec<String> = String::from_utf8_lossy(&out.stdout)
                 .split_whitespace()
@@ -158,7 +193,10 @@ fn static_extra(lib: &Path) -> Vec<String> {
             }
         }
     }
-    ["-lutil", "-lrt", "-lpthread", "-lm", "-ldl"].iter().map(|s| s.to_string()).collect()
+    ["-lutil", "-lrt", "-lpthread", "-lm", "-ldl"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
 }
 
 /// Compile flags: the include path and `OSHCC_CFLAGS`.
@@ -170,7 +208,12 @@ pub fn cflags(layout: &Layout, extra: &[String]) -> Vec<String> {
 
 /// Link flags. Static linking uses whole-archive: it keeps the active-message registrations (static initializers) that
 /// the linker would otherwise drop.
-pub fn lflags(layout: &Layout, is_static: bool, static_libs: &[String], extra: &[String]) -> Vec<String> {
+pub fn lflags(
+    layout: &Layout,
+    is_static: bool,
+    static_libs: &[String],
+    extra: &[String],
+) -> Vec<String> {
     let lib = layout.lib.display();
     let mut v = Vec::new();
     if is_static {
@@ -190,7 +233,12 @@ pub fn lflags(layout: &Layout, is_static: bool, static_libs: &[String], extra: &
 }
 
 /// The full compiler command line (driver first).
-pub fn command_line(driver: &str, plan: &Plan, cflags: &[String], lflags: &[String]) -> Vec<String> {
+pub fn command_line(
+    driver: &str,
+    plan: &Plan,
+    cflags: &[String],
+    lflags: &[String],
+) -> Vec<String> {
     let mut cmd = vec![driver.to_string()];
     cmd.extend(cflags.iter().cloned());
     cmd.extend(plan.args.iter().cloned());
@@ -204,8 +252,14 @@ pub fn command_line(driver: &str, plan: &Plan, cflags: &[String], lflags: &[Stri
 pub fn main() -> i32 {
     let argv: Vec<OsString> = env::args_os().collect();
     let exe = PathBuf::from(argv.first().cloned().unwrap_or_default());
-    let name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let args = argv.iter().skip(1).map(|a| a.to_string_lossy().into_owned());
+    let name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let args = argv
+        .iter()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned());
     let plan = parse_args(args);
 
     let drv = match driver(&name) {
@@ -232,7 +286,11 @@ pub fn main() -> i32 {
         }
     };
     let cf = cflags(&layout, &words("OSHCC_CFLAGS"));
-    let statics = if plan.is_static { static_extra(&layout.lib) } else { Vec::new() };
+    let statics = if plan.is_static {
+        static_extra(&layout.lib)
+    } else {
+        Vec::new()
+    };
     let lf = lflags(&layout, plan.is_static, &statics, &words("OSHCC_LDFLAGS"));
     match plan.mode {
         Mode::ShowCompile => {
@@ -260,7 +318,10 @@ mod tests {
     use super::*;
 
     fn layout() -> Layout {
-        Layout { include: "/opt/s/include".into(), lib: "/opt/s/lib".into() }
+        Layout {
+            include: "/opt/s/include".into(),
+            lib: "/opt/s/lib".into(),
+        }
     }
 
     fn s(v: &[&str]) -> Vec<String> {
@@ -269,7 +330,14 @@ mod tests {
 
     #[test]
     fn parses_wrapper_options_and_keeps_the_rest() {
-        let p = parse_args(s(&["--shmem-static", "-O2", "a.c", "-o", "a", "--showme:link"]));
+        let p = parse_args(s(&[
+            "--shmem-static",
+            "-O2",
+            "a.c",
+            "-o",
+            "a",
+            "--showme:link",
+        ]));
         assert_eq!(p.mode, Mode::ShowLink);
         assert!(p.is_static && p.link);
         assert_eq!(p.args, s(&["-O2", "a.c", "-o", "a"]));
@@ -280,7 +348,12 @@ mod tests {
         for f in ["-c", "-E", "-S", "-M", "-MM"] {
             let p = parse_args(s(&[f, "a.c"]));
             assert!(!p.link, "{f}");
-            let cmd = command_line("cc", &p, &cflags(&layout(), &[]), &lflags(&layout(), false, &[], &[]));
+            let cmd = command_line(
+                "cc",
+                &p,
+                &cflags(&layout(), &[]),
+                &lflags(&layout(), false, &[], &[]),
+            );
             assert_eq!(cmd, s(&["cc", "-I/opt/s/include", f, "a.c"]));
         }
     }
@@ -296,7 +369,10 @@ mod tests {
     #[test]
     fn shared_and_static_link_lines() {
         let l = layout();
-        assert_eq!(lflags(&l, false, &[], &s(&["-lx"])), s(&["-L/opt/s/lib", "-lshmem", "-Wl,-rpath,/opt/s/lib", "-lx"]));
+        assert_eq!(
+            lflags(&l, false, &[], &s(&["-lx"])),
+            s(&["-L/opt/s/lib", "-lshmem", "-Wl,-rpath,/opt/s/lib", "-lx"])
+        );
         assert_eq!(
             lflags(&l, true, &s(&["-lm", "-ldl"]), &[]),
             s(&[
@@ -314,8 +390,26 @@ mod tests {
     #[test]
     fn full_command_order_is_driver_cflags_args_lflags() {
         let p = parse_args(s(&["a.c", "-o", "a"]));
-        let cmd = command_line("cc", &p, &cflags(&layout(), &s(&["-g"])), &lflags(&layout(), false, &[], &[]));
-        assert_eq!(cmd, s(&["cc", "-I/opt/s/include", "-g", "a.c", "-o", "a", "-L/opt/s/lib", "-lshmem", "-Wl,-rpath,/opt/s/lib"]));
+        let cmd = command_line(
+            "cc",
+            &p,
+            &cflags(&layout(), &s(&["-g"])),
+            &lflags(&layout(), false, &[], &[]),
+        );
+        assert_eq!(
+            cmd,
+            s(&[
+                "cc",
+                "-I/opt/s/include",
+                "-g",
+                "a.c",
+                "-o",
+                "a",
+                "-L/opt/s/lib",
+                "-lshmem",
+                "-Wl,-rpath,/opt/s/lib"
+            ])
+        );
     }
 
     #[test]

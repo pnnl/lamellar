@@ -1,7 +1,7 @@
-use crate::enums::AtomicOp;
 use crate::async_::cq::AsyncCq;
 use crate::async_::eq::AsyncReadEq;
 use crate::async_::xcontext::{TxContext, TxContextImpl};
+use crate::enums::AtomicOp;
 // use crate::async_::xcontext::{TxContext, TxContextImpl};
 use crate::comm::atomic::{AtomicCASImpl, AtomicFetchEpImpl};
 use crate::conn_ep::ConnectedEp;
@@ -11,11 +11,11 @@ use crate::ep::{Connected, Connectionless, EndpointBase, EndpointImplBase, EpSta
 use crate::infocapsoptions::{AtomicCap, ReadMod, WriteMod};
 use crate::mr::{MemoryRegionDesc, MemoryRegionSlice, MemoryRegionSliceMut};
 use crate::utils::Either;
-use crate::{
-    async_::ep::AsyncTxEp, comm::atomic::AtomicWriteEpImpl, cq::SingleCompletion,
-    mr::MappedMemoryRegionKey, AsFiType, Context,
-};
 use crate::{AsFiOrBoolType, RemoteMemAddrSlice, RemoteMemAddrSliceMut, RemoteMemoryAddress};
+use crate::{
+    AsFiType, Context, async_::ep::AsyncTxEp, comm::atomic::AtomicWriteEpImpl,
+    cq::SingleCompletion, mr::MappedMemoryRegionKey,
+};
 
 use super::while_try_again;
 
@@ -118,7 +118,6 @@ pub(crate) trait AsyncAtomicWriteEpImpl: AtomicWriteEpImpl + AsyncTxEp {
     }
 }
 
-
 macro_rules! gen_atomic_op_decl_single {
     ($res_type:ty, $func:ident (< $( $N:ident $(: $b0:ident $(+$b:ident)* )? ),* >),  ($self: ident, $($p: ident : $t: ty),*)) =>
     {
@@ -171,8 +170,6 @@ macro_rules! gen_atomic_op_def {
     }
 }
 
-
-
 pub trait AsyncAtomicWriteEp {
     unsafe fn atomic_to_async<T: AsFiType, RT: AsFiType>(
         &self,
@@ -182,7 +179,7 @@ pub trait AsyncAtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -218,7 +215,7 @@ pub trait AsyncAtomicWriteEp {
     //     mapped_key: &MappedMemoryRegionKey,
     //     context: &mut TriggeredContext
     // ),
-    // atomic_min_to_triggered, atomic_max_to_triggered, atomic_sum_to_triggered,  atomic_prod_to_triggered, atomic_bor_to_triggered, atomic_band_to_triggered, atomic_bxor_to_triggered 
+    // atomic_min_to_triggered, atomic_max_to_triggered, atomic_sum_to_triggered,  atomic_prod_to_triggered, atomic_bor_to_triggered, atomic_band_to_triggered, atomic_bxor_to_triggered
     // );
 
     // gen_atomic_op_decl!((), (
@@ -241,7 +238,7 @@ pub trait AsyncAtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -280,7 +277,7 @@ pub trait AsyncAtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -312,7 +309,7 @@ pub trait ConnectedAsyncAtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -335,7 +332,7 @@ pub trait ConnectedAsyncAtomicWriteEp {
     )-> SingleCompletion,
     atomic_lor_async, atomic_land_async, atomic_lxor_async
     );
-    
+
     // gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
     //     self,
     //     buf: &[T],
@@ -343,7 +340,7 @@ pub trait ConnectedAsyncAtomicWriteEp {
     //     mem_addr: RemoteMemoryAddress<RT>,
     //     mapped_key: &MappedMemoryRegionKey,
     //     context: &mut TriggeredContext
-    // ), 
+    // ),
     // atomic_min_triggered, atomic_max_triggered, atomic_sum_triggered, atomic_prod_triggered, atomic_bor_triggered, atomic_band_triggered, atomic_bxor_triggered
     // );
 
@@ -354,10 +351,9 @@ pub trait ConnectedAsyncAtomicWriteEp {
     //     mem_addr: RemoteMemoryAddress<bool>,
     //     mapped_key: &MappedMemoryRegionKey,
     //     context: &mut TriggeredContext
-    // ), 
+    // ),
     // atomic_lor_triggered, atomic_land_triggered, atomic_lxor_triggered
     // );
-
 
     unsafe fn atomicv_async<T: AsFiType, RT: AsFiType>(
         &self,
@@ -366,7 +362,7 @@ pub trait ConnectedAsyncAtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -423,7 +419,7 @@ pub trait ConnectedAsyncAtomicWriteEp {
         buf: &[T],
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -444,7 +440,6 @@ pub trait ConnectedAsyncAtomicWriteEp {
     atomic_inject_lor_async, atomic_inject_land_async, atomic_inject_lxor_async
     );
 }
-
 
 macro_rules! gen_atomic_mr_op_def_single {
     ($res_type: ty, $func:ident (< $( $N:ident $(: $b0:ident $(+$b:ident)* )? ),* >),  ($self: ident, $($p: ident : $t: ty),*), ($($vals: expr),*), $base_func: ident) =>
@@ -473,8 +468,7 @@ macro_rules! gen_atomic_mr_op_def {
     }
 }
 
-
-pub trait AsyncAtomicWriteEpMrSlice : AsyncAtomicWriteEp {
+pub trait AsyncAtomicWriteEpMrSlice: AsyncAtomicWriteEp {
     gen_atomic_mr_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         mr_slice: &MemoryRegionSlice,
@@ -582,7 +576,6 @@ pub trait ConnectedAsyncAtomicWriteEpMrSlice: ConnectedAsyncAtomicWriteEp {
         atomic_min_async, atomic_max_async, atomic_sum_async,  atomic_prod_async, atomic_bor_async, atomic_band_async, atomic_bxor_async, atomic_write_async,, atomic_mr_min_async, atomic_mr_max_async, atomic_mr_sum_async,  atomic_mr_prod_async, atomic_mr_bor_async, atomic_mr_band_async, atomic_mr_bxor_async, atomic_mr_write_async
     );
 
-
     // gen_atomic_mr_op_def!((<T: AsFiType, RT: AsFiType>), (
     //     self,
     //     mr_slice: &MemoryRegionSlice,
@@ -628,7 +621,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
         self.atomic_async_impl(
             buf,
@@ -641,7 +634,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
         )
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -650,11 +643,11 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
     )-> SingleCompletion,
-        atomic_async_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, context), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        atomic_async_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, context), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomic_min_to_async, atomic_max_to_async, atomic_sum_to_async, atomic_prod_to_async, atomic_bor_to_async, atomic_band_to_async, atomic_bxor_to_async, atomic_write_to_async
     );
-    
-    gen_atomic_op_def!((), ( 
+
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -663,12 +656,11 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
     )-> SingleCompletion,
-        atomic_async_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, context), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        atomic_async_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, context), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomic_lor_to_async, atomic_land_to_async, atomic_lxor_to_async
     );
 
-
-    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
     //     self,
     //     buf: &[T],
     //     desc: Option<MemoryRegionDesc<'_>>,
@@ -681,7 +673,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
     //     atomic_min_to_triggered, atomic_max_to_triggered, atomic_sum_to_triggered, atomic_prod_to_triggered, atomic_bor_to_triggered, atomic_band_to_triggered, atomic_bxor_to_triggered
     // );
 
-    // gen_atomic_op_def!((), ( 
+    // gen_atomic_op_def!((), (
     //     self,
     //     buf: &[bool],
     //     desc: Option<MemoryRegionDesc<'_>>,
@@ -702,7 +694,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
         self.atomicv_async_impl(
             ioc,
@@ -715,7 +707,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
         )
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -728,7 +720,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
         atomicv_min_to_async, atomicv_max_to_async, atomicv_sum_to_async, atomicv_prod_to_async, atomicv_bor_to_async, atomicv_band_to_async, atomicv_bxor_to_async, atomicv_write_to_async
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         ioc: &[crate::iovec::Ioc<bool>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -741,7 +733,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
         atomicv_lor_to_async, atomicv_land_to_async, atomicv_lxor_to_async
     );
 
-    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
     //     self,
     //     ioc: &[crate::iovec::Ioc<T>],
     //     desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -754,7 +746,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
     //     atomicv_min_to_triggered, atomicv_max_to_triggered, atomicv_sum_to_triggered, atomicv_prod_to_triggered, atomicv_bor_to_triggered, atomicv_band_to_triggered, atomicv_bxor_to_triggered
     // );
 
-    // gen_atomic_op_def!((), ( 
+    // gen_atomic_op_def!((), (
     //     self,
     //     ioc: &[crate::iovec::Ioc<bool>],
     //     desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -773,12 +765,12 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
         dest_addr: &crate::MappedAddress,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
         self.inject_atomic_async_impl(buf, Some(dest_addr), mem_addr, mapped_key, op)
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         dest_addr: &crate::MappedAddress,
@@ -789,7 +781,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
         atomic_inject_min_to_async, atomic_inject_max_to_async, atomic_inject_sum_to_async, atomic_inject_prod_to_async, atomic_inject_bor_to_async, atomic_inject_band_to_async, atomic_inject_bxor_to_async, atomic_inject_write_to_async
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         dest_addr: &crate::MappedAddress,
@@ -866,7 +858,6 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnlessEp> AsyncAtomicWriteEp for EP {
 }
 
 impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for EP {
-
     unsafe fn atomic_async<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -874,20 +865,12 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for E
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
-        self.atomic_async_impl(
-            buf,
-            desc,
-            None,
-            mem_addr,
-            mapped_key,
-            context,
-            op,
-        )
+        self.atomic_async_impl(buf, desc, None, mem_addr, mapped_key, context, op)
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -895,11 +878,11 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for E
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
     )->SingleCompletion,
-        atomic_async_impl(buf, desc, None, mem_addr, mapped_key, context), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        atomic_async_impl(buf, desc, None, mem_addr, mapped_key, context), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomic_min_async, atomic_max_async, atomic_sum_async, atomic_prod_async, atomic_bor_async, atomic_band_async, atomic_bxor_async, atomic_write_async
     );
-    
-    gen_atomic_op_def!((), ( 
+
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -907,11 +890,11 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for E
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
     )->SingleCompletion,
-        atomic_async_impl(buf, desc, None, mem_addr, mapped_key, context), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        atomic_async_impl(buf, desc, None, mem_addr, mapped_key, context), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomic_lor_async, atomic_land_async, atomic_lxor_async
     );
 
-    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
     //     self,
     //     buf: &[T],
     //     desc: Option<MemoryRegionDesc<'_>>,
@@ -927,11 +910,11 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for E
     //         mapped_key,
     //         Some(context.inner_mut())
     //     ),
-    //     AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+    //     AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
     //     atomic_min_triggered, atomic_max_triggered, atomic_sum_triggered, atomic_prod_triggered, atomic_bor_triggered, atomic_band_triggered, atomic_bxor_triggered
     // );
 
-    // gen_atomic_op_def!((), ( 
+    // gen_atomic_op_def!((), (
     //     self,
     //     buf: &[bool],
     //     desc: Option<MemoryRegionDesc<'_>>,
@@ -947,7 +930,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for E
     //         mapped_key,
     //         Some(context.inner_mut())
     //     ),
-    //     AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+    //     AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
     //     atomic_lor_triggered, atomic_land_triggered, atomic_lxor_triggered
     // );
 
@@ -958,33 +941,25 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for E
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
-        self.atomicv_async_impl(
-            ioc,
-            desc,
-            None,
-            mem_addr,
-            mapped_key,
-            context,
-            op,
-        )
+        self.atomicv_async_impl(ioc, desc, None, mem_addr, mapped_key, context, op)
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
-    )->SingleCompletion, 
+    )->SingleCompletion,
         atomicv_async_impl(ioc, desc, None, mem_addr, mapped_key, context),
-        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomicv_min_async, atomicv_max_async, atomicv_sum_async, atomicv_prod_async, atomicv_bor_async, atomicv_band_async, atomicv_bxor_async, atomicv_write_async
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         ioc: &[crate::iovec::Ioc<bool>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -993,11 +968,11 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for E
         context: &mut Context
     )->SingleCompletion,
         atomicv_async_impl(ioc, desc, None, mem_addr, mapped_key, context),
-        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomicv_lor_async, atomicv_land_async, atomicv_lxor_async
     );
 
-    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
     //     self,
     //     ioc: &[crate::iovec::Ioc<T>],
     //     desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -1006,11 +981,11 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for E
     //     context: &mut TriggeredContext
     // )->SingleCompletion,
     //     atomicv_impl(ioc, desc, None, mem_addr, mapped_key, Some(context.inner_mut())),
-    //     AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+    //     AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
     //     atomicv_min_triggered, atomicv_max_triggered, atomicv_sum_triggered, atomicv_prod_triggered, atomicv_bor_triggered, atomicv_band_triggered, atomicv_bxor_triggered
     // );
 
-    // gen_atomic_op_def!((), ( 
+    // gen_atomic_op_def!((), (
     //     self,
     //     ioc: &[crate::iovec::Ioc<bool>],
     //     desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -1019,7 +994,7 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for E
     //     context: &mut TriggeredContext
     // )->SingleCompletion,
     //     atomicv_impl(ioc, desc, None, mem_addr, mapped_key, Some(context.inner_mut())),
-    //     AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+    //     AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
     //     atomicv_lor_triggered, atomicv_land_triggered, atomicv_lxor_triggered
     // );
     unsafe fn atomic_inject_async<T: AsFiType, RT: AsFiType>(
@@ -1027,31 +1002,30 @@ impl<EP: AsyncAtomicWriteEpImpl + ConnectedEp> ConnectedAsyncAtomicWriteEp for E
         buf: &[T],
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
         self.inject_atomic_async_impl(buf, None, mem_addr, mapped_key, op)
     }
 
-
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey
     )->(),
         inject_atomic_async_impl(buf, None, mem_addr, mapped_key),
-        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomic_inject_min_async, atomic_inject_max_async, atomic_inject_sum_async, atomic_inject_prod_async, atomic_inject_bor_async, atomic_inject_band_async, atomic_inject_bxor_async, atomic_inject_write_async
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         mem_addr: RemoteMemoryAddress<bool>,
         mapped_key: &MappedMemoryRegionKey
     )->(),
         inject_atomic_async_impl(buf, None, mem_addr, mapped_key),
-        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomic_inject_lor_async, atomic_inject_land_async, atomic_inject_lxor_async
     );
 
@@ -1072,7 +1046,7 @@ pub trait AsyncAtomicWriteRemoteMemAddrSliceEp: AsyncAtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut Context
-    ) -> SingleCompletion,   
+    ) -> SingleCompletion,
         (
             buf,
             desc,
@@ -1129,7 +1103,7 @@ pub trait AsyncAtomicWriteRemoteMemAddrSliceEp: AsyncAtomicWriteEp {
     //     dest_addr: &crate::MappedAddress,
     //     dest_slice: &RemoteMemAddrSliceMut<bool>,
     //     context: &mut TriggeredContext
-    // ) -> SingleCompletion,   
+    // ) -> SingleCompletion,
     //     (
     //         buf,
     //         desc,
@@ -1148,7 +1122,7 @@ pub trait AsyncAtomicWriteRemoteMemAddrSliceEp: AsyncAtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut Context
-    ) -> SingleCompletion, 
+    ) -> SingleCompletion,
         (
             ioc,
             desc,
@@ -1327,7 +1301,7 @@ pub trait ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp: ConnectedAsyncAtomicWri
         desc: Option<MemoryRegionDesc<'_>>,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut Context
-    ) -> SingleCompletion,   
+    ) -> SingleCompletion,
         (
             buf,
             desc,
@@ -1381,7 +1355,7 @@ pub trait ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp: ConnectedAsyncAtomicWri
     //     dest_addr: &crate::MappedAddress,
     //     dest_slice: &RemoteMemAddrSliceMut<bool>,
     //     context: &mut TriggeredContext
-    // ) -> SingleCompletion,   
+    // ) -> SingleCompletion,
     //     (
     //         buf,
     //         desc,
@@ -1399,7 +1373,7 @@ pub trait ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp: ConnectedAsyncAtomicWri
         desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut Context
-    ) -> SingleCompletion, 
+    ) -> SingleCompletion,
         (
             ioc,
             desc,
@@ -1452,7 +1426,6 @@ pub trait ConnectedAsyncAtomicWriteRemoteMemAddrSliceEp: ConnectedAsyncAtomicWri
         ),
         atomic_inject_lor_async, atomic_inject_land_async, atomic_inject_lxor_async,, atomic_inject_lor_mr_slice_async, atomic_inject_land_mr_slice_async, atomic_inject_lxor_mr_slice_async
     );
-
 
     // unsafe fn atomic_slice_async<T: AsFiType>(
     //     &self,
@@ -1844,7 +1817,7 @@ macro_rules! gen_conn_atomic_fetch_mr {
 
 pub trait AsyncAtomicFetchEpMrSlice: AsyncAtomicFetchEp {
     gen_atomic_fetch_mr!(
-        fetch_atomic_min_mr_slice_from_async, fetch_atomic_max_mr_slice_from_async, fetch_atomic_sum_mr_slice_from_async, fetch_atomic_prod_mr_slice_from_async, fetch_atomic_bor_mr_slice_from_async, fetch_atomic_band_mr_slice_from_async, fetch_atomic_bxor_mr_slice_from_async, fetch_atomic_write_mr_slice_from_async, fetch_atomic_read_mr_slice_from_async,, 
+        fetch_atomic_min_mr_slice_from_async, fetch_atomic_max_mr_slice_from_async, fetch_atomic_sum_mr_slice_from_async, fetch_atomic_prod_mr_slice_from_async, fetch_atomic_bor_mr_slice_from_async, fetch_atomic_band_mr_slice_from_async, fetch_atomic_bxor_mr_slice_from_async, fetch_atomic_write_mr_slice_from_async, fetch_atomic_read_mr_slice_from_async,,
         fetch_atomic_min_from_async, fetch_atomic_max_from_async, fetch_atomic_sum_from_async, fetch_atomic_prod_from_async, fetch_atomic_bor_from_async, fetch_atomic_band_from_async, fetch_atomic_bxor_from_async, fetch_atomic_write_from_async, fetch_atomic_read_from_async
     );
 }
@@ -1853,7 +1826,7 @@ impl<EP: AsyncAtomicFetchEp> AsyncAtomicFetchEpMrSlice for EP {}
 
 pub trait ConnectedAsyncAtomicFetchEpMrSlice: ConnectedAsyncAtomicFetchEp {
     gen_conn_atomic_fetch_mr!(
-        fetch_atomic_min_mr_slice_async, fetch_atomic_max_mr_slice_async, fetch_atomic_sum_mr_slice_async, fetch_atomic_prod_mr_slice_async, fetch_atomic_bor_mr_slice_async, fetch_atomic_band_mr_slice_async, fetch_atomic_bxor_mr_slice_async, fetch_atomic_write_mr_slice_async, fetch_atomic_read_mr_slice_async,, 
+        fetch_atomic_min_mr_slice_async, fetch_atomic_max_mr_slice_async, fetch_atomic_sum_mr_slice_async, fetch_atomic_prod_mr_slice_async, fetch_atomic_bor_mr_slice_async, fetch_atomic_band_mr_slice_async, fetch_atomic_bxor_mr_slice_async, fetch_atomic_write_mr_slice_async, fetch_atomic_read_mr_slice_async,,
         fetch_atomic_min_async, fetch_atomic_max_async, fetch_atomic_sum_async, fetch_atomic_prod_async, fetch_atomic_bor_async, fetch_atomic_band_async, fetch_atomic_bxor_async, fetch_atomic_write_async, fetch_atomic_read_async
     );
 }
@@ -1863,8 +1836,8 @@ impl<EP: ConnectedAsyncAtomicFetchEp> ConnectedAsyncAtomicFetchEpMrSlice for EP 
 impl<E: AsyncAtomicFetchEpImpl> AsyncAtomicFetchEpImpl for EndpointBase<E, Connected> {}
 impl<E: AsyncAtomicFetchEpImpl> AsyncAtomicFetchEpImpl for EndpointBase<E, Connectionless> {}
 
-impl<EP: AtomicCap + ReadMod, EQ: ?Sized + AsyncReadEq, CQ: AsyncCq + ?Sized>
-    AsyncAtomicFetchEpImpl for EndpointImplBase<EP, EQ, CQ>
+impl<EP: AtomicCap + ReadMod, EQ: ?Sized + AsyncReadEq, CQ: AsyncCq + ?Sized> AsyncAtomicFetchEpImpl
+    for EndpointImplBase<EP, EQ, CQ>
 {
 }
 
@@ -1873,7 +1846,6 @@ impl<I: AtomicCap + ReadMod, STATE: EpState> AsyncAtomicFetchEpImpl for TxContex
 impl<I: AtomicCap + ReadMod, STATE: EpState> AsyncAtomicFetchEpImpl for TxContext<I, STATE> {}
 
 impl<EP: AsyncAtomicFetchEpImpl + ConnlessEp> AsyncAtomicFetchEp for EP {
-
     unsafe fn fetch_atomic_from_async<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -2012,15 +1984,7 @@ impl<EP: AsyncAtomicFetchEpImpl + ConnectedEp> ConnectedAsyncAtomicFetchEp for E
         op: crate::enums::FetchAtomicOp,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
         self.fetch_atomic_async_impl(
-            buf,
-            desc,
-            res,
-            res_desc,
-            None,
-            mem_addr,
-            mapped_key,
-            context,
-            op,
+            buf, desc, res, res_desc, None, mem_addr, mapped_key, context, op,
         )
     }
 
@@ -2066,15 +2030,7 @@ impl<EP: AsyncAtomicFetchEpImpl + ConnectedEp> ConnectedAsyncAtomicFetchEp for E
         op: crate::enums::FetchAtomicOp,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
         self.fetch_atomicv_async_impl(
-            ioc,
-            desc,
-            resultv,
-            res_desc,
-            None,
-            mem_addr,
-            mapped_key,
-            context,
-            op,
+            ioc, desc, resultv, res_desc, None, mem_addr, mapped_key, context, op,
         )
     }
 
@@ -2447,7 +2403,7 @@ pub(crate) trait AsyncAtomicCASImpl: AtomicCASImpl + AsyncTxEp {
 }
 
 pub trait AsyncAtomicCASEp {
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         buf: &[T],
@@ -2464,7 +2420,7 @@ pub trait AsyncAtomicCASEp {
     compare_atomic_swap_to_async, compare_atomic_swap_ne_to_async, compare_atomic_swap_le_to_async, compare_atomic_swap_lt_to_async, compare_atomic_swap_ge_to_async, compare_atomic_swap_gt_to_async, compare_atomic_mswap_to_async
     );
 
-    // gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    // gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     // (
     //     self,
     //     buf: &[T],
@@ -2481,7 +2437,7 @@ pub trait AsyncAtomicCASEp {
     // compare_atomic_swap_to_triggered, compare_atomic_swap_ne_to_triggered, compare_atomic_swap_le_to_triggered, compare_atomic_swap_lt_to_triggered, compare_atomic_swap_ge_to_triggered, compare_atomic_swap_gt_to_triggered, compare_atomic_mswap_to_triggered
     // );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2498,7 +2454,7 @@ pub trait AsyncAtomicCASEp {
     compare_atomicv_swap_to_async, compare_atomicv_swap_ne_to_async, compare_atomicv_swap_le_to_async, compare_atomicv_swap_lt_to_async, compare_atomicv_swap_ge_to_async, compare_atomicv_swap_gt_to_async, compare_atomicv_mswap_to_async
     );
 
-    // gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    // gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     // (
     //     self,
     //     ioc: &[crate::iovec::Ioc<T>],
@@ -2528,7 +2484,7 @@ pub trait AsyncAtomicCASEp {
 }
 
 pub trait ConnectedAsyncAtomicCASEp {
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         buf: &[T],
@@ -2544,7 +2500,7 @@ pub trait ConnectedAsyncAtomicCASEp {
     compare_atomic_swap_async, compare_atomic_swap_ne_async, compare_atomic_swap_le_async, compare_atomic_swap_lt_async, compare_atomic_swap_ge_async, compare_atomic_swap_gt_async, compare_atomic_mswap_async
     );
 
-    // gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    // gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     // (
     //     self,
     //     buf: &[T],
@@ -2560,7 +2516,7 @@ pub trait ConnectedAsyncAtomicCASEp {
     // compare_atomic_swap_triggered, compare_atomic_swap_ne_triggered, compare_atomic_swap_le_triggered, compare_atomic_swap_lt_triggered, compare_atomic_swap_ge_triggered, compare_atomic_swap_gt_triggered, compare_atomic_mswap_triggered
     // );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2576,7 +2532,7 @@ pub trait ConnectedAsyncAtomicCASEp {
     compare_atomicv_swap_async, compare_atomicv_swap_ne_async, compare_atomicv_swap_le_async, compare_atomicv_swap_lt_async, compare_atomicv_swap_ge_async, compare_atomicv_swap_gt_async, compare_atomicv_mswap_async
     );
 
-    // gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    // gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     // (
     //     self,
     //     ioc: &[crate::iovec::Ioc<T>],
@@ -2754,8 +2710,7 @@ impl<I: AtomicCap + WriteMod + ReadMod, STATE: EpState> AsyncAtomicCASImpl
 impl<I: AtomicCap + WriteMod + ReadMod, STATE: EpState> AsyncAtomicCASImpl for TxContext<I, STATE> {}
 
 impl<EP: AsyncAtomicCASImpl + ConnlessEp> AsyncAtomicCASEp for EP {
-
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
             self,
             buf: &[T],
@@ -2786,7 +2741,7 @@ impl<EP: AsyncAtomicCASImpl + ConnlessEp> AsyncAtomicCASEp for EP {
         compare_atomic_swap_to_async, compare_atomic_swap_ne_to_async, compare_atomic_swap_le_to_async, compare_atomic_swap_lt_to_async, compare_atomic_swap_ge_to_async, compare_atomic_swap_gt_to_async, compare_atomic_mswap_to_async
     );
 
-    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     // (
     //         self,
     //         buf: &[T],
@@ -2816,7 +2771,7 @@ impl<EP: AsyncAtomicCASImpl + ConnlessEp> AsyncAtomicCASEp for EP {
     //     compare_atomic_swap_to_triggered, compare_atomic_swap_ne_to_triggered, compare_atomic_swap_le_to_triggered, compare_atomic_swap_lt_to_triggered, compare_atomic_swap_ge_to_triggered, compare_atomic_swap_gt_to_triggered, compare_atomic_mswap_to_triggered
     // );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2847,7 +2802,7 @@ impl<EP: AsyncAtomicCASImpl + ConnlessEp> AsyncAtomicCASEp for EP {
         compare_atomicv_swap_to_async, compare_atomicv_swap_ne_to_async, compare_atomicv_swap_le_to_async, compare_atomicv_swap_lt_to_async, compare_atomicv_swap_ge_to_async, compare_atomicv_swap_gt_to_async, compare_atomicv_mswap_to_async
     );
 
-    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     // (
     //     self,
     //     ioc: &[crate::iovec::Ioc<T>],
@@ -2900,8 +2855,7 @@ impl<EP: AsyncAtomicCASImpl + ConnlessEp> AsyncAtomicCASEp for EP {
 }
 
 impl<EP: AsyncAtomicCASImpl + ConnectedEp> ConnectedAsyncAtomicCASEp for EP {
-
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
             self,
             buf: &[T],
@@ -2930,7 +2884,7 @@ impl<EP: AsyncAtomicCASImpl + ConnectedEp> ConnectedAsyncAtomicCASEp for EP {
         compare_atomic_swap_async, compare_atomic_swap_ne_async, compare_atomic_swap_le_async, compare_atomic_swap_lt_async, compare_atomic_swap_ge_async, compare_atomic_swap_gt_async, compare_atomic_mswap_async
     );
 
-    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     // (
     //         self,
     //         buf: &[T],
@@ -2960,7 +2914,7 @@ impl<EP: AsyncAtomicCASImpl + ConnectedEp> ConnectedAsyncAtomicCASEp for EP {
     //     compare_atomic_swap_to_triggered, compare_atomic_swap_ne_to_triggered, compare_atomic_swap_le_to_triggered, compare_atomic_swap_lt_to_triggered, compare_atomic_swap_ge_to_triggered, compare_atomic_swap_gt_to_triggered, compare_atomic_mswap_to_triggered
     // );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2989,7 +2943,7 @@ impl<EP: AsyncAtomicCASImpl + ConnectedEp> ConnectedAsyncAtomicCASEp for EP {
         compare_atomicv_swap_async, compare_atomicv_swap_ne_async, compare_atomicv_swap_le_async, compare_atomicv_swap_lt_async, compare_atomicv_swap_ge_async, compare_atomicv_swap_gt_async, compare_atomicv_mswap_async
     );
 
-    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    // gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     // (
     //     self,
     //     ioc: &[crate::iovec::Ioc<T>],

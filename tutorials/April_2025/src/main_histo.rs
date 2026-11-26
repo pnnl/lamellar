@@ -2,8 +2,8 @@ use rand::prelude::*; // prelude imports contain common types and traits for the
 use rayon::prelude::*;
 
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use lamellar::active_messaging::prelude::*;

@@ -33,7 +33,7 @@ fn main() {
     let a = LocalLockArray::<f32>::new(&world, m * n, Distribution::Block).block(); //row major -- we will change this into a readonly array after initialization
     let b = LocalLockArray::<f32>::new(&world, n * p, Distribution::Block).block(); //col major -- we will change this into a readonly array after initialization
     let c = LocalLockArray::<f32>::new(&world, m * p, Distribution::Block).block(); //row major
-                                                                                    //initialize
+    //initialize
     let a_init = a
         .dist_iter_mut()
         .enumerate()

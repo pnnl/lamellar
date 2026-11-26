@@ -1,5 +1,6 @@
 use crate::{
-    active_messaging::registered_active_message::{AmId, AMS_EXECS},
+    Darc,
+    active_messaging::registered_active_message::{AMS_EXECS, AmId},
     active_messaging::*,
     barrier::BarrierHandle,
     env_var::config,
@@ -10,21 +11,20 @@ use crate::{
     lamellar_team::{IntoLamellarTeam, LamellarTeam, LamellarTeamRT},
     scheduler::{LamellarTask, ReqId, Scheduler},
     warnings::RuntimeWarning,
-    Darc,
 };
 
 // use crossbeam::utils::CachePadded;
 // use futures_util::StreamExt;
 
-use futures_util::future::join_all;
 use futures_util::StreamExt;
+use futures_util::future::join_all;
 use parking_lot::Mutex;
 use pin_project::{pin_project, pinned_drop};
 use std::collections::{BTreeMap, HashMap};
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Instant;
 use tracing::{trace, warn};
@@ -608,8 +608,7 @@ impl<T: AmDist> LamellarRequest for TaskGroupMultiAmHandle<T> {
         }
         trace!(
             "ready_or_set_waker for sub_id {} returning {}",
-            self.sub_id,
-            ready
+            self.sub_id, ready
         );
         ready
     }
@@ -1038,7 +1037,7 @@ impl LamellarTaskGroup {
         let team = team.into().team.clone();
         let counters = Arc::new(AMCounters::new());
         let cnt = Arc::new(AtomicUsize::new(1)); //this lamellarTaskGroup instance represents 1 handle (even though we maintain a single and multi req handle)
-                                                 // let pending_reqs = Arc::new(Mutex::new(HashSet::new()));
+        // let pending_reqs = Arc::new(Mutex::new(HashSet::new()));
         let req = Arc::new(TaskGroupAmHandleInner {
             cnt: cnt.clone(),
             data: Mutex::new(HashMap::new()),
@@ -1094,13 +1093,13 @@ impl LamellarTaskGroup {
     fn wait_all(&self) {
         RuntimeWarning::BlockingCall("wait_all", "await_all().await").print();
         self.team.lamellae.comm().wait_all(); // we want to wait on operations from all threads
-                                              // println!(
-                                              //     "in task group wait_all mype: {:?} cnt: {:?} {:?} {:?}",
-                                              //     self.team.world_pe,
-                                              //     self.counters.send_req_cnt.load(Ordering::SeqCst),
-                                              //     self.counters.outstanding_reqs.load(Ordering::SeqCst),
-                                              //     self.counters.launched_req_cnt.load(Ordering::SeqCst)
-                                              // );
+        // println!(
+        //     "in task group wait_all mype: {:?} cnt: {:?} {:?} {:?}",
+        //     self.team.world_pe,
+        //     self.counters.send_req_cnt.load(Ordering::SeqCst),
+        //     self.counters.outstanding_reqs.load(Ordering::SeqCst),
+        //     self.counters.launched_req_cnt.load(Ordering::SeqCst)
+        // );
         let mut temp_now = Instant::now();
         let mut orig_reqs = self.counters.send_req_cnt.load(Ordering::SeqCst);
         let mut orig_launched = self.counters.launched_req_cnt.load(Ordering::SeqCst);
@@ -1182,17 +1181,17 @@ impl LamellarTaskGroup {
                 crate::utils::yield_now().await;
                 if temp_now.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
                     println!(
-                    "in task group wait_all mype: {:?} cnt: team {:?} team {:?} tg {:?} tg {:?}",
-                    self.team.world_pe,
-                    self.team.team_counters.send_req_cnt.load(Ordering::SeqCst),
-                    self.team
-                        .team_counters
-                        .outstanding_reqs
-                        .load(Ordering::SeqCst),
-                    self.counters.send_req_cnt.load(Ordering::SeqCst),
-                    self.counters.outstanding_reqs.load(Ordering::SeqCst),
-                    // self.pending_reqs.lock()
-                );
+                        "in task group wait_all mype: {:?} cnt: team {:?} team {:?} tg {:?} tg {:?}",
+                        self.team.world_pe,
+                        self.team.team_counters.send_req_cnt.load(Ordering::SeqCst),
+                        self.team
+                            .team_counters
+                            .outstanding_reqs
+                            .load(Ordering::SeqCst),
+                        self.counters.send_req_cnt.load(Ordering::SeqCst),
+                        self.counters.outstanding_reqs.load(Ordering::SeqCst),
+                        // self.pending_reqs.lock()
+                    );
                     self.team.scheduler.print_status();
                     temp_now = Instant::now();
                 }
@@ -2584,7 +2583,7 @@ impl<T> TypedAmGroupValResult<T> {
             if let Ok(idx) = req.ids.binary_search(&index) {
                 match &req.reqs {
                     BaseAmGroupResult::SinglePeVal(res) => {
-                        return AmGroupResult::Pe(req.pe, &res[idx])
+                        return AmGroupResult::Pe(req.pe, &res[idx]);
                     }
                     BaseAmGroupResult::AllPeVal(res) => {
                         return AmGroupResult::All(TypedAmAllIter::Val(TypedAmAllValIter {
@@ -2592,7 +2591,7 @@ impl<T> TypedAmGroupValResult<T> {
                             cur_pe: 0,
                             req: idx,
                             num_pes: self.num_pes,
-                        }))
+                        }));
                     }
                     _ => unreachable!(),
                 }
@@ -2681,7 +2680,7 @@ impl<T> TypedAmGroupUnitResult<T> {
                             all: res,
                             cur_pe: 0,
                             num_pes: self.num_pes,
-                        }))
+                        }));
                     }
                     _ => unreachable!(),
                 }

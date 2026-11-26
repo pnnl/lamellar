@@ -33,9 +33,9 @@ impl MyPrint for f64 {
 }
 
 enum Cmd {
-    Print,             // no data associated with this variant
-    Create(f64, f64),  // two f64 values associated with this variant
-    Add(Complex),      // a Complex value associated with this variant
+    Print,            // no data associated with this variant
+    Create(f64, f64), // two f64 values associated with this variant
+    Add(Complex),     // a Complex value associated with this variant
 }
 
 impl Cmd {
@@ -48,7 +48,11 @@ impl Cmd {
                 c
             }
             Cmd::Create(re, im) => {
-                println!("Creating new complex number: {} + {}i", re.print(), im.print());
+                println!(
+                    "Creating new complex number: {} + {}i",
+                    re.print(),
+                    im.print()
+                );
                 // error: missing arm construction below
             }
         }

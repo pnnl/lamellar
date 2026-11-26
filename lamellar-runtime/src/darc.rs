@@ -53,8 +53,8 @@ use std::cmp::PartialEq;
 use std::fmt;
 use std::hash::Hash;
 use std::ops::Deref;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Instant;
 use tracing::trace;
 // use std::time::Instant;
@@ -62,6 +62,7 @@ use tracing::trace;
 // //use tracing::*;
 
 use crate::{
+    IdError, LamellarEnv, LamellarTeam,
     active_messaging::{AMCounters, RemotePtr},
     barrier::Barrier,
     env_var::config,
@@ -73,7 +74,6 @@ use crate::{
     lamellar_world::LAMELLAES,
     scheduler::LamellarTask,
     warnings::RuntimeWarning,
-    IdError, LamellarEnv, LamellarTeam,
 };
 
 /// prelude for the darc module
@@ -99,8 +99,9 @@ static DARC_UID_SEQ: std::sync::LazyLock<parking_lot::Mutex<std::collections::Ha
 // PE is resolved through this map instead of translating the sender's virtual address through the lamellae's allocation
 // table: that table can hold a stale entry for an older, already finished Darc that the sender had mapped at the same
 // address (Darc teardown is asynchronous and per PE), and an address lookup would return that dead Darc.
-static LIVE_DARCS: std::sync::LazyLock<parking_lot::RwLock<std::collections::HashMap<(u64, u64), usize>>> =
-    std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashMap::new()));
+static LIVE_DARCS: std::sync::LazyLock<
+    parking_lot::RwLock<std::collections::HashMap<(u64, u64), usize>>,
+> = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashMap::new()));
 
 #[repr(u64)]
 #[derive(PartialEq, Copy, Clone, Debug)]
@@ -463,7 +464,11 @@ impl<T: 'static> DarcInner<T> {
         let team_pe = pe;
         // SAFETY: `index_addr` bounds-checks `team_pe` and yields the address of the usize slot inside the Darc's registered allocation, which is aligned and live; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
         let tot_ref_cnt = unsafe {
-            AtomicUsize::from_ptr(self.total_ref_cnt_slice.index_addr(team_pe).as_mut_ptr::<usize>())
+            AtomicUsize::from_ptr(
+                self.total_ref_cnt_slice
+                    .index_addr(team_pe)
+                    .as_mut_ptr::<usize>(),
+            )
         };
         tot_ref_cnt.fetch_add(amt, Ordering::SeqCst);
         // SAFETY: `index_addr` bounds-checks `team_pe` and yields the address of the usize slot inside the Darc's registered allocation, which is aligned and live; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
@@ -562,7 +567,8 @@ impl<T: 'static> DarcInner<T> {
                     join_all(inner.send_finished()).await;
                 }
                 if !reset && timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
-                    println!("[{:?}][{:?}][WARNING] -- Potential deadlock detected.\n\
+                    println!(
+                        "[{:?}][{:?}][WARNING] -- Potential deadlock detected.\n\
                         The runtime is currently waiting for all remaining references to this distributed object to be dropped.\n\
                         The object is likely a {:?} with {:?} remaining local references and {:?} remaining remote references, ref cnts by pe {:?}\n\
                         An example where this can occur can be found at https://docs.rs/lamellar/latest/lamellar/array/struct.ReadOnlyArray.html#method.into_local_lock\n\
@@ -582,7 +588,8 @@ impl<T: 'static> DarcInner<T> {
                 }
                 if reset && timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout / 2.0
                 {
-                    println!("[{:?}][{:?}][WARNING] -- Sending RestartDrop.\n\
+                    println!(
+                        "[{:?}][{:?}][WARNING] -- Sending RestartDrop.\n\
                         The runtime is currently waiting for all remaining references to this distributed object to be dropped. The object is likely a {:?}\n\
                          with {:?} remaining local references and {:?} remaining remote references, ref cnts by pe {:?}\n\
                         To view backtrace set RUST_LIB_BACKTRACE=1\n\
@@ -1005,7 +1012,10 @@ impl<T> TeamAndItem<T> {
         match self {
             TeamAndItem::Team(team_rt) => {
                 let ptr = Box::into_raw(Box::new(team_rt));
-                (ptr.cast::<DarcInner<LamellarTeamRT>>().cast_const(), ptr.cast::<T>().cast_const())
+                (
+                    ptr.cast::<DarcInner<LamellarTeamRT>>().cast_const(),
+                    ptr.cast::<T>().cast_const(),
+                )
             }
             TeamAndItem::NonTeam(team_darc, item) => (
                 Darc::into_raw_team(team_darc),
@@ -1239,11 +1249,7 @@ impl<T> Darc<T> {
 
 fn calc_padding(addr: usize, align: usize) -> usize {
     let rem = addr % align;
-    if rem == 0 {
-        0
-    } else {
-        align - rem
-    }
+    if rem == 0 { 0 } else { align - rem }
 }
 
 #[lamellar_prof::prof]
@@ -1412,13 +1418,13 @@ impl<T: Send + Sync> Darc<T> {
             let (mut team, item) = team_and_item.into_raw();
             trace!(
                 "team ptr: {:p}, item ptr: {:p}, setting darc inner ptrs, start addr: {:?}",
-                team,
-                item,
-                darc_temp_ptr
+                team, item, darc_temp_ptr
             );
             if team.addr() == item.addr() {
                 // this means we are the world team, so we actually need to point to ourself
-                team = darc_temp_ptr.cast::<DarcInner<LamellarTeamRT>>().cast_const();
+                team = darc_temp_ptr
+                    .cast::<DarcInner<LamellarTeamRT>>()
+                    .cast_const();
             }
             (*darc_temp_ptr).team = team; //&team_rt, //Arc::into_raw(temp_team),
             trace!("darc team ptr addr: {:p}", &(*darc_temp_ptr).team);
@@ -1430,15 +1436,9 @@ impl<T: Send + Sync> Darc<T> {
             (*darc_temp_ptr).uid = uid;
             trace!("my_pe ptr: {:?}", &raw const (*darc_temp_ptr).my_pe);
             (*darc_temp_ptr).my_pe = my_pe;
-            trace!(
-                "num_pes ptr: {:?}",
-                &raw const (*darc_temp_ptr).num_pes
-            );
+            trace!("num_pes ptr: {:?}", &raw const (*darc_temp_ptr).num_pes);
             (*darc_temp_ptr).num_pes = num_pes;
-            trace!(
-                "local_cnt ptr: {:?}",
-                &raw const (*darc_temp_ptr).local_cnt
-            );
+            trace!("local_cnt ptr: {:?}", &raw const (*darc_temp_ptr).local_cnt);
             (*darc_temp_ptr).local_cnt = AtomicUsize::new(1);
             trace!(
                 "total_local_cnt ptr: {:?}",
@@ -1450,10 +1450,7 @@ impl<T: Send + Sync> Darc<T> {
                 &raw const (*darc_temp_ptr).weak_local_cnt
             );
             (*darc_temp_ptr).weak_local_cnt = AtomicUsize::new(0);
-            trace!(
-                "dist_cnt ptr: {:?}",
-                &raw const (*darc_temp_ptr).dist_cnt
-            );
+            trace!("dist_cnt ptr: {:?}", &raw const (*darc_temp_ptr).dist_cnt);
             (*darc_temp_ptr).dist_cnt = AtomicUsize::new(0);
             trace!(
                 "total_dist_cnt ptr: {:?}",
@@ -1980,7 +1977,8 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
                 }
 
                 if timeout.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
-                    println!("[{:?}][WARNING] -- Potential deadlock detected when trying to free distributed object.\n\
+                    println!(
+                        "[{:?}][WARNING] -- Potential deadlock detected when trying to free distributed object.\n\
                         The runtime is currently waiting for all remaining references to this distributed object to be dropped.\n\
                         The current status of the object on each pe is {:?} with {:?} remaining local references and {:?} remaining remote references, ref cnts by pe {:?}\n\
                         the deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
@@ -2009,7 +2007,8 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
                     join_all(self.inner.send_finished()).await;
                 }
                 if timeout.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
-                    println!("[{:?}][WARNING] --- Potential deadlock detected when trying to free distributed object.\n\
+                    println!(
+                        "[{:?}][WARNING] --- Potential deadlock detected when trying to free distributed object.\n\
                         The runtime is currently waiting for all remaining references to this distributed object to be dropped.\n\
                         The current status of the object on each pe is {:?} with {:?} remaining local references and {:?} remaining remote references, ref cnts by pe {:?}\n\
                         the deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
@@ -2099,7 +2098,11 @@ pub struct __NetworkDarc {
 
 impl std::fmt::Debug for __NetworkDarc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "NetworkDarc {{ inner_addr: {:x}, backend: {:?}, orig_world_pe: {:?}, orig_team_pe: {:?} }}", self.inner_addr, self.backend, self.orig_world_pe, self.orig_team_pe)
+        write!(
+            f,
+            "NetworkDarc {{ inner_addr: {:x}, backend: {:?}, orig_world_pe: {:?}, orig_team_pe: {:?} }}",
+            self.inner_addr, self.backend, self.orig_world_pe, self.orig_team_pe
+        )
     }
 }
 

@@ -1,5 +1,5 @@
-use lamellar::array::prelude::*;
 use lamellar::LamellarMemoryRegion;
+use lamellar::array::prelude::*;
 
 #[allow(dead_code)]
 fn initialize_mem_region<T: Dist + std::ops::AddAssign + std::ops::Mul<Output = T>>(

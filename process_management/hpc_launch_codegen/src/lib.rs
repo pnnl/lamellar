@@ -9,7 +9,7 @@
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use syn::{parse_quote, Attribute, ItemFn};
+use syn::{Attribute, ItemFn, parse_quote};
 
 /// Which launcher the generated binary re-executes itself under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,7 +94,10 @@ impl LaunchConfig {
     fn launcher_info(&self) -> (TokenStream, TokenStream) {
         let cp = &self.crate_path;
         match self.launcher {
-            Launcher::Prterun => (quote! {"PRTE_LAUNCHED"}, quote! {#cp::prrte_sys::prterun_path()}),
+            Launcher::Prterun => (
+                quote! {"PRTE_LAUNCHED"},
+                quote! {#cp::prrte_sys::prterun_path()},
+            ),
             Launcher::Srun => (quote! {"SLURM_LOCALID"}, quote! {"srun"}),
         }
     }
@@ -336,10 +339,14 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
         let local = format_ident!("{}", f.local);
         quote! { let mut #local: Option<String> = None; }
     });
-    let extra_reserved: Vec<_> = cfg.extra_flags.iter().map(|f| {
-        let flag = f.flag;
-        quote! { #flag, }
-    }).collect();
+    let extra_reserved: Vec<_> = cfg
+        .extra_flags
+        .iter()
+        .map(|f| {
+            let flag = f.flag;
+            quote! { #flag, }
+        })
+        .collect();
     let extra_parse = cfg.extra_flags.iter().map(|f| {
         let flag = f.flag;
         let local = format_ident!("{}", f.local);
@@ -978,7 +985,13 @@ mod tests {
         let mut out = Vec::new();
         for launcher in [Launcher::Prterun, Launcher::Srun] {
             for with_salloc in [false, true] {
-                let mut c = LaunchConfig::new("hpc_launch", "HPC_LAUNCH", quote! {::hpc_launch}, launcher, with_salloc);
+                let mut c = LaunchConfig::new(
+                    "hpc_launch",
+                    "HPC_LAUNCH",
+                    quote! {::hpc_launch},
+                    launcher,
+                    with_salloc,
+                );
                 out.push(c.clone());
                 c.extra_flags.push(ExtraFlag {
                     flag: "--lamellae",
@@ -1008,7 +1021,16 @@ mod tests {
     fn launch_block_uses_prefix_and_tool_name() {
         let cfg = &cfgs()[1];
         let s = launch_block(cfg, None).to_string();
-        for needle in ["HPC_LAUNCH_NODES", "HPC_LAUNCH_PES", "HPC_LAUNCH_PES_PER_NODE", "HPC_LAUNCH_THREADS", "HPC_LAUNCH_LOG", "HPC_LAUNCH_MAIN_TIME", "hpc_launch: resolved launch parameters", "LAMELLAR_BACKEND"] {
+        for needle in [
+            "HPC_LAUNCH_NODES",
+            "HPC_LAUNCH_PES",
+            "HPC_LAUNCH_PES_PER_NODE",
+            "HPC_LAUNCH_THREADS",
+            "HPC_LAUNCH_LOG",
+            "HPC_LAUNCH_MAIN_TIME",
+            "hpc_launch: resolved launch parameters",
+            "LAMELLAR_BACKEND",
+        ] {
             assert!(s.contains(needle), "missing {needle}");
         }
         assert!(!s.contains("LAMELLAR_NODES"));
@@ -1016,7 +1038,8 @@ mod tests {
 
     #[test]
     fn expand_main_and_test_parse() {
-        let func: ItemFn = syn::parse_quote! { fn main() -> Result<(), String> { println!("hi"); Ok(()) } };
+        let func: ItemFn =
+            syn::parse_quote! { fn main() -> Result<(), String> { println!("hi"); Ok(()) } };
         for cfg in cfgs() {
             let body = default_main_body(&cfg, &func);
             let ts = expand_main(&cfg, &func, body);
@@ -1029,17 +1052,39 @@ mod tests {
 
     #[test]
     fn pes_only_defaults_pes_per_node_for_prterun_only() {
-        let prterun = LaunchConfig::new("hpc_launch", "HPC_LAUNCH", quote! {::hpc_launch}, Launcher::Prterun, false);
-        let srun = LaunchConfig::new("hpc_launch", "HPC_LAUNCH", quote! {::hpc_launch}, Launcher::Srun, false);
+        let prterun = LaunchConfig::new(
+            "hpc_launch",
+            "HPC_LAUNCH",
+            quote! {::hpc_launch},
+            Launcher::Prterun,
+            false,
+        );
+        let srun = LaunchConfig::new(
+            "hpc_launch",
+            "HPC_LAUNCH",
+            quote! {::hpc_launch},
+            Launcher::Srun,
+            false,
+        );
         let p = launch_block(&prterun, None).to_string();
         assert!(p.contains("SLURM_JOB_NUM_NODES"));
         assert!(p.contains("(Some (p) , None , None)"));
-        assert!(!launch_block(&srun, None).to_string().contains("SLURM_JOB_NUM_NODES"));
+        assert!(
+            !launch_block(&srun, None)
+                .to_string()
+                .contains("SLURM_JOB_NUM_NODES")
+        );
     }
 
     #[test]
     fn srun_test_detection_matches_main() {
-        let cfg = LaunchConfig::new("hpc_launch", "HPC_LAUNCH", quote! {::hpc_launch}, Launcher::Srun, false);
+        let cfg = LaunchConfig::new(
+            "hpc_launch",
+            "HPC_LAUNCH",
+            quote! {::hpc_launch},
+            Launcher::Srun,
+            false,
+        );
         let t: ItemFn = syn::parse_quote! { fn my_test() {} };
         let s = expand_test(&cfg, &t).to_string();
         assert!(s.contains("SLURM_LOCALID"));

@@ -1,7 +1,7 @@
 // use itertools::Itertools;
 use lamellar::active_messaging::prelude::*;
 use lamellar::array::prelude::*;
-use rand::{distr::Distribution, rngs::StdRng, SeedableRng};
+use rand::{SeedableRng, distr::Distribution, rngs::StdRng};
 use std::time::Instant;
 
 use tracing_subscriber::fmt;

@@ -12,14 +12,14 @@ use async_task::{Builder, Runnable};
 use core_affinity::CoreId;
 use crossbeam_deque::Worker;
 use rand::prelude::*;
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::panic;
 use std::pin::Pin;
 use std::process;
 use std::sync::Arc;
-use std::cell::Cell;
-use std::sync::{LazyLock, OnceLock};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::{LazyLock, OnceLock};
 use std::task::Context;
 use std::task::Poll;
 use tracing::{Instrument, debug, trace, trace_span};
@@ -666,10 +666,11 @@ impl LamellarExecutor for WorkStealing {
         if let Some(runnable) = ret {
             runnable.run();
         } else if let Some(hook) = self.progress_hook.0.get()
-            && !IN_PROGRESS_HOOK.replace(true) {
-                hook();
-                IN_PROGRESS_HOOK.set(false);
-            }
+            && !IN_PROGRESS_HOOK.replace(true)
+        {
+            hook();
+            IN_PROGRESS_HOOK.set(false);
+        }
     }
 
     fn set_progress_hook(&self, hook: ProgressHook) {

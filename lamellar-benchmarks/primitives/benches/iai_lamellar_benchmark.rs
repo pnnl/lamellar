@@ -1,7 +1,7 @@
 use iai::black_box;
 use lamellar::active_messaging::prelude::*;
 use lamellar::array::prelude::*;
-use rand::{distr::Distribution, rngs::StdRng, SeedableRng};
+use rand::{SeedableRng, distr::Distribution, rngs::StdRng};
 use std::sync::OnceLock;
 
 // Test constants
@@ -15,9 +15,7 @@ static WORLD: OnceLock<LamellarWorld> = OnceLock::new();
 
 // Helper function to get or create the world
 fn get_world() -> &'static LamellarWorld {
-    WORLD.get_or_init(|| {
-        lamellar::LamellarWorldBuilder::new().build()
-    })
+    WORLD.get_or_init(|| lamellar::LamellarWorldBuilder::new().build())
 }
 
 // Test world creation separately
@@ -62,7 +60,7 @@ fn benchmark_readonly_array_creation() {
 fn benchmark_single_atomic_add() {
     let world = get_world();
     let array = create_atomic_array(world, SMALL_ARRAY_SIZE);
-    
+
     let _result = black_box(array.add(0, 1).block());
 }
 
@@ -70,11 +68,11 @@ fn benchmark_single_atomic_add() {
 fn benchmark_batch_atomic_add() {
     let world = get_world();
     let array = create_atomic_array(world, MEDIUM_ARRAY_SIZE);
-    
+
     let mut rng: StdRng = SeedableRng::seed_from_u64(42);
     let range = rand::distr::Uniform::new(0, MEDIUM_ARRAY_SIZE).expect("nonempty index range");
     let indices: Vec<usize> = range.sample_iter(&mut rng).take(NUM_UPDATES).collect();
-    
+
     let _result = black_box(array.batch_add(&indices, 1).block());
 }
 
@@ -82,7 +80,7 @@ fn benchmark_batch_atomic_add() {
 fn benchmark_array_load() {
     let world = get_world();
     let array = create_atomic_array(world, SMALL_ARRAY_SIZE);
-    
+
     let _result = black_box(array.load(0).block());
 }
 
@@ -90,7 +88,7 @@ fn benchmark_array_load() {
 fn benchmark_array_store() {
     let world = get_world();
     let array = create_atomic_array(world, SMALL_ARRAY_SIZE);
-    
+
     let _result = black_box(array.store(0, 42).block());
 }
 
@@ -98,7 +96,7 @@ fn benchmark_array_store() {
 fn benchmark_array_compare_swap() {
     let world = get_world();
     let array = create_atomic_array(world, SMALL_ARRAY_SIZE);
-    
+
     let _result = black_box(array.compare_exchange(0, 0, 1).block());
 }
 
@@ -106,7 +104,7 @@ fn benchmark_array_compare_swap() {
 fn benchmark_array_fetch_add() {
     let world = get_world();
     let array = create_atomic_array(world, SMALL_ARRAY_SIZE);
-    
+
     let _result = black_box(array.fetch_add(0, 1).block());
 }
 
@@ -114,7 +112,7 @@ fn benchmark_array_fetch_add() {
 fn benchmark_readonly_array_access() {
     let world = get_world();
     let array = create_read_only_array(world, SMALL_ARRAY_SIZE);
-    
+
     let _result = black_box(array.load(0).block());
 }
 
@@ -128,7 +126,7 @@ fn benchmark_world_barrier() {
 fn benchmark_array_len() {
     let world = get_world();
     let array = create_atomic_array(world, MEDIUM_ARRAY_SIZE);
-    
+
     let _len = black_box(array.len());
 }
 
@@ -136,7 +134,7 @@ fn benchmark_array_len() {
 fn benchmark_array_team() {
     let world = get_world();
     let array = create_atomic_array(world, MEDIUM_ARRAY_SIZE);
-    
+
     let _team = black_box(array.team());
 }
 
@@ -144,7 +142,7 @@ fn benchmark_array_team() {
 fn benchmark_array_num_pes() {
     let world = get_world();
     let array = create_atomic_array(world, SMALL_ARRAY_SIZE);
-    
+
     let _num_pes = black_box(array.num_pes());
 }
 
@@ -152,7 +150,7 @@ fn benchmark_array_num_pes() {
 fn benchmark_sequential_operations() {
     let world = get_world();
     let array = create_atomic_array(world, SMALL_ARRAY_SIZE);
-    
+
     // Perform a sequence of operations
     let _store = black_box(array.store(0, 10).block());
     let _load = black_box(array.load(0).block());
@@ -176,7 +174,7 @@ fn benchmark_world_num_pes() {
 fn benchmark_array_sub() {
     let world = get_world();
     let array = create_atomic_array(world, SMALL_ARRAY_SIZE);
-    
+
     let _result = black_box(array.sub(0, 1).block());
 }
 
@@ -184,7 +182,7 @@ fn benchmark_array_sub() {
 fn benchmark_array_fetch_sub() {
     let world = get_world();
     let array = create_atomic_array(world, SMALL_ARRAY_SIZE);
-    
+
     let _result = black_box(array.fetch_sub(0, 1).block());
 }
 

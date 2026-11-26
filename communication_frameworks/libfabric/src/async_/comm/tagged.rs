@@ -1,6 +1,7 @@
 use crate::async_::ep::{AsyncRxEp, AsyncTxEp};
 use crate::async_::xcontext::{RxContext, RxContextImpl, TxContext, TxContextImpl};
 // use crate::async_::xcontext::{RxContext, RxContextImpl, TxContext, TxContextImpl};
+use crate::Context;
 use crate::comm::tagged::{TagRecvEpImpl, TagSendEpImpl};
 use crate::conn_ep::ConnectedEp;
 use crate::connless_ep::ConnlessEp;
@@ -9,13 +10,12 @@ use crate::infocapsoptions::{RecvMod, SendMod, TagCap};
 use crate::mr::{MemoryRegionDesc, MemoryRegionSlice, MemoryRegionSliceMut};
 use crate::msg::{MsgTagged, MsgTaggedConnected, MsgTaggedConnectedMut, MsgTaggedMut};
 use crate::utils::Either;
-use crate::Context;
 use crate::{
+    MappedAddress,
     async_::{cq::AsyncCq, eq::AsyncReadEq},
     cq::SingleCompletion,
     enums::{TaggedRecvMsgOptions, TaggedSendMsgOptions},
     ep::EndpointBase,
-    MappedAddress,
 };
 
 use super::while_try_again;
@@ -118,7 +118,6 @@ pub trait AsyncTagRecvEp {
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>>;
 }
 
-
 pub trait AsyncTagRecvEpMrSlice: AsyncTagRecvEp {
     fn trecv_mr_slice_from_async<'a, T>(
         &self,
@@ -129,11 +128,18 @@ pub trait AsyncTagRecvEpMrSlice: AsyncTagRecvEp {
         ctx: &mut Context,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
         let desc = mr_slice.desc();
-        self.trecv_from_async(mr_slice.as_mut_slice(), Some(desc), mapped_addr, tag, ignore, ctx)
+        self.trecv_from_async(
+            mr_slice.as_mut_slice(),
+            Some(desc),
+            mapped_addr,
+            tag,
+            ignore,
+            ctx,
+        )
     }
 }
 
-impl<EP: AsyncTagRecvEp>  AsyncTagRecvEpMrSlice for EP{}
+impl<EP: AsyncTagRecvEp> AsyncTagRecvEpMrSlice for EP {}
 
 pub trait ConnectedAsyncTagRecvEp {
     fn trecv_async<T>(
@@ -468,7 +474,13 @@ pub trait AsyncTagSendEpMrSlice: AsyncTagSendEp {
         tag: u64,
         ctx: &mut Context,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
-        self.tsend_to_async(mr_slice.as_slice() , Some(mr_slice.desc()), mapped_addr, tag, ctx)
+        self.tsend_to_async(
+            mr_slice.as_slice(),
+            Some(mr_slice.desc()),
+            mapped_addr,
+            tag,
+            ctx,
+        )
     }
 
     fn tinject_mr_slice_to_async<T>(
@@ -477,7 +489,7 @@ pub trait AsyncTagSendEpMrSlice: AsyncTagSendEp {
         mapped_addr: &MappedAddress,
         tag: u64,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.tinject_to_async(mr_slice.as_slice() , mapped_addr, tag)
+        self.tinject_to_async(mr_slice.as_slice(), mapped_addr, tag)
     }
 
     fn tinjectdata_mr_slice_to_async<T>(
@@ -487,7 +499,7 @@ pub trait AsyncTagSendEpMrSlice: AsyncTagSendEp {
         mapped_addr: &MappedAddress,
         tag: u64,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.tinjectdata_to_async(mr_slice.as_slice() , data, mapped_addr, tag)
+        self.tinjectdata_to_async(mr_slice.as_slice(), data, mapped_addr, tag)
     }
 }
 
@@ -500,7 +512,7 @@ pub trait ConnectedAsyncTagSendEpMrSlice: ConnectedAsyncTagSendEp {
         tag: u64,
         ctx: &mut Context,
     ) -> impl std::future::Future<Output = Result<SingleCompletion, crate::error::Error>> {
-        self.tsend_async(mr_slice.as_slice() , Some(mr_slice.desc()), tag, ctx)
+        self.tsend_async(mr_slice.as_slice(), Some(mr_slice.desc()), tag, ctx)
     }
 
     fn tinject_mr_slice_async<T>(
@@ -508,7 +520,7 @@ pub trait ConnectedAsyncTagSendEpMrSlice: ConnectedAsyncTagSendEp {
         mr_slice: &MemoryRegionSlice,
         tag: u64,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.tinject_async(mr_slice.as_slice() , tag)
+        self.tinject_async(mr_slice.as_slice(), tag)
     }
 
     fn tinjectdata_mr_slice_async<T>(
@@ -517,7 +529,7 @@ pub trait ConnectedAsyncTagSendEpMrSlice: ConnectedAsyncTagSendEp {
         data: u64,
         tag: u64,
     ) -> impl std::future::Future<Output = Result<(), crate::error::Error>> {
-        self.tinjectdata_async(mr_slice.as_slice() , data, tag)
+        self.tinjectdata_async(mr_slice.as_slice(), data, tag)
     }
 }
 

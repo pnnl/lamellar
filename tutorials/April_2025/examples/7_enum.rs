@@ -1,14 +1,13 @@
-
 // Enums provided a way to define a type by enumerating its possible values.
 // Rust enums are similar to algebraic data types in functional languages, such as Haskell.
-enum Cmd{
-    Print, // no data associated with this variant
+enum Cmd {
+    Print,            // no data associated with this variant
     Create(f64, f64), // two f64 values associated with this variant
-    Add(Complex), // a Complex value associated with this variant
+    Add(Complex),     // a Complex value associated with this variant
 }
 
 //We can also define methods for enums
-impl Cmd{
+impl Cmd {
     fn execute(&self, c: Complex) -> Complex {
         // Pattern matching on enums is a powerful feature of Rust, and is used in many places.
         // The rust compiler will emit an error if all possible values are not matched
@@ -18,11 +17,21 @@ impl Cmd{
                 c
             }
             Cmd::Create(re, im) => {
-                println!("Creating new complex number: {} + {}i", re.print(), im.print());
-                Complex{re: *re, im: *im}
+                println!(
+                    "Creating new complex number: {} + {}i",
+                    re.print(),
+                    im.print()
+                );
+                Complex { re: *re, im: *im }
             }
             Cmd::Add(other) => {
-                println!("Adding complex numbers: {} + {}i and {} + {}i", c.re.print(), c.im.print(), other.re.print(), other.im.print());
+                println!(
+                    "Adding complex numbers: {} + {}i and {} + {}i",
+                    c.re.print(),
+                    c.im.print(),
+                    other.re.print(),
+                    other.im.print()
+                );
                 c + *other
             }
         }
@@ -43,7 +52,7 @@ impl MyPrint for Cmd {
 // Rust enums can also be parameterized with generic types
 enum Option<T> {
     Some(T), // This is a variant of the enum MyOption that takes a single generic type T (any type can be used here)
-    None, // This would indicate that the enum is empty
+    None,    // This would indicate that the enum is empty
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -55,7 +64,7 @@ struct Complex {
 //The Add trait has a single required function "add"
 impl std::ops::Add for Complex {
     type Output = Self; // this is a trait "associated type" another type of generic within Rust
-                        // in this example we are specifying a generic type called "Output" and setting each to "Self" which is data structure this trait is being implemented for
+    // in this example we are specifying a generic type called "Output" and setting each to "Self" which is data structure this trait is being implemented for
     fn add(self, other: Self) -> Self::Output {
         //The associated type is used to specify the return of the add function
         Complex {
@@ -79,7 +88,7 @@ impl MyPrint for Complex {
 // can implement for external types
 impl MyPrint for f64 {
     fn print(&self) -> String {
-        //only show four decimal places 
+        //only show four decimal places
         format!("{:.4}", self)
     }
 }

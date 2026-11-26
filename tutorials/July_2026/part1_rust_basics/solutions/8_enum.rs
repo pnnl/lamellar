@@ -44,7 +44,11 @@ impl Cmd {
                 c
             }
             Cmd::Create(re, im) => {
-                println!("Creating new complex number: {} + {}i", re.print(), im.print());
+                println!(
+                    "Creating new complex number: {} + {}i",
+                    re.print(),
+                    im.print()
+                );
                 Complex { re: *re, im: *im }
             }
             Cmd::Add(other) => {

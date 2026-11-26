@@ -6,18 +6,18 @@ use std::{
 };
 
 use futures_util::{
-    stream::{Collect, FuturesOrdered},
     StreamExt,
+    stream::{Collect, FuturesOrdered},
 };
 use pin_project::pin_project;
 
 use crate::{
+    AmHandle, AtomicFetchOpHandle, Dist, LamellarTask, OneSidedMemoryRegion,
     active_messaging::LocalAmHandle,
     array::LamellarByteArray,
     lamellae::{RdmaGetBufferHandle, RdmaGetHandle, RdmaGetIntoBufferHandle},
     memregion::{AsLamellarBuffer, LamellarBuffer},
     warnings::RuntimeWarning,
-    AmHandle, AtomicFetchOpHandle, Dist, LamellarTask, OneSidedMemoryRegion,
 };
 
 /// Handle returned by single-element array RDMA get operations.

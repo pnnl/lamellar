@@ -1,8 +1,3 @@
-use crate::lamellae::shmem_lamellae::atomic::{ShmemAtomicCompareExchangeFuture, ShmemAtomicFetchFuture, ShmemAtomicFuture};
-#[cfg(feature = "enable-libfabric-safe-basic")]
-use crate::lamellae::libfabric_safe_basic_lamellae::atomic::{
-    LibfabricSafeBasicAtomicCompareExchangeFuture, LibfabricSafeBasicAtomicFetchFuture, LibfabricSafeBasicAtomicFuture,
-};
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::atomic::{
     LibfabricBasicAtomicCompareExchangeFuture, LibfabricBasicAtomicFetchFuture,
@@ -10,8 +5,12 @@ use crate::lamellae::libfabric_basic_lamellae::atomic::{
 };
 #[cfg(feature = "enable-libfabric")]
 use crate::lamellae::libfabric_lamellae::atomic::{
-    LibfabricAtomicCompareExchangeFuture, LibfabricAtomicFetchFuture,
-    LibfabricAtomicFuture,
+    LibfabricAtomicCompareExchangeFuture, LibfabricAtomicFetchFuture, LibfabricAtomicFuture,
+};
+#[cfg(feature = "enable-libfabric-safe-basic")]
+use crate::lamellae::libfabric_safe_basic_lamellae::atomic::{
+    LibfabricSafeBasicAtomicCompareExchangeFuture, LibfabricSafeBasicAtomicFetchFuture,
+    LibfabricSafeBasicAtomicFuture,
 };
 #[cfg(feature = "enable-rofi-c")]
 use crate::lamellae::rofi_c_lamellae::atomic::RofiCAtomicFuture;
@@ -19,27 +18,33 @@ use crate::lamellae::rofi_c_lamellae::atomic::RofiCAtomicFuture;
 use crate::lamellae::rofi_c_lamellae::atomic::{
     RofiCAtomicCompareExchangeFuture, RofiCAtomicFetchFuture,
 };
+use crate::lamellae::shmem_lamellae::atomic::{
+    ShmemAtomicCompareExchangeFuture, ShmemAtomicFetchFuture, ShmemAtomicFuture,
+};
 #[cfg(feature = "enable-ucx-basic")]
 use crate::lamellae::ucx_basic_lamellae::atomic::UcxBasicAtomicCompareExchangeFuture;
+#[cfg(feature = "enable-ucx-basic")]
+use crate::lamellae::ucx_basic_lamellae::atomic::{
+    UcxBasicAtomicFetchFuture, UcxBasicAtomicFuture,
+};
 #[cfg(feature = "enable-ucx")]
 use crate::lamellae::ucx_lamellae::atomic::UcxAtomicCompareExchangeFuture;
-#[cfg(feature = "enable-ucx-basic")]
-use crate::lamellae::ucx_basic_lamellae::atomic::{UcxBasicAtomicFetchFuture, UcxBasicAtomicFuture};
 #[cfg(feature = "enable-ucx")]
 use crate::lamellae::ucx_lamellae::atomic::{UcxAtomicFetchFuture, UcxAtomicFuture};
 use crate::{
+    LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::{
+        CommAllocAddr,
         local_lamellae::atomic::{
             LocalAtomicCompareExchangeFuture, LocalAtomicFetchFuture, LocalAtomicFuture,
         },
         shmem_dist_emu_lamellae::atomic::{
-            ShmemDistEmuAtomicCompareExchangeFuture, ShmemDistEmuAtomicFetchFuture, ShmemDistEmuAtomicFuture,
+            ShmemDistEmuAtomicCompareExchangeFuture, ShmemDistEmuAtomicFetchFuture,
+            ShmemDistEmuAtomicFuture,
         },
-        CommAllocAddr,
     },
     scheduler::Scheduler,
-    LamellarTask, Remote,
 };
 
 pub(crate) fn atomic_type_supported<T: 'static>() -> bool {
@@ -60,7 +65,7 @@ use pin_project::pin_project;
 use std::{
     cmp::PartialEq,
     pin::Pin,
-    sync::{atomic::*, Arc},
+    sync::{Arc, atomic::*},
     task::{Context, Poll},
 };
 // pub(crate) trait NetworkAtomic {
@@ -768,55 +773,23 @@ pub(crate) fn net_atomic_compare_exchange<T: Copy + 'static>(
         if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u8>() {
             typed_atomic_compare_exchange::<u8, T>(current, new, dst_addr.as_ptr::<u8>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u16>() {
-            typed_atomic_compare_exchange::<u16, T>(
-                current,
-                new,
-                dst_addr.as_ptr::<u16>(),
-            )
+            typed_atomic_compare_exchange::<u16, T>(current, new, dst_addr.as_ptr::<u16>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u32>() {
-            typed_atomic_compare_exchange::<u32, T>(
-                current,
-                new,
-                dst_addr.as_ptr::<u32>(),
-            )
+            typed_atomic_compare_exchange::<u32, T>(current, new, dst_addr.as_ptr::<u32>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u64>() {
-            typed_atomic_compare_exchange::<u64, T>(
-                current,
-                new,
-                dst_addr.as_ptr::<u64>(),
-            )
+            typed_atomic_compare_exchange::<u64, T>(current, new, dst_addr.as_ptr::<u64>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<usize>() {
-            typed_atomic_compare_exchange::<usize, T>(
-                current,
-                new,
-                dst_addr.as_ptr::<usize>(),
-            )
+            typed_atomic_compare_exchange::<usize, T>(current, new, dst_addr.as_ptr::<usize>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i8>() {
             typed_atomic_compare_exchange::<i8, T>(current, new, dst_addr.as_ptr::<i8>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i16>() {
-            typed_atomic_compare_exchange::<i16, T>(
-                current,
-                new,
-                dst_addr.as_ptr::<i16>(),
-            )
+            typed_atomic_compare_exchange::<i16, T>(current, new, dst_addr.as_ptr::<i16>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i32>() {
-            typed_atomic_compare_exchange::<i32, T>(
-                current,
-                new,
-                dst_addr.as_ptr::<i32>(),
-            )
+            typed_atomic_compare_exchange::<i32, T>(current, new, dst_addr.as_ptr::<i32>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i64>() {
-            typed_atomic_compare_exchange::<i64, T>(
-                current,
-                new,
-                dst_addr.as_ptr::<i64>(),
-            )
+            typed_atomic_compare_exchange::<i64, T>(current, new, dst_addr.as_ptr::<i64>())
         } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<isize>() {
-            typed_atomic_compare_exchange::<isize, T>(
-                current,
-                new,
-                dst_addr.as_ptr::<isize>(),
-            )
+            typed_atomic_compare_exchange::<isize, T>(current, new, dst_addr.as_ptr::<isize>())
         } else {
             panic!("Unsupported atomic operation type");
         }

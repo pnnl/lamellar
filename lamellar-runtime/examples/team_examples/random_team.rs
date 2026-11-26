@@ -7,7 +7,7 @@
 use lamellar::{ActiveMessaging, IdError, LamellarArch, LamellarTeam};
 use rand::seq::SliceRandom;
 // use rand::thread_rng;
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{SeedableRng, rngs::StdRng};
 
 //----------------- Recursive Active Message -----------------//
 #[lamellar::AmData(Clone, Debug)]

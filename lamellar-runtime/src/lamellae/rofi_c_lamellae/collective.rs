@@ -14,8 +14,10 @@
 //! the rooted ones is a rank in that team.
 
 use crate::{
+    AsLamellarBuffer, LamellarBuffer, LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::{
+        CollectiveOpKind,
         collective::{
             BroadcastInput, CollectiveAllGatherIntoBufferOpFuture,
             CollectiveAllGatherIntoBufferOpHandle, CollectiveAllGatherOpFuture,
@@ -39,11 +41,9 @@ use crate::{
             CommAllocCollectiveReduceScatter, CommAllocCollectiveScatter, ReduceOp,
             RootOrLamellarBuffer, RootSrcOrLamellarBuffer, ScatterInput,
         },
-        CollectiveOpKind,
     },
     scheduler::Scheduler,
     warnings::RuntimeWarning,
-    AsLamellarBuffer, LamellarBuffer, LamellarTask, Remote,
 };
 
 use super::{fabric::RofiCAlloc, rofi::RofiCCollectiveReq, rofi::rofi_c_collective_post};
@@ -92,7 +92,12 @@ impl<R: Send + 'static> RofiCCollectiveFuture<R> {
 
     fn start(&mut self) {
         if !self.started {
-            self.req = Some(self.op.as_mut().expect("collective already finished").post());
+            self.req = Some(
+                self.op
+                    .as_mut()
+                    .expect("collective already finished")
+                    .post(),
+            );
             self.started = true;
         }
     }
@@ -113,7 +118,10 @@ impl<R: Send + 'static> RofiCCollectiveFuture<R> {
     }
 
     fn result(&mut self) -> R {
-        self.op.take().expect("collective already finished").finish()
+        self.op
+            .take()
+            .expect("collective already finished")
+            .finish()
     }
 
     pub(crate) fn block(mut self) -> R {

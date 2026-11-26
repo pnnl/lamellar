@@ -1,10 +1,10 @@
 use std::marker::PhantomData;
 
 use crate::{
+    AsFiType, Context, FI_ADDR_UNSPEC, MappedAddress,
     enums::{AtomicOp, AtomicOperation, CompareAtomicOp, FetchAtomicOp},
     iovec::{self, RemoteMemAddrAtomicVec},
     mr::MemoryRegionDesc,
-    AsFiType, Context, MappedAddress, FI_ADDR_UNSPEC,
 };
 
 pub struct Msg<'a> {

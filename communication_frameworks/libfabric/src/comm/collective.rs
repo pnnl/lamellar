@@ -2,6 +2,8 @@ use std::marker::PhantomData;
 
 use super::message::extract_raw_addr_and_ctx;
 use super::message::extract_raw_ctx;
+use crate::AsFiType;
+use crate::Context;
 use crate::cq::ReadCq;
 use crate::enums;
 use crate::enums::CollectiveOptions;
@@ -18,8 +20,6 @@ use crate::mcast::MultiCastGroup;
 use crate::mr::MemoryRegionDesc;
 use crate::trigger::TriggeredContext;
 use crate::utils::check_error;
-use crate::AsFiType;
-use crate::Context;
 
 pub(crate) trait CollectiveEpImpl: AsTypedFid<EpRawFid> {
     fn barrier_impl(

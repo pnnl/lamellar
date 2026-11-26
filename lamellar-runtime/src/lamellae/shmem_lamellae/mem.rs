@@ -6,12 +6,11 @@ use crate::{
     config,
     env_var::HeapMode,
     lamellae::{
-        calc_alloc_padding_size_align,
+        AllocationType, calc_alloc_padding_size_align,
         comm::{
-            error::{AllocError, AllocResult},
             CommAlloc, CommAllocAddr, CommAllocInner, CommMem,
+            error::{AllocError, AllocResult},
         },
-        AllocationType,
     },
     lamellar_alloc::LamellarAlloc,
 };
@@ -140,7 +139,9 @@ impl CommMem for ShmemComm {
     //#[tracing::instrument(skip(self), level = "debug")]
     fn alloc_pool(&self, min_size: usize) {
         if config().heap_mode == HeapMode::Static {
-            panic!("Error: alloc_pool should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable");
+            panic!(
+                "Error: alloc_pool should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable"
+            );
         }
         // local: pools are carved from the symmetric rt reservation, no collective needed
         if !self.grow_rt_pool(min_size) {

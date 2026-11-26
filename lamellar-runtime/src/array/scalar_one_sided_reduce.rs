@@ -218,8 +218,16 @@ mod tests {
     fn lanes_reduce_matches_a_sequential_fold_for_integers() {
         for len in [0usize, 1, 7, 8, 9, 15, 16, 17, 100, 1003] {
             let v: Vec<u64> = (0..len as u64).map(|i| i * 3 + 1).collect();
-            assert_eq!(reduce_lanes(&v, |a, b| a + b), v.iter().copied().reduce(|a, b| a + b), "sum, len {len}");
-            assert_eq!(reduce_lanes(&v, |a, b| a.max(b)), v.iter().copied().reduce(|a, b| a.max(b)), "max, len {len}");
+            assert_eq!(
+                reduce_lanes(&v, |a, b| a + b),
+                v.iter().copied().reduce(|a, b| a + b),
+                "sum, len {len}"
+            );
+            assert_eq!(
+                reduce_lanes(&v, |a, b| a.max(b)),
+                v.iter().copied().reduce(|a, b| a.max(b)),
+                "max, len {len}"
+            );
         }
     }
 
@@ -228,7 +236,11 @@ mod tests {
         // small integers: every partial sum is exactly representable, so reassociating cannot change the result
         for len in [0usize, 1, 7, 8, 9, 64, 1001] {
             let v: Vec<f64> = (0..len).map(|i| (i % 5) as f64).collect();
-            assert_eq!(reduce_lanes(&v, |a, b| a + b), v.iter().copied().reduce(|a, b| a + b), "len {len}");
+            assert_eq!(
+                reduce_lanes(&v, |a, b| a + b),
+                v.iter().copied().reduce(|a, b| a + b),
+                "len {len}"
+            );
         }
     }
 }

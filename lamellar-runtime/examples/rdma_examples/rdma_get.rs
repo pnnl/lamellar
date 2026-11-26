@@ -24,9 +24,9 @@ fn main() {
             .alloc_shared_mem_region::<u8>(SHARED_MEM_REGION_LEN)
             .block();
         let shared_mem_region_slice = unsafe { shared_mem_region.as_slice() }; //we can unwrap because we know shared_mem_region is local
-                                                                               // instatiates a local shared_mem_region whos memory is registered with
-                                                                               // the underlying network device, so that it can be used
-                                                                               // as the src buffer in a put or as the dst buffer in a get
+        // instatiates a local shared_mem_region whos memory is registered with
+        // the underlying network device, so that it can be used
+        // as the src buffer in a put or as the dst buffer in a get
         let data = world.alloc_one_sided_mem_region::<u8>(SHARED_MEM_REGION_LEN);
         let data_slice = unsafe { data.as_mut_slice() }; //we can unwrap because we know data is local
         for elem in data_slice.iter_mut() {

@@ -1,13 +1,16 @@
-
-
 pub mod sync_;
 
 pub mod sync_fetch_atomic {
     use libfabric::iovec::RemoteMemAddrAtomicVec;
     use libfabric::msg::{MsgFetchAtomic, MsgFetchAtomicConnected};
-    use libfabric::{cq::WaitCq, enums::FetchAtomicOp, infocapsoptions::InfoCaps, iovec::{Ioc, IocMut}};
+    use libfabric::{
+        cq::WaitCq,
+        enums::FetchAtomicOp,
+        infocapsoptions::InfoCaps,
+        iovec::{Ioc, IocMut},
+    };
 
-    use crate::sync_::tests::{handshake, handshake_connectionless, Either};
+    use crate::sync_::tests::{Either, handshake, handshake_connectionless};
 
     fn fetch_atomic(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
@@ -29,7 +32,6 @@ pub mod sync_fetch_atomic {
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
-
         let desc0 = Some(mr.descriptor());
         let desc1 = Some(mr.descriptor());
         // let mapped_addr = ofi.mapped_addr.clone();
@@ -39,7 +41,7 @@ pub mod sync_fetch_atomic {
             // let (mem0, mem1) = op_mem.split_at_mut(256);
             let mem0_range = 0_usize..256;
             let mem1_range = 256_usize..512;
-            let ack_range = 512_usize..512+512;
+            let ack_range = 512_usize..512 + 512;
 
             // let (bool_mem0, bool_mem1) = bool_reg_mem.split_at_mut(256);
             ofi.fetch_atomic(
@@ -249,7 +251,7 @@ pub mod sync_fetch_atomic {
         } else {
             let mut expected = vec![2; 256];
             // Recv a completion ack
-            ofi.recv(512..1024,  false);
+            ofi.recv(512..1024, false);
             ofi.cq_type.rx_cq().sread(1, -1).unwrap();
             assert_eq!(&ofi.reg_mem.borrow()[..256], &expected);
             // Send completion ack
@@ -261,7 +263,7 @@ pub mod sync_fetch_atomic {
             ofi.recv(512..1024, false);
             ofi.cq_type.rx_cq().sread(1, -1).unwrap();
             assert_eq!(&ofi.reg_mem.borrow()[..256], &expected);
-            
+
             ofi.send(512..1024, None, false);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
 
@@ -269,7 +271,7 @@ pub mod sync_fetch_atomic {
             // Recv a completion ack
             ofi.recv(512..1024, false);
             ofi.cq_type.rx_cq().sread(1, -1).unwrap();
-            
+
             assert_eq!(&ofi.reg_mem.borrow()[..256], &expected);
             ofi.send(512..1024, None, false);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
@@ -304,8 +306,6 @@ pub mod sync_fetch_atomic {
     // fn conn_fetch_atomic1() {
     //     fetch_atomic(false, "conn_fetch_atomic0", true);
     // }
-
-
 
     fn fetch_atomicmsg(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
@@ -345,7 +345,7 @@ pub mod sync_fetch_atomic {
                 IocMut::from_slice(write_mems.0),
                 IocMut::from_slice(write_mems.1),
             ];
-            let ack_range = 512_usize..512+512;
+            let ack_range = 512_usize..512 + 512;
             // let read_range = 0_usize..256;
             // let write_range = 256_usize..512;
 
@@ -436,8 +436,7 @@ pub mod async_fetch_atomic {
     use libfabric::iovec::{Ioc, IocMut, RemoteMemAddrAtomicVec};
     use libfabric::msg::{MsgFetchAtomic, MsgFetchAtomicConnected};
 
-    use crate::async_::{handshake, handshake_connectionless, Either};
-
+    use crate::async_::{Either, handshake, handshake_connectionless};
 
     fn fetch_atomic(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
@@ -460,7 +459,6 @@ pub mod async_fetch_atomic {
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
-
         let desc0 = Some(mr.descriptor());
         let desc1 = Some(mr.descriptor());
 
@@ -468,7 +466,7 @@ pub mod async_fetch_atomic {
             let mut expected: Vec<_> = vec![1; 256];
             let mem0_range = 0_usize..256;
             let mem1_range = 256_usize..512;
-            let ack_range = 512_usize..512+512;
+            let ack_range = 512_usize..512 + 512;
 
             ofi.fetch_atomic(
                 mem0_range.clone(),
@@ -633,7 +631,6 @@ pub mod async_fetch_atomic {
 
             assert_eq!(&ofi.reg_mem.borrow()[mem1_range.clone()], &expected);
 
-
             expected = vec![2; 256];
             let mut borrow = ofi.reg_mem.borrow_mut();
             let (read_mem, write_mem) = borrow.split_at_mut(256);
@@ -647,7 +644,6 @@ pub mod async_fetch_atomic {
                 IocMut::from_slice(write_mems.0),
                 IocMut::from_slice(&mut write_mems.1[..128]),
             ];
-
 
             let descs = [mr.descriptor(), mr.descriptor()];
             let res_descs = [mr.descriptor(), mr.descriptor()];
@@ -724,7 +720,6 @@ pub mod async_fetch_atomic {
     //     fetch_atomic(false, "conn_fetch_atomic0", true);
     // }
 
-
     fn fetch_atomicmsg(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().atomic()))
@@ -762,7 +757,7 @@ pub mod async_fetch_atomic {
                 IocMut::from_slice(write_mems.0),
                 IocMut::from_slice(write_mems.1),
             ];
-            let ack_range = 512_usize..512+512;
+            let ack_range = 512_usize..512 + 512;
             // let read_range = 0_usize..256;
             // let write_range = 256_usize..512;
 

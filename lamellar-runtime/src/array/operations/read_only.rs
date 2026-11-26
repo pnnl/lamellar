@@ -74,7 +74,7 @@ pub trait ReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn load<'a>(&self, index: usize) -> ArrayFetchOpHandle<T> {
         let dummy_val = self.inner_array().dummy_val(); //we dont actually do anything with this except satisfy apis;
-                                                        // let array = self.inner_array();
+        // let array = self.inner_array();
         self.inner_array()
             .initiate_batch_fetch_op_2(
                 dummy_val,
@@ -202,7 +202,7 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn load<'a>(&self, index: usize) -> ArrayFetchOpHandle<T> {
         let dummy_val = self.inner_array().dummy_val(); //we dont actually do anything with this except satisfy apis;
-                                                        // let array = self.inner_array();
+        // let array = self.inner_array();
         self.inner_array()
             .initiate_batch_fetch_op_2(
                 dummy_val,

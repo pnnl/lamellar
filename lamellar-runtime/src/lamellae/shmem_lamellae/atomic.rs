@@ -1,15 +1,15 @@
 use crate::{
+    LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::{
+        CommAllocAddr, CommAllocAtomic,
         comm::atomic::{
             AtomicCompareExchangeFuture, AtomicCompareExchangeOpHandle, AtomicFetchOpFuture,
             AtomicFetchOpHandle, AtomicOp, AtomicOpFuture, AtomicOpHandle,
         },
         shmem_lamellae::fabric::{OneSidedShmemAlloc, ShmemAlloc},
-        CommAllocAddr, CommAllocAtomic,
     },
     warnings::RuntimeWarning,
-    LamellarTask, Remote,
 };
 
 use super::Scheduler;
@@ -20,11 +20,11 @@ use std::{
     mem::MaybeUninit,
     pin::Pin,
     sync::{
-        atomic::{
-            AtomicI16, AtomicI32, AtomicI64, AtomicI8, AtomicIsize, AtomicU16, AtomicU32,
-            AtomicU64, AtomicU8, AtomicUsize, Ordering,
-        },
         Arc,
+        atomic::{
+            AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU16, AtomicU32,
+            AtomicU64, AtomicUsize, Ordering,
+        },
     },
     task::{Context, Poll},
 };
@@ -306,7 +306,8 @@ impl<T: Remote> ShmemAtomicFetchFuture<T> {
 
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
         self.exec_op();
-        self.scheduler.ready_task(unsafe { self.result.assume_init() })
+        self.scheduler
+            .ready_task(unsafe { self.result.assume_init() })
     }
 }
 

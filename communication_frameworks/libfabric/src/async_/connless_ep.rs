@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 
 use crate::{
-    av::{AddressVectorBase, AVSyncMode},
+    av::{AVSyncMode, AddressVectorBase},
     ep::{Connectionless, EndpointBase, EndpointImplBase, UninitConnectionless},
     eq::ReadEq,
     fid::{AsRawTypedFid, AsTypedFid, EpRawFid},
@@ -23,7 +23,7 @@ pub trait ConnlessEp {}
 impl<EP: AsTypedFid<EpRawFid>> ConnlessEp for ConnectionlessEndpointBase<EP> {}
 
 impl<E> UninitConnectionlessEndpointBase<EndpointImplBase<E, dyn AsyncReadEq, dyn AsyncCq>> {
-    pub fn enable<Mode: AVSyncMode,EQ: ?Sized + ReadEq + 'static>(
+    pub fn enable<Mode: AVSyncMode, EQ: ?Sized + ReadEq + 'static>(
         self,
         av: &AddressVectorBase<Mode, EQ>,
     ) -> Result<

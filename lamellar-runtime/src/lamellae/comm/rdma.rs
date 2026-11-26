@@ -1,8 +1,3 @@
-use crate::lamellae::shmem_lamellae::rdma::{ShmemFuture, ShmemGetBufferFuture, ShmemGetFuture, ShmemGetIntoBufferFuture};
-#[cfg(feature = "enable-libfabric-safe-basic")]
-use crate::lamellae::libfabric_safe_basic_lamellae::rdma::{
-    LibfabricSafeBasicGetBufferFuture, LibfabricSafeBasicGetFuture, LibfabricSafeBasicGetIntoBufferFuture, LibfabricSafeBasicPutFuture,
-};
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::rdma::{
     LibfabricBasicGetBufferFuture, LibfabricBasicGetFuture, LibfabricBasicGetIntoBufferFuture,
@@ -10,12 +5,19 @@ use crate::lamellae::libfabric_basic_lamellae::rdma::{
 };
 #[cfg(feature = "enable-libfabric")]
 use crate::lamellae::libfabric_lamellae::rdma::{
-    LibfabricGetBufferFuture, LibfabricGetFuture, LibfabricGetIntoBufferFuture,
-    LibfabricPutFuture,
+    LibfabricGetBufferFuture, LibfabricGetFuture, LibfabricGetIntoBufferFuture, LibfabricPutFuture,
+};
+#[cfg(feature = "enable-libfabric-safe-basic")]
+use crate::lamellae::libfabric_safe_basic_lamellae::rdma::{
+    LibfabricSafeBasicGetBufferFuture, LibfabricSafeBasicGetFuture,
+    LibfabricSafeBasicGetIntoBufferFuture, LibfabricSafeBasicPutFuture,
 };
 #[cfg(feature = "enable-rofi-c")]
 use crate::lamellae::rofi_c_lamellae::rdma::{
     RofiCGetBufferFuture, RofiCGetFuture, RofiCGetIntoBufferFuture, RofiCPutFuture,
+};
+use crate::lamellae::shmem_lamellae::rdma::{
+    ShmemFuture, ShmemGetBufferFuture, ShmemGetFuture, ShmemGetIntoBufferFuture,
 };
 #[cfg(feature = "enable-ucx-basic")]
 use crate::lamellae::ucx_basic_lamellae::rdma::{
@@ -26,18 +28,19 @@ use crate::lamellae::ucx_lamellae::rdma::{
     UcxGetBufferFuture, UcxGetFuture, UcxGetIntoBufferFuture, UcxPutFuture,
 };
 use crate::{
+    LamellarTask,
     active_messaging::AMCounters,
     lamellae::{
+        Scheduler,
         local_lamellae::rdma::{
             LocalFuture, LocalGetBufferFuture, LocalGetFuture, LocalGetIntoBufferFuture,
         },
         shmem_dist_emu_lamellae::rdma::{
-            ShmemDistEmuFuture, ShmemDistEmuGetBufferFuture, ShmemDistEmuGetFuture, ShmemDistEmuGetIntoBufferFuture,
+            ShmemDistEmuFuture, ShmemDistEmuGetBufferFuture, ShmemDistEmuGetFuture,
+            ShmemDistEmuGetIntoBufferFuture,
         },
-        Scheduler,
     },
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
-    LamellarTask,
 };
 
 use enum_dispatch::enum_dispatch;

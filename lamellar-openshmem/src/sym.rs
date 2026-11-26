@@ -67,8 +67,14 @@ impl Sym {
     /// starts on a page). A tail that is not a whole word is simply not addressable by atomics.
     pub(crate) unsafe fn new(bytes: SharedMemoryRegion<u8>) -> Result<Self, String> {
         let len = bytes.len();
-        let w32 = bytes.sub_region(0..len & !3).try_cast::<u32>().map_err(|e| e.to_string())?;
-        let w64 = bytes.sub_region(0..len & !7).try_cast::<u64>().map_err(|e| e.to_string())?;
+        let w32 = bytes
+            .sub_region(0..len & !3)
+            .try_cast::<u32>()
+            .map_err(|e| e.to_string())?;
+        let w64 = bytes
+            .sub_region(0..len & !7)
+            .try_cast::<u64>()
+            .map_err(|e| e.to_string())?;
         Ok(Self { bytes, w32, w64 })
     }
 
@@ -103,12 +109,21 @@ impl Sym {
     /// Collective all-reduce over `len` elements of `T` at byte `off`, across every PE holding the region. `None` if `off`
     /// is not a multiple of `size_of::<T>()` or `len` is 0 (the caller then needs another path). All PEs must call it
     /// with the same arguments. The source elements must lie inside the region and not change during the call.
-    pub(crate) unsafe fn allreduce<T: lamellar::Remote>(&self, off: usize, len: usize, op: ReduceKind) -> Option<Vec<T>> {
+    pub(crate) unsafe fn allreduce<T: lamellar::Remote>(
+        &self,
+        off: usize,
+        len: usize,
+        op: ReduceKind,
+    ) -> Option<Vec<T>> {
         let sz = std::mem::size_of::<T>();
         if sz == 0 || off % sz != 0 || len == 0 {
             return None;
         }
-        let v = self.bytes.sub_region(off..off + len * sz).try_cast::<T>().ok()?;
+        let v = self
+            .bytes
+            .sub_region(off..off + len * sz)
+            .try_cast::<T>()
+            .ok()?;
         Some(match op {
             ReduceKind::Sum => v.sum_all(0, len).block(),
             ReduceKind::Prod => v.prod_all(0, len).block(),

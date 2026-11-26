@@ -40,7 +40,7 @@ fn main() {
     let a = LocalLockArray::<f32>::new(&world, m * n, Distribution::Block).block(); //row major
     let b = LocalLockArray::<f32>::new(&world, n * p, Distribution::Block).block(); //col major
     let c = AtomicArray::<f32>::new(&world, m * p, Distribution::Block).block(); //row major
-                                                                                 //initialize
+    //initialize
     a.dist_iter_mut()
         .enumerate()
         .for_each(|(i, x)| *x = i as f32)
@@ -116,7 +116,7 @@ fn main() {
                     .take(blocksize) // we only need to take blocksize columns
                     .collect::<Vec<_>>()
                     .await; //gather local memory regions containing each columns data
-                            //need to store the submatrix in a contiguous memory segment for use with the MatrixMultiply library
+                //need to store the submatrix in a contiguous memory segment for use with the MatrixMultiply library
                 let mut b_block_vec = vec![0.0; blocksize * blocksize];
                 for (j, col) in b_block.iter().enumerate() {
                     //(index, LocalMemRegion)
@@ -124,7 +124,8 @@ fn main() {
                     b_block_col.copy_from_slice(col.as_slice());
                 }
                 let b_block_vec = Arc::new(b_block_vec); //we will be sharing this submatrix in multiple tasks
-                                                         //--------------
+                
+                //--------------
 
                 for i_blk in 0..m_blks_pe {
                     // iterate of the local submatrix rows of a

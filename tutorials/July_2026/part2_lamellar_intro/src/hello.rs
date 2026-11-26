@@ -6,10 +6,6 @@ use lamellar::active_messaging::prelude::*;
 #[lamellar::main]
 fn main() {
     let world = LamellarWorldBuilder::new().build();
-    println!(
-        "Hello from PE {:?} of {:?}",
-        world.my_pe(),
-        world.num_pes()
-    );
+    println!("Hello from PE {:?} of {:?}", world.my_pe(), world.num_pes());
     world.barrier();
 }

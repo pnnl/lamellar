@@ -322,11 +322,13 @@ impl InnerCQ {
             let mut min_size = 0;
             for pe in 0..self.num_pes {
                 if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock()
-                    && alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
-                        info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
-                        do_alloc = true;
-                        min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
-                    }
+                    && alloc_buf[0].cmd == Cmd::Alloc
+                    && alloc_buf[0].check_hash()
+                {
+                    info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
+                    do_alloc = true;
+                    min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
+                }
             }
             if do_alloc {
                 info!(
@@ -372,16 +374,17 @@ impl InnerCQ {
             }
             for s in 0..N {
                 if let Some(mut send_buf) = self.send_buffer[dst * N + s].try_lock()
-                    && send_buf[0].cmd == Cmd::Free {
-                        debug!("cleanup_transfers: freeing data for dst({dst}) slot({s})");
-                        if send_buf[0].dsize > 0 {
-                            let _alloc = self
-                                .comm
-                                .local_rt_alloc_from_local_addr(send_buf[0].daddr)
-                                .expect("failed to find local alloc from addr");
-                        }
-                        send_buf[0] = **self.clear_cmd;
+                    && send_buf[0].cmd == Cmd::Free
+                {
+                    debug!("cleanup_transfers: freeing data for dst({dst}) slot({s})");
+                    if send_buf[0].dsize > 0 {
+                        let _alloc = self
+                            .comm
+                            .local_rt_alloc_from_local_addr(send_buf[0].daddr)
+                            .expect("failed to find local alloc from addr");
                     }
+                    send_buf[0] = **self.clear_cmd;
+                }
             }
         }
     }
@@ -550,21 +553,19 @@ impl InnerCQ {
             for pe in 0..self.num_pes {
                 if pe == self.my_pe {
                     while !my_alloc_buf[0].check_hash() || my_alloc_buf[0].cmd != Cmd::Clear {
-                        if my_alloc_buf[0].cmd == Cmd::Alloc
-                            && my_alloc_buf[0].daddr > alloc_id {
-                                new_alloc = true;
-                                break;
-                            }
+                        if my_alloc_buf[0].cmd == Cmd::Alloc && my_alloc_buf[0].daddr > alloc_id {
+                            new_alloc = true;
+                            break;
+                        }
                         crate::utils::yield_now().await;
                     }
                 } else {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Clear {
-                        if alloc_buf[0].cmd == Cmd::Alloc
-                            && alloc_buf[0].daddr > alloc_id {
-                                new_alloc = true;
-                                break;
-                            }
+                        if alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].daddr > alloc_id {
+                            new_alloc = true;
+                            break;
+                        }
                         crate::utils::yield_now().await;
                     }
                 }

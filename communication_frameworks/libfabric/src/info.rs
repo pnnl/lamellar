@@ -3,6 +3,8 @@ use std::{collections::VecDeque, ffi::CString, marker::PhantomData, sync::atomic
 use libfabric_sys::FI_SOURCE;
 
 use crate::{
+    Context, Context1, Context2, ContextType, FI_ADDR_NOTAVAIL, FI_ADDR_UNSPEC, MappedAddress,
+    RawMappedAddress,
     domain::{DomainAttr, DomainBase},
     enums::{
         AddressFormat, AddressVectorType, DomainCaps, EndpointType, Mode, MrMode, Progress,
@@ -16,8 +18,6 @@ use crate::{
     trigger::{TriggeredContext, TriggeredContext1, TriggeredContext2, TriggeredContextType},
     utils::check_error,
     xcontext::{MsgOrder, RxCaps, RxCompOrder, TxCaps, TxCompOrder},
-    Context, Context1, Context2, ContextType, MappedAddress, RawMappedAddress, FI_ADDR_NOTAVAIL,
-    FI_ADDR_UNSPEC,
 };
 
 #[derive(Clone, Debug)]
@@ -571,7 +571,11 @@ impl<T> InfoEntry<T> {
         } else {
             None
         };
-        let handle = if unsafe {(*c_info).handle.is_null()} {None} else {unsafe{Some((*c_info).handle as usize)}};
+        let handle = if unsafe { (*c_info).handle.is_null() } {
+            None
+        } else {
+            unsafe { Some((*c_info).handle as usize) }
+        };
         Self {
             ctx_id: AtomicUsize::new(0),
             caps: InfoCapsImpl::from(caps),

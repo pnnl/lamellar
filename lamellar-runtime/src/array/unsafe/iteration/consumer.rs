@@ -6,8 +6,8 @@ use crate::array::r#unsafe::private::UnsafeArrayInner;
 
 use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 
 impl UnsafeArrayInner {
     pub(crate) fn sched_static<C, AmO, O, I>(&self, cons: C) -> C::Handle

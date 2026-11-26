@@ -3,8 +3,8 @@ use std::{
     mem::MaybeUninit,
     ops::{Range, RangeFrom, RangeFull, RangeTo},
     sync::{
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     task::Poll,
 };
@@ -19,21 +19,20 @@ use tracing::{debug, trace};
 use crate::config;
 use crate::{
     lamellae::{
-        calc_alloc_padding_size_align,
+        AllocError, AllocResult, AllocationType, AtomicOp, CollectiveOpKind, CommAlloc,
+        CommAllocAddr, CommAllocInner, FabricError, FabricResult, calc_alloc_padding_size_align,
         collective::{
             AllReduceOp, ReduceOp, RootOrSliceMut, RootSrcOrSliceMut, RootSrcSliceOrNone,
         },
         decode_padding, decode_ref_count, decode_ref_count_and_padding, decrement_ref_count,
-        encode_ref_count_and_padding, get_ref_count, increment_ref_count, AllocError, AllocResult,
-        AllocationType, AtomicOp, CollectiveOpKind, CommAlloc, CommAllocAddr, CommAllocInner,
-        FabricError, FabricResult,
+        encode_ref_count_and_padding, get_ref_count, increment_ref_count,
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
 
 #[cfg(feature = "enable-on-node-shmem")]
 use crate::lamellae::shmem_utils::{
-    attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem, ShmemSegment,
+    ShmemSegment, attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem,
 };
 
 /// # Safety
@@ -593,7 +592,13 @@ impl Ofi {
 
         let num_pes = my_pmi.ranks().len();
         // which PEs share this node, so the executor threads of co-located PEs do not all pin to the same cores
-        crate::scheduler::placement::record_node_pes(my_pmi.ranks_on_node(my_pmi.node()).into_iter().map(|pe| pe as usize).collect());
+        crate::scheduler::placement::record_node_pes(
+            my_pmi
+                .ranks_on_node(my_pmi.node())
+                .into_iter()
+                .map(|pe| pe as usize)
+                .collect(),
+        );
         // PMI (and the caller) may already have started threads. Environment defaults belong to the launcher,
         // before child exec; fabric initialization only validates the cache configuration (see comm::ofi_mr_cache).
         crate::lamellae::comm::ofi_mr_cache::configure_mr_cache_monitor(my_pmi.rank());
@@ -624,7 +629,10 @@ impl Ofi {
             (*(*hints).ep_attr).type_ = libfabric_sys::fi_ep_type_FI_EP_RDM;
             (*(*hints).domain_attr).threading = libfabric_sys::fi_threading_FI_THREAD_DOMAIN;
             // (*(*hints).domain_attr).control_progress = libfabric_sys::fi_progress_FI_PROGRESS_AUTO as u8;
-            libfabric_sys::compat::set_domain_data_progress((*hints).domain_attr, libfabric_sys::fi_progress_FI_PROGRESS_MANUAL);
+            libfabric_sys::compat::set_domain_data_progress(
+                (*hints).domain_attr,
+                libfabric_sys::fi_progress_FI_PROGRESS_MANUAL,
+            );
             (*(*hints).domain_attr).mr_mode = (libfabric_sys::FI_MR_PROV_KEY
                 | libfabric_sys::FI_MR_VIRT_ADDR
                 | libfabric_sys::FI_MR_ALLOCATED
@@ -930,8 +938,11 @@ impl Ofi {
         }
         let address_bytes = unsafe {
             let mut len = 0;
-            let ret =
-                libfabric_sys::inlined_fi_getname(&raw mut (*ep).fid, std::ptr::null_mut(), &raw mut len);
+            let ret = libfabric_sys::inlined_fi_getname(
+                &raw mut (*ep).fid,
+                std::ptr::null_mut(),
+                &raw mut len,
+            );
             if ret != -(libfabric_sys::FI_ETOOSMALL as i32) {
                 eprintln!("Error getting endpoint name: {}", ret);
                 Err(FabricError::InitError(-ret as u32))?;
@@ -1138,22 +1149,12 @@ impl Ofi {
             avail &= if ret != 0 { false } else { true };
         } else {
             let ret = unsafe {
-                libfabric_sys::inlined_fi_atomicvalid(
-                    cg.ep,
-                    data_type,
-                    fi_op,
-                    &raw mut count,
-                )
+                libfabric_sys::inlined_fi_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
             };
             avail &= if ret != 0 { false } else { true };
 
             let ret = unsafe {
-                libfabric_sys::inlined_fi_fetch_atomicvalid(
-                    cg.ep,
-                    data_type,
-                    fi_op,
-                    &raw mut count,
-                )
+                libfabric_sys::inlined_fi_fetch_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
             };
             avail &= if ret != 0 { false } else { true };
         }
@@ -1351,9 +1352,7 @@ impl Ofi {
             if ret != 0 {
                 panic!("Error registering memory for MC group: {}", ret);
             }
-            cg.wait_for_join_event(
-                (&raw mut ctx).cast::<libc::c_void>(),
-            );
+            cg.wait_for_join_event((&raw mut ctx).cast::<libc::c_void>());
             mc.assume_init()
         };
         Arc::new(RawMcGroup {
@@ -1365,7 +1364,12 @@ impl Ofi {
 
     /// `token`: what the on-node backing hands to same-node peers through this exchange (the xpmem segid; 0 = nothing).
     /// It is appended to the slot at compile time under `enable-on-node-shmem`, so every PE uses the same slot size.
-    fn build_local_mr_info_bytes(&self, mem: &[u8], mr: *mut libfabric_sys::fid_mr, token: u64) -> Vec<u8> {
+    fn build_local_mr_info_bytes(
+        &self,
+        mem: &[u8],
+        mr: *mut libfabric_sys::fid_mr,
+        token: u64,
+    ) -> Vec<u8> {
         let addr = if unsafe { (*(*self.comm_group.info_entry).domain_attr).mr_mode }
             & (libfabric_sys::FI_MR_VIRT_ADDR | libfabric_sys::compat::FI_MR_BASIC) as i32
             != 0
@@ -1449,12 +1453,15 @@ impl Ofi {
 
     fn decode_remote_mem_info(&self, chunk: &[u8]) -> RemoteMemAddressInfo {
         let addr_len = unsafe {
-            *chunk[chunk.len() - std::mem::size_of::<usize>()..].as_ptr().cast::<u64>()
+            *chunk[chunk.len() - std::mem::size_of::<usize>()..]
+                .as_ptr()
+                .cast::<u64>()
         };
         let key_addr = unsafe {
             *chunk[chunk.len() - std::mem::size_of::<usize>() - std::mem::size_of::<u64>()
                 ..chunk.len() - std::mem::size_of::<usize>()]
-                .as_ptr().cast::<u64>()
+                .as_ptr()
+                .cast::<u64>()
         };
         let mut key = chunk
             [..chunk.len() - std::mem::size_of::<usize>() - std::mem::size_of::<u64>()]
@@ -1685,8 +1692,12 @@ impl Ofi {
         let allocs = self.runtime_allocs.read();
         for (inner_alloc, alloc) in allocs.iter() {
             if let Some(addr) = alloc.try_malloc(size, align) {
-                let alloc =
-                    inner_alloc.rt_alloc(alloc.clone(), addr - inner_alloc.start(), padding, size)?;
+                let alloc = inner_alloc.rt_alloc(
+                    alloc.clone(),
+                    addr - inner_alloc.start(),
+                    padding,
+                    size,
+                )?;
                 trace!(
                     "new rt alloc (Ofi pool): 0x{:x}-0x{:x} {} {} {:?}",
                     addr,
@@ -1783,7 +1794,8 @@ impl Ofi {
             return Ok(());
         }
         // SAFETY: `mr` is a valid registered MR (fn contract) and `comm_group.ep` is the live endpoint opened at start-up.
-        let ret = unsafe { libfabric_sys::inlined_fi_mr_bind(mr, &raw mut (*self.comm_group.ep).fid, 0) };
+        let ret =
+            unsafe { libfabric_sys::inlined_fi_mr_bind(mr, &raw mut (*self.comm_group.ep).fid, 0) };
         if ret != 0 {
             eprintln!("Error binding memory region to endpoint: {}", ret);
             // SAFETY: `mr` is a valid MR (fn contract) and is not used again after this error path.
@@ -1897,7 +1909,8 @@ impl Ofi {
         };
 
         #[cfg(feature = "enable-on-node-shmem")]
-        let (mem, mem_base_ptr, mut same_node_bases, mut same_node_segments, token) = if self.disable_on_node_shmem
+        let (mem, mem_base_ptr, mut same_node_bases, mut same_node_segments, token) = if self
+            .disable_on_node_shmem
         {
             let mmap = memmap2::MmapOptions::new()
                 .len(aligned_size)
@@ -2002,8 +2015,17 @@ impl Ofi {
         );
         #[cfg(feature = "enable-on-node-shmem")]
         if !self.disable_on_node_shmem && use_xpmem() {
-            let tokens: Vec<u64> = (0..self.num_pes).map(|pe| tokens.get(&pe).copied().unwrap_or(0)).collect();
-            attach_xpmem_peers(&mut same_node_bases, &mut same_node_segments, &self.same_node_pes, &tokens, aligned_size, self.my_pe);
+            let tokens: Vec<u64> = (0..self.num_pes)
+                .map(|pe| tokens.get(&pe).copied().unwrap_or(0))
+                .collect();
+            attach_xpmem_peers(
+                &mut same_node_bases,
+                &mut same_node_segments,
+                &self.same_node_pes,
+                &tokens,
+                aligned_size,
+                self.my_pe,
+            );
         }
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let _ = tokens;
@@ -2632,8 +2654,13 @@ unsafe impl Sync for LibfabricBasicAlloc {}
 impl std::fmt::Debug for LibfabricBasicAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
-                .load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(
+                self.mem
+                    .ref_cnt_ptr(self.fabric_ref_cnt_offset, 0)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+            .load(Ordering::SeqCst)
         };
 
         let mut temp = f.debug_struct("LibfabricBasicAlloc");
@@ -2662,8 +2689,13 @@ impl std::fmt::Debug for LibfabricBasicAlloc {
         );
         if let AllocTable::Runtime(_, _, _) = &self.alloc_table {
             let rt_ref_count = unsafe {
-                AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
-                    .load(Ordering::SeqCst)
+                AtomicUsize::from_ptr(
+                    self.mem
+                        .ref_cnt_ptr(self.rt_ref_cnt_offset, 1)
+                        .cast_mut()
+                        .cast::<usize>(),
+                )
+                .load(Ordering::SeqCst)
             };
             let padding = decode_padding(rt_ref_count);
             let rt_ref_count = decode_ref_count(rt_ref_count);
@@ -2689,7 +2721,12 @@ impl Clone for LibfabricBasicAlloc {
             self.increment_rt_ref_count();
         }
         get_ref_count(unsafe {
-            AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
+            AtomicUsize::from_ptr(
+                self.mem
+                    .ref_cnt_ptr(self.fabric_ref_cnt_offset, 0)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
         });
         trace!(target: "libfabric-sys", "Cloned LibfabricBasicAlloc: {:?}", self);
         Self {
@@ -2833,8 +2870,14 @@ impl LibfabricBasicAlloc {
         };
 
         unsafe {
-            AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
-                .store(encoded, Ordering::SeqCst);
+            AtomicUsize::from_ptr(
+                alloc
+                    .mem
+                    .ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+            .store(encoded, Ordering::SeqCst);
         }
         debug!(target: "libfabric-sys", "Created LibfabricBasic allocation: {:?}", alloc);
 
@@ -2910,8 +2953,14 @@ impl LibfabricBasicAlloc {
         };
 
         unsafe {
-            AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>())
-                .store(encoded, Ordering::SeqCst);
+            AtomicUsize::from_ptr(
+                alloc
+                    .mem
+                    .ref_cnt_ptr(alloc.rt_ref_cnt_offset, 1)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+            .store(encoded, Ordering::SeqCst);
         }
 
         debug!(target: "libfabric-sys", "Created LibfabricBasic rt-allocation: {:?}", alloc);
@@ -2931,7 +2980,13 @@ impl LibfabricBasicAlloc {
             - std::mem::size_of::<AtomicUsize>();
 
         let encoded_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(ref_cnt_offset, 1).cast_mut().cast::<usize>()).load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(
+                self.mem
+                    .ref_cnt_ptr(ref_cnt_offset, 1)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+            .load(Ordering::SeqCst)
         };
         let (_rt_ref_cnt, padding) = decode_ref_count_and_padding(encoded_ref_count);
 
@@ -2954,7 +3009,13 @@ impl LibfabricBasicAlloc {
             print: true,
         };
         get_ref_count(unsafe {
-            AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
+            AtomicUsize::from_ptr(
+                alloc
+                    .mem
+                    .ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
         });
         debug!(target: "libfabric-sys", "Converted LibfabricBasic alloc to rt-alloc: {:?}", alloc);
         Ok(alloc)
@@ -3012,25 +3073,49 @@ impl LibfabricBasicAlloc {
     }
 
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(
+                self.mem
+                    .ref_cnt_ptr(self.fabric_ref_cnt_offset, 0)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+        };
         increment_ref_count(ref_count)
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(
+                self.mem
+                    .ref_cnt_ptr(self.fabric_ref_cnt_offset, 0)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+        };
         decrement_ref_count(ref_count)
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(
+                self.mem
+                    .ref_cnt_ptr(self.rt_ref_cnt_offset, 1)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+        };
         increment_ref_count(ref_count)
     }
     pub(crate) fn decrement_rt_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.rt_ref_cnt_offset, 1).cast_mut().cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(
+                self.mem
+                    .ref_cnt_ptr(self.rt_ref_cnt_offset, 1)
+                    .cast_mut()
+                    .cast::<usize>(),
+            )
+        };
         decrement_ref_count(ref_count)
     }
 
@@ -3242,7 +3327,8 @@ impl LibfabricBasicAlloc {
                 });
 
                 // SAFETY: the chunks advance by at most `src_addr.len() * size_of::<T>()` bytes in total, which the assert above bounds by `num_bytes()`, so the address stays within (at most one past the end of) the remote allocation; it is a remote address and is only offset, never dereferenced locally.
-                remote_dst_addr = unsafe { remote_dst_addr.add(msg_len * std::mem::size_of::<T>()) };
+                remote_dst_addr =
+                    unsafe { remote_dst_addr.add(msg_len * std::mem::size_of::<T>()) };
                 curr_idx += msg_len;
             }
         }
@@ -3367,7 +3453,8 @@ impl LibfabricBasicAlloc {
                     )
                 });
                 // SAFETY: the chunks advance by at most `dst_addr.len() * size_of::<T>()` bytes in total, which the assert above bounds by `num_bytes()`, so the address stays within (at most one past the end of) the remote allocation; it is a remote address and is only offset, never dereferenced locally.
-                remote_src_addr = unsafe { remote_src_addr.add(msg_len * std::mem::size_of::<T>()) };
+                remote_src_addr =
+                    unsafe { remote_src_addr.add(msg_len * std::mem::size_of::<T>()) };
                 curr_idx += msg_len;
             }
         }
@@ -3829,21 +3916,28 @@ impl LibfabricBasicAlloc {
         };
         // libfabric's collective provider overruns the buffer when its length is not a multiple of the group size;
         // `broadcast_padded` goes through a padded copy in that case (see it)
-        crate::lamellae::collective::broadcast_padded(result, self.num_pes(), is_root, blocking, |buf, blocking| {
-            cg.post_collective(blocking, || unsafe {
-                libfabric_sys::inlined_fi_broadcast(
-                    cg.ep,
-                    buf.as_mut_ptr().cast(),
-                    buf.len(),
-                    std::ptr::null_mut(),
-                    mcast_group.coll_addr,
-                    cg.mapped_addresses[root_pe],
-                    rust_type_to_fi_type::<T>().expect("Unsupported type for broadcast operation"),
-                    0,
-                    std::ptr::null_mut(),
-                )
-            })
-        });
+        crate::lamellae::collective::broadcast_padded(
+            result,
+            self.num_pes(),
+            is_root,
+            blocking,
+            |buf, blocking| {
+                cg.post_collective(blocking, || unsafe {
+                    libfabric_sys::inlined_fi_broadcast(
+                        cg.ep,
+                        buf.as_mut_ptr().cast(),
+                        buf.len(),
+                        std::ptr::null_mut(),
+                        mcast_group.coll_addr,
+                        cg.mapped_addresses[root_pe],
+                        rust_type_to_fi_type::<T>()
+                            .expect("Unsupported type for broadcast operation"),
+                        0,
+                        std::ptr::null_mut(),
+                    )
+                })
+            },
+        );
     }
 
     pub(crate) fn scatter_inner<T: 'static>(

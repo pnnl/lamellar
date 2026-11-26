@@ -28,7 +28,10 @@ fn is_file(p: &Path) -> bool {
 fn candidates() -> Vec<(PathBuf, String)> {
     let mut c: Vec<(PathBuf, String)> = Vec::new();
     if let Some(v) = std::env::var_os(PRTERUN_ENV).filter(|v| !v.is_empty()) {
-        c.push((PathBuf::from(v), format!("{PRTERUN_ENV} environment variable")));
+        c.push((
+            PathBuf::from(v),
+            format!("{PRTERUN_ENV} environment variable"),
+        ));
     }
     if let Some(v) = std::env::var_os(PRTE_BIN_DIR_ENV).filter(|v| !v.is_empty()) {
         c.push((
@@ -40,7 +43,10 @@ fn candidates() -> Vec<(PathBuf, String)> {
         .ok()
         .and_then(|e| e.parent().map(Path::to_path_buf))
     {
-        c.push((dir.join("prterun"), "next to the running executable".to_string()));
+        c.push((
+            dir.join("prterun"),
+            "next to the running executable".to_string(),
+        ));
         c.push((
             dir.join("../bin/prterun"),
             "<exe dir>/../bin of the running executable".to_string(),
@@ -125,8 +131,8 @@ pub fn apply_prefix_env(cmd: &mut std::process::Command) {
     if std::env::var_os("PRTE_PREFIX").is_none() {
         cmd.env("PRTE_PREFIX", &prefix);
     }
-    let holds_pmix = prefix.join("etc/pmix-mca-params.conf").is_file()
-        || prefix.join("share/pmix").is_dir();
+    let holds_pmix =
+        prefix.join("etc/pmix-mca-params.conf").is_file() || prefix.join("share/pmix").is_dir();
     if holds_pmix && std::env::var_os("PMIX_PREFIX").is_none() {
         cmd.env("PMIX_PREFIX", &prefix);
     }

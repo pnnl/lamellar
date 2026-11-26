@@ -48,13 +48,32 @@ macro_rules! check_array {
 #[lamellar::main]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let per_pe = args.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1 << 20);
-    let rounds = args.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(5);
+    let per_pe = args
+        .get(1)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1 << 20);
+    let rounds = args
+        .get(2)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(5);
     let world = lamellar::LamellarWorldBuilder::new().build();
     let a = check_array!(world, AtomicArray, "AtomicArray", per_pe, rounds);
-    let b = check_array!(world, NetworkAtomicArray, "NetworkAtomicArray", per_pe, rounds);
+    let b = check_array!(
+        world,
+        NetworkAtomicArray,
+        "NetworkAtomicArray",
+        per_pe,
+        rounds
+    );
     world.barrier();
     if world.my_pe() == 0 {
-        println!("{}", if a + b == 0 { "PUT CHECK PASS (PE 0 view)" } else { "PUT CHECK FAIL (PE 0 view)" });
+        println!(
+            "{}",
+            if a + b == 0 {
+                "PUT CHECK PASS (PE 0 view)"
+            } else {
+                "PUT CHECK FAIL (PE 0 view)"
+            }
+        );
     }
 }

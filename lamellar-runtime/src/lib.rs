@@ -264,8 +264,8 @@ mod barrier;
 pub mod darc;
 // //#[doc(hidden)]
 pub use darc::prelude::*;
-mod lamellae;
 pub(crate) mod coarse_timer;
+mod lamellae;
 mod lamellar_alloc;
 mod lamellar_arch;
 pub mod lamellar_env;
@@ -293,10 +293,10 @@ mod launch_env;
 #[doc(hidden)]
 pub use launch_env::configure_libfabric_launch_env;
 
+pub use crate::lamellae::Backend;
 pub use crate::lamellae::comm::collective::{
     BroadcastInput, RootOrLamellarBuffer, RootSrcOrLamellarBuffer, ScatterInput,
 };
-pub use crate::lamellae::Backend;
 pub use crate::lamellae::{
     AtomicCompareExchangeOpHandle, AtomicFetchOpHandle, AtomicOpHandle, RdmaHandle,
 };
@@ -338,8 +338,9 @@ pub use lamellar_main::prrte_sys;
 pub use lamellar_main::test;
 #[cfg(feature = "enable-lamellar-main")]
 pub use lamellar_main::{
-    already_launched, cores_per_package, default_threads_per_pe, explicit_cores_per_pe, generic_help_text,
-    init_tracing_from_env, numa_domain_count, package_count, pe_id, resolve_pe_defaults,
+    already_launched, cores_per_package, default_threads_per_pe, explicit_cores_per_pe,
+    generic_help_text, init_tracing_from_env, numa_domain_count, package_count, pe_id,
+    resolve_pe_defaults,
 };
 
 //#[doc(hidden)]

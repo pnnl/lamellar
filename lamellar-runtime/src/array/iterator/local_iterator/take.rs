@@ -1,4 +1,4 @@
-use crate::array::iterator::{local_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, local_iterator::*};
 
 /// `Take` is an iterator that limits the number of elements returned by an iterator to a specified count.
 #[derive(Clone, Debug)]

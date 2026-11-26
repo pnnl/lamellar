@@ -7,8 +7,8 @@ use crate::array::*;
 // use std::collections::VecDeque;
 
 use std::sync::atomic::{
-    AtomicI16, AtomicI32, AtomicI64, AtomicI8, AtomicIsize, AtomicU16, AtomicU32, AtomicU64,
-    AtomicU8, AtomicUsize,
+    AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU16, AtomicU32,
+    AtomicU64, AtomicUsize,
 };
 
 impl<T: ElementOps + 'static> ReadOnlyOps<T> for NativeAtomicArray<T> {
@@ -363,14 +363,7 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
             .map(|(i, val)| {
                 let mut res = val;
                 // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
-                match unsafe {
-                    op(
-                        &data[i],
-                        &raw const val,
-                        &raw mut res,
-                        &raw const current,
-                    )
-                } {
+                match unsafe { op(&data[i], &raw const val, &raw mut res, &raw const current) } {
                     true => Ok(res),
                     false => Err(res),
                 }
@@ -721,8 +714,8 @@ impl<T: Dist + ElementComparePartialEqOps> LocalCompareExchangeOpsEpsilon<T>
 #[cfg(test)]
 mod epsilon_tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::time::Duration;
 
     fn epsilon_cas(a: &AtomicU32, val: u32, current: u32, eps: u32) -> (bool, u32) {
@@ -796,6 +789,10 @@ mod epsilon_tests {
         let result = rx.recv_timeout(Duration::from_secs(120));
         stop.store(true, Ordering::SeqCst);
         toggler.join().unwrap();
-        assert_eq!(result, Ok(true), "epsilon compare-exchange failed or livelocked");
+        assert_eq!(
+            result,
+            Ok(true),
+            "epsilon compare-exchange failed or livelocked"
+        );
     }
 }

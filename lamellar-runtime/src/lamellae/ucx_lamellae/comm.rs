@@ -1,21 +1,20 @@
 use crate::{
-    config,
+    Backend, config,
     lamellae::{
-        comm::{background_progress_due, AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown},
         AllocationType, CollectiveOpKind,
+        comm::{AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown, background_progress_due},
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
-    Backend,
 };
 
-use super::{fabric::*, CommandQueue};
+use super::{CommandQueue, fabric::*};
 
 use tracing::{debug, trace};
 
 use parking_lot::RwLock;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Debug)]
 pub(crate) struct UcxComm {
@@ -140,7 +139,11 @@ impl Drop for UcxComm {
         }
         // self.exchange_buffer.take();
         if self.runtime_allocs.read().len() > 1 {
-            println!("[LAMELLAR INFO] {:?} additional rt memory pools were allocated, performance may be increased using a larger initial pool, set using the LAMELLAR_HEAP_SIZE envrionment variable. Current initial size = {:?}",self.runtime_allocs.read().len()-1, HEAP_SIZE.load(Ordering::SeqCst));
+            println!(
+                "[LAMELLAR INFO] {:?} additional rt memory pools were allocated, performance may be increased using a larger initial pool, set using the LAMELLAR_HEAP_SIZE envrionment variable. Current initial size = {:?}",
+                self.runtime_allocs.read().len() - 1,
+                HEAP_SIZE.load(Ordering::SeqCst)
+            );
             self.print_pools();
         }
 

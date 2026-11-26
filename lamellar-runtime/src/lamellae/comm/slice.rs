@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tracing::trace;
 
 use crate::{
+    AsLamellarBuffer, LamellarBuffer, RdmaHandle, Remote,
     active_messaging::AMCounters,
     lamellae::{
         CommAllocAddr, CommAllocInner, CommAllocRdma, RdmaGetBufferHandle, RdmaGetHandle,
@@ -10,7 +11,6 @@ use crate::{
     },
     memregion::MemregionRdmaInputInner,
     scheduler::Scheduler,
-    AsLamellarBuffer, LamellarBuffer, RdmaHandle, Remote,
 };
 
 /// A typed window onto memory that the runtime treats as **registered with the network** and whose lifetime is

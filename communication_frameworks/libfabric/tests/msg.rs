@@ -3,9 +3,14 @@ pub mod sync_;
 pub mod sync_msg {
     use libfabric::cq::WaitCq;
     use libfabric::msg::{Msg, MsgConnected, MsgConnectedMut, MsgMut};
-    use libfabric::{cq::Completion, infocapsoptions::InfoCaps, iovec::{IoVec, IoVecMut}, mr::MemoryRegionBuilder};
-    
-    use crate::sync_::tests::{enable_ep_mr, handshake, handshake_connectionless, Either};
+    use libfabric::{
+        cq::Completion,
+        infocapsoptions::InfoCaps,
+        iovec::{IoVec, IoVecMut},
+        mr::MemoryRegionBuilder,
+    };
+
+    use crate::sync_::tests::{Either, enable_ep_mr, handshake, handshake_connectionless};
     fn sendrecv(server: bool, name: &str, connected: bool, use_context: bool) {
         let ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg()))
@@ -21,7 +26,6 @@ pub mod sync_msg {
                 reg_mem[i] = v;
             }
         }
-       
 
         if server {
             // Send a single buffer
@@ -57,7 +61,6 @@ pub mod sync_msg {
             let mut borrow = ofi.mr.borrow_mut();
             let mr = borrow.as_mut().unwrap();
 
-
             let desc = [mr.descriptor(), mr.descriptor()];
             ofi.sendv(&iov, Some(&desc[..1]), use_context);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
@@ -72,14 +75,11 @@ pub mod sync_msg {
 
             // Send a single buffer
             // ofi.send_mr(&unsafe{mr.slice(0, ..512)}, None, false);
-            let m1 = unsafe{ mr.slice(..512)};
+            let m1 = unsafe { mr.slice(..512) };
             ofi.send_mr(&m1, None, false);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
         } else {
-            
-            let expected: Vec<_> = (0..1024 * 2)
-                .map(|v: usize| (v % 256) as u8)
-                .collect();
+            let expected: Vec<_> = (0..1024 * 2).map(|v: usize| (v % 256) as u8).collect();
             // let mut reg_mem = ofi.reg_mem.borrow_mut();
 
             ofi.reg_mem.borrow_mut().iter_mut().for_each(|v| *v = 0);
@@ -102,7 +102,6 @@ pub mod sync_msg {
             let mut borrow = ofi.mr.borrow_mut();
             let mr = borrow.as_mut().unwrap();
 
-
             let desc = [mr.descriptor(), mr.descriptor()];
             let iov = [IoVecMut::from_slice(&mut reg_mem[..512])];
             ofi.recvv(&iov, Some(&desc[..1]));
@@ -121,7 +120,7 @@ pub mod sync_msg {
             assert_eq!(mem1, &expected[512..1024]);
 
             reg_mem.iter_mut().for_each(|v| *v = 0);
-            let mut mr0  = unsafe{mr.slice_mut( ..512)};
+            let mut mr0 = unsafe { mr.slice_mut(..512) };
             // let (mr00, mr01) = mr0.split_at_mut(256);
             let mmr0 = mr0.as_mut_slice();
             mmr0[0] = 0;
@@ -129,8 +128,7 @@ pub mod sync_msg {
 
             // Send a single buffer
             ofi.cq_type.rx_cq().sread(1, -1).unwrap();
-            assert_eq!(unsafe{mr.slice(..512)}.as_slice(), &expected[..512]);
-
+            assert_eq!(unsafe { mr.slice(..512) }.as_slice(), &expected[..512]);
         }
     }
 
@@ -154,7 +152,6 @@ pub mod sync_msg {
         sendrecv(false, "conn_sendrecv0", true, false);
     }
 
-
     fn sendrecvmsg(server: bool, name: &str, connected: bool, use_context: bool) {
         let ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg()))
@@ -162,9 +159,7 @@ pub mod sync_msg {
             handshake_connectionless(None, server, name, Some(InfoCaps::new().msg()))
         };
 
-        let mut reg_mem: Vec<_> = (0..1024 * 2)
-            .map(|v: usize| (v % 256) as u8)
-            .collect();
+        let mut reg_mem: Vec<_> = (0..1024 * 2).map(|v: usize| (v % 256) as u8).collect();
         let mr = MemoryRegionBuilder::new(&reg_mem, libfabric::enums::HmemIface::System)
             .access_recv()
             .access_send()
@@ -309,7 +304,7 @@ pub mod sync_msg {
             match entry {
                 Completion::Data(entry) => assert_eq!(entry[0].data(), 128),
                 Completion::Tagged(entry) => assert_eq!(entry[0].data(), 128),
-                _ => {},
+                _ => {}
             }
             assert_eq!(mem0.len(), expected[..512].len());
             assert_eq!(mem0, &expected[..512]);
@@ -420,7 +415,6 @@ pub mod sync_msg {
         sendrecvmsg(false, "conn_sendrecvmsg0", true, false);
     }
 
-
     fn sendrecvdata(server: bool, name: &str, connected: bool, use_context: bool) {
         let ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg()))
@@ -442,9 +436,7 @@ pub mod sync_msg {
             ofi.send(0..512, data, use_context);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
         } else {
-            let expected: Vec<_> = (0..1024 * 2)
-                .map(|v: usize| (v % 256) as u8)
-                .collect();
+            let expected: Vec<_> = (0..1024 * 2).map(|v: usize| (v % 256) as u8).collect();
             ofi.reg_mem.borrow_mut().iter_mut().for_each(|v| *v = 0);
 
             // Receive a single buffer
@@ -453,11 +445,11 @@ pub mod sync_msg {
             let completion = ofi.cq_type.rx_cq().sread(1, -1).unwrap();
             match completion {
                 Completion::Tagged(entry) => {
-                    assert_eq!(entry[0].data(), data.unwrap() );
+                    assert_eq!(entry[0].data(), data.unwrap());
                 }
-                
+
                 Completion::Data(entry) => {
-                    assert_eq!(entry[0].data(), data.unwrap() );
+                    assert_eq!(entry[0].data(), data.unwrap());
                 }
                 _ => {}
             }
@@ -484,7 +476,6 @@ pub mod sync_msg {
     fn conn_sendrecvdata1() {
         sendrecvdata(false, "conn_sendrecvdata0", true, false);
     }
-
 
     // #[test]
     // fn context_sendrecv0() {
@@ -533,10 +524,14 @@ pub mod async_;
 #[cfg(test)]
 #[cfg(any(feature = "use-async-std", feature = "use-tokio"))]
 pub mod async_msg {
-    use libfabric::{infocapsoptions::InfoCaps, iovec::{IoVec, IoVecMut}, mr::MemoryRegionBuilder, msg::{Msg, MsgConnected, MsgConnectedMut, MsgMut}};
+    use libfabric::{
+        infocapsoptions::InfoCaps,
+        iovec::{IoVec, IoVecMut},
+        mr::MemoryRegionBuilder,
+        msg::{Msg, MsgConnected, MsgConnectedMut, MsgMut},
+    };
 
-    use crate::async_::{enable_ep_mr, handshake, handshake_connectionless, Either};
-
+    use crate::async_::{Either, enable_ep_mr, handshake, handshake_connectionless};
 
     fn sendrecv(server: bool, name: &str, connected: bool) {
         let ofi = if connected {
@@ -553,12 +548,12 @@ pub mod async_msg {
             }
         }
 
-
         if server {
             // Send a single buffer
             ofi.send(0..512, None);
             assert!(
-                std::mem::size_of_val(&ofi.reg_mem.borrow()[..128]) <= ofi.info_entry.tx_attr().inject_size()
+                std::mem::size_of_val(&ofi.reg_mem.borrow()[..128])
+                    <= ofi.info_entry.tx_attr().inject_size()
             );
 
             // Inject a buffer
@@ -571,7 +566,6 @@ pub mod async_msg {
             let mut borrow = ofi.mr.borrow_mut();
             let mr = borrow.as_mut().unwrap();
 
-
             let desc = [mr.descriptor(), mr.descriptor()];
             let iov = [IoVec::from_slice(&reg_mem[..512])];
             ofi.sendv(&iov, Some(&desc[..1]));
@@ -583,7 +577,6 @@ pub mod async_msg {
             ];
             ofi.sendv(&iov, Some(&desc));
         } else {
-
             let expected: Vec<_> = (0..1024 * 2)
                 .into_iter()
                 .map(|v: usize| (v % 256) as u8)
@@ -604,7 +597,6 @@ pub mod async_msg {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
             let mut borrow = ofi.mr.borrow_mut();
             let mr = borrow.as_mut().unwrap();
-
 
             let desc = [mr.descriptor(), mr.descriptor()];
             let iov = [IoVecMut::from_slice(&mut reg_mem[..512])];
@@ -711,7 +703,6 @@ pub mod async_msg {
         sendrecv(false, "conn_sendrecv0", true);
     }
 
-
     fn sendrecvdata(server: bool, name: &str, connected: bool) {
         let ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg()))
@@ -763,7 +754,6 @@ pub mod async_msg {
     fn async_conn_sendrecvdata1() {
         sendrecvdata(false, "conn_sendrecvdata0", true);
     }
-
 
     fn sendrecvmsg(server: bool, name: &str, connected: bool) {
         let ofi = if connected {

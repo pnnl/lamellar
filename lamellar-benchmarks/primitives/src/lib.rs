@@ -1,5 +1,5 @@
 //! Celerity - A test crate for benchmarking lamellar-runtime functions using iai and criterion.
-//! 
+//!
 //! This crate provides comprehensive benchmarks for the lamellar-runtime API
 //! using the iai benchmarking framework for instruction-level analysis and criterion
 //! for statistical benchmarking.
@@ -22,7 +22,11 @@ mod tests {
 
     #[test]
     fn seeded_indices_remain_in_the_half_open_range() {
-        use rand::{distr::{Distribution, Uniform}, rngs::StdRng, SeedableRng};
+        use rand::{
+            SeedableRng,
+            distr::{Distribution, Uniform},
+            rngs::StdRng,
+        };
 
         let range = Uniform::new(0, 1000usize).expect("nonempty index range");
         let mut first = StdRng::seed_from_u64(42);

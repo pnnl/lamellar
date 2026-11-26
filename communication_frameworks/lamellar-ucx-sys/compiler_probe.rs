@@ -89,7 +89,11 @@ pub fn resolve_with(
     for cand in candidates(&wrapper, getenv) {
         if links(&cand, link, scratch) {
             let cxx = cxx_for(&cand, getenv).filter(|c| runs(c));
-            return Some(Fallback { wrapper, cc: cand, cxx });
+            return Some(Fallback {
+                wrapper,
+                cc: cand,
+                cxx,
+            });
         }
     }
     None
@@ -144,7 +148,15 @@ fn candidates(wrapper: &str, getenv: &dyn Fn(&str) -> Option<String>) -> Vec<Str
     }
     // Cray PE wrappers print the command they would run.
     if let Ok(o) = Command::new(wrapper)
-        .args(["-craype-verbose", "-E", "-x", "c", "/dev/null", "-o", "/dev/null"])
+        .args([
+            "-craype-verbose",
+            "-E",
+            "-x",
+            "c",
+            "/dev/null",
+            "-o",
+            "/dev/null",
+        ])
         .output()
     {
         let text = format!(
@@ -182,7 +194,12 @@ fn cxx_for(cc: &str, getenv: &dyn Fn(&str) -> Option<String>) -> Option<String> 
     if let Some(c) = getenv(FALLBACK_CXX_VAR).filter(|c| !c.is_empty()) {
         return Some(c);
     }
-    for (c, cxx) in [("gcc", "g++"), ("clang", "clang++"), ("icx", "icpx"), ("icc", "icpc")] {
+    for (c, cxx) in [
+        ("gcc", "g++"),
+        ("clang", "clang++"),
+        ("icx", "icpx"),
+        ("icc", "icpc"),
+    ] {
         if let Some(i) = cc.rfind(c) {
             return Some(format!("{}{}{}", &cc[..i], cxx, &cc[i + c.len()..]));
         }
@@ -219,7 +236,11 @@ mod tests {
 
     /// A wrapper that links fine only without the extra library it appends, like the Cray `cc`.
     fn broken_wrapper(dir: &Path, extra: &str) -> PathBuf {
-        script(dir, "fakewrap", &format!("{extra}\nexec gcc \"$@\" -lfake_missing_wrapper_lib"))
+        script(
+            dir,
+            "fakewrap",
+            &format!("{extra}\nexec gcc \"$@\" -lfake_missing_wrapper_lib"),
+        )
     }
 
     fn have_gcc() -> bool {
@@ -252,7 +273,10 @@ mod tests {
             return;
         }
         let d = tmp();
-        let w = broken_wrapper(&d, "case \"$*\" in *-show*) echo 'gcc -I/x -L/y -lmpi'; exit 0;; esac");
+        let w = broken_wrapper(
+            &d,
+            "case \"$*\" in *-show*) echo 'gcc -I/x -L/y -lmpi'; exit 0;; esac",
+        );
         let fb = resolve_with(&env_none, &w, &w, &ProbeLink::default(), &d).expect("fallback");
         assert_eq!(fb.cc, "gcc");
     }
@@ -263,7 +287,16 @@ mod tests {
             return;
         }
         let d = tmp();
-        assert_eq!(resolve_with(&env_none, Path::new("gcc"), Path::new("g++"), &ProbeLink::default(), &d), None);
+        assert_eq!(
+            resolve_with(
+                &env_none,
+                Path::new("gcc"),
+                Path::new("g++"),
+                &ProbeLink::default(),
+                &d
+            ),
+            None
+        );
     }
 
     #[test]
@@ -303,7 +336,10 @@ mod tests {
         }
         let d = tmp();
         let w = broken_wrapper(&d, "");
-        let link = ProbeLink { lib_dirs: vec![], link_args: vec!["-lnonexistent_library_xyz".to_owned()] };
+        let link = ProbeLink {
+            lib_dirs: vec![],
+            link_args: vec!["-lnonexistent_library_xyz".to_owned()],
+        };
         assert_eq!(resolve_with(&env_none, &w, &w, &link, &d), None);
     }
 
@@ -313,16 +349,25 @@ mod tests {
             return;
         }
         let d = tmp();
-        let ok = ProbeLink { lib_dirs: vec![], link_args: vec!["-lm".to_owned()] };
+        let ok = ProbeLink {
+            lib_dirs: vec![],
+            link_args: vec!["-lm".to_owned()],
+        };
         assert!(links("gcc", &ok, &d));
-        let bad = ProbeLink { lib_dirs: vec![], link_args: vec!["-lnonexistent_library_xyz".to_owned()] };
+        let bad = ProbeLink {
+            lib_dirs: vec![],
+            link_args: vec!["-lnonexistent_library_xyz".to_owned()],
+        };
         assert!(!links("gcc", &bad, &d));
     }
 
     #[test]
     fn cxx_names() {
         assert_eq!(cxx_for("gcc", &env_none).as_deref(), Some("g++"));
-        assert_eq!(cxx_for("/usr/bin/gcc-12", &env_none).as_deref(), Some("/usr/bin/g++-12"));
+        assert_eq!(
+            cxx_for("/usr/bin/gcc-12", &env_none).as_deref(),
+            Some("/usr/bin/g++-12")
+        );
         assert_eq!(cxx_for("clang", &env_none).as_deref(), Some("clang++"));
         assert_eq!(cxx_for("mycompiler", &env_none), None);
     }

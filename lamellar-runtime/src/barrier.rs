@@ -1,6 +1,6 @@
 use crate::{
     active_messaging::batching::{
-        simple_batcher::io_task_stats, BATCHER_AM_PE_RECV_CNTS, BATCHER_AM_PE_SEND_CNTS,
+        BATCHER_AM_PE_RECV_CNTS, BATCHER_AM_PE_SEND_CNTS, simple_batcher::io_task_stats,
     },
     env_var::config,
     lamellae::{AllocationType, CommAllocRdma, CommProgress, CommSlice, Lamellae},
@@ -15,8 +15,8 @@ use crate::{
 use pin_project::{pin_project, pinned_drop};
 use std::pin::Pin;
 use std::sync::{
-    atomic::{AtomicU8, AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicU8, AtomicUsize, Ordering},
 };
 use std::task::{Context, Poll, Waker};
 use std::time::Instant;
@@ -108,8 +108,7 @@ impl Barrier {
                     num_rounds * n,
                     (dissemination_rounds(num_pes, 1) + 1) * NATIVE_LINE_WORDS,
                 );
-                let mem_region =
-                    MemoryRegion::new(len, &scheduler, None, &lamellae, alloc.clone());
+                let mem_region = MemoryRegion::new(len, &scheduler, None, &lamellae, alloc.clone());
                 let mem_region_comm_slice = unsafe {
                     mem_region.as_comm_slice().expect(
                         "MemoryRegion should be registered and able to be converted to CommSlice",
@@ -221,16 +220,14 @@ impl Barrier {
                 my_index,
                 round,
                 i,
-                (my_index + i * (self.n + 1).pow(round as u32))
-                    % self.num_pes,
+                (my_index + i * (self.n + 1).pow(round as u32)) % self.num_pes,
                 team_recv_pe,
                 recv_pe,
                 barrier_id,
-                    self.barrier_buf[i - 1]
-                        .as_slice(),
-                    print_stats!(&*BATCHER_AM_PE_SEND_CNTS),
-                    print_stats!(&*BATCHER_AM_PE_RECV_CNTS),
-                        io_task_stats(),
+                self.barrier_buf[i - 1].as_slice(),
+                print_stats!(&*BATCHER_AM_PE_SEND_CNTS),
+                print_stats!(&*BATCHER_AM_PE_RECV_CNTS),
+                io_task_stats(),
             );
             self.print_bar();
             *s = Instant::now();
@@ -249,147 +246,144 @@ impl Barrier {
         let mut s = Instant::now();
         if self.panic.load(Ordering::SeqCst) == 0
             && let Some(_) = &self.barrier_mem_region
-                && let Ok(my_index) = self.arch.team_pe(self.my_pe) {
-                    let barrier_id = self.barrier_cnt.fetch_add(1, Ordering::SeqCst);
+            && let Ok(my_index) = self.arch.team_pe(self.my_pe)
+        {
+            let barrier_id = self.barrier_cnt.fetch_add(1, Ordering::SeqCst);
 
-                    trace!(
-                        "[{:?}] barrier_id = {:?}",
-                        std::thread::current().id(),
-                        barrier_id
-                    );
-                    while barrier_id > self.cur_barrier_id.load(Ordering::SeqCst) {
-                        wait_func();
-                        if s.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
-                            break;
-                        }
-                        self.lamellae.comm().flush_all();
-                    }
+            trace!(
+                "[{:?}] barrier_id = {:?}",
+                std::thread::current().id(),
+                barrier_id
+            );
+            while barrier_id > self.cur_barrier_id.load(Ordering::SeqCst) {
+                wait_func();
+                if s.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
+                    break;
+                }
+                self.lamellae.comm().flush_all();
+            }
 
-                    if let Some(words) = &self.native {
-                        for round in 0..self.num_rounds {
-                            let val = barrier_id;
-                            native_word(words[my_index], round).store(val, Ordering::Release);
-                            let stride = (self.n + 1).pow(round as u32);
-                            for i in 1..=self.n {
-                                let team_recv_pe = (my_index + self.num_pes
-                                    - (i * stride) % self.num_pes)
-                                    % self.num_pes;
-                                if team_recv_pe == my_index {
-                                    continue;
-                                }
-                                let w = native_word(words[team_recv_pe], round);
-                                let mut spins = 0u32;
-                                while w.load(Ordering::Acquire) < val {
-                                    spins += 1;
-                                    if spins.is_multiple_of(NATIVE_SPINS) {
-                                        let recv_pe =
-                                            self.arch.single_iter(team_recv_pe).next().unwrap();
-                                        self.barrier_timeout(
-                                            &mut s,
-                                            my_index,
-                                            round,
-                                            i,
-                                            team_recv_pe as isize,
-                                            recv_pe,
-                                            barrier_id,
-                                        );
-                                        self.lamellae.comm().flush_all();
-                                        wait_func();
-                                    } else {
-                                        std::hint::spin_loop();
-                                    }
-                                }
-                            }
+            if let Some(words) = &self.native {
+                for round in 0..self.num_rounds {
+                    let val = barrier_id;
+                    native_word(words[my_index], round).store(val, Ordering::Release);
+                    let stride = (self.n + 1).pow(round as u32);
+                    for i in 1..=self.n {
+                        let team_recv_pe =
+                            (my_index + self.num_pes - (i * stride) % self.num_pes) % self.num_pes;
+                        if team_recv_pe == my_index {
+                            continue;
                         }
-                        self.cur_barrier_id.store(barrier_id + 1, Ordering::SeqCst);
-                        return;
-                    }
-                    for round in 0..self.num_rounds {
-                        trace!(
-                            "[{:?}][ {:?} {:?}] round: {:?} barrier_id: {:?}",
-                            std::thread::current().id(),
-                            self.my_pe,
-                            my_index,
-                            round,
-                            barrier_id
-                        );
-                        // let mut reqs = vec![];
-                        for i in 1..=self.n {
-                            let team_send_pe =
-                                (my_index + i * (self.n + 1).pow(round as u32)) % self.num_pes;
-                            trace!(
-                                    "[{:?}][ {:?} {:?}] round: {:?}  i: {:?} sending to [ ({:?}) ] id: {:?} buf {:?}",
-                                    std::thread::current().id(),
-                                    self.my_pe,
+                        let w = native_word(words[team_recv_pe], round);
+                        let mut spins = 0u32;
+                        while w.load(Ordering::Acquire) < val {
+                            spins += 1;
+                            if spins.is_multiple_of(NATIVE_SPINS) {
+                                let recv_pe = self.arch.single_iter(team_recv_pe).next().unwrap();
+                                self.barrier_timeout(
+                                    &mut s,
                                     my_index,
                                     round,
                                     i,
-                                    team_send_pe,
-                                    barrier_id,
-                                        self.barrier_buf[i - 1]
-                                            .as_slice()
-                                    );
-                            if team_send_pe != my_index {
-                                let send_pe = self.arch.single_iter(team_send_pe).next().unwrap();
-
-                                // println!("barrier put_slice 1");
-                                // reqs.push(
-                                self.barrier_buf[i - 1].put_unmanaged(barrier_id, send_pe, round);
-                                // );
-                                // let _ = self.barrier_buf[i - 1]
-                                //     .put_comm_slice(
-                                //         send_pe,
-                                //         round,
-                                //         CommSlice::from_slice(barrier_slice),
-                                //     )
-                                //     .spawn(); //no need to pass in counters as we wont leave until the barrier is complete anyway
-                                //safe as we are the only ones writing to our index
-                            }
-                        }
-                        // join_all(reqs).await;
-                        // for req in reqs.into_iter() {
-                        //     req.block();
-                        // }
-                        self.barrier_buf[0].wait_rma(); // puts only; see do_send_round
-                        for i in 1..=self.n {
-                            let team_recv_pe = ((my_index as isize
-                                - (i as isize * (self.n as isize + 1).pow(round as u32) as isize))
-                                as isize)
-                                .rem_euclid(self.num_pes as isize)
-                                as isize;
-                            let recv_pe =
-                                self.arch.single_iter(team_recv_pe as usize).next().unwrap();
-                            if team_recv_pe as usize != my_index {
-                                trace!(
-                                    "[{:?}][{:?} ] recv from [{:?} ({:?}) ] id: {:?} buf {:?}",
-                                    std::thread::current().id(),
-                                    self.my_pe,
+                                    team_recv_pe as isize,
                                     recv_pe,
-                                    team_recv_pe,
                                     barrier_id,
-                                    self.barrier_buf[i - 1].as_slice()
                                 );
-
-                                //safe as  each pe is only capable of writing to its own index
-                                while self.barrier_buf[i - 1].as_slice()[round] < barrier_id {
-                                    self.barrier_timeout(
-                                        &mut s,
-                                        my_index,
-                                        round,
-                                        i,
-                                        team_recv_pe,
-                                        recv_pe,
-                                        barrier_id,
-                                    );
-                                    self.lamellae.comm().flush_all();
-                                    wait_func();
-                                }
+                                self.lamellae.comm().flush_all();
+                                wait_func();
+                            } else {
+                                std::hint::spin_loop();
                             }
                         }
                     }
-                    self.cur_barrier_id.store(barrier_id + 1, Ordering::SeqCst);
-                    // println!("leaving barrier {:?}", barrier_id);
                 }
+                self.cur_barrier_id.store(barrier_id + 1, Ordering::SeqCst);
+                return;
+            }
+            for round in 0..self.num_rounds {
+                trace!(
+                    "[{:?}][ {:?} {:?}] round: {:?} barrier_id: {:?}",
+                    std::thread::current().id(),
+                    self.my_pe,
+                    my_index,
+                    round,
+                    barrier_id
+                );
+                // let mut reqs = vec![];
+                for i in 1..=self.n {
+                    let team_send_pe =
+                        (my_index + i * (self.n + 1).pow(round as u32)) % self.num_pes;
+                    trace!(
+                        "[{:?}][ {:?} {:?}] round: {:?}  i: {:?} sending to [ ({:?}) ] id: {:?} buf {:?}",
+                        std::thread::current().id(),
+                        self.my_pe,
+                        my_index,
+                        round,
+                        i,
+                        team_send_pe,
+                        barrier_id,
+                        self.barrier_buf[i - 1].as_slice()
+                    );
+                    if team_send_pe != my_index {
+                        let send_pe = self.arch.single_iter(team_send_pe).next().unwrap();
+
+                        // println!("barrier put_slice 1");
+                        // reqs.push(
+                        self.barrier_buf[i - 1].put_unmanaged(barrier_id, send_pe, round);
+                        // );
+                        // let _ = self.barrier_buf[i - 1]
+                        //     .put_comm_slice(
+                        //         send_pe,
+                        //         round,
+                        //         CommSlice::from_slice(barrier_slice),
+                        //     )
+                        //     .spawn(); //no need to pass in counters as we wont leave until the barrier is complete anyway
+                        //safe as we are the only ones writing to our index
+                    }
+                }
+                // join_all(reqs).await;
+                // for req in reqs.into_iter() {
+                //     req.block();
+                // }
+                self.barrier_buf[0].wait_rma(); // puts only; see do_send_round
+                for i in 1..=self.n {
+                    let team_recv_pe = ((my_index as isize
+                        - (i as isize * (self.n as isize + 1).pow(round as u32) as isize))
+                        as isize)
+                        .rem_euclid(self.num_pes as isize)
+                        as isize;
+                    let recv_pe = self.arch.single_iter(team_recv_pe as usize).next().unwrap();
+                    if team_recv_pe as usize != my_index {
+                        trace!(
+                            "[{:?}][{:?} ] recv from [{:?} ({:?}) ] id: {:?} buf {:?}",
+                            std::thread::current().id(),
+                            self.my_pe,
+                            recv_pe,
+                            team_recv_pe,
+                            barrier_id,
+                            self.barrier_buf[i - 1].as_slice()
+                        );
+
+                        //safe as  each pe is only capable of writing to its own index
+                        while self.barrier_buf[i - 1].as_slice()[round] < barrier_id {
+                            self.barrier_timeout(
+                                &mut s,
+                                my_index,
+                                round,
+                                i,
+                                team_recv_pe,
+                                recv_pe,
+                                barrier_id,
+                            );
+                            self.lamellae.comm().flush_all();
+                            wait_func();
+                        }
+                    }
+                }
+            }
+            self.cur_barrier_id.store(barrier_id + 1, Ordering::SeqCst);
+            // println!("leaving barrier {:?}", barrier_id);
+        }
 
         // self.print_bar();
         // self.lamellae.comm().flush();
@@ -444,37 +438,38 @@ impl Barrier {
         // self.print_bar();
         if self.panic.load(Ordering::SeqCst) == 0
             && let Some(_) = &self.barrier_mem_region
-                && let Ok(my_index) = self.arch.team_pe(self.my_pe) {
-                    let barrier_id = self.barrier_cnt.fetch_add(1, Ordering::SeqCst);
-                    trace!("barrier id: {:?}", barrier_id);
-                    debug!(target: "barrier", my_pe = self.my_pe, thread = ?std::thread::current().id(), barrier_id, cur_barrier_id = self.cur_barrier_id.load(Ordering::SeqCst), "barrier_handle created, drew barrier_id");
-                    handle.barrier_id = barrier_id;
-                    handle.my_index = my_index;
+            && let Ok(my_index) = self.arch.team_pe(self.my_pe)
+        {
+            let barrier_id = self.barrier_cnt.fetch_add(1, Ordering::SeqCst);
+            trace!("barrier id: {:?}", barrier_id);
+            debug!(target: "barrier", my_pe = self.my_pe, thread = ?std::thread::current().id(), barrier_id, cur_barrier_id = self.cur_barrier_id.load(Ordering::SeqCst), "barrier_handle created, drew barrier_id");
+            handle.barrier_id = barrier_id;
+            handle.my_index = my_index;
 
-                    if barrier_id > self.cur_barrier_id.load(Ordering::SeqCst) {
-                        debug!(target: "barrier", my_pe = self.my_pe, thread = ?std::thread::current().id(), barrier_id, cur_barrier_id = self.cur_barrier_id.load(Ordering::SeqCst), "barrier_id ahead of cur_barrier_id, entering Waiting state");
-                        handle.state = State::Waiting;
-                        return handle;
-                    }
-                    // else if barrier_id < self.cur_barrier_id.load(Ordering::SeqCst) {
-                    //     println!("should this happen>?");
-                    // }
+            if barrier_id > self.cur_barrier_id.load(Ordering::SeqCst) {
+                debug!(target: "barrier", my_pe = self.my_pe, thread = ?std::thread::current().id(), barrier_id, cur_barrier_id = self.cur_barrier_id.load(Ordering::SeqCst), "barrier_id ahead of cur_barrier_id, entering Waiting state");
+                handle.state = State::Waiting;
+                return handle;
+            }
+            // else if barrier_id < self.cur_barrier_id.load(Ordering::SeqCst) {
+            //     println!("should this happen>?");
+            // }
 
-                    handle.state = State::RoundInit(0);
-                    let mut round = 0;
-                    while round < self.num_rounds {
-                        handle.do_send_round(round);
-                        if let Some(recv_pe) = handle.do_recv_round(round, 1) {
-                            debug!(target: "barrier", my_pe = self.my_pe, thread = ?std::thread::current().id(), barrier_id, round, recv_pe, "round in progress, awaiting recv_pe (sync path)");
-                            handle.state = State::RoundInProgress(round, recv_pe);
-                            return handle;
-                        }
-                        round += 1;
-                    }
-                    debug!(target: "barrier", my_pe = self.my_pe, thread = ?std::thread::current().id(), barrier_id, "barrier completed synchronously in barrier_handle(), advancing cur_barrier_id");
-                    self.cur_barrier_id.store(barrier_id + 1, Ordering::SeqCst);
-                    handle.state = State::RoundInit(self.num_rounds);
+            handle.state = State::RoundInit(0);
+            let mut round = 0;
+            while round < self.num_rounds {
+                handle.do_send_round(round);
+                if let Some(recv_pe) = handle.do_recv_round(round, 1) {
+                    debug!(target: "barrier", my_pe = self.my_pe, thread = ?std::thread::current().id(), barrier_id, round, recv_pe, "round in progress, awaiting recv_pe (sync path)");
+                    handle.state = State::RoundInProgress(round, recv_pe);
+                    return handle;
                 }
+                round += 1;
+            }
+            debug!(target: "barrier", my_pe = self.my_pe, thread = ?std::thread::current().id(), barrier_id, "barrier completed synchronously in barrier_handle(), advancing cur_barrier_id");
+            self.cur_barrier_id.store(barrier_id + 1, Ordering::SeqCst);
+            handle.state = State::RoundInit(self.num_rounds);
+        }
         handle
     }
 

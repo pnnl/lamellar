@@ -109,11 +109,11 @@ use crate::barrier::BarrierHandle;
 use crate::darc::Darc;
 use crate::lamellar_env::LamellarEnv;
 use crate::memregion::{
-    one_sided::OneSidedMemoryRegion, shared::SharedMemoryRegion, AsLamellarBuffer, Dist,
-    LamellarBuffer, LamellarMemoryRegion, MemregionRdmaInputInner,
+    AsLamellarBuffer, Dist, LamellarBuffer, LamellarMemoryRegion, MemregionRdmaInputInner,
+    one_sided::OneSidedMemoryRegion, shared::SharedMemoryRegion,
 };
 use crate::scheduler::LamellarTask;
-use crate::{active_messaging::*, LamellarTeam, LamellarTeamRT};
+use crate::{LamellarTeam, LamellarTeamRT, active_messaging::*};
 
 // use crate::Darc;
 use enum_dispatch::enum_dispatch;
@@ -121,9 +121,9 @@ use enum_dispatch::enum_dispatch;
 use std::collections::HashMap;
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::sync::LazyLock;
+use std::sync::atomic::Ordering;
 
 // use serde::de::DeserializeOwned;
 
@@ -320,38 +320,41 @@ pub mod prelude;
 
 pub(crate) mod r#unsafe;
 pub use r#unsafe::{
+    __UnsafeByteArray, UnsafeArray,
     local_chunks::{UnsafeLocalChunks, UnsafeLocalChunksMut},
     operations::{
         BatchReturnType, multi_val_multi_idx_ops, multi_val_single_idx_ops,
         single_val_multi_idx_ops,
     },
-    UnsafeArray, __UnsafeByteArray,
 };
 pub(crate) mod read_only;
-pub use read_only::{ReadOnlyArray, ReadOnlyLocalChunks, __ReadOnlyByteArray};
+pub use read_only::{__ReadOnlyByteArray, ReadOnlyArray, ReadOnlyLocalChunks};
 
 pub(crate) mod atomic;
-pub use atomic::{AtomicArray, AtomicLocalData, __AtomicByteArray};
+pub use atomic::{__AtomicByteArray, AtomicArray, AtomicLocalData};
 
 pub(crate) mod generic_atomic;
-pub use generic_atomic::{GenericAtomicArray, __GenericAtomicByteArray, __GenericAtomicLocalData};
+pub use generic_atomic::{__GenericAtomicByteArray, __GenericAtomicLocalData, GenericAtomicArray};
 
 pub(crate) mod native_atomic;
-pub use native_atomic::{NativeAtomicArray, __NativeAtomicByteArray, __NativeAtomicLocalData};
+pub use native_atomic::{__NativeAtomicByteArray, __NativeAtomicLocalData, NativeAtomicArray};
 
 pub(crate) mod network_atomic;
-pub use network_atomic::{NetworkAtomicArray, NetworkAtomicArrayHandle, __NetworkAtomicByteArray, __NetworkAtomicLocalData};
+pub use network_atomic::{
+    __NetworkAtomicByteArray, __NetworkAtomicLocalData, NetworkAtomicArray,
+    NetworkAtomicArrayHandle,
+};
 
 pub(crate) mod local_lock_atomic;
 pub use local_lock_atomic::{
-    LocalLockArray, LocalLockLocalChunks, LocalLockLocalChunksMut, LocalLockLocalData,
-    LocalLockMutLocalData, LocalLockReadGuard, LocalLockWriteGuard, __LocalLockByteArray,
+    __LocalLockByteArray, LocalLockArray, LocalLockLocalChunks, LocalLockLocalChunksMut,
+    LocalLockLocalData, LocalLockMutLocalData, LocalLockReadGuard, LocalLockWriteGuard,
 };
 
 pub(crate) mod global_lock_atomic;
 pub use global_lock_atomic::{
-    GlobalLockArray, GlobalLockLocalData, GlobalLockMutLocalData, GlobalLockReadGuard,
-    GlobalLockWriteGuard, __GlobalLockByteArray,
+    __GlobalLockByteArray, GlobalLockArray, GlobalLockLocalData, GlobalLockMutLocalData,
+    GlobalLockReadGuard, GlobalLockWriteGuard,
 };
 
 /// Provides distributed, local, and one-sided iterator types for LamellarArrays.
@@ -611,7 +614,8 @@ impl<T: Dist> TeamFrom<&T> for LamellarArrayRdmaInput<T> {
     /// Constructs a single element [OneSidedMemoryRegion] and copies `val` into it
     fn team_from(val: &T, team: &Arc<LamellarTeam>) -> Self {
         // fully written below
-        let buf: OneSidedMemoryRegion<T> = unsafe { team.team.alloc_one_sided_mem_region_uninit(1) };
+        let buf: OneSidedMemoryRegion<T> =
+            unsafe { team.team.alloc_one_sided_mem_region_uninit(1) };
         unsafe {
             buf.as_mut_slice()[0] = val.clone();
         }
@@ -1072,29 +1076,21 @@ impl LamellarByteArray {
                     __LamellarMutLocalData::GenericAtomic(array.mut_local_data())
                 }
             },
-            LamellarByteArray::NativeAtomicArray(array) => {
-                __LamellarMutLocalData::NativeAtomic(
-                    NativeAtomicArray::from(array).mut_local_data(),
-                )
-            }
-            LamellarByteArray::GenericAtomicArray(array) => {
-                __LamellarMutLocalData::GenericAtomic(
-                    GenericAtomicArray::from(array).mut_local_data(),
-                )
-            }
+            LamellarByteArray::NativeAtomicArray(array) => __LamellarMutLocalData::NativeAtomic(
+                NativeAtomicArray::from(array).mut_local_data(),
+            ),
+            LamellarByteArray::GenericAtomicArray(array) => __LamellarMutLocalData::GenericAtomic(
+                GenericAtomicArray::from(array).mut_local_data(),
+            ),
             LamellarByteArray::LocalLockArray(array) => __LamellarMutLocalData::LocalLock(
                 LocalLockArray::from(array).write_local_data().await,
             ),
-            LamellarByteArray::GlobalLockArray(array) => {
-                __LamellarMutLocalData::GlobalLock(
-                    GlobalLockArray::from(array).write_local_data().await,
-                )
-            }
-            LamellarByteArray::NetworkAtomicArray(array) => {
-                __LamellarMutLocalData::NetworkAtomic(
-                    NetworkAtomicArray::from(array).mut_local_data(),
-                )
-            }
+            LamellarByteArray::GlobalLockArray(array) => __LamellarMutLocalData::GlobalLock(
+                GlobalLockArray::from(array).write_local_data().await,
+            ),
+            LamellarByteArray::NetworkAtomicArray(array) => __LamellarMutLocalData::NetworkAtomic(
+                NetworkAtomicArray::from(array).mut_local_data(),
+            ),
         }
     }
 }
@@ -1178,7 +1174,12 @@ pub(crate) fn reduce_lanes<T: Copy>(slice: &[T], op: impl Fn(T, T) -> T) -> Opti
 /// then equals a sequential left-to-right fold of each PE's slice, bit for bit.
 pub(crate) fn fast_float_reduce() -> bool {
     static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FAST.get_or_init(|| matches!(std::env::var("LAMELLAR_FAST_FLOAT_REDUCE").as_deref(), Ok("1") | Ok("true") | Ok("on") | Ok("yes")))
+    *FAST.get_or_init(|| {
+        matches!(
+            std::env::var("LAMELLAR_FAST_FLOAT_REDUCE").as_deref(),
+            Ok("1") | Ok("true") | Ok("on") | Ok("yes")
+        )
+    })
 }
 
 impl<T: Dist> __LamellarLocalData<'_, T> {
@@ -1597,13 +1598,13 @@ pub trait InnerArray: Sized {
 }
 
 pub(crate) mod private {
+    use crate::LamellarTeamRT;
     use crate::array::{
-        rdma::private::LamellarRdmaGet, AtomicArray, GenericAtomicArray, LamellarByteArray,
-        LamellarReadArray, LamellarWriteArray, NativeAtomicArray, UnsafeArray,
+        AtomicArray, GenericAtomicArray, LamellarByteArray, LamellarReadArray, LamellarWriteArray,
+        NativeAtomicArray, UnsafeArray, rdma::private::LamellarRdmaGet,
     };
     use crate::memregion::Dist;
-    use crate::LamellarTeamRT;
-    use crate::{active_messaging::*, Darc};
+    use crate::{Darc, active_messaging::*};
     use enum_dispatch::enum_dispatch;
     use std::sync::Arc;
     //#[doc(hidden)]

@@ -1,5 +1,5 @@
-use crate::warnings::RuntimeWarning;
 use crate::darc::{Darc, DarcInner};
+use crate::warnings::RuntimeWarning;
 use crate::{
     active_messaging::*,
     barrier::BarrierHandle,
@@ -162,7 +162,10 @@ impl RemoteMemoryRegion for LamellarWorld {
         len: usize,
     ) -> FallibleSharedMemoryRegionHandle<T> {
         // SAFETY: this fn's contract (the trait's try_register_external_shared_mem_region contract) is forwarded unchanged to the team.
-        unsafe { self.team.try_register_external_shared_mem_region::<T>(ptr, len) }
+        unsafe {
+            self.team
+                .try_register_external_shared_mem_region::<T>(ptr, len)
+        }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -697,21 +700,27 @@ impl LamellarWorldBuilder {
         // The work stealing executor always adds a worker thread to the main thread, so a request for a single
         // thread would run two busy threads on one core. Use the single thread executor for that case instead.
         let executor = match self.executor {
-            ExecutorType::LamellarWorkStealing if self.num_threads == 1 => ExecutorType::SingleThread,
+            ExecutorType::LamellarWorkStealing if self.num_threads == 1 => {
+                ExecutorType::SingleThread
+            }
             executor => executor,
         };
         let max_num_threads = Scheduler::max_threads(&executor, self.num_threads);
         if let Ok(cores) = std::thread::available_parallelism()
-            && max_num_threads > cores.get() {
-                RuntimeWarning::Oversubscribed(max_num_threads, cores.get()).print();
-            }
+            && max_num_threads > cores.get()
+        {
+            RuntimeWarning::Oversubscribed(max_num_threads, cores.get()).print();
+        }
         let mut lamellae_builder = create_lamellae(self.primary_lamellae, max_num_threads);
         trace!("lamellae created");
         // println!("{:?}: init_lamellae", timer.elapsed());
 
         // timer = std::time::Instant::now();
         let (my_pe, num_pes) = lamellae_builder.init_fabric();
-        if matches!(self.primary_lamellae, Backend::Local | Backend::ShmemDistEmu | Backend::Shmem) {
+        if matches!(
+            self.primary_lamellae,
+            Backend::Local | Backend::ShmemDistEmu | Backend::Shmem
+        ) {
             // the single-node backends keep every PE on this node
             crate::scheduler::placement::record_node_pes((0..num_pes).collect());
         }
@@ -812,7 +821,9 @@ impl LamellarWorldBuilder {
             let mut shutdown = false;
             for lamellae in LAMELLAES.read().values() {
                 // Hold the allocation lookup until the reconstructed team Darc has dropped.
-                let lookup = lamellae.comm().local_rt_alloc_from_local_addr(team_rt_ptr_addr);
+                let lookup = lamellae
+                    .comm()
+                    .local_rt_alloc_from_local_addr(team_rt_ptr_addr);
                 if let Ok(_) = lookup {
                     let rt = unsafe {
                         Darc::team_from_raw(team_rt_ptr_addr as *const DarcInner<LamellarTeamRT>)

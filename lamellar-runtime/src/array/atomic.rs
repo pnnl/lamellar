@@ -1099,7 +1099,9 @@ impl<T: Dist + 'static> AtomicLocalData<T> {
         match (self.cache, &self.array) {
             (Some((ptr, len)), AtomicArray::NativeAtomicArray(array)) => {
                 assert!(index < len, "AtomicLocalData index {index} out of bounds");
-                return AtomicElementRef::NativeAtomicElementRef(array.get_element_ref_cached(index, ptr, len));
+                return AtomicElementRef::NativeAtomicElementRef(
+                    array.get_element_ref_cached(index, ptr, len),
+                );
             }
             _ => {}
         }
@@ -1113,7 +1115,11 @@ impl<T: Dist + 'static> AtomicLocalData<T> {
     pub fn get_ref(&self, index: usize) -> Option<AtomicElementRef<'_, T>> {
         match (self.cache, &self.array) {
             (Some((ptr, len)), AtomicArray::NativeAtomicArray(array)) => {
-                return (index < len).then(|| AtomicElementRef::NativeAtomicElementRef(array.get_element_ref_cached(index, ptr, len)));
+                return (index < len).then(|| {
+                    AtomicElementRef::NativeAtomicElementRef(
+                        array.get_element_ref_cached(index, ptr, len),
+                    )
+                });
             }
             _ => {}
         }

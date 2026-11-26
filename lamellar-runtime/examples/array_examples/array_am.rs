@@ -50,8 +50,17 @@ impl LamellarAM for RdmaAM {
         let local = unsafe { self.array.get_buffer(0, ARRAY_LEN).await };
 
         let my_index = self.index * num_pes + lamellar::current_pe;
-        println!("\t({},{}) current view of remote segment on pe {:?}: {:?}..{:?}\n\tpe: {:?} updating index {:?} on pe  {:?}", self.orig_pe,
-        self.index,self.orig_pe, &local[self.index..max_i], &local[local.len()-max_i..],lamellar::current_pe, my_index, self.orig_pe);
+        println!(
+            "\t({},{}) current view of remote segment on pe {:?}: {:?}..{:?}\n\tpe: {:?} updating index {:?} on pe  {:?}",
+            self.orig_pe,
+            self.index,
+            self.orig_pe,
+            &local[self.index..max_i],
+            &local[local.len() - max_i..],
+            lamellar::current_pe,
+            my_index,
+            self.orig_pe
+        );
 
         //update an element on the original node
         // local[0] = lamellar::current_pe as u8;

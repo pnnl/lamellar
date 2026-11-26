@@ -11,9 +11,8 @@
 //
 // [sub_id] is omitted when F_SUB0 is set (sub_id == 0, the common case).
 
-
-use crate::active_messaging::registered_active_message::AmId;
 use crate::active_messaging::ReqId;
+use crate::active_messaging::registered_active_message::AmId;
 
 pub(crate) const REC_HDR_LEN: usize = 4;
 pub(crate) const MAX_REC_BODY: usize = (1 << 24) - 1;
@@ -34,20 +33,12 @@ fn hdr_word(kind: u8, flags: u8, body_len: usize) -> u32 {
 
 #[inline(always)]
 fn sub_flags(req_id: &ReqId) -> u8 {
-    if req_id.sub_id == 0 {
-        F_SUB0
-    } else {
-        0
-    }
+    if req_id.sub_id == 0 { F_SUB0 } else { 0 }
 }
 
 #[inline(always)]
 fn req_len(req_id: &ReqId) -> usize {
-    if req_id.sub_id == 0 {
-        8
-    } else {
-        16
-    }
+    if req_id.sub_id == 0 { 8 } else { 16 }
 }
 
 #[inline(always)]
@@ -103,11 +94,7 @@ pub(crate) fn data_rec_len(req_id: &ReqId, darc_len: usize, payload_len: usize) 
 
 /// Total encoded size (header included) of a units record holding `reqs`.
 pub(crate) fn units_rec_len<'a>(reqs: impl Iterator<Item = &'a ReqId>) -> usize {
-    REC_HDR_LEN
-        + 4
-        + reqs
-            .map(|r| 8 + varint_len(r.sub_id as u64))
-            .sum::<usize>()
+    REC_HDR_LEN + 4 + reqs.map(|r| 8 + varint_len(r.sub_id as u64)).sum::<usize>()
 }
 
 /// Appends a `rec_len`-byte record that `enc` writes in place. `enc` must write every
@@ -117,7 +104,10 @@ pub(crate) fn append(buf: &mut Vec<u8>, rec_len: usize, enc: impl FnOnce(&mut [u
     buf.reserve(rec_len);
     let start = buf.len();
     unsafe {
-        enc(std::slice::from_raw_parts_mut(buf.as_mut_ptr().add(start), rec_len));
+        enc(std::slice::from_raw_parts_mut(
+            buf.as_mut_ptr().add(start),
+            rec_len,
+        ));
         buf.set_len(start + rec_len);
     }
 }
@@ -223,14 +213,22 @@ pub(crate) fn put_units(buf: &mut Vec<u8>, reqs: &[ReqId]) {
 
 #[inline(always)]
 fn rd_u32(b: &[u8], i: &mut usize) -> u32 {
-    let v = u32::from_le_bytes(*b[*i..].first_chunk::<4>().expect("truncated batch wire record"));
+    let v = u32::from_le_bytes(
+        *b[*i..]
+            .first_chunk::<4>()
+            .expect("truncated batch wire record"),
+    );
     *i += 4;
     v
 }
 
 #[inline(always)]
 fn rd_u64(b: &[u8], i: &mut usize) -> u64 {
-    let v = u64::from_le_bytes(*b[*i..].first_chunk::<8>().expect("truncated batch wire record"));
+    let v = u64::from_le_bytes(
+        *b[*i..]
+            .first_chunk::<8>()
+            .expect("truncated batch wire record"),
+    );
     *i += 8;
     v
 }
@@ -368,7 +366,10 @@ mod tests {
     #[test]
     fn roundtrip() {
         let mut buf = Vec::new();
-        let r0 = ReqId { id: 0xdead_beef, sub_id: 0 };
+        let r0 = ReqId {
+            id: 0xdead_beef,
+            sub_id: 0,
+        };
         let r1 = ReqId { id: 7, sub_id: 300 };
         put_am(&mut buf, false, 5, &r0, 0x1000, b"hello");
         put_am(&mut buf, true, 9, &r1, 0x2000, b"");
@@ -383,15 +384,30 @@ mod tests {
         let recs: Vec<_> = RecordIter::new(&buf).collect();
         assert_eq!(recs.len(), 4);
         match &recs[0] {
-            Record::Am { ret, am_id, req_id, team_addr, payload } => {
+            Record::Am {
+                ret,
+                am_id,
+                req_id,
+                team_addr,
+                payload,
+            } => {
                 assert!(!ret);
-                assert_eq!((*am_id, req_id.id, req_id.sub_id, *team_addr), (5, 0xdead_beef, 0, 0x1000));
+                assert_eq!(
+                    (*am_id, req_id.id, req_id.sub_id, *team_addr),
+                    (5, 0xdead_beef, 0, 0x1000)
+                );
                 assert_eq!(*payload, b"hello");
             }
             _ => panic!(),
         }
         match &recs[1] {
-            Record::Am { ret, am_id, req_id, payload, .. } => {
+            Record::Am {
+                ret,
+                am_id,
+                req_id,
+                payload,
+                ..
+            } => {
                 assert!(ret);
                 assert_eq!((*am_id, req_id.id, req_id.sub_id), (9, 7, 300));
                 assert!(payload.is_empty());
@@ -399,7 +415,11 @@ mod tests {
             _ => panic!(),
         }
         match &recs[2] {
-            Record::Data { req_id, darcs, payload } => {
+            Record::Data {
+                req_id,
+                darcs,
+                payload,
+            } => {
                 assert_eq!((req_id.id, req_id.sub_id), (7, 300));
                 assert_eq!((*darcs, *payload), (&b"dd"[..], &b"payload"[..]));
             }

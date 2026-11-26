@@ -80,7 +80,10 @@ impl Stage {
         Some(Frame {
             buf: std::mem::replace(&mut self.buf, spare),
             keep: std::mem::replace(&mut self.keep, spare_keep),
-            ctx: self.ctx.take().expect("staged records without a send context"),
+            ctx: self
+                .ctx
+                .take()
+                .expect("staged records without a send context"),
         })
     }
 
@@ -117,7 +120,11 @@ impl Dest {
     }
 
     async fn send(&self, dst: usize, frame: Frame) {
-        let Frame { mut buf, mut keep, ctx } = frame;
+        let Frame {
+            mut buf,
+            mut keep,
+            ctx,
+        } = frame;
         send_frame(Some(dst), &buf, ctx).await;
         keep.clear();
         buf.clear();
@@ -167,7 +174,11 @@ pub(crate) fn stream_header(src: usize) -> SerializeHeader {
     }
 }
 
-async fn send_frame(dst: Option<usize>, buf: &[u8], ctx: (Arc<Lamellae>, Arc<LamellarArchRT>, usize)) {
+async fn send_frame(
+    dst: Option<usize>,
+    buf: &[u8],
+    ctx: (Arc<Lamellae>, Arc<LamellarArchRT>, usize),
+) {
     let (lamellae, arch, src) = ctx;
     let mut data = create_serde_buf(stream_header(src), buf.len(), &lamellae).await;
     data.data_as_bytes_mut()[..buf.len()].copy_from_slice(buf);
@@ -482,7 +493,9 @@ impl Batcher for AdaptiveBatcher {
         let mut ids = Vec::with_capacity(reqs.len());
         let mut start = 0;
         while start < reqs.len() {
-            let dst = reqs[start].dst.expect("unit return must have a destination");
+            let dst = reqs[start]
+                .dst
+                .expect("unit return must have a destination");
             let mut end = start;
             ids.clear();
             while end < reqs.len() && reqs[end].dst == Some(dst) {
@@ -490,8 +503,10 @@ impl Batcher for AdaptiveBatcher {
                 end += 1;
             }
             let rec_len = wire::units_rec_len(ids.iter());
-            self.push(dst, &reqs[start], None, rec_len, |b| wire::enc_units(b, &ids))
-                .await;
+            self.push(dst, &reqs[start], None, rec_len, |b| {
+                wire::enc_units(b, &ids)
+            })
+            .await;
             start = end;
         }
     }

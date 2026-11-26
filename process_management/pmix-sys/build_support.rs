@@ -13,17 +13,19 @@ pub(crate) fn dependency(prefix: &Path, stem: &str) -> Dependency {
     let shared_name = format!("lib{stem}.so");
     let lib = prefix.join("lib");
     let lib64 = prefix.join("lib64");
-    let has_library = |path: &Path| path.join(&static_name).exists() || path.join(&shared_name).exists();
+    let has_library =
+        |path: &Path| path.join(&static_name).exists() || path.join(&shared_name).exists();
     let library_dir = if !has_library(&lib) && has_library(&lib64) {
         lib64
     } else {
         lib
     };
-    let kind = if library_dir.join(&static_name).exists() && !library_dir.join(&shared_name).exists() {
-        "static"
-    } else {
-        "dylib"
-    };
+    let kind =
+        if library_dir.join(&static_name).exists() && !library_dir.join(&shared_name).exists() {
+            "static"
+        } else {
+            "dylib"
+        };
     Dependency {
         prefix: prefix.to_path_buf(),
         library_dir,

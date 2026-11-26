@@ -1,4 +1,4 @@
-use crate::array::iterator::{distributed_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, distributed_iterator::*};
 
 /// `FilterMap` is an iterator that applies a function to each element of the input iterator, transforming it into a new type,
 /// and filters out `None` values. It returns `Some` for transformed values and `None` for filtered-out values.

@@ -4,11 +4,11 @@
 // Intentional bugs: see BUG comments in lamellar_unsafe_histogram and
 // lamellar_am_histogram/HistoAm below.
 use rand::Rng; // just the trait - `rand::prelude::*` also exports a `Distribution` trait
-               // that collides with lamellar::array::Distribution
+// that collides with lamellar::array::Distribution
 
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use lamellar::active_messaging::prelude::*;
@@ -17,7 +17,9 @@ use lamellar::darc::prelude::*;
 
 fn generate_random_indices(n: usize, max_val: usize) -> Vec<usize> {
     let mut rng = rand::rng();
-    (0..n).map(|_| Rng::random_range(&mut rng, 0..max_val)).collect()
+    (0..n)
+        .map(|_| Rng::random_range(&mut rng, 0..max_val))
+        .collect()
 }
 
 fn serial_histogram(indices: &[usize]) {
@@ -37,12 +39,8 @@ fn serial_histogram(indices: &[usize]) {
 // unsafe function or block. Fix by wrapping both calls in `unsafe { ... }`, or check
 // `solutions/main_capstone.rs`.
 fn lamellar_unsafe_histogram(world: &LamellarWorld, indices: &[usize]) {
-    let table: UnsafeArray<usize> = UnsafeArray::new(
-        world,
-        indices.len() * world.num_pes(),
-        Distribution::Cyclic,
-    )
-    .block();
+    let table: UnsafeArray<usize> =
+        UnsafeArray::new(world, indices.len() * world.num_pes(), Distribution::Cyclic).block();
     world.barrier();
     let timer = std::time::Instant::now();
     table.batch_add(indices, 1).block();
@@ -56,12 +54,8 @@ fn lamellar_unsafe_histogram(world: &LamellarWorld, indices: &[usize]) {
 
 // Step 3: same computation, expressed with a LamellarArray - runs across every PE.
 fn lamellar_histogram(world: &LamellarWorld, indices: &[usize]) {
-    let table: AtomicArray<usize> = AtomicArray::new(
-        world,
-        indices.len() * world.num_pes(),
-        Distribution::Cyclic,
-    )
-    .block();
+    let table: AtomicArray<usize> =
+        AtomicArray::new(world, indices.len() * world.num_pes(), Distribution::Cyclic).block();
     world.barrier();
     let timer = std::time::Instant::now();
     table.batch_add(indices, 1).block();
@@ -130,13 +124,15 @@ impl LamellarAM for HistoAm {
 }
 
 // Step 4: hand-rolled version - each PE routes indices to their owning PE via an AM,
-// updating a Darc<Vec<AtomicUsize>> (the distributed analog of Arc<Vec<AtomicUsize>>).     
+// updating a Darc<Vec<AtomicUsize>> (the distributed analog of Arc<Vec<AtomicUsize>>).
 fn lamellar_am_histogram(world: &LamellarWorld, indices: Vec<usize>) {
     let mut table = Vec::with_capacity(indices.len());
     for _ in 0..indices.len() {
         table.push(AtomicUsize::new(0));
     }
-    let table = Darc::new(world, table).block().expect("failed to create Darc");
+    let table = Darc::new(world, table)
+        .block()
+        .expect("failed to create Darc");
     let indices = Arc::new(indices);
 
     let num_threads = std::cmp::max(world.num_threads_per_pe() / 4, 1);
@@ -158,7 +154,10 @@ fn lamellar_am_histogram(world: &LamellarWorld, indices: Vec<usize>) {
     println!("Lamellar AM Time: {:?}", timer.elapsed());
     println!(
         "Sum: {:?}",
-        table.iter().map(|e| e.load(Ordering::SeqCst)).sum::<usize>()
+        table
+            .iter()
+            .map(|e| e.load(Ordering::SeqCst))
+            .sum::<usize>()
     );
 }
 

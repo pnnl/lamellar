@@ -278,7 +278,8 @@ impl<T: Dist> ReadOnlyArray<T> {
     /// not supported on sub-arrays. Call this on the parent array instead.
     #[track_caller]
     pub fn get_pe(&self, pe: usize, offset: usize) -> ArrayRdmaGetHandle<T> {
-        self.array.reject_per_pe_call_on_sub_array("ReadOnlyArray::get_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("ReadOnlyArray::get_pe");
         // SAFETY: the guard above excludes partial windows, the source is immutable, and the
         // request owns its scalar receive; PE/range validation remains in the existing region path.
         unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }
@@ -310,7 +311,8 @@ impl<T: Dist> ReadOnlyArray<T> {
     /// not supported on sub-arrays. Call this on the parent array instead.
     #[track_caller]
     pub fn blocking_get_pe(&self, pe: usize, offset: usize) -> T {
-        self.array.reject_per_pe_call_on_sub_array("ReadOnlyArray::blocking_get_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("ReadOnlyArray::blocking_get_pe");
         // SAFETY: the guarded whole-array source cannot be written while this read-only handle
         // exists; the region's blocking read returns only after the scalar receive completes.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_pe(self, pe, offset, Sealed) }
@@ -349,7 +351,8 @@ impl<T: Dist> ReadOnlyArray<T> {
         offset: usize,
         num_elems: usize,
     ) -> ArrayRdmaGetBufferHandle<T> {
-        self.array.reject_per_pe_call_on_sub_array("ReadOnlyArray::get_buffer_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("ReadOnlyArray::get_buffer_pe");
         // SAFETY: the whole-array guard preserves per-PE coordinates; ReadOnly mode excludes
         // writers and the request owns its backing/receive storage through lower-layer completion.
         unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }
@@ -381,7 +384,8 @@ impl<T: Dist> ReadOnlyArray<T> {
     /// not supported on sub-arrays. Call this on the parent array instead.
     #[track_caller]
     pub fn blocking_get_buffer_pe(&self, pe: usize, offset: usize, num_elems: usize) -> Vec<T> {
-        self.array.reject_per_pe_call_on_sub_array("ReadOnlyArray::blocking_get_buffer_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("ReadOnlyArray::blocking_get_buffer_pe");
         // SAFETY: the guard permits only whole-array coordinates; source reads are immutable
         // and the lower region call completes its owned receive before returning.
         unsafe {
@@ -429,7 +433,8 @@ impl<T: Dist> ReadOnlyArray<T> {
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
-        self.array.reject_per_pe_call_on_sub_array("ReadOnlyArray::get_into_buffer_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("ReadOnlyArray::get_into_buffer_pe");
         // SAFETY: the guarded source is read-only; moving the destination token into the
         // lower request retains its backing and range under the LamellarBuffer contracts above.
         unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
@@ -473,7 +478,8 @@ impl<T: Dist> ReadOnlyArray<T> {
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        self.array.reject_per_pe_call_on_sub_array("ReadOnlyArray::blocking_get_into_buffer_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("ReadOnlyArray::blocking_get_into_buffer_pe");
         // SAFETY: the whole-array guard runs first; the source stays immutable and the consumed
         // destination token stays live until the lower blocking receive has completed.
         unsafe {
@@ -520,7 +526,8 @@ impl<T: Dist> ReadOnlyArray<T> {
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        self.array.reject_per_pe_call_on_sub_array("ReadOnlyArray::get_into_buffer_unmanaged_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("ReadOnlyArray::get_into_buffer_unmanaged_pe");
         // SAFETY: the guard preserves whole-array per-PE coordinates and the source is immutable.
         // Destination access and completion keep their existing unmanaged/caller-managed contract;
         // source immutability itself makes no additional destination-lifetime guarantee.
@@ -550,7 +557,14 @@ impl<T: Dist> LamellarRdmaGet<T> for ReadOnlyArray<T> {
     ) -> ArrayRdmaGetBufferHandle<T> {
         // SAFETY: ReadOnly mode excludes source writers. The lower request maps this array's
         // distribution/window and retains its source plus owned receive shards through completion.
-        unsafe { <UnsafeArray<T> as LamellarRdmaGet<T>>::get_buffer(&self.array, index, num_elems, Sealed) }
+        unsafe {
+            <UnsafeArray<T> as LamellarRdmaGet<T>>::get_buffer(
+                &self.array,
+                index,
+                num_elems,
+                Sealed,
+            )
+        }
     }
     unsafe fn blocking_get_buffer(&self, index: usize, num_elems: usize, _: Sealed) -> Vec<T> {
         // SAFETY: the source is read-only, and the lower blocking operation finishes all owned
@@ -572,7 +586,14 @@ impl<T: Dist> LamellarRdmaGet<T> for ReadOnlyArray<T> {
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
         // SAFETY: the immutable source supplies the read side of the UnsafeArray contract. The
         // moved destination token retains its backing/range and is split by the lower path as needed.
-        unsafe { <UnsafeArray<T> as LamellarRdmaGet<T>>::get_into_buffer(&self.array, index, data, Sealed) }
+        unsafe {
+            <UnsafeArray<T> as LamellarRdmaGet<T>>::get_into_buffer(
+                &self.array,
+                index,
+                data,
+                Sealed,
+            )
+        }
     }
 
     unsafe fn blocking_get_into_buffer<B: AsLamellarBuffer<T>>(
@@ -618,7 +639,9 @@ impl<T: Dist> LamellarRdmaGet<T> for ReadOnlyArray<T> {
     unsafe fn blocking_get_pe(&self, pe: usize, offset: usize, _: Sealed) -> T {
         // SAFETY: the same read-only backing stays live until the lower region read completes;
         // sealed callers retain the established region-relative offset convention.
-        unsafe { <UnsafeArray<T> as LamellarRdmaGet<T>>::blocking_get_pe(&self.array, pe, offset, Sealed) }
+        unsafe {
+            <UnsafeArray<T> as LamellarRdmaGet<T>>::blocking_get_pe(&self.array, pe, offset, Sealed)
+        }
     }
     unsafe fn get_buffer_pe(
         &self,

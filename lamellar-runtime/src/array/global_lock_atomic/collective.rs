@@ -1,4 +1,6 @@
 use crate::{
+    AsLamellarBuffer, Dist, ElementArithmeticOps, ElementBitWiseOps, ElementComparePartialEqOps,
+    LamellarBuffer, LamellarEnv,
     array::{
         collective::{
             algorithm::{
@@ -53,8 +55,6 @@ use crate::{
     lamellae::collective::{
         BroadcastInput, ReduceOp, RootOrLamellarBuffer, RootSrcOrLamellarBuffer, ScatterInput,
     },
-    AsLamellarBuffer, Dist, ElementArithmeticOps, ElementBitWiseOps, ElementComparePartialEqOps,
-    LamellarBuffer, LamellarEnv,
 };
 use tracing::debug;
 

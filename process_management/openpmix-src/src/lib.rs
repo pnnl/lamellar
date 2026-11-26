@@ -1,5 +1,5 @@
-use std::path::{Path, PathBuf};
 use std::env;
+use std::path::{Path, PathBuf};
 
 /// Vendored OpenPMIx release: the official "make dist" tarball from an
 /// OpenPMIx GitHub release (v5.0.9), NOT a git checkout. It ships with
@@ -27,7 +27,10 @@ const HWLOC_VERSION: &str = "2.11.2";
 fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
     println!("cargo::rerun-if-env-changed={}", env_var);
     let (dir, origin) = match env::var_os(env_var) {
-        Some(v) if !v.is_empty() => (PathBuf::from(v), format!("{} environment variable", env_var)),
+        Some(v) if !v.is_empty() => (
+            PathBuf::from(v),
+            format!("{} environment variable", env_var),
+        ),
         _ => (
             Path::new(env!("CARGO_MANIFEST_DIR")).join(subdir),
             "default location baked in when openpmix-src was compiled".to_string(),
@@ -40,7 +43,9 @@ fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
              \x20 - openpmix-src was resolved from crates.io or a stale/moved registry copy instead of the Lamellar repo checkout; add the [patch.crates-io] block from lamellar-runtime/Cargo.toml to your top-level Cargo.toml and run `cargo update`.\n\
              \x20 - the source directory was moved or deleted after openpmix-src was compiled; run `cargo clean -p openpmix-src`.\n\
              To use a tree elsewhere, set {} to its path.",
-            dir.display(), origin, env_var
+            dir.display(),
+            origin,
+            env_var
         );
     }
     dir
@@ -69,7 +74,6 @@ pub struct Build {
     host: Option<String>,
 }
 
-
 #[allow(dead_code)]
 pub struct Artifacts {
     include_dir: PathBuf,
@@ -80,8 +84,6 @@ pub struct Artifacts {
     target: String,
     hwloc_dir: Option<PathBuf>,
 }
-
-
 
 impl Artifacts {
     pub fn include_dir(&self) -> &Path {
@@ -108,7 +110,6 @@ impl Artifacts {
         self.hwloc_dir.as_deref()
     }
 }
-
 
 fn copy_rec(src: &Path, dst: &Path) -> std::io::Result<()> {
     if src.is_dir() {
@@ -339,9 +340,8 @@ impl Build {
         // No override given: vendor-build hwloc ourselves so PMIx (and, via
         // pmix-sys's DEP_PMIX_HWLOC_ROOT, PRRTE) always has one that satisfies
         // their shared 1.11.0-2.x version requirement.
-        let libhwloc_dir = libhwloc_dir.or_else(|| {
-            Some(build_hwloc(out_dir).display().to_string())
-        });
+        let libhwloc_dir =
+            libhwloc_dir.or_else(|| Some(build_hwloc(out_dir).display().to_string()));
 
         let dest = out_dir.join("src");
         let src = source_dir();
@@ -392,9 +392,7 @@ impl Build {
         let lib_dir = pmix_build.join("lib");
         let bin_dir = pmix_build.join("bin");
 
-        let libs = vec![
-            "pmix".to_string(),
-        ];
+        let libs = vec!["pmix".to_string()];
 
         Artifacts {
             include_dir,
@@ -404,7 +402,6 @@ impl Build {
             target: target.to_string(),
             hwloc_dir: libhwloc_dir.map(PathBuf::from),
         }
-
     }
 }
 
@@ -427,7 +424,12 @@ mod tests {
         assert!(!dest.join("docs").exists());
         assert!(!dest.join("test").exists());
         assert!(dest.join("contrib").join("Makefile.in").is_file());
-        assert!(dest.join("bindings").join("python").join("Makefile.in").is_file());
+        assert!(
+            dest.join("bindings")
+                .join("python")
+                .join("Makefile.in")
+                .is_file()
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

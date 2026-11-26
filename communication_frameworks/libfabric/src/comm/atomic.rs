@@ -1,6 +1,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
 use super::message::extract_raw_addr_and_ctx;
+use crate::AsFiOrBoolType;
+use crate::AsFiType;
+use crate::Context;
+use crate::FI_ADDR_UNSPEC;
+use crate::RemoteMemAddrSlice;
+use crate::RemoteMemAddrSliceMut;
+use crate::RemoteMemoryAddress;
 use crate::conn_ep::ConnectedEp;
 use crate::connless_ep::ConnlessEp;
 use crate::cq::ReadCq;
@@ -25,19 +32,12 @@ use crate::mr::MemoryRegionDesc;
 use crate::mr::MemoryRegionSlice;
 use crate::mr::MemoryRegionSliceMut;
 use crate::trigger::TriggeredContext;
-use crate::utils::check_error;
 use crate::utils::Either;
+use crate::utils::check_error;
 use crate::xcontext::RxContextBase;
 use crate::xcontext::RxContextImplBase;
 use crate::xcontext::TxContextBase;
 use crate::xcontext::TxContextImplBase;
-use crate::AsFiOrBoolType;
-use crate::AsFiType;
-use crate::Context;
-use crate::RemoteMemAddrSlice;
-use crate::RemoteMemAddrSliceMut;
-use crate::RemoteMemoryAddress;
-use crate::FI_ADDR_UNSPEC;
 
 // Internal posting invariant: these crate-private traits are not reexported, and all calls are made by this
 // module's unsafe public/generated operation APIs. Those APIs require the type/count/registration agreement and
@@ -236,8 +236,6 @@ macro_rules! gen_atomic_op_def {
     }
 }
 
-
-
 pub trait AtomicWriteEp {
     unsafe fn atomic_to<T: AsFiType, RT: AsFiType>(
         &self,
@@ -246,7 +244,7 @@ pub trait AtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -279,7 +277,7 @@ pub trait AtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -306,7 +304,6 @@ pub trait AtomicWriteEp {
     atomic_lor_to_with_context, atomic_land_to_with_context, atomic_lxor_to_with_context
     );
 
-
     unsafe fn atomic_to_triggered<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
@@ -315,7 +312,7 @@ pub trait AtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -349,7 +346,7 @@ pub trait AtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -382,10 +379,8 @@ pub trait AtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
-
-    
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
         self,
@@ -411,7 +406,6 @@ pub trait AtomicWriteEp {
     atomicv_lor_to_with_context, atomicv_land_to_with_context, atomicv_lxor_to_with_context
     );
 
-
     unsafe fn atomicv_to_triggered<T: AsFiType, RT: AsFiType>(
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -420,7 +414,7 @@ pub trait AtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -431,7 +425,7 @@ pub trait AtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext
-    ), 
+    ),
     atomicv_min_to_triggered, atomicv_max_to_triggered, atomicv_sum_to_triggered,  atomicv_prod_to_triggered, atomicv_bor_to_triggered, atomicv_band_to_triggered, atomicv_bxor_to_triggered, atomicv_write_to_triggered
     );
 
@@ -443,10 +437,9 @@ pub trait AtomicWriteEp {
         mem_addr: RemoteMemoryAddress<bool>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext
-    ), 
+    ),
     atomicv_lor_to_triggered, atomicv_land_to_triggered, atomicv_lxor_to_triggered
     );
-
 
     unsafe fn atomicmsg_to<T: AsFiType>(
         &self,
@@ -461,8 +454,7 @@ pub trait AtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         op: crate::enums::AtomicOp,
-    )-> Result<(), crate::error::Error>;
-
+    ) -> Result<(), crate::error::Error>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
         self,
@@ -484,7 +476,6 @@ pub trait AtomicWriteEp {
     atomic_inject_lor_to, atomic_inject_land_to, atomic_inject_lxor_to
     );
 }
-
 
 macro_rules! gen_atomic_mr_op_def_single {
     ($func:ident (< $( $N:ident $(: $b0:ident $(+$b:ident)* )? ),* >),  ($self: ident, $($p: ident : $t: ty),*), ($($vals: expr),*), $base_func: ident) =>
@@ -547,7 +538,6 @@ pub trait AtomicWriteEpMrSlice: AtomicWriteEp {
         atomic_min_to_with_context, atomic_max_to_with_context, atomic_sum_to_with_context,  atomic_prod_to_with_context, atomic_bor_to_with_context, atomic_band_to_with_context, atomic_bxor_to_with_context,, atomic_mr_min_to_with_context, atomic_mr_max_to_with_context, atomic_mr_sum_to_with_context,  atomic_mr_prod_to_with_context, atomic_mr_bor_to_with_context, atomic_mr_band_to_with_context, atomic_mr_bxor_to_with_context
     );
 
-
     gen_atomic_mr_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         mr_slice: &MemoryRegionSlice,
@@ -582,7 +572,7 @@ pub trait ConnectedAtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         ctx: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -612,9 +602,8 @@ pub trait ConnectedAtomicWriteEp {
         desc: Option<MemoryRegionDesc<'_>>,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
-
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
         self,
@@ -642,7 +631,7 @@ pub trait ConnectedAtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -652,7 +641,7 @@ pub trait ConnectedAtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext
-    ), 
+    ),
     atomic_min_triggered, atomic_max_triggered, atomic_sum_triggered, atomic_prod_triggered, atomic_bor_triggered, atomic_band_triggered, atomic_bxor_triggered, atomic_write_triggered
     );
 
@@ -663,7 +652,7 @@ pub trait ConnectedAtomicWriteEp {
         mem_addr: RemoteMemoryAddress<bool>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext
-    ), 
+    ),
     atomic_lor_triggered, atomic_land_triggered, atomic_lxor_triggered
     );
 
@@ -673,7 +662,7 @@ pub trait ConnectedAtomicWriteEp {
         desc: Option<&[MemoryRegionDesc<'_>]>,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -696,7 +685,6 @@ pub trait ConnectedAtomicWriteEp {
     atomicv_lor, atomicv_land, atomicv_lxor
     );
 
-
     unsafe fn atomicv_with_context<T: AsFiType, RT: AsFiType>(
         &self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -704,7 +692,7 @@ pub trait ConnectedAtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
@@ -736,9 +724,8 @@ pub trait ConnectedAtomicWriteEp {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
-
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
         self,
@@ -768,15 +755,13 @@ pub trait ConnectedAtomicWriteEp {
         options: AtomicMsgOptions,
     ) -> Result<(), crate::error::Error>;
 
-
     unsafe fn atomic_inject<T: AsFiType, RT: AsFiType>(
         &self,
         buf: &[T],
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error>;
-
 
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
         self,
@@ -819,7 +804,6 @@ pub trait ConnectedAtomicWriteEpMrSlice: ConnectedAtomicWriteEp {
         atomic_min_with_context, atomic_max_with_context, atomic_sum_with_context,  atomic_prod_with_context, atomic_bor_with_context, atomic_band_with_context, atomic_bxor_with_context, atomic_write_with_context,, atomic_mr_min_with_context, atomic_mr_max_with_context, atomic_mr_sum_with_context,  atomic_mr_prod_with_context, atomic_mr_bor_with_context, atomic_mr_band_with_context, atomic_mr_bxor_with_context, atomic_mr_write_with_context
     );
 
-
     gen_atomic_mr_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         mr_slice: &MemoryRegionSlice,
@@ -851,13 +835,21 @@ mod mr_forwarding_macro_tests {
     struct Probe(AtomicUsize);
 
     impl Probe {
-        unsafe fn generic_base<T: Copy>(&self, input: &[T], output: &mut [T]) -> Result<(), crate::error::Error> {
+        unsafe fn generic_base<T: Copy>(
+            &self,
+            input: &[T],
+            output: &mut [T],
+        ) -> Result<(), crate::error::Error> {
             output.copy_from_slice(input);
             self.0.fetch_add(input.len(), Ordering::Relaxed);
             Ok(())
         }
 
-        unsafe fn bool_base(&self, input: &[bool], output: &mut [bool]) -> Result<(), crate::error::Error> {
+        unsafe fn bool_base(
+            &self,
+            input: &[bool],
+            output: &mut [bool],
+        ) -> Result<(), crate::error::Error> {
             output.copy_from_slice(input);
             self.0.fetch_add(input.len(), Ordering::Relaxed);
             Ok(())
@@ -899,7 +891,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         desc: Option<MemoryRegionDesc<'_>>,
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>
-    ),   
+    ),
         (
             buf,
             desc,
@@ -916,7 +908,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         desc: Option<MemoryRegionDesc<'_>>,
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<bool>
-    ),   
+    ),
         (
             buf,
             desc,
@@ -933,7 +925,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut Context
-    ),   
+    ),
         (
             buf,
             desc,
@@ -952,7 +944,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<bool>,
         context: &mut Context
-    ),   
+    ),
         (
             buf,
             desc,
@@ -971,7 +963,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut TriggeredContext
-    ),   
+    ),
         (
             buf,
             desc,
@@ -990,7 +982,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<bool>,
         context: &mut TriggeredContext
-    ),   
+    ),
         (
             buf,
             desc,
@@ -1008,7 +1000,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1025,7 +1017,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<bool>
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1043,7 +1035,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut Context
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1062,7 +1054,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<bool>,
         context: &mut Context
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1081,7 +1073,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut TriggeredContext
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1100,7 +1092,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<bool>,
         context: &mut TriggeredContext
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1134,7 +1126,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         buf: &[T],
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>
-    ), 
+    ),
         (
             buf,
             dest_addr,
@@ -1149,7 +1141,7 @@ pub trait AtomicWriteRemoteMemAddrSliceEp: AtomicWriteEp {
         buf: &[bool],
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<bool>
-    ), 
+    ),
         (
             buf,
             dest_addr,
@@ -1166,7 +1158,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         buf: &[T],
         desc: Option<MemoryRegionDesc<'_>>,
         dest_slice: &RemoteMemAddrSliceMut<RT>
-    ),   
+    ),
         (
             buf,
             desc,
@@ -1181,7 +1173,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         buf: &[bool],
         desc: Option<MemoryRegionDesc<'_>>,
         dest_slice: &RemoteMemAddrSliceMut<bool>
-    ),   
+    ),
         (
             buf,
             desc,
@@ -1196,7 +1188,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         desc: Option<MemoryRegionDesc<'_>>,
         dest_slice: &RemoteMemAddrSliceMut<RT>,
         context: &mut Context
-    ),   
+    ),
         (
             buf,
             desc,
@@ -1213,7 +1205,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         desc: Option<MemoryRegionDesc<'_>>,
         dest_slice: &RemoteMemAddrSliceMut<bool>,
         context: &mut Context
-    ),   
+    ),
         (
             buf,
             desc,
@@ -1230,7 +1222,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         desc: Option<MemoryRegionDesc<'_>>,
         dest_slice: &RemoteMemAddrSliceMut<RT>,
         context: &mut TriggeredContext
-    ),   
+    ),
         (
             buf,
             desc,
@@ -1247,7 +1239,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         desc: Option<MemoryRegionDesc<'_>>,
         dest_slice: &RemoteMemAddrSliceMut<bool>,
         context: &mut TriggeredContext
-    ),   
+    ),
         (
             buf,
             desc,
@@ -1263,7 +1255,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         ioc: &[crate::iovec::Ioc<T>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_slice: &RemoteMemAddrSliceMut<RT>
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1278,7 +1270,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         ioc: &[crate::iovec::Ioc<bool>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_slice: &RemoteMemAddrSliceMut<bool>
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1294,7 +1286,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_slice: &RemoteMemAddrSliceMut<RT>,
         context: &mut Context
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1311,7 +1303,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_slice: &RemoteMemAddrSliceMut<bool>,
         context: &mut Context
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1328,7 +1320,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_slice: &RemoteMemAddrSliceMut<RT>,
         context: &mut TriggeredContext
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1345,7 +1337,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_slice: &RemoteMemAddrSliceMut<bool>,
         context: &mut TriggeredContext
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -1377,7 +1369,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         self,
         buf: &[T],
         dest_slice: &RemoteMemAddrSliceMut<RT>
-    ), 
+    ),
         (
             buf,
             dest_slice.mem_address(),
@@ -1390,7 +1382,7 @@ pub trait ConnectedAtomicWriteRemoteMemAddrSliceEp: ConnectedAtomicWriteEp {
         self,
         buf: &[bool],
         dest_slice: &RemoteMemAddrSliceMut<bool>
-    ), 
+    ),
         (
             buf,
             dest_slice.mem_address(),
@@ -1415,13 +1407,12 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         dest_addr: &crate::MappedAddress,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
         self.atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, None, op)
     }
 
-
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -1432,8 +1423,8 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, None), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomic_min_to, atomic_max_to, atomic_sum_to, atomic_prod_to, atomic_bor_to, atomic_band_to, atomic_bxor_to, atomic_write_to
     );
-    
-    gen_atomic_op_def!((), ( 
+
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -1441,7 +1432,7 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<bool>,
         mapped_key: &MappedMemoryRegionKey
     ),
-        atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, None), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, None), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomic_lor_to, atomic_land_to, atomic_lxor_to
     );
 
@@ -1458,13 +1449,20 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.atomic_impl(
+            buf,
+            desc,
+            Some(dest_addr),
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
-
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -1473,11 +1471,11 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
     ),
-        atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut())), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut())), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomic_min_to_with_context, atomic_max_to_with_context, atomic_sum_to_with_context, atomic_prod_to_with_context, atomic_bor_to_with_context, atomic_band_to_with_context, atomic_bxor_to_with_context, atomic_write_to_with_context
     );
-    
-    gen_atomic_op_def!((), ( 
+
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -1486,10 +1484,9 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
     ),
-        atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut())), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut())), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomic_lor_to_with_context, atomic_land_to_with_context, atomic_lxor_to_with_context
     );
-
 
     /// # Safety
     /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
@@ -1505,12 +1502,20 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.atomic_impl(
+            buf,
+            desc,
+            Some(dest_addr),
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -1523,7 +1528,7 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         atomic_min_to_triggered, atomic_max_to_triggered, atomic_sum_to_triggered, atomic_prod_to_triggered, atomic_bor_to_triggered, atomic_band_to_triggered, atomic_bxor_to_triggered, atomic_write_to_triggered
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -1535,7 +1540,6 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         atomic_impl(buf, desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut())),  AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomic_lor_to_triggered, atomic_land_to_triggered, atomic_lxor_to_triggered
     );
-
 
     /// # Safety
     /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
@@ -1549,12 +1553,12 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         dest_addr: &crate::MappedAddress,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
         self.atomicv_impl(ioc, desc, Some(dest_addr), mem_addr, mapped_key, None, op)
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -1566,7 +1570,7 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         atomicv_min_to, atomicv_max_to, atomicv_sum_to, atomicv_prod_to, atomicv_bor_to, atomicv_band_to, atomicv_bxor_to, atomicv_write_to
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         ioc: &[crate::iovec::Ioc<bool>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -1577,7 +1581,6 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         atomicv_impl(ioc, desc, Some(dest_addr), mem_addr, mapped_key, None), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomicv_lor_to, atomicv_land_to, atomicv_lxor_to
     );
-
 
     /// # Safety
     /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
@@ -1592,12 +1595,20 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         ctx: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.atomicv_impl(ioc, desc, Some(dest_addr), mem_addr, mapped_key, Some(ctx.inner_mut()), op)
+        self.atomicv_impl(
+            ioc,
+            desc,
+            Some(dest_addr),
+            mem_addr,
+            mapped_key,
+            Some(ctx.inner_mut()),
+            op,
+        )
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -1608,9 +1619,9 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
     ),
         atomicv_impl(ioc, desc, Some(dest_addr), mem_addr, mapped_key, Some(ctx.inner_mut())), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomicv_min_to_with_context, atomicv_max_to_with_context, atomicv_sum_to_with_context, atomicv_prod_to_with_context, atomicv_bor_to_with_context, atomicv_band_to_with_context, atomicv_bxor_to_with_context, atomicv_write_to_with_context
-    );    
+    );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         ioc: &[crate::iovec::Ioc<bool>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -1622,7 +1633,6 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         atomicv_impl(ioc, desc, Some(dest_addr), mem_addr, mapped_key, Some(ctx.inner_mut())), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomicv_lor_to_with_context, atomicv_land_to_with_context, atomicv_lxor_to_with_context
     );
-
 
     /// # Safety
     /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
@@ -1638,12 +1648,20 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         ctx: &mut TriggeredContext,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.atomicv_impl(ioc, desc, Some(dest_addr), mem_addr, mapped_key, Some(ctx.inner_mut()), op)
+        self.atomicv_impl(
+            ioc,
+            desc,
+            Some(dest_addr),
+            mem_addr,
+            mapped_key,
+            Some(ctx.inner_mut()),
+            op,
+        )
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -1656,7 +1674,7 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         atomicv_min_to_triggered, atomicv_max_to_triggered, atomicv_sum_to_triggered, atomicv_prod_to_triggered, atomicv_bor_to_triggered, atomicv_band_to_triggered, atomicv_bxor_to_triggered, atomicv_write_to_triggered
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         ioc: &[crate::iovec::Ioc<bool>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
@@ -1695,12 +1713,12 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         dest_addr: &crate::MappedAddress,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
         self.inject_atomic_impl(buf, Some(dest_addr), mem_addr, mapped_key, op)
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         dest_addr: &crate::MappedAddress,
@@ -1711,7 +1729,7 @@ impl<EP: AtomicWriteEpImpl + ConnlessEp> AtomicWriteEp for EP {
         atomic_inject_min_to, atomic_inject_max_to, atomic_inject_sum_to, atomic_inject_prod_to, atomic_inject_bor_to, atomic_inject_band_to, atomic_inject_bxor_to, atomic_inject_write_to
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         dest_addr: &crate::MappedAddress,
@@ -1735,36 +1753,34 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         desc: Option<MemoryRegionDesc<'_>>,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
-    ) -> Result<(), crate::error::Error>
-    {
+        op: AtomicOp,
+    ) -> Result<(), crate::error::Error> {
         self.atomic_impl(buf, desc, None, mem_addr, mapped_key, None, op)
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         desc: Option<MemoryRegionDesc<'_>>,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey
     ),
-        atomic_impl(buf, desc, None, mem_addr, mapped_key, None), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        atomic_impl(buf, desc, None, mem_addr, mapped_key, None), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomic_min, atomic_max, atomic_sum, atomic_prod, atomic_bor, atomic_band, atomic_bxor, atomic_write
     );
-    
-    gen_atomic_op_def!((), ( 
+
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         desc: Option<MemoryRegionDesc<'_>>,
         mem_addr: RemoteMemoryAddress<bool>,
         mapped_key: &MappedMemoryRegionKey
     ),
-        atomic_impl(buf, desc, None, mem_addr, mapped_key, None), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        atomic_impl(buf, desc, None, mem_addr, mapped_key, None), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomic_lor, atomic_land, atomic_lxor
     );
 
-
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -1772,7 +1788,7 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
     ),
-        atomic_impl(buf, desc, None, mem_addr, mapped_key, Some(context.inner_mut())), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        atomic_impl(buf, desc, None, mem_addr, mapped_key, Some(context.inner_mut())), AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomic_min_with_context, atomic_max_with_context, atomic_sum_with_context, atomic_prod_with_context, atomic_bor_with_context, atomic_band_with_context, atomic_bxor_with_context, atomic_write_with_context
     );
 
@@ -1788,13 +1804,20 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         ctx: &mut Context,
-        op: AtomicOp
-    ) -> Result<(), crate::error::Error>
-    {
-        self.atomic_impl(buf, desc, None, mem_addr, mapped_key, Some(ctx.inner_mut()), op)
+        op: AtomicOp,
+    ) -> Result<(), crate::error::Error> {
+        self.atomic_impl(
+            buf,
+            desc,
+            None,
+            mem_addr,
+            mapped_key,
+            Some(ctx.inner_mut()),
+            op,
+        )
     }
-    
-    gen_atomic_op_def!((), ( 
+
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -1802,10 +1825,9 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
     ),
-        atomic_impl(buf, desc, None, mem_addr, mapped_key, Some(context.inner_mut())), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        atomic_impl(buf, desc, None, mem_addr, mapped_key, Some(context.inner_mut())), AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomic_lor_with_context, atomic_land_with_context, atomic_lxor_with_context
     );
-
 
     /// # Safety
     /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
@@ -1820,13 +1842,20 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         ctx: &mut TriggeredContext,
-        op: AtomicOp
-    ) -> Result<(), crate::error::Error>
-    {
-        self.atomic_impl(buf, desc, None, mem_addr, mapped_key, Some(ctx.inner_mut()), op)
+        op: AtomicOp,
+    ) -> Result<(), crate::error::Error> {
+        self.atomic_impl(
+            buf,
+            desc,
+            None,
+            mem_addr,
+            mapped_key,
+            Some(ctx.inner_mut()),
+            op,
+        )
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -1842,11 +1871,11 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
             mapped_key,
             Some(context.inner_mut())
         ),
-        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomic_min_triggered, atomic_max_triggered, atomic_sum_triggered, atomic_prod_triggered, atomic_bor_triggered, atomic_band_triggered, atomic_bxor_triggered, atomic_write_triggered
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         desc: Option<MemoryRegionDesc<'_>>,
@@ -1862,7 +1891,7 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
             mapped_key,
             Some(context.inner_mut())
         ),
-        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomic_lor_triggered, atomic_land_triggered, atomic_lxor_triggered
     );
 
@@ -1877,32 +1906,32 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         desc: Option<&[MemoryRegionDesc<'_>]>,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
         self.atomicv_impl(ioc, desc, None, mem_addr, mapped_key, None, op)
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey
-    ), 
+    ),
         atomicv_impl(ioc, desc, None, mem_addr, mapped_key, None),
-        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomicv_min, atomicv_max, atomicv_sum, atomicv_prod, atomicv_bor, atomicv_band, atomicv_bxor, atomicv_write
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         ioc: &[crate::iovec::Ioc<bool>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         mem_addr: RemoteMemoryAddress<bool>,
         mapped_key: &MappedMemoryRegionKey
-    ), 
+    ),
         atomicv_impl(ioc, desc, None, mem_addr, mapped_key, None),
-        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomicv_lor, atomicv_land, atomicv_lxor
     );
 
@@ -1918,34 +1947,42 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.atomicv_impl(ioc, desc, None, mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.atomicv_impl(
+            ioc,
+            desc,
+            None,
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
-    ), 
+    ),
         atomicv_impl(ioc, desc, None, mem_addr, mapped_key, Some(context.inner_mut())),
-        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomicv_min_with_context, atomicv_max_with_context, atomicv_sum_with_context, atomicv_prod_with_context, atomicv_bor_with_context, atomicv_band_with_context, atomicv_bxor_with_context, atomicv_write_with_context
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         ioc: &[crate::iovec::Ioc<bool>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         mem_addr: RemoteMemoryAddress<bool>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut Context
-    ), 
+    ),
         atomicv_impl(ioc, desc, None, mem_addr, mapped_key, Some(context.inner_mut())),
-        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomicv_lor_with_context, atomicv_land_with_context, atomicv_lxor_with_context
     );
 
@@ -1962,34 +1999,42 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.atomicv_impl(ioc, desc, None, mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.atomicv_impl(
+            ioc,
+            desc,
+            None,
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext
-    ), 
+    ),
         atomicv_impl(ioc, desc, None, mem_addr, mapped_key, Some(context.inner_mut())),
-        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomicv_min_triggered, atomicv_max_triggered, atomicv_sum_triggered, atomicv_prod_triggered, atomicv_bor_triggered, atomicv_band_triggered, atomicv_bxor_triggered, atomicv_write_triggered
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         ioc: &[crate::iovec::Ioc<bool>],
         desc: Option<&[MemoryRegionDesc<'_>]>,
         mem_addr: RemoteMemoryAddress<bool>,
         mapped_key: &MappedMemoryRegionKey,
         context: &mut TriggeredContext
-    ), 
+    ),
         atomicv_impl(ioc, desc, None, mem_addr, mapped_key, Some(context.inner_mut())),
-        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomicv_lor_triggered, atomicv_land_triggered, atomicv_lxor_triggered
     );
 
@@ -2007,7 +2052,6 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         self.atomicmsg_impl(Either::Right(msg), options)
     }
 
-
     /// # Safety
     /// The write operation requires a supported datatype/count, valid remote address/key/range and matching
     /// descriptors. Retain readable operand storage, registrations and address mapping through local completion;
@@ -2018,30 +2062,30 @@ impl<EP: AtomicWriteEpImpl + ConnectedEp> ConnectedAtomicWriteEp for EP {
         buf: &[T],
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey,
-        op: AtomicOp
+        op: AtomicOp,
     ) -> Result<(), crate::error::Error> {
         self.inject_atomic_impl(buf, None, mem_addr, mapped_key, op)
     }
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), ( 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
         mem_addr: RemoteMemoryAddress<RT>,
         mapped_key: &MappedMemoryRegionKey
     ),
         inject_atomic_impl(buf, None, mem_addr, mapped_key),
-        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,, 
+        AtomicOp::Min, AtomicOp::Max, AtomicOp::Sum, AtomicOp::Prod, AtomicOp::Bor, AtomicOp::Band, AtomicOp::Bxor, AtomicOp::AtomicWrite,,
         atomic_inject_min, atomic_inject_max, atomic_inject_sum, atomic_inject_prod, atomic_inject_bor, atomic_inject_band, atomic_inject_bxor, atomic_inject_write
     );
 
-    gen_atomic_op_def!((), ( 
+    gen_atomic_op_def!((), (
         self,
         buf: &[bool],
         mem_addr: RemoteMemoryAddress<bool>,
         mapped_key: &MappedMemoryRegionKey
     ),
         inject_atomic_impl(buf, None, mem_addr, mapped_key),
-        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,, 
+        AtomicOp::Lor, AtomicOp::Land, AtomicOp::Lxor,,
         atomic_inject_lor, atomic_inject_land, atomic_inject_lxor
     );
 }
@@ -2222,7 +2266,6 @@ pub trait AtomicFetchEp {
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error>;
 
-
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
         self,
         buf: &[T],
@@ -2236,7 +2279,6 @@ pub trait AtomicFetchEp {
     ),
     fetch_atomic_min_from_with_context, fetch_atomic_max_from_with_context, fetch_atomic_sum_from_with_context, fetch_atomic_prod_from_with_context, fetch_atomic_bor_from_with_context, fetch_atomic_band_from_with_context, fetch_atomic_bxor_from_with_context, fetch_atomic_write_from_with_context, fetch_atomic_read_from_with_context
     );
-
 
     gen_atomic_op_decl!((), (
         self,
@@ -2357,7 +2399,6 @@ pub trait AtomicFetchEp {
     ),
     fetch_atomicv_min_from_with_context, fetch_atomicv_max_from_with_context, fetch_atomicv_sum_from_with_context, fetch_atomicv_prod_from_with_context, fetch_atomicv_bor_from_with_context, fetch_atomicv_band_from_with_context, fetch_atomicv_bxor_from_with_context, fetch_atomicv_write_from_with_context, fetch_atomicv_read_from_with_context
     );
-
 
     gen_atomic_op_decl!((), (
         self,
@@ -2582,7 +2623,6 @@ pub trait ConnectedAtomicFetchEp {
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error>;
 
-
     gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -2595,7 +2635,6 @@ pub trait ConnectedAtomicFetchEp {
     ),
     fetch_atomicv_min_with_context, fetch_atomicv_max_with_context, fetch_atomicv_sum_with_context, fetch_atomicv_prod_with_context, fetch_atomicv_bor_with_context, fetch_atomicv_band_with_context, fetch_atomicv_bxor_with_context, fetch_atomicv_write_with_context, fetch_atomicv_read_with_context
     );
-
 
     gen_atomic_op_decl!((), (
         self,
@@ -2675,7 +2714,17 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomic_impl(buf, desc, res, res_desc, Some(dest_addr), mem_addr, mapped_key, None, op)
+        self.fetch_atomic_impl(
+            buf,
+            desc,
+            res,
+            res_desc,
+            Some(dest_addr),
+            mem_addr,
+            mapped_key,
+            None,
+            op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -2722,7 +2771,17 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         context: &mut Context,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomic_impl(buf, desc, res, res_desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.fetch_atomic_impl(
+            buf,
+            desc,
+            res,
+            res_desc,
+            Some(dest_addr),
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -2773,7 +2832,17 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         context: &mut TriggeredContext,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomic_impl(buf, desc, res, res_desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.fetch_atomic_impl(
+            buf,
+            desc,
+            res,
+            res_desc,
+            Some(dest_addr),
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -2822,7 +2891,17 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomicv_impl(ioc, desc, resultv, res_desc, Some(dest_addr), mem_addr, mapped_key, None, op)
+        self.fetch_atomicv_impl(
+            ioc,
+            desc,
+            resultv,
+            res_desc,
+            Some(dest_addr),
+            mem_addr,
+            mapped_key,
+            None,
+            op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -2870,7 +2949,17 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         context: &mut Context,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomicv_impl(ioc, desc, resultv, res_desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.fetch_atomicv_impl(
+            ioc,
+            desc,
+            resultv,
+            res_desc,
+            Some(dest_addr),
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -2921,7 +3010,17 @@ impl<EP: AtomicFetchEpImpl + ConnlessEp> AtomicFetchEp for EP {
         context: &mut TriggeredContext,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomicv_impl(ioc, desc, resultv, res_desc, Some(dest_addr), mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.fetch_atomicv_impl(
+            ioc,
+            desc,
+            resultv,
+            res_desc,
+            Some(dest_addr),
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -2987,7 +3086,9 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomic_impl(buf, desc, res, res_desc, None, mem_addr, mapped_key, None, op)
+        self.fetch_atomic_impl(
+            buf, desc, res, res_desc, None, mem_addr, mapped_key, None, op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -3032,7 +3133,17 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         context: &mut Context,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomic_impl(buf, desc, res, res_desc, None, mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.fetch_atomic_impl(
+            buf,
+            desc,
+            res,
+            res_desc,
+            None,
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -3080,7 +3191,17 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         context: &mut TriggeredContext,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomic_impl(buf, desc, res, res_desc, None, mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.fetch_atomic_impl(
+            buf,
+            desc,
+            res,
+            res_desc,
+            None,
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -3126,7 +3247,9 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         mapped_key: &MappedMemoryRegionKey,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomicv_impl(ioc, desc, resultv, res_desc, None, mem_addr, mapped_key, None, op)
+        self.fetch_atomicv_impl(
+            ioc, desc, resultv, res_desc, None, mem_addr, mapped_key, None, op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -3171,7 +3294,17 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         context: &mut Context,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomicv_impl(ioc, desc, resultv, res_desc, None, mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.fetch_atomicv_impl(
+            ioc,
+            desc,
+            resultv,
+            res_desc,
+            None,
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -3201,7 +3334,7 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         fetch_atomicv_impl(ioc, desc, resultv, res_desc, None, mem_addr, mapped_key, Some(context.inner_mut())), crate::enums::FetchAtomicOp::Lor, crate::enums::FetchAtomicOp::Land, crate::enums::FetchAtomicOp::Lxor,,
         fetch_atomicv_lor_with_context, fetch_atomicv_land_with_context, fetch_atomicv_lxor_with_context
     );
-    
+
     /// # Safety
     /// The fetch operation requires compatible operand/result counts, datatype and provider support, valid
     /// remote address/key/range and matching local descriptors. Retain readable inputs, exclusive/disjoint results,
@@ -3219,7 +3352,17 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         context: &mut TriggeredContext,
         op: FetchAtomicOp,
     ) -> Result<(), crate::error::Error> {
-        self.fetch_atomicv_impl(ioc, desc, resultv, res_desc, None, mem_addr, mapped_key, Some(context.inner_mut()), op)
+        self.fetch_atomicv_impl(
+            ioc,
+            desc,
+            resultv,
+            res_desc,
+            None,
+            mem_addr,
+            mapped_key,
+            Some(context.inner_mut()),
+            op,
+        )
     }
 
     gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), (
@@ -3235,7 +3378,7 @@ impl<EP: AtomicFetchEpImpl + ConnectedEp> ConnectedAtomicFetchEp for EP {
         fetch_atomicv_impl(ioc, desc, resultv, res_desc, None, mem_addr, mapped_key, Some(context.inner_mut())), crate::enums::FetchAtomicOp::Min, crate::enums::FetchAtomicOp::Max, crate::enums::FetchAtomicOp::Sum, crate::enums::FetchAtomicOp::Prod, crate::enums::FetchAtomicOp::Bor, crate::enums::FetchAtomicOp::Band, crate::enums::FetchAtomicOp::Bxor, crate::enums::FetchAtomicOp::AtomicWrite, crate::enums::FetchAtomicOp::AtomicRead,,
         fetch_atomicv_min_triggered, fetch_atomicv_max_triggered, fetch_atomicv_sum_triggered, fetch_atomicv_prod_triggered, fetch_atomicv_bor_triggered, fetch_atomicv_band_triggered, fetch_atomicv_bxor_triggered, fetch_atomicv_write_triggered, fetch_atomicv_read_triggered
     );
-  
+
     gen_atomic_op_def!((), (
         self,
         ioc: &[crate::iovec::Ioc<bool>],
@@ -3286,15 +3429,17 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_min_from(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_min_from(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3315,15 +3460,17 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_max_from(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_max_from(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3344,15 +3491,17 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_sum_from(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_sum_from(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3373,15 +3522,17 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_prod_from(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_prod_from(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3402,15 +3553,17 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bor_from(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_bor_from(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3431,15 +3584,17 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_band_from(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_band_from(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3460,15 +3615,17 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bxor_from(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_bxor_from(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3489,15 +3646,17 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_write_from(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_write_from(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3518,15 +3677,17 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_read_from(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_read_from(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3548,16 +3709,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_min_from_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_min_from_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3579,16 +3742,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_max_from_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_max_from_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3610,16 +3775,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_sum_from_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_sum_from_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3641,16 +3808,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_prod_from_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_prod_from_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3672,16 +3841,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bor_from_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_bor_from_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3703,16 +3874,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_band_from_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_band_from_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3734,16 +3907,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bxor_from_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_bxor_from_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3765,16 +3940,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_write_from_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_write_from_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3796,16 +3973,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_read_from_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_read_from_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3828,16 +4007,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_min_from_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_min_from_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3860,16 +4041,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_max_from_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_max_from_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3892,16 +4075,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_sum_from_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_sum_from_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3924,16 +4109,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_prod_from_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_prod_from_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3956,16 +4143,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bor_from_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_bor_from_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3988,16 +4177,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_band_from_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_band_from_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4020,16 +4211,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bxor_from_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_bxor_from_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4052,16 +4245,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_write_from_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_write_from_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4084,16 +4279,18 @@ pub trait AtomicFetchEpMrSlice: AtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_read_from_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_read_from_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 }
 
@@ -4117,14 +4314,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_min(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_min(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4144,14 +4343,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_max(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_max(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4171,14 +4372,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_sum(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_sum(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4198,14 +4401,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_prod(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_prod(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4225,14 +4430,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bor(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_bor(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4252,14 +4459,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_band(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_band(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4279,14 +4488,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bxor(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_bxor(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4306,14 +4517,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_write(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_write(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4333,14 +4546,16 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_read(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.fetch_atomic_read(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4361,15 +4576,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_min_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_min_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4390,15 +4607,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_max_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_max_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4419,15 +4638,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_sum_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_sum_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4448,15 +4669,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_prod_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_prod_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4477,15 +4700,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bor_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_bor_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4506,15 +4731,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_band_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_band_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4535,15 +4762,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bxor_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_bxor_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4564,15 +4793,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_write_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_write_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4593,15 +4824,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_read_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_read_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4623,15 +4856,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_min_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_min_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4653,15 +4888,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_max_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_max_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4683,15 +4920,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_sum_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_sum_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4713,15 +4952,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_prod_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_prod_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4743,15 +4984,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bor_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_bor_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4773,15 +5016,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_band_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_band_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4803,15 +5048,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_bxor_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_bxor_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4833,15 +5080,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_write_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_write_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4863,15 +5112,17 @@ pub trait ConnectedAtomicFetchEpMrSlice: ConnectedAtomicFetchEp {
 
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.fetch_atomic_read_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            res_slice.as_mut_slice(),
-            Some(result_desc),
-            mem_addr,
-            mapped_key,
-            context,
-        ) }
+        unsafe {
+            self.fetch_atomic_read_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                res_slice.as_mut_slice(),
+                Some(result_desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 }
 
@@ -4887,7 +5138,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         dest_addr: &crate::MappedAddress,
         src_slice: &RemoteMemAddrSlice<T>
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -4909,7 +5160,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         dest_addr: &crate::MappedAddress,
         src_slice: &RemoteMemAddrSlice<bool>
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -4932,7 +5183,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<T>,
         context: &mut Context
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -4946,7 +5197,6 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         fetch_atomic_min_mr_slice_from_with_context, fetch_atomic_max_mr_slice_from_with_context, fetch_atomic_sum_mr_slice_from_with_context, fetch_atomic_prod_mr_slice_from_with_contextd, fetch_atomic_bor_mr_slice_from_with_context, fetch_atomic_band_mr_slice_from_with_context, fetch_atomic_bxor_mr_slice_from_with_context, fetch_atomic_write_mr_slice_from_with_context, fetch_atomic_read_mr_slice_from_with_context
     );
 
-
     gen_atomic_mr_op_def!((), (
         self,
         buf: &[bool],
@@ -4957,7 +5207,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<bool>,
         context: &mut Context
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -4982,7 +5232,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<T>,
         context: &mut TriggeredContext
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -5006,7 +5256,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<bool>,
         context: &mut TriggeredContext
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -5020,7 +5270,6 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         fetch_atomic_lor_mr_slice_from_triggered, fetch_atomic_land_mr_slice_from_triggered, fetch_atomic_lxor_mr_slice_from_triggered
     );
 
-
     gen_atomic_mr_op_def!((<T: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -5031,7 +5280,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<T>,
         context: &mut TriggeredContext
     ),
-        (   
+        (
             ioc,
             desc,
             resultv,
@@ -5055,7 +5304,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<bool>,
         context: &mut TriggeredContext
     ),
-        (   
+        (
             ioc,
             desc,
             resultv,
@@ -5078,7 +5327,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         dest_addr: &crate::MappedAddress,
         src_slice: &RemoteMemAddrSlice<T>
     ),
-        (   
+        (
             ioc,
             desc,
             resultv,
@@ -5100,7 +5349,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         dest_addr: &crate::MappedAddress,
         src_slice: &RemoteMemAddrSlice<bool>
     ),
-        (   
+        (
             ioc,
             desc,
             resultv,
@@ -5113,7 +5362,6 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         fetch_atomicv_lor_mr_slice_from, fetch_atomicv_land_mr_slice_from, fetch_atomicv_lxor_mr_slice_from
     );
 
-
     gen_atomic_mr_op_def!((<T: AsFiType>), (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -5124,7 +5372,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<T>,
         context: &mut Context
     ),
-        (   
+        (
             ioc,
             desc,
             resultv,
@@ -5148,7 +5396,7 @@ pub trait AtomicFetchRemoteMemAddrSliceEp: AtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<bool>,
         context: &mut Context
     ),
-        (   
+        (
             ioc,
             desc,
             resultv,
@@ -5243,7 +5491,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         res_desc: Option<MemoryRegionDesc<'_>>,
         src_slice: &RemoteMemAddrSlice<T>
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -5263,7 +5511,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         res_desc: Option<MemoryRegionDesc<'_>>,
         src_slice: &RemoteMemAddrSlice<bool>
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -5284,7 +5532,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<T>,
         context: &mut Context
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -5306,7 +5554,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<bool>,
         context: &mut Context
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -5328,7 +5576,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<T>,
         context: &mut TriggeredContext
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -5350,7 +5598,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         src_slice: &RemoteMemAddrSlice<bool>,
         context: &mut TriggeredContext
     ),
-        (   
+        (
             buf,
             desc,
             res,
@@ -5370,7 +5618,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         resultv: &mut [crate::iovec::IocMut<T>],
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         src_slice: &RemoteMemAddrSlice<T>
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -5390,7 +5638,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         resultv: &mut [crate::iovec::IocMut<bool>],
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         src_slice: &RemoteMemAddrSlice<bool>
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -5411,7 +5659,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         src_slice: &RemoteMemAddrSlice<T>,
         context: &mut Context
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -5433,7 +5681,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         src_slice: &RemoteMemAddrSlice<bool>,
         context: &mut Context
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -5455,7 +5703,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         src_slice: &RemoteMemAddrSlice<T>,
         context: &mut TriggeredContext
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -5477,7 +5725,7 @@ pub trait ConnectedAtomicFetchRemoteMemAddrSliceEp: ConnectedAtomicFetchEp {
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         src_slice: &RemoteMemAddrSlice<bool>,
         context: &mut TriggeredContext
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -5668,25 +5916,48 @@ pub(crate) trait AtomicCASImpl: AsTypedFid<EpRawFid> + AtomicValidEp {
 #[cfg(test)]
 mod compare_forwarding_macro_tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    enum Op { Swap }
+    enum Op {
+        Swap,
+    }
     struct Probe(AtomicUsize);
     impl Probe {
-        unsafe fn compare_atomic_impl<T: Copy + PartialEq>(&self, current: &mut T, compare: T, desired: T, op: Op) -> Result<T, crate::error::Error> {
+        unsafe fn compare_atomic_impl<T: Copy + PartialEq>(
+            &self,
+            current: &mut T,
+            compare: T,
+            desired: T,
+            op: Op,
+        ) -> Result<T, crate::error::Error> {
             let old = *current;
-            match op { Op::Swap if old == compare => *current = desired, _ => {} }
+            match op {
+                Op::Swap if old == compare => *current = desired,
+                _ => {}
+            }
             self.0.fetch_add(1, Ordering::Relaxed);
             Ok(old)
         }
-        fn safe_inner<T: Copy>(&self, value: T, _op: Op) -> Result<T, crate::error::Error> { Ok(value) }
+        fn safe_inner<T: Copy>(&self, value: T, _op: Op) -> Result<T, crate::error::Error> {
+            Ok(value)
+        }
     }
     // Real generated APIs return Result<(), Error>; this probe records old values in an explicit output.
     impl Probe {
-        unsafe fn compare_atomicv_impl<T: Copy + PartialEq>(&self, current: &mut T, compare: T, desired: T, result: &mut T, op: Op) -> Result<(), crate::error::Error> {
+        unsafe fn compare_atomicv_impl<T: Copy + PartialEq>(
+            &self,
+            current: &mut T,
+            compare: T,
+            desired: T,
+            result: &mut T,
+            op: Op,
+        ) -> Result<(), crate::error::Error> {
             // SAFETY: this synchronous probe has live disjoint arguments and forwards the same operation.
             *result = unsafe { self.compare_atomic_impl(current, compare, desired, op) }?;
             Ok(())
         }
-        fn safe_void(&self, flag: &mut bool, _op: Op) -> Result<(), crate::error::Error> { *flag = true; Ok(()) }
+        fn safe_void(&self, flag: &mut bool, _op: Op) -> Result<(), crate::error::Error> {
+            *flag = true;
+            Ok(())
+        }
         gen_atomic_op_def_single!(compare_probe(<T: Copy + PartialEq>),
             (self, current: &mut T, compare: T, desired: T, result: &mut T),
             compare_atomicv_impl(current, compare, desired, result), Op::Swap);
@@ -5695,7 +5966,9 @@ mod compare_forwarding_macro_tests {
     }
     #[test]
     fn compare_specialization_preserves_success_failure_and_old_value() {
-        let p = Probe(AtomicUsize::new(0)); let mut current = 5u64; let mut result = 0;
+        let p = Probe(AtomicUsize::new(0));
+        let mut current = 5u64;
+        let mut result = 0;
         // SAFETY: synchronous live disjoint probe state/result; no provider or deferred references involved.
         unsafe { p.compare_probe(&mut current, 5, 7, &mut result) }.unwrap();
         assert_eq!((current, result), (7, 5));
@@ -5705,7 +5978,8 @@ mod compare_forwarding_macro_tests {
     }
     #[test]
     fn safe_inner_macro_branch_stays_free_of_unsafe_blocks() {
-        let p = Probe(AtomicUsize::new(0)); let mut flag = false;
+        let p = Probe(AtomicUsize::new(0));
+        let mut flag = false;
         // SAFETY: the public generated wrapper is unsafe, but the delegated inner call remains safe.
         unsafe { p.safe_probe(&mut flag, 0u8) }.unwrap();
         assert!(flag);
@@ -5713,8 +5987,7 @@ mod compare_forwarding_macro_tests {
 }
 
 pub trait AtomicCASEp {
-
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         buf: &[T],
@@ -5730,7 +6003,7 @@ pub trait AtomicCASEp {
     compare_atomic_swap_to, compare_atomic_swap_ne_to, compare_atomic_swap_le_to, compare_atomic_swap_lt_to, compare_atomic_swap_ge_to, compare_atomic_swap_gt_to, compare_atomic_mswap_to
     );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         buf: &[T],
@@ -5747,7 +6020,7 @@ pub trait AtomicCASEp {
     compare_atomic_swap_to_with_context, compare_atomic_swap_ne_to_with_context, compare_atomic_swap_le_to_with_context, compare_atomic_swap_lt_to_with_context, compare_atomic_swap_ge_to_with_context, compare_atomic_swap_gt_to_with_context, compare_atomic_mswap_to_with_context
     );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         buf: &[T],
@@ -5764,7 +6037,7 @@ pub trait AtomicCASEp {
     compare_atomic_swap_to_triggered, compare_atomic_swap_ne_to_triggered, compare_atomic_swap_le_to_triggered, compare_atomic_swap_lt_to_triggered, compare_atomic_swap_ge_to_triggered, compare_atomic_swap_gt_to_triggered, compare_atomic_mswap_to_triggered
     );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -5780,7 +6053,7 @@ pub trait AtomicCASEp {
     compare_atomicv_swap_to, compare_atomicv_swap_ne_to, compare_atomicv_swap_le_to, compare_atomicv_swap_lt_to, compare_atomicv_swap_ge_to, compare_atomicv_swap_gt_to, compare_atomicv_mswap_to
     );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -5797,7 +6070,7 @@ pub trait AtomicCASEp {
     compare_atomicv_swap_to_with_context, compare_atomicv_swap_ne_to_with_context, compare_atomicv_swap_le_to_with_context, compare_atomicv_swap_lt_to_with_context, compare_atomicv_swap_ge_to_with_context, compare_atomicv_swap_gt_to_with_context, compare_atomicv_mswap_to_with_context
     );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -5843,20 +6116,22 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_to(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_to(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5875,20 +6150,22 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ne_to(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ne_to(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5907,20 +6184,22 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_le_to(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_le_to(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5939,20 +6218,22 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_lt_to(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_lt_to(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5971,20 +6252,22 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ge_to(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ge_to(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6003,20 +6286,22 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_gt_to(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_gt_to(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6035,20 +6320,22 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_mswap_to(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_mswap_to(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6068,21 +6355,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_to_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_to_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6102,21 +6391,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ne_to_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ne_to_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6136,21 +6427,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_le_to_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_le_to_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6170,21 +6463,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_lt_to_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_lt_to_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6204,21 +6499,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ge_to_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ge_to_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6238,21 +6535,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_gt_to_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_gt_to_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6272,21 +6571,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_mswap_to_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_mswap_to_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6307,21 +6608,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_to_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_to_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6342,21 +6645,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ne_to_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ne_to_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6377,21 +6682,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_le_to_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_le_to_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6412,21 +6719,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_lt_to_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_lt_to_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6447,21 +6756,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ge_to_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ge_to_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6482,21 +6793,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_gt_to_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_gt_to_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6517,21 +6830,23 @@ pub trait AtomicCASEpMrSlice: AtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_mswap_to_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            dest_addr,
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_mswap_to_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                dest_addr,
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 }
 
@@ -6553,19 +6868,21 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6579,24 +6896,26 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         mr_slice: &MemoryRegionSlice,
         compare_slice: &MemoryRegionSlice,
         result_slice: &mut MemoryRegionSliceMut,
-        
+
         mem_addr: RemoteMemoryAddress<T>,
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ne(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ne(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6614,19 +6933,21 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_le(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_le(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6644,19 +6965,21 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_lt(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_lt(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6674,19 +6997,21 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ge(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ge(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6704,19 +7029,21 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_gt(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_swap_gt(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6734,19 +7061,21 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         mapped_key: &MappedMemoryRegionKey,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_mswap(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-        ) }
+        unsafe {
+            self.compare_atomic_mswap(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6765,20 +7094,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6797,20 +7128,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ne_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ne_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6829,20 +7162,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_le_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_le_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6861,20 +7196,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_lt_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_lt_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6893,20 +7230,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ge_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ge_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6925,20 +7264,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_gt_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_gt_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6957,20 +7298,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_mswap_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_mswap_with_context(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -6990,20 +7333,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7023,20 +7368,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ne_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ne_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7056,20 +7403,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_le_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_le_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7089,20 +7438,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_lt_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_lt_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7122,20 +7473,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_ge_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_ge_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7155,20 +7508,22 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_swap_gt_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_swap_gt_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7188,28 +7543,29 @@ pub trait ConnectedAtomicCASEpMrSlice: ConnectedAtomicCASEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = result_slice.desc();
-        
+
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomic_mswap_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            compare_slice.as_slice(),
-            Some(compare_slice.desc()),
-            result_slice.as_mut_slice(),
-            Some(desc),
-            mem_addr,
-            mapped_key,
-            context
-        ) }
+        unsafe {
+            self.compare_atomic_mswap_triggered(
+                mr_slice.as_slice(),
+                Some(mr_slice.desc()),
+                compare_slice.as_slice(),
+                Some(compare_slice.desc()),
+                result_slice.as_mut_slice(),
+                Some(desc),
+                mem_addr,
+                mapped_key,
+                context,
+            )
+        }
     }
-
 }
 
 impl<EP: ConnectedAtomicCASEp> ConnectedAtomicCASEpMrSlice for EP {}
 
 pub trait ConnectedAtomicCASEp {
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         buf: &[T],
@@ -7224,7 +7580,7 @@ pub trait ConnectedAtomicCASEp {
     compare_atomic_swap, compare_atomic_swap_ne, compare_atomic_swap_le, compare_atomic_swap_lt, compare_atomic_swap_ge, compare_atomic_swap_gt, compare_atomic_mswap
     );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         buf: &[T],
@@ -7240,7 +7596,7 @@ pub trait ConnectedAtomicCASEp {
     compare_atomic_swap_with_context, compare_atomic_swap_ne_with_context, compare_atomic_swap_le_with_context, compare_atomic_swap_lt_with_context, compare_atomic_swap_ge_with_context, compare_atomic_swap_gt_with_context, compare_atomic_mswap_with_context
     );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         buf: &[T],
@@ -7256,7 +7612,7 @@ pub trait ConnectedAtomicCASEp {
     compare_atomic_swap_triggered, compare_atomic_swap_ne_triggered, compare_atomic_swap_le_triggered, compare_atomic_swap_lt_triggered, compare_atomic_swap_ge_triggered, compare_atomic_swap_gt_triggered, compare_atomic_mswap_triggered
     );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -7271,7 +7627,7 @@ pub trait ConnectedAtomicCASEp {
     compare_atomicv_swap, compare_atomicv_swap_ne, compare_atomicv_swap_le, compare_atomicv_swap_lt, compare_atomicv_swap_ge, compare_atomicv_swap_gt, compare_atomicv_mswap
     );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -7287,7 +7643,7 @@ pub trait ConnectedAtomicCASEp {
     compare_atomicv_swap_with_context, compare_atomicv_swap_ne_with_context, compare_atomicv_swap_le_with_context, compare_atomicv_swap_lt_with_context, compare_atomicv_swap_ge_with_context, compare_atomicv_swap_gt_with_context, compare_atomicv_mswap_with_context
     );
 
-    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_decl!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -7316,7 +7672,7 @@ pub trait ConnectedAtomicCASEp {
 }
 
 impl<EP: AtomicCASImpl + ConnlessEp> AtomicCASEp for EP {
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
             self,
             buf: &[T],
@@ -7345,7 +7701,7 @@ impl<EP: AtomicCASImpl + ConnlessEp> AtomicCASEp for EP {
         compare_atomic_swap_to, compare_atomic_swap_ne_to, compare_atomic_swap_le_to, compare_atomic_swap_lt_to, compare_atomic_swap_ge_to, compare_atomic_swap_gt_to, compare_atomic_mswap_to
     );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
             self,
             buf: &[T],
@@ -7375,7 +7731,7 @@ impl<EP: AtomicCASImpl + ConnlessEp> AtomicCASEp for EP {
         compare_atomic_swap_to_with_context, compare_atomic_swap_ne_to_with_context, compare_atomic_swap_le_to_with_context, compare_atomic_swap_lt_to_with_context, compare_atomic_swap_ge_to_with_context, compare_atomic_swap_gt_to_with_context, compare_atomic_mswap_to_with_context
     );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
             self,
             buf: &[T],
@@ -7405,7 +7761,7 @@ impl<EP: AtomicCASImpl + ConnlessEp> AtomicCASEp for EP {
         compare_atomic_swap_to_triggered, compare_atomic_swap_ne_to_triggered, compare_atomic_swap_le_to_triggered, compare_atomic_swap_lt_to_triggered, compare_atomic_swap_ge_to_triggered, compare_atomic_swap_gt_to_triggered, compare_atomic_mswap_to_triggered
     );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -7434,7 +7790,7 @@ impl<EP: AtomicCASImpl + ConnlessEp> AtomicCASEp for EP {
         compare_atomicv_swap_to, compare_atomicv_swap_ne_to, compare_atomicv_swap_le_to, compare_atomicv_swap_lt_to, compare_atomicv_swap_ge_to, compare_atomicv_swap_gt_to, compare_atomicv_mswap_to
     );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -7464,7 +7820,7 @@ impl<EP: AtomicCASImpl + ConnlessEp> AtomicCASEp for EP {
         compare_atomicv_swap_to_with_context, compare_atomicv_swap_ne_to_with_context, compare_atomicv_swap_le_to_with_context, compare_atomicv_swap_lt_to_with_context, compare_atomicv_swap_ge_to_with_context, compare_atomicv_swap_gt_to_with_context, compare_atomicv_mswap_to_with_context
     );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -7513,19 +7869,21 @@ impl<EP: AtomicCASImpl + ConnlessEp> AtomicCASEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomicmsg_impl(
-            Either::Left(msg),
-            comparev,
-            compare_desc,
-            resultv,
-            res_desc,
-            options,
-        ) }
+        unsafe {
+            self.compare_atomicmsg_impl(
+                Either::Left(msg),
+                comparev,
+                compare_desc,
+                resultv,
+                res_desc,
+                options,
+            )
+        }
     }
 }
 
 impl<EP: AtomicCASImpl + ConnectedEp> ConnectedAtomicCASEp for EP {
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
             self,
             buf: &[T],
@@ -7554,7 +7912,7 @@ impl<EP: AtomicCASImpl + ConnectedEp> ConnectedAtomicCASEp for EP {
         compare_atomic_swap, compare_atomic_swap_ne, compare_atomic_swap_le, compare_atomic_swap_lt, compare_atomic_swap_ge, compare_atomic_swap_gt, compare_atomic_mswap
     );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
             self,
             buf: &[T],
@@ -7584,7 +7942,7 @@ impl<EP: AtomicCASImpl + ConnectedEp> ConnectedAtomicCASEp for EP {
         compare_atomic_swap_with_context, compare_atomic_swap_ne_with_context, compare_atomic_swap_le_with_context, compare_atomic_swap_lt_with_context, compare_atomic_swap_ge_with_context, compare_atomic_swap_gt_with_context, compare_atomic_mswap_with_context
     );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
             self,
             buf: &[T],
@@ -7614,7 +7972,7 @@ impl<EP: AtomicCASImpl + ConnectedEp> ConnectedAtomicCASEp for EP {
         compare_atomic_swap_triggered, compare_atomic_swap_ne_triggered, compare_atomic_swap_le_triggered, compare_atomic_swap_lt_triggered, compare_atomic_swap_ge_triggered, compare_atomic_swap_gt_triggered, compare_atomic_mswap_triggered
     );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -7642,7 +8000,7 @@ impl<EP: AtomicCASImpl + ConnectedEp> ConnectedAtomicCASEp for EP {
         compare_atomicv_swap, compare_atomicv_swap_ne, compare_atomicv_swap_le, compare_atomicv_swap_lt, compare_atomicv_swap_ge, compare_atomicv_swap_gt, compare_atomicv_mswap
     );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -7671,7 +8029,7 @@ impl<EP: AtomicCASImpl + ConnectedEp> ConnectedAtomicCASEp for EP {
         compare_atomicv_swap_with_context, compare_atomicv_swap_ne_with_context, compare_atomicv_swap_le_with_context, compare_atomicv_swap_lt_with_context, compare_atomicv_swap_ge_with_context, compare_atomicv_swap_gt_with_context, compare_atomicv_mswap_with_context
     );
 
-    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>), 
+    gen_atomic_op_def!((<T: AsFiType, RT: AsFiType>),
     (
         self,
         ioc: &[crate::iovec::Ioc<T>],
@@ -7719,14 +8077,16 @@ impl<EP: AtomicCASImpl + ConnectedEp> ConnectedAtomicCASEp for EP {
     ) -> Result<(), crate::error::Error> {
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomicmsg_impl(
-            Either::Right(msg),
-            comparev,
-            compare_desc,
-            resultv,
-            res_desc,
-            options,
-        ) }
+        unsafe {
+            self.compare_atomicmsg_impl(
+                Either::Right(msg),
+                comparev,
+                compare_desc,
+                resultv,
+                res_desc,
+                options,
+            )
+        }
     }
 }
 
@@ -7741,7 +8101,7 @@ pub trait AtomicCASRemoteMemAddrSliceEp: AtomicCASEp {
         result_desc: Option<MemoryRegionDesc<'_>>,
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>
-    ), 
+    ),
         (
             buf,
             desc,
@@ -7756,7 +8116,7 @@ pub trait AtomicCASRemoteMemAddrSliceEp: AtomicCASEp {
         compare_atomic_swap_to, compare_atomic_swap_ne_to, compare_atomic_swap_le_to, compare_atomic_swap_lt_to, compare_atomic_swap_ge_to, compare_atomic_swap_gt_to, compare_atomic_mswap_to,,
         compare_atomic_swap_mr_slice_to, compare_atomic_swap_ne_mr_slice_to, compare_atomic_swap_le_mr_slice_to, compare_atomic_swap_lt_mr_slice_to, compare_atomic_swap_ge_mr_slice_to, compare_atomic_swap_gt_mr_slice_to, compare_atomic_mswap_mr_slice_to
     );
-    
+
     gen_atomic_mr_op_def!((<T: AsFiType>), (
         self,
         buf: &[T],
@@ -7768,7 +8128,7 @@ pub trait AtomicCASRemoteMemAddrSliceEp: AtomicCASEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut Context
-    ), 
+    ),
         (
             buf,
             desc,
@@ -7796,7 +8156,7 @@ pub trait AtomicCASRemoteMemAddrSliceEp: AtomicCASEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut TriggeredContext
-    ), 
+    ),
         (
             buf,
             desc,
@@ -7823,7 +8183,7 @@ pub trait AtomicCASRemoteMemAddrSliceEp: AtomicCASEp {
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -7850,7 +8210,7 @@ pub trait AtomicCASRemoteMemAddrSliceEp: AtomicCASEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut Context
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -7878,7 +8238,7 @@ pub trait AtomicCASRemoteMemAddrSliceEp: AtomicCASEp {
         dest_addr: &crate::MappedAddress,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut TriggeredContext
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -7914,7 +8274,9 @@ pub trait AtomicCASRemoteMemAddrSliceEp: AtomicCASEp {
         // Optionally, check msg.slice().mem_len() == total resultv size
         // SAFETY: this unsafe entry point forwards unchanged arguments; its caller upholds the
         // documented type/count/registration/access and completion-lifetime requirements.
-        unsafe { self.compare_atomicmsg_to(msg, comparev, compare_desc, resultv, res_desc, options) }
+        unsafe {
+            self.compare_atomicmsg_to(msg, comparev, compare_desc, resultv, res_desc, options)
+        }
     }
 }
 
@@ -7930,7 +8292,7 @@ pub trait ConnectedAtomicCASRemoteMemAddrSliceEp: ConnectedAtomicCASEp {
         result: &mut [T],
         result_desc: Option<MemoryRegionDesc<'_>>,
         dest_slice: &RemoteMemAddrSliceMut<T>
-    ), 
+    ),
         (
             buf,
             desc,
@@ -7944,7 +8306,7 @@ pub trait ConnectedAtomicCASRemoteMemAddrSliceEp: ConnectedAtomicCASEp {
         compare_atomic_swap, compare_atomic_swap_ne, compare_atomic_swap_le, compare_atomic_swap_lt, compare_atomic_swap_ge, compare_atomic_swap_gt, compare_atomic_mswap,,
         compare_atomic_swap_mr_slice, compare_atomic_swap_ne_mr_slice, compare_atomic_swap_le_mr_slice, compare_atomic_swap_lt_mr_slice, compare_atomic_swap_ge_mr_slice, compare_atomic_swap_gt_mr_slice, compare_atomic_mswap_mr_slice
     );
-    
+
     gen_atomic_mr_op_def!((<T: AsFiType>), (
         self,
         buf: &[T],
@@ -7955,7 +8317,7 @@ pub trait ConnectedAtomicCASRemoteMemAddrSliceEp: ConnectedAtomicCASEp {
         result_desc: Option<MemoryRegionDesc<'_>>,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut Context
-    ), 
+    ),
         (
             buf,
             desc,
@@ -7981,7 +8343,7 @@ pub trait ConnectedAtomicCASRemoteMemAddrSliceEp: ConnectedAtomicCASEp {
         result_desc: Option<MemoryRegionDesc<'_>>,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut TriggeredContext
-    ), 
+    ),
         (
             buf,
             desc,
@@ -8006,7 +8368,7 @@ pub trait ConnectedAtomicCASRemoteMemAddrSliceEp: ConnectedAtomicCASEp {
         resultv: &mut [crate::iovec::IocMut<T>],
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_slice: &RemoteMemAddrSliceMut<T>
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -8031,7 +8393,7 @@ pub trait ConnectedAtomicCASRemoteMemAddrSliceEp: ConnectedAtomicCASEp {
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut Context
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -8057,7 +8419,7 @@ pub trait ConnectedAtomicCASRemoteMemAddrSliceEp: ConnectedAtomicCASEp {
         res_desc: Option<&[MemoryRegionDesc<'_>]>,
         dest_slice: &RemoteMemAddrSliceMut<T>,
         context: &mut TriggeredContext
-    ), 
+    ),
         (
             ioc,
             desc,
@@ -8124,90 +8486,190 @@ mod posting_shape_tests {
     static CALLS: AtomicUsize = AtomicUsize::new(0);
     struct Probe(crate::fid::OwnedTypedFid<EpRawFid>);
     impl AsTypedFid<EpRawFid> for Probe {
-        fn as_typed_fid(&self) -> crate::fid::BorrowedTypedFid<'_, EpRawFid> { self.0.as_typed_fid() }
-        fn as_typed_fid_mut(&self) -> crate::fid::MutBorrowedTypedFid<'_, EpRawFid> { self.0.as_typed_fid_mut() }
+        fn as_typed_fid(&self) -> crate::fid::BorrowedTypedFid<'_, EpRawFid> {
+            self.0.as_typed_fid()
+        }
+        fn as_typed_fid_mut(&self) -> crate::fid::MutBorrowedTypedFid<'_, EpRawFid> {
+            self.0.as_typed_fid_mut()
+        }
     }
     impl AtomicValidEp for Probe {}
     impl AtomicWriteEpImpl for Probe {}
     impl AtomicFetchEpImpl for Probe {}
     impl AtomicCASImpl for Probe {}
 
-    unsafe extern "C" fn close(_fid: *mut libfabric_sys::fid) -> i32 { 0 }
+    unsafe extern "C" fn close(_fid: *mut libfabric_sys::fid) -> i32 {
+        0
+    }
     unsafe extern "C" fn vector(
-        _ep: EpRawFid, iov: *const libfabric_sys::fi_ioc, desc: *mut *mut c_void, count: usize,
-        result: *mut libfabric_sys::fi_ioc, result_desc: *mut *mut c_void, result_count: usize,
-        dest: u64, addr: u64, key: u64, datatype: libfabric_sys::fi_datatype,
-        op: libfabric_sys::fi_op, context: *mut c_void,
+        _ep: EpRawFid,
+        iov: *const libfabric_sys::fi_ioc,
+        desc: *mut *mut c_void,
+        count: usize,
+        result: *mut libfabric_sys::fi_ioc,
+        result_desc: *mut *mut c_void,
+        result_count: usize,
+        dest: u64,
+        addr: u64,
+        key: u64,
+        datatype: libfabric_sys::fi_datatype,
+        op: libfabric_sys::fi_op,
+        context: *mut c_void,
     ) -> isize {
         // SAFETY: this test installs a synchronous callback and supplies live matching local vectors.
         unsafe {
-            if count != 2 || result_count != 2 || desc.is_null() || result_desc.is_null() || dest != FI_ADDR_UNSPEC
-                || addr != 0x1000 || key != 7 || datatype != u64::as_fi_datatype()
-                || op != FetchAtomicOp::Sum.as_raw() || context.is_null() { return -22; }
+            if count != 2
+                || result_count != 2
+                || desc.is_null()
+                || result_desc.is_null()
+                || dest != FI_ADDR_UNSPEC
+                || addr != 0x1000
+                || key != 7
+                || datatype != u64::as_fi_datatype()
+                || op != FetchAtomicOp::Sum.as_raw()
+                || context.is_null()
+            {
+                return -22;
+            }
             let input = std::slice::from_raw_parts(iov, count);
             let output = std::slice::from_raw_parts_mut(result, result_count);
-            if *desc != 0x10usize as *mut c_void || *result_desc != 0x20usize as *mut c_void { return -22; }
+            if *desc != 0x10usize as *mut c_void || *result_desc != 0x20usize as *mut c_void {
+                return -22;
+            }
             for (a, b) in input.iter().zip(output.iter_mut()) {
-                if a.count != b.count { return -22; }
+                if a.count != b.count {
+                    return -22;
+                }
                 std::ptr::copy_nonoverlapping(a.addr.cast::<u64>(), b.addr.cast::<u64>(), a.count);
             }
         }
-        CALLS.fetch_add(1, Ordering::SeqCst); 0
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        0
     }
     unsafe extern "C" fn message(
-        _ep: EpRawFid, msg: *const libfabric_sys::fi_msg_atomic, compare: *const libfabric_sys::fi_ioc,
-        compare_desc: *mut *mut c_void, compare_count: usize, result: *mut libfabric_sys::fi_ioc,
-        result_desc: *mut *mut c_void, result_count: usize, flags: u64,
+        _ep: EpRawFid,
+        msg: *const libfabric_sys::fi_msg_atomic,
+        compare: *const libfabric_sys::fi_ioc,
+        compare_desc: *mut *mut c_void,
+        compare_count: usize,
+        result: *mut libfabric_sys::fi_ioc,
+        result_desc: *mut *mut c_void,
+        result_count: usize,
+        flags: u64,
     ) -> isize {
         // SAFETY: synchronous fake provider receives the live native message and vector storage from this test.
         unsafe {
             let msg = &*msg;
-            if msg.iov_count != 1 || compare_count != 1 || result_count != 1 || msg.rma_iov_count != 1
-                || msg.datatype != u64::as_fi_datatype() || msg.op != crate::enums::CompareAtomicOp::Cswap.as_raw()
-                || flags != libfabric_sys::FI_COMPLETION as u64 || msg.context.is_null()
-                || compare_desc.is_null() || result_desc.is_null() { return -22; }
+            if msg.iov_count != 1
+                || compare_count != 1
+                || result_count != 1
+                || msg.rma_iov_count != 1
+                || msg.datatype != u64::as_fi_datatype()
+                || msg.op != crate::enums::CompareAtomicOp::Cswap.as_raw()
+                || flags != libfabric_sys::FI_COMPLETION as u64
+                || msg.context.is_null()
+                || compare_desc.is_null()
+                || result_desc.is_null()
+            {
+                return -22;
+            }
             let remote = &*msg.rma_iov;
-            if remote.addr != 0x1000 || remote.key != 7 || remote.count != 2 { return -22; }
-            let input = &*msg.msg_iov; let compare = &*compare; let result = &mut *result;
-            if input.count != 2 || compare.count != 2 || result.count != 2 { return -22; }
+            if remote.addr != 0x1000 || remote.key != 7 || remote.count != 2 {
+                return -22;
+            }
+            let input = &*msg.msg_iov;
+            let compare = &*compare;
+            let result = &mut *result;
+            if input.count != 2 || compare.count != 2 || result.count != 2 {
+                return -22;
+            }
             std::ptr::copy_nonoverlapping(compare.addr.cast::<u64>(), result.addr.cast::<u64>(), 2);
         }
-        CALLS.fetch_add(1, Ordering::SeqCst); -11 // verify native error propagation too
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        -11 // verify native error propagation too
     }
     #[test]
     fn production_vector_and_message_calls_preserve_native_shapes() {
         CALLS.store(0, Ordering::SeqCst);
         // SAFETY: nullable function-pointer vtables and raw pointer fields have valid zero representations.
         let mut atomic: libfabric_sys::fi_ops_atomic = unsafe { std::mem::zeroed() };
-        atomic.size = std::mem::size_of_val(&atomic); atomic.readwritev = Some(vector); atomic.compwritemsg = Some(message);
-        let mut ops: libfabric_sys::fi_ops = unsafe { std::mem::zeroed() }; ops.close = Some(close);
-        let mut endpoint: libfabric_sys::fid_ep = unsafe { std::mem::zeroed() }; endpoint.atomic = &mut atomic; endpoint.fid.ops = &mut ops;
+        atomic.size = std::mem::size_of_val(&atomic);
+        atomic.readwritev = Some(vector);
+        atomic.compwritemsg = Some(message);
+        let mut ops: libfabric_sys::fi_ops = unsafe { std::mem::zeroed() };
+        ops.close = Some(close);
+        let mut endpoint: libfabric_sys::fid_ep = unsafe { std::mem::zeroed() };
+        endpoint.atomic = &mut atomic;
+        endpoint.fid.ops = &mut ops;
         let probe = Probe(crate::fid::OwnedTypedFid::from(&mut endpoint as EpRawFid));
-        let input0 = [3u64, 5]; let input1 = [7u64]; let iov = [crate::iovec::Ioc::from_slice(&input0), crate::iovec::Ioc::from_slice(&input1)];
-        let mut out0 = [0u64; 2]; let mut out1 = [0u64];
-        let mut output = [crate::iovec::IocMut::from_slice(&mut out0), crate::iovec::IocMut::from_slice(&mut out1)];
+        let input0 = [3u64, 5];
+        let input1 = [7u64];
+        let iov = [
+            crate::iovec::Ioc::from_slice(&input0),
+            crate::iovec::Ioc::from_slice(&input1),
+        ];
+        let mut out0 = [0u64; 2];
+        let mut out1 = [0u64];
+        let mut output = [
+            crate::iovec::IocMut::from_slice(&mut out0),
+            crate::iovec::IocMut::from_slice(&mut out1),
+        ];
         let desc = [MemoryRegionDesc::from_raw(0x10usize as *mut c_void); 2];
         let res_desc = [MemoryRegionDesc::from_raw(0x20usize as *mut c_void); 2];
         let key = MappedMemoryRegionKey::for_atomic_test(7);
         let mut context_word = 0u64;
         // SAFETY: fake provider completes synchronously; vectors, descriptors, endpoint and context remain live.
-        unsafe { probe.fetch_atomicv_impl(&iov, Some(&desc), &mut output, Some(&res_desc), None,
-            RemoteMemoryAddress::<u64>::from_raw(0x1000usize as *const u64), &key,
-            Some((&mut context_word as *mut u64).cast()), FetchAtomicOp::Sum) }.unwrap();
-        assert_eq!(out0, input0); assert_eq!(out1, input1);
+        unsafe {
+            probe.fetch_atomicv_impl(
+                &iov,
+                Some(&desc),
+                &mut output,
+                Some(&res_desc),
+                None,
+                RemoteMemoryAddress::<u64>::from_raw(0x1000usize as *const u64),
+                &key,
+                Some((&mut context_word as *mut u64).cast()),
+                FetchAtomicOp::Sum,
+            )
+        }
+        .unwrap();
+        assert_eq!(out0, input0);
+        assert_eq!(out1, input1);
         let mut remote = crate::iovec::RemoteMemAddrAtomicVec::<u64>::new();
-        remote.push_raw(RemoteMemoryAddress::from_raw(0x1000usize as *const u8), 2, &key);
-        let mut context = crate::Context(crate::ContextType::Context1(Box::new(crate::Context1::new(9))));
+        remote.push_raw(
+            RemoteMemoryAddress::from_raw(0x1000usize as *const u8),
+            2,
+            &key,
+        );
+        let mut context = crate::Context(crate::ContextType::Context1(Box::new(
+            crate::Context1::new(9),
+        )));
         let request_iov = [crate::iovec::Ioc::from_slice(&input0)];
         let msg = crate::msg::MsgCompareAtomicConnected::from_ioc_slice(
-            &request_iov, Some(&desc[..1]), &remote, crate::enums::CompareAtomicOp::Cswap, None, &mut context,
+            &request_iov,
+            Some(&desc[..1]),
+            &remote,
+            crate::enums::CompareAtomicOp::Cswap,
+            None,
+            &mut context,
         );
-        let compare_values = [13u64, 17]; let compare_iov = [crate::iovec::Ioc::from_slice(&compare_values)];
-        let mut result_values = [0u64; 2]; let mut result_iov = [crate::iovec::IocMut::from_slice(&mut result_values)];
+        let compare_values = [13u64, 17];
+        let compare_iov = [crate::iovec::Ioc::from_slice(&compare_values)];
+        let mut result_values = [0u64; 2];
+        let mut result_iov = [crate::iovec::IocMut::from_slice(&mut result_values)];
         let options = AtomicMsgOptions::new().completion();
         // SAFETY: all message/vector/descriptor/context storage stays live for synchronous fake execution.
-        let error = unsafe { probe.compare_atomicmsg_impl(Either::Right(&msg), &compare_iov, Some(&desc[..1]),
-            &mut result_iov, Some(&res_desc[..1]), options) }.unwrap_err();
+        let error = unsafe {
+            probe.compare_atomicmsg_impl(
+                Either::Right(&msg),
+                &compare_iov,
+                Some(&desc[..1]),
+                &mut result_iov,
+                Some(&res_desc[..1]),
+                options,
+            )
+        }
+        .unwrap_err();
         assert_eq!(error.c_err, 11);
         assert_eq!(result_values, compare_values);
         assert_eq!(CALLS.load(Ordering::SeqCst), 2);

@@ -7,16 +7,16 @@ use std::{
 use pin_project::{pin_project, pinned_drop};
 
 use crate::{
+    LamellarTask,
     active_messaging::AMCounters,
     lamellae::{
-        comm::rdma::{RdmaHandle, RdmaPutFuture, Remote},
-        local_lamellae::comm::LocalAlloc,
         CommAllocRdma, RdmaGetBufferFuture, RdmaGetBufferHandle, RdmaGetFuture, RdmaGetHandle,
         RdmaGetIntoBufferFuture, RdmaGetIntoBufferHandle,
+        comm::rdma::{RdmaHandle, RdmaPutFuture, Remote},
+        local_lamellae::comm::LocalAlloc,
     },
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
     warnings::RuntimeWarning,
-    LamellarTask,
 };
 
 use super::Scheduler;

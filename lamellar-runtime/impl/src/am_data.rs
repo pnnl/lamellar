@@ -5,7 +5,7 @@ use crate::gen_am_group::create_am_group_structs;
 use std::collections::HashMap;
 
 use proc_macro::TokenStream;
-use quote::{quote, ToTokens};
+use quote::{ToTokens, quote};
 use syn::parse_macro_input;
 use syn::punctuated::Punctuated;
 
@@ -64,9 +64,11 @@ fn is_vec_u8(ty: &syn::Type) -> bool {
 }
 
 fn has_static_attr(attrs: &[syn::Attribute]) -> bool {
-    attrs
-        .iter()
-        .any(|a| a.to_token_stream().to_string().contains("#[AmGroup(static)]"))
+    attrs.iter().any(|a| {
+        a.to_token_stream()
+            .to_string()
+            .contains("#[AmGroup(static)]")
+    })
 }
 
 fn warn_if_shared_handle_type(field: &syn::Field, am_name: &syn::Ident) {

@@ -34,8 +34,16 @@ fn main() {
         println!("==================Bandwidth test===========================");
     }
     let mut bws = vec![];
-    let reps: u32 = std::env::var("AM_BW_REPS").ok().and_then(|s| s.parse().ok()).unwrap_or(5);
-    let env_u32 = |k: &str, d: u32| std::env::var(k).ok().and_then(|s| s.parse().ok()).unwrap_or(d);
+    let reps: u32 = std::env::var("AM_BW_REPS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(5);
+    let env_u32 = |k: &str, d: u32| {
+        std::env::var(k)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(d)
+    };
     let (min_exp, max_exp) = (env_u32("AM_BW_MIN_EXP", 6), env_u32("AM_BW_MAX_EXP", 14));
     for i in (0..reps).flat_map(|_| min_exp..max_exp) {
         let num_bytes = 2_u64.pow(i);
@@ -92,7 +100,9 @@ fn main() {
             bws.push((sum as f64 / 1048576.0) / cur_t);
         }
         println!("finished round");
-        println!("======================================================================================");
+        println!(
+            "======================================================================================"
+        );
     }
     if my_pe == 0 {
         println!(

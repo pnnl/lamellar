@@ -11,8 +11,8 @@ use parking_lot::Mutex;
 use rand::prelude::SliceRandom;
 use rand::rng;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 // trait Consumer{
 //     type Item;
@@ -150,11 +150,12 @@ impl<I: IterConsumer> Iterator for IterScheduleIter<I> {
                     let mut workers = (0..siblings.len()).collect::<Vec<usize>>();
                     workers.shuffle(&mut rng);
                     if let Some(worker) = workers.pop()
-                        && let Some((start, end)) = siblings[worker].steal() {
-                            *iter = iter.init(start, end - start);
-                            range.set_range(start, end);
-                            next = inner_next(iter);
-                        }
+                        && let Some((start, end)) = siblings[worker].steal()
+                    {
+                        *iter = iter.init(start, end - start);
+                        range.set_range(start, end);
+                        next = inner_next(iter);
+                    }
                 }
                 next
             }

@@ -6,18 +6,18 @@ pub(crate) mod mem;
 pub(crate) mod rdma;
 
 use super::{
+    Comm, Lamellae, LamellaeInit, LamellaeShutdown, LamellaeUtil, SERIALIZE_HEADER_LEN, Ser,
+    SerializeHeader, SerializedData,
     comm::{CmdQStatus, CommInfo, CommShutdown},
     command_queues::CommandQueue,
-    Comm, Lamellae, LamellaeInit, LamellaeShutdown, LamellaeUtil, Ser, SerializeHeader,
-    SerializedData, SERIALIZE_HEADER_LEN,
 };
 use crate::{config, env_var::HeapMode, lamellar_arch::LamellarArchRT, scheduler::Scheduler};
 use comm::LibfabricSafeBasicComm;
 
-use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
-use std::sync::atomic::{AtomicU8, Ordering};
+use futures_util::stream::FuturesUnordered;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use tracing::trace;
 use zerocopy::IntoBytes;
 
@@ -39,7 +39,8 @@ impl LibfabricSafeBasicBuilder {
         } else {
             None
         };
-        let libfabric_safe_basic_comm: Arc<Comm> = Arc::new(LibfabricSafeBasicComm::new(provider, domain).into());
+        let libfabric_safe_basic_comm: Arc<Comm> =
+            Arc::new(LibfabricSafeBasicComm::new(provider, domain).into());
         LibfabricSafeBasicBuilder {
             my_pe: libfabric_safe_basic_comm.my_pe(),
             num_pes: libfabric_safe_basic_comm.num_pes(),
@@ -187,7 +188,9 @@ impl LamellaeUtil for LibfabricSafeBasic {
 
     async fn request_new_alloc(&self, min_size: usize) {
         if config().heap_mode == HeapMode::Static {
-            panic!("Error: request_new_alloc should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable");
+            panic!(
+                "Error: request_new_alloc should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable"
+            );
         }
         // println!("Requesting new pool of size: {} bytes", min_size);
         self.cq.send_alloc(min_size).await;
@@ -209,8 +212,10 @@ impl Ser for LibfabricSafeBasic {
         serialized_size: usize,
     ) -> Result<SerializedData, anyhow::Error> {
         let header_size = SERIALIZE_HEADER_LEN;
-        let mut ser_data =
-            SerializedData::new(self.libfabric_safe_basic_comm.clone(), header_size + serialized_size)?;
+        let mut ser_data = SerializedData::new(
+            self.libfabric_safe_basic_comm.clone(),
+            header_size + serialized_size,
+        )?;
         ser_data
             .header_as_bytes_mut()
             .copy_from_slice(header.as_bytes()); //fixed-size zerocopy header

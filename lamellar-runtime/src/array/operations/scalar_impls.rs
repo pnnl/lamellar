@@ -1,7 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
-use crate::array::*;
 use crate::OneSidedMemoryRegion;
 use crate::Remote;
+use crate::array::*;
 
 /// Holds a scalar batch-op payload (vals/indices/idx_val) either inline (small
 /// payloads, avoids the RDMA-registered pool + extra GET round trip) or via the
@@ -67,101 +67,285 @@ impl ScalarValBuf {
 macro_rules! scalar_op_group {
     (arith false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::Add => {$array.mut_local_data().await.local_add($iv);},
-            ArrayOpCmd::Sub => {$array.mut_local_data().await.local_sub($iv);},
-            ArrayOpCmd::Mul => {$array.mut_local_data().await.local_mul($iv);},
-            ArrayOpCmd::Div => {$array.mut_local_data().await.local_div($iv);},
-            ArrayOpCmd::Rem => {$array.mut_local_data().await.local_rem($iv);},
+            ArrayOpCmd::Add => {
+                $array.mut_local_data().await.local_add($iv);
+            }
+            ArrayOpCmd::Sub => {
+                $array.mut_local_data().await.local_sub($iv);
+            }
+            ArrayOpCmd::Mul => {
+                $array.mut_local_data().await.local_mul($iv);
+            }
+            ArrayOpCmd::Div => {
+                $array.mut_local_data().await.local_div($iv);
+            }
+            ArrayOpCmd::Rem => {
+                $array.mut_local_data().await.local_rem($iv);
+            }
             $op => $next,
         }
     };
     (arith true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::FetchAdd => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_add($iv,true).unwrap()).await},
-            ArrayOpCmd::FetchSub => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_sub($iv,true).unwrap()).await},
-            ArrayOpCmd::FetchMul => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_mul($iv,true).unwrap()).await},
-            ArrayOpCmd::FetchDiv => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_div($iv,true).unwrap()).await},
-            ArrayOpCmd::FetchRem => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_rem($iv,true).unwrap()).await},
+            ArrayOpCmd::FetchAdd => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_add($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
+            ArrayOpCmd::FetchSub => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_sub($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
+            ArrayOpCmd::FetchMul => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_mul($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
+            ArrayOpCmd::FetchDiv => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_div($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
+            ArrayOpCmd::FetchRem => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_rem($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
             $op => $next,
         }
     };
     (bitwise false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::And => {$array.mut_local_data().await.local_bit_and($iv);},
-            ArrayOpCmd::Or => {$array.mut_local_data().await.local_bit_or($iv);},
-            ArrayOpCmd::Xor => {$array.mut_local_data().await.local_bit_xor($iv);},
+            ArrayOpCmd::And => {
+                $array.mut_local_data().await.local_bit_and($iv);
+            }
+            ArrayOpCmd::Or => {
+                $array.mut_local_data().await.local_bit_or($iv);
+            }
+            ArrayOpCmd::Xor => {
+                $array.mut_local_data().await.local_bit_xor($iv);
+            }
             $op => $next,
         }
     };
     (bitwise true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::FetchAnd => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_bit_and($iv,true).unwrap()).await},
-            ArrayOpCmd::FetchOr => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_bit_or($iv,true).unwrap()).await},
-            ArrayOpCmd::FetchXor => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_bit_xor($iv,true).unwrap()).await},
+            ArrayOpCmd::FetchAnd => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_bit_and($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
+            ArrayOpCmd::FetchOr => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_bit_or($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
+            ArrayOpCmd::FetchXor => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_bit_xor($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
             $op => $next,
         }
     };
     (minmax false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::Min => {$array.mut_local_data().await.local_min($iv);},
-            ArrayOpCmd::Max => {$array.mut_local_data().await.local_max($iv);},
+            ArrayOpCmd::Min => {
+                $array.mut_local_data().await.local_min($iv);
+            }
+            ArrayOpCmd::Max => {
+                $array.mut_local_data().await.local_max($iv);
+            }
             $op => $next,
         }
     };
     (minmax true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::FetchMin => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_min($iv,true).unwrap()).await},
-            ArrayOpCmd::FetchMax => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_max($iv,true).unwrap()).await},
+            ArrayOpCmd::FetchMin => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_min($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
+            ArrayOpCmd::FetchMax => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_max($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
             $op => $next,
         }
     };
     (shift false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::Shl => {$array.mut_local_data().await.local_shl($iv);},
-            ArrayOpCmd::Shr => {$array.mut_local_data().await.local_shr($iv);},
+            ArrayOpCmd::Shl => {
+                $array.mut_local_data().await.local_shl($iv);
+            }
+            ArrayOpCmd::Shr => {
+                $array.mut_local_data().await.local_shr($iv);
+            }
             $op => $next,
         }
     };
     (shift true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::FetchShl => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_shl($iv,true).unwrap()).await},
-            ArrayOpCmd::FetchShr => {$this.vec_to_bytes($array.mut_local_data().await.local_fetch_shr($iv,true).unwrap()).await},
+            ArrayOpCmd::FetchShl => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_shl($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
+            ArrayOpCmd::FetchShr => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_fetch_shr($iv, true)
+                            .unwrap(),
+                    )
+                    .await
+            }
             $op => $next,
         }
     };
     // loads only exist for the fetching variants
-    (read false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => { $next };
+    (read false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+        $next
+    };
     (read true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::Load => {$this.vec_to_bytes($array.local_data().await.local_load($iv)).await},
-            ArrayOpCmd::Get => {$this.vec_to_bytes($array.local_data().await.local_load($iv)).await},
+            ArrayOpCmd::Load => {
+                $this
+                    .vec_to_bytes($array.local_data().await.local_load($iv))
+                    .await
+            }
+            ArrayOpCmd::Get => {
+                $this
+                    .vec_to_bytes($array.local_data().await.local_load($iv))
+                    .await
+            }
             $op => $next,
         }
     };
     (write false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::Store => {$array.mut_local_data().await.local_store($iv);},
-            ArrayOpCmd::Put => {$array.mut_local_data().await.local_store($iv);},
+            ArrayOpCmd::Store => {
+                $array.mut_local_data().await.local_store($iv);
+            }
+            ArrayOpCmd::Put => {
+                $array.mut_local_data().await.local_store($iv);
+            }
             $op => $next,
         }
     };
     (write true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::Swap => {$this.vec_to_bytes($array.mut_local_data().await.local_swap($iv)).await},
+            ArrayOpCmd::Swap => {
+                $this
+                    .vec_to_bytes($array.mut_local_data().await.local_swap($iv))
+                    .await
+            }
             $op => $next,
         }
     };
-    (cmpxchg false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => { $next };
+    (cmpxchg false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+        $next
+    };
     (cmpxchg true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::CompareExchange(old) => {$this.vec_to_bytes($array.mut_local_data().await.local_compare_exchange($iv, old)).await},
+            ArrayOpCmd::CompareExchange(old) => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_compare_exchange($iv, old),
+                    )
+                    .await
+            }
             $op => $next,
         }
     };
-    (cmpxchg_eps false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => { $next };
+    (cmpxchg_eps false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+        $next
+    };
     (cmpxchg_eps true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
-            ArrayOpCmd::CompareExchangeEps(old, eps) => {$this.vec_to_bytes($array.mut_local_data().await.local_compare_exchange_epsilon($iv, old, eps)).await},
+            ArrayOpCmd::CompareExchangeEps(old, eps) => {
+                $this
+                    .vec_to_bytes(
+                        $array
+                            .mut_local_data()
+                            .await
+                            .local_compare_exchange_epsilon($iv, old, eps),
+                    )
+                    .await
+            }
             $op => $next,
         }
     };
@@ -391,9 +575,8 @@ impl PackedIdxVal {
     pub(crate) fn push<T>(&mut self, idx: usize, value: T) {
         let idx_byte_width = self.idx_byte_width;
         // SAFETY: `idx` is a live local `usize`. This is sound only while `idx_byte_width <= size_of::<usize>()`, which is not checked here: the width comes from `array_index_size`, capped at 8 bytes. The low bytes are taken, which assumes a little-endian target.
-        let idx_bytes = unsafe {
-            std::slice::from_raw_parts((&raw const idx).cast::<u8>(), idx_byte_width)
-        };
+        let idx_bytes =
+            unsafe { std::slice::from_raw_parts((&raw const idx).cast::<u8>(), idx_byte_width) };
         self.data.extend_from_slice(idx_bytes);
         // SAFETY: `value` is a live local `T` and the slice length is exactly size_of::<T>().
         let value_bytes = unsafe {

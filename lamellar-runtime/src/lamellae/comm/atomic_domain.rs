@@ -62,7 +62,10 @@ fn probe_devices() -> Option<Vec<(String, IbAtomicCap)>> {
     // larger than `struct ibv_device_attr` and zero-initialised, so `ibv_query_device` writes inside it and the read at
     // `ATOMIC_CAP_OFFSET` is in bounds.
     unsafe {
-        let lib = libc::dlopen(c"libibverbs.so.1".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL);
+        let lib = libc::dlopen(
+            c"libibverbs.so.1".as_ptr(),
+            libc::RTLD_NOW | libc::RTLD_LOCAL,
+        );
         if lib.is_null() {
             return None;
         }
@@ -87,13 +90,20 @@ fn probe_devices() -> Option<Vec<(String, IbAtomicCap)>> {
             }
             let mut attr = [0u64; ATTR_BUFFER_BYTES / 8];
             if query(ctx, attr.as_mut_ptr().cast()) == 0 {
-                let raw = attr.as_ptr().cast::<u8>().add(ATOMIC_CAP_OFFSET).cast::<i32>().read_unaligned();
+                let raw = attr
+                    .as_ptr()
+                    .cast::<u8>()
+                    .add(ATOMIC_CAP_OFFSET)
+                    .cast::<i32>()
+                    .read_unaligned();
                 let cap = match raw {
                     1 => IbAtomicCap::Hca,
                     2 => IbAtomicCap::Glob,
                     _ => IbAtomicCap::None,
                 };
-                let name = CStr::from_ptr(name_of(device)).to_string_lossy().into_owned();
+                let name = CStr::from_ptr(name_of(device))
+                    .to_string_lossy()
+                    .into_owned();
                 devices.push((name, cap));
             }
             close(ctx);
@@ -115,7 +125,9 @@ pub(crate) fn ib_devices() -> &'static Option<Vec<(String, IbAtomicCap)>> {
 fn domain_of_devices(devices: &Option<Vec<(String, IbAtomicCap)>>) -> AtomicDomain {
     match devices {
         None => AtomicDomain::Unknown,
-        Some(devs) if devs.iter().any(|(_, cap)| *cap == IbAtomicCap::Hca) => AtomicDomain::DeviceOnly,
+        Some(devs) if devs.iter().any(|(_, cap)| *cap == IbAtomicCap::Hca) => {
+            AtomicDomain::DeviceOnly
+        }
         Some(_) => AtomicDomain::Cpu,
     }
 }
@@ -127,14 +139,22 @@ fn ucx_tls_allows_ib(tls: Option<&str>) -> bool {
         None | Some("") => true,
         Some(t) if t.starts_with('^') => true,
         Some(t) => t.split(',').map(str::trim).any(|tl| {
-            tl == "all" || tl.starts_with("rc") || tl.starts_with("dc") || tl.starts_with("ud") || tl.starts_with("ib")
+            tl == "all"
+                || tl.starts_with("rc")
+                || tl.starts_with("dc")
+                || tl.starts_with("ud")
+                || tl.starts_with("ib")
         }),
     }
 }
 
 /// The domain a UCX backend's atomics live in, from `UCX_ATOMIC_MODE`, `UCX_TLS` and the node's devices.
 #[cfg(any(feature = "enable-ucx-basic", feature = "enable-ucx"))]
-fn ucx_domain_from(mode: Option<&str>, tls: Option<&str>, devices: &Option<Vec<(String, IbAtomicCap)>>) -> AtomicDomain {
+fn ucx_domain_from(
+    mode: Option<&str>,
+    tls: Option<&str>,
+    devices: &Option<Vec<(String, IbAtomicCap)>>,
+) -> AtomicDomain {
     let mode = mode.map(|m| m.trim().to_ascii_lowercase());
     if mode.as_deref() == Some("cpu") {
         // UCX executes every atomic as a software atomic on the target CPU.
@@ -165,12 +185,20 @@ pub(crate) fn ucx_atomic_domain() -> AtomicDomain {
     })
 }
 
-#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric"))]
+#[cfg(any(
+    feature = "enable-libfabric-safe-basic",
+    feature = "enable-libfabric-basic",
+    feature = "enable-libfabric"
+))]
 static LIBFABRIC_DOMAIN: OnceLock<AtomicDomain> = OnceLock::new();
 
 /// Records the provider a libfabric backend selected (e.g. `verbs;ofi_rxm`) and the domain it implies, so
 /// [`libfabric_atomic_domain`] can answer without any work on the operation path.
-#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric"))]
+#[cfg(any(
+    feature = "enable-libfabric-safe-basic",
+    feature = "enable-libfabric-basic",
+    feature = "enable-libfabric"
+))]
 pub(crate) fn record_libfabric_provider(prov_name: &str) {
     let devices = if prov_name.split(';').any(|p| p == "verbs") && !prov_name.contains("rxm") {
         ib_devices()
@@ -185,13 +213,25 @@ pub(crate) fn record_libfabric_provider(prov_name: &str) {
 /// Providers layered on rxm (`verbs;ofi_rxm`), and the software providers, execute atomics on the target CPU with
 /// ordinary atomic instructions (`prov/rxm/src/rxm_cq.c`, `prov/util/src/util_atomic.c`), so they are coherent with CPU
 /// atomics. A bare `verbs` provider issues the device's atomics, so it follows the device. Anything else is unknown.
-#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric"))]
-fn libfabric_domain_from(prov_name: Option<&str>, devices: &Option<Vec<(String, IbAtomicCap)>>) -> AtomicDomain {
+#[cfg(any(
+    feature = "enable-libfabric-safe-basic",
+    feature = "enable-libfabric-basic",
+    feature = "enable-libfabric"
+))]
+fn libfabric_domain_from(
+    prov_name: Option<&str>,
+    devices: &Option<Vec<(String, IbAtomicCap)>>,
+) -> AtomicDomain {
     let Some(prov) = prov_name else {
         return AtomicDomain::Cpu;
     };
     let parts: Vec<&str> = prov.split(';').collect();
-    if parts.iter().any(|p| matches!(*p, "ofi_rxm" | "rxm" | "tcp" | "sockets" | "shm" | "udp" | "ofi_rxd" | "rxd")) {
+    if parts.iter().any(|p| {
+        matches!(
+            *p,
+            "ofi_rxm" | "rxm" | "tcp" | "sockets" | "shm" | "udp" | "ofi_rxd" | "rxd"
+        )
+    }) {
         AtomicDomain::Cpu
     } else if parts.contains(&"verbs") {
         domain_of_devices(devices)
@@ -202,22 +242,42 @@ fn libfabric_domain_from(prov_name: Option<&str>, devices: &Option<Vec<(String, 
 
 /// The atomic domain of the libfabric backends (the selected provider is recorded when the fabric is created; before that
 /// the answer is CPU-coherent).
-#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric"))]
+#[cfg(any(
+    feature = "enable-libfabric-safe-basic",
+    feature = "enable-libfabric-basic",
+    feature = "enable-libfabric"
+))]
 pub(crate) fn libfabric_atomic_domain() -> AtomicDomain {
     LIBFABRIC_DOMAIN.get().copied().unwrap_or(AtomicDomain::Cpu)
 }
 
-#[cfg(all(test, any(feature = "enable-ucx-basic", feature = "enable-ucx"), any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric")))]
+#[cfg(all(
+    test,
+    any(feature = "enable-ucx-basic", feature = "enable-ucx"),
+    any(
+        feature = "enable-libfabric-safe-basic",
+        feature = "enable-libfabric-basic",
+        feature = "enable-libfabric"
+    )
+))]
 mod tests {
     use super::*;
 
     fn devs(caps: &[IbAtomicCap]) -> Option<Vec<(String, IbAtomicCap)>> {
-        Some(caps.iter().enumerate().map(|(i, c)| (format!("dev{i}"), *c)).collect())
+        Some(
+            caps.iter()
+                .enumerate()
+                .map(|(i, c)| (format!("dev{i}"), *c))
+                .collect(),
+        )
     }
 
     #[test]
     fn ucx_cpu_mode_is_cpu_regardless_of_devices() {
-        assert_eq!(ucx_domain_from(Some("cpu"), None, &devs(&[IbAtomicCap::Hca])), AtomicDomain::Cpu);
+        assert_eq!(
+            ucx_domain_from(Some("cpu"), None, &devs(&[IbAtomicCap::Hca])),
+            AtomicDomain::Cpu
+        );
         assert_eq!(ucx_domain_from(Some("CPU"), None, &None), AtomicDomain::Cpu);
     }
 
@@ -225,39 +285,78 @@ mod tests {
     fn ucx_hca_devices_are_device_only() {
         let d = devs(&[IbAtomicCap::None, IbAtomicCap::Hca]);
         assert_eq!(ucx_domain_from(None, None, &d), AtomicDomain::DeviceOnly);
-        assert_eq!(ucx_domain_from(Some("guess"), Some("rc,sm,self"), &d), AtomicDomain::DeviceOnly);
-        assert_eq!(ucx_domain_from(Some("device"), Some("^tcp"), &d), AtomicDomain::DeviceOnly);
+        assert_eq!(
+            ucx_domain_from(Some("guess"), Some("rc,sm,self"), &d),
+            AtomicDomain::DeviceOnly
+        );
+        assert_eq!(
+            ucx_domain_from(Some("device"), Some("^tcp"), &d),
+            AtomicDomain::DeviceOnly
+        );
     }
 
     #[test]
     fn ucx_coherent_or_absent_devices_are_cpu() {
-        assert_eq!(ucx_domain_from(None, None, &devs(&[IbAtomicCap::Glob])), AtomicDomain::Cpu);
-        assert_eq!(ucx_domain_from(None, None, &devs(&[IbAtomicCap::None])), AtomicDomain::Cpu);
+        assert_eq!(
+            ucx_domain_from(None, None, &devs(&[IbAtomicCap::Glob])),
+            AtomicDomain::Cpu
+        );
+        assert_eq!(
+            ucx_domain_from(None, None, &devs(&[IbAtomicCap::None])),
+            AtomicDomain::Cpu
+        );
         assert_eq!(ucx_domain_from(None, None, &devs(&[])), AtomicDomain::Cpu);
     }
 
     #[test]
     fn ucx_without_ib_transports_is_cpu() {
         let d = devs(&[IbAtomicCap::Hca]);
-        assert_eq!(ucx_domain_from(None, Some("sm,self"), &d), AtomicDomain::Cpu);
-        assert_eq!(ucx_domain_from(None, Some("tcp,self"), &d), AtomicDomain::Cpu);
-        assert_eq!(ucx_domain_from(None, Some("dc_x,sm"), &d), AtomicDomain::DeviceOnly);
+        assert_eq!(
+            ucx_domain_from(None, Some("sm,self"), &d),
+            AtomicDomain::Cpu
+        );
+        assert_eq!(
+            ucx_domain_from(None, Some("tcp,self"), &d),
+            AtomicDomain::Cpu
+        );
+        assert_eq!(
+            ucx_domain_from(None, Some("dc_x,sm"), &d),
+            AtomicDomain::DeviceOnly
+        );
     }
 
     #[test]
     fn ucx_unqueryable_devices_are_strict() {
         assert_eq!(ucx_domain_from(None, None, &None), AtomicDomain::Unknown);
-        assert_eq!(ucx_domain_from(Some("device"), None, &None), AtomicDomain::DeviceOnly);
+        assert_eq!(
+            ucx_domain_from(Some("device"), None, &None),
+            AtomicDomain::DeviceOnly
+        );
     }
 
     #[test]
     fn libfabric_domain_follows_provider() {
         let hca = devs(&[IbAtomicCap::Hca]);
-        assert_eq!(libfabric_domain_from(Some("verbs;ofi_rxm"), &hca), AtomicDomain::Cpu);
-        assert_eq!(libfabric_domain_from(Some("tcp;ofi_rxm"), &hca), AtomicDomain::Cpu);
-        assert_eq!(libfabric_domain_from(Some("verbs"), &hca), AtomicDomain::DeviceOnly);
-        assert_eq!(libfabric_domain_from(Some("verbs"), &devs(&[IbAtomicCap::Glob])), AtomicDomain::Cpu);
-        assert_eq!(libfabric_domain_from(Some("cxi"), &hca), AtomicDomain::Unknown);
+        assert_eq!(
+            libfabric_domain_from(Some("verbs;ofi_rxm"), &hca),
+            AtomicDomain::Cpu
+        );
+        assert_eq!(
+            libfabric_domain_from(Some("tcp;ofi_rxm"), &hca),
+            AtomicDomain::Cpu
+        );
+        assert_eq!(
+            libfabric_domain_from(Some("verbs"), &hca),
+            AtomicDomain::DeviceOnly
+        );
+        assert_eq!(
+            libfabric_domain_from(Some("verbs"), &devs(&[IbAtomicCap::Glob])),
+            AtomicDomain::Cpu
+        );
+        assert_eq!(
+            libfabric_domain_from(Some("cxi"), &hca),
+            AtomicDomain::Unknown
+        );
         assert_eq!(libfabric_domain_from(None, &hca), AtomicDomain::Cpu);
     }
 }

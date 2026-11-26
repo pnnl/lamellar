@@ -1,9 +1,11 @@
 use libfabric::infocapsoptions::InfoCaps;
 
-use crate::{pp_sizes::{IP, TEST_SIZES, WINDOW_SIZE}, sync_::tests::{get_ip, CntrsCompMeth, CqsCompMeth, Ofi, TestConfigBuilder}};
-pub mod sync_;
+use crate::{
+    pp_sizes::{IP, TEST_SIZES, WINDOW_SIZE},
+    sync_::tests::{CntrsCompMeth, CqsCompMeth, Ofi, TestConfigBuilder, get_ip},
+};
 mod pp_sizes;
-
+pub mod sync_;
 
 /// Connected RMA + Counters not supported by provider
 // #[test]
@@ -45,16 +47,14 @@ mod pp_sizes;
 
 // }
 
-
 #[test]
 fn pp_server_rma_cntr() {
-
     let caps = InfoCaps::new().msg().rma();
-    let mut config = TestConfigBuilder::new(None, None, true, caps, libfabric::enums::EndpointType::Rdm);
+    let mut config =
+        TestConfigBuilder::new(None, None, true, caps, libfabric::enums::EndpointType::Rdm);
     config.buf_size = 1 << 23;
     config.use_cntrs_for_completion = CntrsCompMeth::Spin;
     config.use_cqs_for_completion = CqsCompMeth::None;
-
 
     let config = config.build(|_| true);
     let mut info = Ofi::new(config).unwrap();
@@ -68,9 +68,14 @@ fn pp_server_rma_cntr() {
 
 #[test]
 fn pp_client_rma_cntr() {
-
     let caps = InfoCaps::new().msg().rma();
-    let mut config = TestConfigBuilder::new(Some(&get_ip(IP)), None, false, caps, libfabric::enums::EndpointType::Rdm);
+    let mut config = TestConfigBuilder::new(
+        Some(&get_ip(IP)),
+        None,
+        false,
+        caps,
+        libfabric::enums::EndpointType::Rdm,
+    );
     config.buf_size = 1 << 23;
     config.use_cntrs_for_completion = CntrsCompMeth::Spin;
     config.use_cqs_for_completion = CqsCompMeth::None;

@@ -1,4 +1,4 @@
-use crate::array::iterator::{local_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, local_iterator::*};
 
 /// `Enumerate` is an iterator that yields pairs of the current index and the value from the input iterator.
 #[derive(Clone, Debug)]

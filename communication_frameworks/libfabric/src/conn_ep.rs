@@ -1,14 +1,15 @@
 use std::marker::PhantomData;
 
 use crate::{
+    MyRc,
     cq::ReadCq,
     ep::{
-        Address, Connected, EndpointBase, EndpointImplBase, PendingAccept, Unconnected, UninitUnconnected
+        Address, Connected, EndpointBase, EndpointImplBase, PendingAccept, Unconnected,
+        UninitUnconnected,
     },
     eq::{ConnectedEvent, EventQueueBase, ReadEq},
     fid::{AsRawFid, AsRawTypedFid, AsTypedFid, EpRawFid},
     utils::check_error,
-    MyRc,
 };
 
 /// A connection-oriented endpoint that is not yet enabled.
@@ -77,9 +78,11 @@ impl<E> UninitUnconnectedEndpointBase<EndpointImplBase<E, dyn ReadEq, dyn ReadCq
 
         let has_conn_req = match self.inner.eptype {
             crate::ep::EpType::Connected(has_conn_req) => has_conn_req,
-            crate::ep::EpType::Connectionless => panic!("Trying to create unconnected ep from connectionless impl"),
+            crate::ep::EpType::Connectionless => {
+                panic!("Trying to create unconnected ep from connectionless impl")
+            }
         };
-        
+
         if has_conn_req {
             Ok(EnabledConnectionOrientedEndpoint::AcceptPending(
                 AcceptPendingEndpointBase::<EndpointImplBase<E, dyn ReadEq, dyn ReadCq>> {

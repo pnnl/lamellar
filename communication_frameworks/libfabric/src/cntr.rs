@@ -1,16 +1,15 @@
-
 use std::os::fd::{AsFd, BorrowedFd};
 
 use crate::fid::{AsTypedFid, BorrowedTypedFid};
 #[allow(unused_imports)]
 // use crate::fid::AsFid;
 use crate::{
+    Context, MyRc, SyncSend,
     cq::WaitObjectRetrieve,
     domain::DomainImplT,
     enums::WaitObjType,
     fid::{self, AsRawFid, AsRawTypedFid, CntrRawFid, OwnedCntrFid, RawFid},
     utils::check_error,
-    Context, MyRc, SyncSend,
 };
 
 //================== Public Counter ==================//
@@ -89,7 +88,6 @@ pub trait WaitCntr: AsTypedFid<CntrRawFid> + ReadCntr {
         check_error(err.try_into().unwrap())
     }
 }
-
 
 //================== Counter Builder ==================//
 /// Builder for the [`Counter`] type.
@@ -218,7 +216,6 @@ impl<'a, const WAIT: bool, const RETRIEVE: bool, const FD: bool>
     }
 }
 
-
 //================== Trait Impls ==================//
 
 impl<T: AsTypedFid<CntrRawFid>> AsTypedFid<CntrRawFid> for Counter<T> {
@@ -230,7 +227,6 @@ impl<T: AsTypedFid<CntrRawFid>> AsTypedFid<CntrRawFid> for Counter<T> {
         self.inner.as_typed_fid_mut()
     }
 }
-
 
 impl<T: AsFd> AsFd for Counter<T> {
     fn as_fd(&self) -> BorrowedFd<'_> {
@@ -333,7 +329,6 @@ impl<T: AsRawTypedFid<Output = CntrRawFid>> AsRawTypedFid for Counter<T> {
         self.inner.as_raw_typed_fid()
     }
 }
-
 
 impl<const RETRIEVE: bool, const FD: bool> WaitCntr for CounterImpl<true, RETRIEVE, FD> {}
 

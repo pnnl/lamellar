@@ -1,16 +1,16 @@
 use crate::{
+    LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::{
+        CommAllocAddr, CommAllocAtomic,
         comm::atomic::{
             AtomicCompareExchangeFuture, AtomicCompareExchangeOpHandle, AtomicFetchOpFuture,
             AtomicFetchOpHandle, AtomicOp, AtomicOpFuture, AtomicOpHandle,
         },
         local_lamellae::comm::LocalAlloc,
-        net_atomic_compare_exchange, net_atomic_fetch_op, net_atomic_op, CommAllocAddr,
-        CommAllocAtomic,
+        net_atomic_compare_exchange, net_atomic_fetch_op, net_atomic_op,
     },
     warnings::RuntimeWarning,
-    LamellarTask, Remote,
 };
 
 use super::Scheduler;

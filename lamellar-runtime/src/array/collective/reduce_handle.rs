@@ -9,13 +9,13 @@ use crate::array::LamellarByteArray;
 use crate::lamellae::comm::collective::CollectiveAllReduceOpHandle;
 use crate::warnings::RuntimeWarning;
 use crate::{
+    AsLamellarBuffer, Dist, LamellarTask,
     active_messaging::AMCounters,
     lamellae::collective::{
         CollectiveAllReduceInPlaceOpHandle, CollectiveAllReduceIntoBufferOpHandle,
         CollectiveReduceIntoBufferOpHandle, CollectiveReduceOpHandle,
     },
     scheduler::Scheduler,
-    AsLamellarBuffer, Dist, LamellarTask,
 };
 
 #[pin_project]

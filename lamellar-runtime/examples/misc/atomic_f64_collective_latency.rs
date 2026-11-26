@@ -15,8 +15,8 @@ fn main() {
     let num_pes = world.num_pes();
     let len = 16;
 
-    let array: AtomicArray<f64> = AtomicArray::<f64>::new(world.team(), len * num_pes, Distribution::Block)
-        .block();
+    let array: AtomicArray<f64> =
+        AtomicArray::<f64>::new(world.team(), len * num_pes, Distribution::Block).block();
     array
         .dist_iter()
         .for_each(move |x| x.store(my_pe as f64))

@@ -40,7 +40,11 @@ pub(crate) fn shares_node(my_pe: usize) -> bool {
 
 /// The number of cores the job owns on this node: Slurm's `SLURM_CPUS_ON_NODE` inside an allocation, otherwise the online cores.
 fn job_cores(allowed: usize) -> usize {
-    if let Some(n) = std::env::var("SLURM_CPUS_ON_NODE").ok().and_then(|v| v.split(['(', ',']).next().and_then(|s| s.trim().parse::<usize>().ok())) {
+    if let Some(n) = std::env::var("SLURM_CPUS_ON_NODE").ok().and_then(|v| {
+        v.split(['(', ','])
+            .next()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+    }) {
         return n;
     }
     // SAFETY: sysconf has no preconditions.
@@ -53,7 +57,12 @@ fn job_cores(allowed: usize) -> usize {
 /// * A PE alone on its node, or one the launcher already confined to fewer cores than the job owns, keeps its allowed set.
 /// * Otherwise the allowed cores are divided evenly: `rank` gets the `rank`-th block of `allowed.len() / size` cores.
 /// * With more PEs than cores nobody can have a core of their own, so the result is empty and threads are left to the OS.
-pub(crate) fn core_slice(allowed: &[usize], rank: usize, size: usize, job_cores: usize) -> Vec<usize> {
+pub(crate) fn core_slice(
+    allowed: &[usize],
+    rank: usize,
+    size: usize,
+    job_cores: usize,
+) -> Vec<usize> {
     if size <= 1 || allowed.len() < job_cores {
         return allowed.to_vec();
     }
@@ -103,7 +112,11 @@ fn nic_near_enabled() -> bool {
 /// closer than the farthest distance class form the adapter's socket; one core from each of them in turn, then the far nodes in order.
 pub(crate) fn spread_order(per_node: &[(usize, Vec<usize>)]) -> Vec<usize> {
     let far = per_node.iter().map(|(d, _)| *d).max().unwrap_or(0);
-    let near: Vec<&Vec<usize>> = per_node.iter().filter(|(d, _)| *d < far).map(|(_, c)| c).collect();
+    let near: Vec<&Vec<usize>> = per_node
+        .iter()
+        .filter(|(d, _)| *d < far)
+        .map(|(_, c)| c)
+        .collect();
     let mut order = Vec::new();
     let depth = near.iter().map(|c| c.len()).max().unwrap_or(0);
     for k in 0..depth {
@@ -126,8 +139,16 @@ pub(crate) fn spread_order(per_node: &[(usize, Vec<usize>)]) -> Vec<usize> {
 /// memory controllers.
 pub(crate) fn spread_order_node(per_node: &[(usize, Vec<usize>)]) -> Vec<usize> {
     let far = per_node.iter().map(|(d, _)| *d).max().unwrap_or(0);
-    let near: Vec<&Vec<usize>> = per_node.iter().filter(|(d, _)| *d < far).map(|(_, c)| c).collect();
-    let other: Vec<&Vec<usize>> = per_node.iter().filter(|(d, _)| *d >= far).map(|(_, c)| c).collect();
+    let near: Vec<&Vec<usize>> = per_node
+        .iter()
+        .filter(|(d, _)| *d < far)
+        .map(|(_, c)| c)
+        .collect();
+    let other: Vec<&Vec<usize>> = per_node
+        .iter()
+        .filter(|(d, _)| *d >= far)
+        .map(|(_, c)| c)
+        .collect();
     // interleave the two groups domain by domain: near0, other0, near1, other1, ...
     let mut domains: Vec<&Vec<usize>> = Vec::new();
     for i in 0..near.len().max(other.len()) {
@@ -194,25 +215,46 @@ fn read_sys(path: &str) -> Option<String> {
 
 /// The NUMA node of the first network adapter that reports one.
 fn nic_numa_node() -> Option<usize> {
-    if let Some(n) = std::env::var("LAMELLAR_NIC_NUMA").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
+    if let Some(n) = std::env::var("LAMELLAR_NIC_NUMA")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+    {
         return Some(n);
     }
-    let mut devices: Vec<_> = std::fs::read_dir("/sys/class/infiniband").ok()?.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    let mut devices: Vec<_> = std::fs::read_dir("/sys/class/infiniband")
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
     devices.sort();
-    devices.into_iter().find_map(|d| read_sys(&format!("{}/device/numa_node", d.display())).and_then(|s| s.trim().parse::<i64>().ok()).filter(|n| *n >= 0).map(|n| n as usize))
+    devices.into_iter().find_map(|d| {
+        read_sys(&format!("{}/device/numa_node", d.display()))
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .filter(|n| *n >= 0)
+            .map(|n| n as usize)
+    })
 }
 
 /// The allowed cores ordered by distance from the adapter (its own NUMA node first). `None` when the topology cannot be read.
 fn cores_nearest_nic(allowed: &[usize]) -> Option<Vec<usize>> {
     let nic = nic_numa_node()?;
-    let distances: Vec<usize> = read_sys(&format!("/sys/devices/system/node/node{nic}/distance"))?.split_whitespace().filter_map(|d| d.parse().ok()).collect();
+    let distances: Vec<usize> = read_sys(&format!("/sys/devices/system/node/node{nic}/distance"))?
+        .split_whitespace()
+        .filter_map(|d| d.parse().ok())
+        .collect();
     if distances.is_empty() {
         return None;
     }
     let mut per_node: Vec<(usize, Vec<usize>)> = Vec::new();
     for node in numa_nodes_by_distance(&distances) {
         if let Some(list) = read_sys(&format!("/sys/devices/system/node/node{node}/cpulist")) {
-            per_node.push((distances[node], parse_cpulist(&list).into_iter().filter(|c| allowed.contains(c)).collect()));
+            per_node.push((
+                distances[node],
+                parse_cpulist(&list)
+                    .into_iter()
+                    .filter(|c| allowed.contains(c))
+                    .collect(),
+            ));
         }
     }
     let ranked: Vec<usize> = if nic_near_mode() == Some(NicNear::Spread) {
@@ -228,9 +270,12 @@ fn cores_nearest_nic(allowed: &[usize]) -> Option<Vec<usize>> {
 /// Executor threads per PE (the width of a PE's block of cores).
 fn threads_per_pe() -> usize {
     let cfg = crate::config();
-    if cfg.executor == "single_thread" { 1 } else { cfg.threads.max(1) }
+    if cfg.executor == "single_thread" {
+        1
+    } else {
+        cfg.threads.max(1)
+    }
 }
-
 
 // ---- placement report (diagnostic) ---------------------------------------------------------------------------------------------
 //
@@ -253,7 +298,11 @@ fn cores_text(cores: &[usize]) -> String {
         if !out.is_empty() {
             out.push(',');
         }
-        if j == i { out.push_str(&cores[i].to_string()) } else { out.push_str(&format!("{}-{}", cores[i], cores[j])) }
+        if j == i {
+            out.push_str(&cores[i].to_string())
+        } else {
+            out.push_str(&format!("{}-{}", cores[i], cores[j]))
+        }
         i = j + 1;
     }
     out
@@ -271,20 +320,36 @@ pub(crate) fn report_threads(my_pe: usize, label: &str) {
         for entry in dir.flatten() {
             let tid: u64 = entry.file_name().to_string_lossy().parse().unwrap_or(0);
             let path = entry.path();
-            let comm = std::fs::read_to_string(path.join("comm")).unwrap_or_default().trim().to_string();
+            let comm = std::fs::read_to_string(path.join("comm"))
+                .unwrap_or_default()
+                .trim()
+                .to_string();
             if comm == "placement-report" {
                 continue;
             }
             let status = std::fs::read_to_string(path.join("status")).unwrap_or_default();
-            let allowed = status.lines().find_map(|l| l.strip_prefix("Cpus_allowed_list:")).unwrap_or("?").trim().to_string();
+            let allowed = status
+                .lines()
+                .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
+                .unwrap_or("?")
+                .trim()
+                .to_string();
             // field 39 of /proc/<pid>/task/<tid>/stat is the core the thread last ran on (comm may contain spaces, so count after the closing paren)
             let stat = std::fs::read_to_string(path.join("stat")).unwrap_or_default();
-            let last = stat.rsplit_once(')').map(|(_, rest)| rest.split_whitespace().nth(36).unwrap_or("?").to_string()).unwrap_or_else(|| "?".into());
+            let last = stat
+                .rsplit_once(')')
+                .map(|(_, rest)| rest.split_whitespace().nth(36).unwrap_or("?").to_string())
+                .unwrap_or_else(|| "?".into());
             threads.push((tid, comm, allowed, last));
         }
     }
     threads.sort();
-    eprintln!("PLACEMENT pe={my_pe} host={} node_rank={rank}/{size} nic_near={:?} when={label} threads={}", host.trim(), nic_near_mode(), threads.len());
+    eprintln!(
+        "PLACEMENT pe={my_pe} host={} node_rank={rank}/{size} nic_near={:?} when={label} threads={}",
+        host.trim(),
+        nic_near_mode(),
+        threads.len()
+    );
     for (tid, comm, allowed, last) in threads {
         eprintln!("PLACEMENT pe={my_pe} tid={tid} name={comm} allowed={allowed} last_core={last}");
     }
@@ -293,16 +358,22 @@ pub(crate) fn report_threads(my_pe: usize, label: &str) {
 /// Second dump after a short delay, from a helper thread that only reads /proc.
 pub(crate) fn report_threads_later(my_pe: usize) {
     if report_enabled() {
-        let _ = std::thread::Builder::new().name("placement-report".into()).spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            report_threads(my_pe, "after 3s");
-        });
+        let _ = std::thread::Builder::new()
+            .name("placement-report".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(3));
+                report_threads(my_pe, "after 3s");
+            });
     }
 }
 
 /// The cores this PE's executor threads should spread over (thread `i` uses entry `i % len`). Empty: do not pin.
 pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
-    let allowed: Vec<usize> = core_affinity::get_core_ids().unwrap_or_default().into_iter().map(|c| c.id).collect();
+    let allowed: Vec<usize> = core_affinity::get_core_ids()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
     if allowed.is_empty() {
         return Vec::new();
     }
@@ -312,17 +383,26 @@ pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
     let (policy, chosen): (&str, Vec<usize>) = if nic_near_enabled() && allowed.len() >= job {
         match cores_nearest_nic(&allowed) {
             Some(ranked) => ("nic-near", near_slice(&ranked, rank, threads_per_pe())),
-            None => ("nic-near (topology unreadable, even split)", core_slice(&allowed, rank, size, job)),
+            None => (
+                "nic-near (topology unreadable, even split)",
+                core_slice(&allowed, rank, size, job),
+            ),
         }
     } else if size > 1 && allowed.len() < job {
         ("launcher-bound (keeps its allowed cores)", allowed.clone())
     } else {
-        ("even split of the allowed cores", core_slice(&allowed, rank, size, job))
+        (
+            "even split of the allowed cores",
+            core_slice(&allowed, rank, size, job),
+        )
     };
     if report_enabled() {
         eprintln!(
             "PLACEMENT pe={my_pe} decision: policy={policy} node_rank={rank}/{size} allowed({})={} job_cores={job} threads_per_pe={} -> executor cores {}",
-            allowed.len(), cores_text(&allowed), threads_per_pe(), cores_text(&chosen)
+            allowed.len(),
+            cores_text(&allowed),
+            threads_per_pe(),
+            cores_text(&chosen)
         );
     }
     chosen.into_iter().map(|id| CoreId { id }).collect()
@@ -375,7 +455,10 @@ mod tests {
 
     #[test]
     fn an_uneven_split_drops_the_remainder() {
-        assert_eq!(core_slice(&cores(64), 2, 6, 64), vec![20, 21, 22, 23, 24, 25, 26, 27, 28, 29]);
+        assert_eq!(
+            core_slice(&cores(64), 2, 6, 64),
+            vec![20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
+        );
     }
 
     #[test]
@@ -391,14 +474,20 @@ mod tests {
 
     #[test]
     fn cpulists_parse_ranges_and_singles() {
-        assert_eq!(super::parse_cpulist("0-3,8,10-11\n"), vec![0, 1, 2, 3, 8, 10, 11]);
+        assert_eq!(
+            super::parse_cpulist("0-3,8,10-11\n"),
+            vec![0, 1, 2, 3, 8, 10, 11]
+        );
         assert!(super::parse_cpulist("").is_empty());
     }
 
     #[test]
     fn numa_nodes_sort_nearest_first_with_ties_by_number() {
         // distances from node 2: itself 10, node 3 (same socket) 12, nodes 0 and 1 (other socket) 32
-        assert_eq!(super::numa_nodes_by_distance(&[32, 32, 10, 12]), vec![2, 3, 0, 1]);
+        assert_eq!(
+            super::numa_nodes_by_distance(&[32, 32, 10, 12]),
+            vec![2, 3, 0, 1]
+        );
     }
 
     #[test]
@@ -411,8 +500,16 @@ mod tests {
     #[test]
     fn spread_node_alternates_between_the_adapters_socket_and_the_other_socket() {
         // near domains 40-41 and 44-45 (distances 10, 12); far domains 0-1 and 4-5 (both 32)
-        let per_node = vec![(10, vec![40, 41]), (12, vec![44, 45]), (32, vec![0, 1]), (32, vec![4, 5])];
-        assert_eq!(super::spread_order_node(&per_node), vec![40, 0, 44, 4, 41, 1, 45, 5]);
+        let per_node = vec![
+            (10, vec![40, 41]),
+            (12, vec![44, 45]),
+            (32, vec![0, 1]),
+            (32, vec![4, 5]),
+        ];
+        assert_eq!(
+            super::spread_order_node(&per_node),
+            vec![40, 0, 44, 4, 41, 1, 45, 5]
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::marker::PhantomData;
 use std::pin::Pin;
-use std::sync::atomic::AtomicUsize;
 use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll};
 
 use crate::darc::local_rw_darc::{LocalRwDarc, LocalRwDarcReadGuard};
@@ -12,14 +12,14 @@ use crate::{AmHandle, Darc, IdError};
 use crate::{GlobalRwDarc, LamellarTeamRT};
 
 use async_lock::{RwLock, RwLockReadGuardArc, RwLockWriteGuardArc};
-use std::task::ready;
 use pin_project::{pin_project, pinned_drop};
+use std::task::ready;
 
+use super::DarcCommPtr;
 use super::global_rw_darc::{
     DistRwLock, GlobalRwDarcCollectiveWriteGuard, GlobalRwDarcReadGuard, GlobalRwDarcWriteGuard,
 };
 use super::local_rw_darc::LocalRwDarcWriteGuard;
-use super::DarcCommPtr;
 
 #[pin_project(project = StateProj)]
 enum State<T> {

@@ -21,8 +21,14 @@ fn best_of<F: FnMut()>(iters: usize, mut f: F) -> f64 {
 #[lamellar::main]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let per_pe = args.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1 << 25);
-    let iters = args.get(2).and_then(|s| s.parse::<usize>().ok()).unwrap_or(20);
+    let per_pe = args
+        .get(1)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(1 << 25);
+    let iters = args
+        .get(2)
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(20);
 
     let world = lamellar::LamellarWorldBuilder::new().build();
     let my_pe = world.my_pe();
@@ -49,15 +55,43 @@ fn main() {
     let i_sum = best_of(iters, || check.1 = ints.sum().block().unwrap_or(0));
     // the same sums over the local slice with plain iterator code: what the kernel alone costs on this node
     let mut raw = (0.0f64, 0usize);
-    let raw_f = best_of(iters, || raw.0 = std::hint::black_box(floats.local_data()).iter().sum::<f64>());
-    let raw_i = best_of(iters, || raw.1 = std::hint::black_box(ints.local_data()).iter().sum::<usize>());
+    let raw_f = best_of(iters, || {
+        raw.0 = std::hint::black_box(floats.local_data())
+            .iter()
+            .sum::<f64>()
+    });
+    let raw_i = best_of(iters, || {
+        raw.1 = std::hint::black_box(ints.local_data())
+            .iter()
+            .sum::<usize>()
+    });
     if my_pe == 0 {
         let gb = |bytes: usize, s: f64| bytes as f64 / s / 1e9;
-        println!("RESULT f64_sum   {:.6} s  {:.2} GB/s", f_sum, gb(total * 8, f_sum));
-        println!("RESULT f64_prod  {:.6} s  {:.2} GB/s", f_prod, gb(total * 8, f_prod));
-        println!("RESULT usize_sum {:.6} s  {:.2} GB/s", i_sum, gb(total * 8, i_sum));
-        println!("RESULT raw_f64_sum   {:.6} s  {:.2} GB/s", raw_f, gb(total * 8, raw_f));
-        println!("RESULT raw_usize_sum {:.6} s  {:.2} GB/s", raw_i, gb(total * 8, raw_i));
+        println!(
+            "RESULT f64_sum   {:.6} s  {:.2} GB/s",
+            f_sum,
+            gb(total * 8, f_sum)
+        );
+        println!(
+            "RESULT f64_prod  {:.6} s  {:.2} GB/s",
+            f_prod,
+            gb(total * 8, f_prod)
+        );
+        println!(
+            "RESULT usize_sum {:.6} s  {:.2} GB/s",
+            i_sum,
+            gb(total * 8, i_sum)
+        );
+        println!(
+            "RESULT raw_f64_sum   {:.6} s  {:.2} GB/s",
+            raw_f,
+            gb(total * 8, raw_f)
+        );
+        println!(
+            "RESULT raw_usize_sum {:.6} s  {:.2} GB/s",
+            raw_i,
+            gb(total * 8, raw_i)
+        );
         println!("CHECK {:?} raw {:?}", check, raw);
     }
 }

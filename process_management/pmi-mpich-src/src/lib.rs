@@ -17,7 +17,10 @@ const MPICH_PMI_VERSION: &str = "5.0.0";
 fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
     println!("cargo::rerun-if-env-changed={}", env_var);
     let (dir, origin) = match env::var_os(env_var) {
-        Some(v) if !v.is_empty() => (PathBuf::from(v), format!("{} environment variable", env_var)),
+        Some(v) if !v.is_empty() => (
+            PathBuf::from(v),
+            format!("{} environment variable", env_var),
+        ),
         _ => (
             Path::new(env!("CARGO_MANIFEST_DIR")).join(subdir),
             "default location baked in when pmi-mpich-src was compiled".to_string(),
@@ -30,7 +33,9 @@ fn resolve_source_dir(env_var: &str, subdir: &str, version: &str) -> PathBuf {
              \x20 - pmi-mpich-src was resolved from crates.io or a stale/moved registry copy instead of the Lamellar repo checkout; add the [patch.crates-io] block from lamellar-runtime/Cargo.toml to your top-level Cargo.toml and run `cargo update`.\n\
              \x20 - the source directory was moved or deleted after pmi-mpich-src was compiled; run `cargo clean -p pmi-mpich-src`.\n\
              To use a tree elsewhere, set {} to its path.",
-            dir.display(), origin, env_var
+            dir.display(),
+            origin,
+            env_var
         );
     }
     dir
@@ -50,7 +55,6 @@ pub struct Build {
     #[allow(dead_code)]
     host: Option<String>,
 }
-
 
 #[allow(dead_code)]
 pub struct Artifacts {
@@ -84,7 +88,6 @@ impl Artifacts {
         &self.bin_dir
     }
 }
-
 
 fn copy_rec(src: &Path, dst: &Path) -> std::io::Result<()> {
     if src.is_dir() {
@@ -160,8 +163,12 @@ impl Build {
         // only tracks that caller's build.rs and misses edits to vendored C.
         println!("cargo::rerun-if-changed={}", src.display());
 
-        copy_rec(&src, &dest).expect(&format!("Failed to copy {} to {}", src.display(), dest.display()));
-        
+        copy_rec(&src, &dest).expect(&format!(
+            "Failed to copy {} to {}",
+            src.display(),
+            dest.display()
+        ));
+
         let disable = match protocol {
             Protocol::V1 => "pmi2",
             Protocol::V2 => "pmi1",
@@ -197,18 +204,16 @@ impl Build {
             Protocol::V1 => "libpmi.a",
             Protocol::V2 => "libpmi2.a",
         };
-        
 
-        fs::rename(lib_dir.join("libpmi.a"), lib_dir.join(lib_name)).expect("Failed to rename library");
-        
+        fs::rename(lib_dir.join("libpmi.a"), lib_dir.join(lib_name))
+            .expect("Failed to rename library");
+
         let artifact_name = match protocol {
             Protocol::V1 => "pmi",
             Protocol::V2 => "pmi2",
         };
 
-        let libs = vec![
-            artifact_name.to_string(),
-        ];
+        let libs = vec![artifact_name.to_string()];
 
         Artifacts {
             include_dir,
@@ -217,6 +222,5 @@ impl Build {
             libs,
             target: target.to_string(),
         }
-
     }
 }

@@ -14,22 +14,20 @@ impl<T> Complex<T> {
 }
 
 #[derive(Debug)]
-struct Point<A,B>{
+struct Point<A, B> {
     x: A,
-    y: B
+    y: B,
 }
 
 // we can also use generics in free standing functions
 // Generic labels do not need to match the struct definitions
-fn gen_complex_and_point<X,Y,Z>(re: Z, im: Z, x: X, y: Y) -> (Complex<Z>,Point<X,Y>) {
-    (Complex::new(re, im),Point{x,y})
+fn gen_complex_and_point<X, Y, Z>(re: Z, im: Z, x: X, y: Y) -> (Complex<Z>, Point<X, Y>) {
+    (Complex::new(re, im), Point { x, y })
 }
-
 
 //We can use multiple generic types
 
-
 fn main() {
-    let data = gen_complex_and_point(0.5, 0.5,3usize,String::from("pi"));
+    let data = gen_complex_and_point(0.5, 0.5, 3usize, String::from("pi"));
     println!("data: {data:?}");
 }

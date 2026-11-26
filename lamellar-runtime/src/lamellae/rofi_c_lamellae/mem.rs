@@ -1,5 +1,5 @@
-use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use tracing::trace;
 
@@ -7,17 +7,17 @@ use crate::{
     config,
     env_var::HeapMode,
     lamellae::{
+        AllocationType,
         comm::{
+            CommAlloc, CommAllocAddr, CommAllocInner, CommMem,
             alloc::calc_alloc_padding_size_align,
             error::{AllocError, AllocResult},
-            CommAlloc, CommAllocAddr, CommAllocInner, CommMem,
         },
-        AllocationType,
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
 
-use super::comm::{RofiCComm, HEAP_SIZE};
+use super::comm::{HEAP_SIZE, RofiCComm};
 
 impl CommMem for RofiCComm {
     //#[tracing::instrument(skip(self), level = "debug")]
@@ -103,7 +103,9 @@ impl CommMem for RofiCComm {
     //#[tracing::instrument(skip(self), level = "debug")]
     fn alloc_pool(&self, min_size: usize) {
         if config().heap_mode == HeapMode::Static {
-            panic!("Error: alloc_pool should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable");
+            panic!(
+                "Error: alloc_pool should not be called in static heap mode, please set LAMELLAR_HEAP_MODE=dynamic or increase the heap size with LAMELLAR_HEAP_SIZE environment variable"
+            );
         }
         let size = std::cmp::max(
             min_size * 2 * self.num_pes,

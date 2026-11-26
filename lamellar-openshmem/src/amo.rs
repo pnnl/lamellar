@@ -7,7 +7,7 @@ use std::os::raw::{c_int, c_long, c_void};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
 use crate::rma::sym_off;
-use crate::state::{progress, shmem_quiet, state, DATA_FLAG};
+use crate::state::{DATA_FLAG, progress, shmem_quiet, state};
 use crate::sym::AtomicKind;
 
 const OP_FETCH: u8 = 0;
@@ -60,11 +60,19 @@ fn local_amo_via_net() -> bool {
     *NET.get_or_init(|| match std::env::var("SHMEM_LOCAL_AMO").as_deref() {
         Ok("net") => true,
         Ok("cpu") => false,
-        _ => match std::env::var("LAMELLAR_BACKEND").ok().as_deref().map(str::to_ascii_lowercase).as_deref() {
+        _ => match std::env::var("LAMELLAR_BACKEND")
+            .ok()
+            .as_deref()
+            .map(str::to_ascii_lowercase)
+            .as_deref()
+        {
             Some("ucx") | Some("ucx-basic") => true,
             Some(_) => false,
             // backend chosen by the build: a UCX-only build runs UCX
-            None => (cfg!(feature = "ucx") || cfg!(feature = "ucx-basic")) && !cfg!(feature = "libfabric-safe-basic"),
+            None => {
+                (cfg!(feature = "ucx") || cfg!(feature = "ucx-basic"))
+                    && !cfg!(feature = "libfabric-safe-basic")
+            }
         },
     })
 }

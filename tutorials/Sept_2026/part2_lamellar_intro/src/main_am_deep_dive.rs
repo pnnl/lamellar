@@ -1,8 +1,8 @@
 // Part 2, Section 4: AM deep dive - return values + local-only AMs.
 // Intentional bug: see BUG comment below.
 use lamellar::active_messaging::prelude::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 // AM that returns a value back to the caller.
 #[AmData(Debug, Clone)]
@@ -57,7 +57,11 @@ fn main() {
 
     for t in 0..num_threads {
         let start = t * chunk;
-        let end = if t == num_threads - 1 { data.len() } else { start + chunk };
+        let end = if t == num_threads - 1 {
+            data.len()
+        } else {
+            start + chunk
+        };
         // spawn_am_local is EAGER - it's already submitted to the scheduler here,
         // dropping the handle doesn't stop it from running.
         let _ = world.spawn_am_local(LocalSumAm {
@@ -71,5 +75,8 @@ fn main() {
     // BUG: nothing waits for the fanned-out LocalSumAm's to finish before reading
     // `total` - a race, so the print below may show a partial (or even 0) sum
     // depending on how fast the AMs land relative to this line.
-    println!("PE {my_pe}: partial total = {:?}", total.load(Ordering::Relaxed));
+    println!(
+        "PE {my_pe}: partial total = {:?}",
+        total.load(Ordering::Relaxed)
+    );
 }

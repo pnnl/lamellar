@@ -1,8 +1,13 @@
 pub mod sync_;
 pub mod sync_rma {
-    use libfabric::{cq::{ReadCq, WaitCq}, infocapsoptions::InfoCaps, iovec::{IoVec, IoVecMut, RemoteMemAddrVec, RemoteMemAddrVecMut}, msg::{MsgRma, MsgRmaConnected, MsgRmaConnectedMut, MsgRmaMut}};
-    use crate::sync_::tests::{ft_progress, handshake, handshake_connectionless, Either};
-    
+    use crate::sync_::tests::{Either, ft_progress, handshake, handshake_connectionless};
+    use libfabric::{
+        cq::{ReadCq, WaitCq},
+        infocapsoptions::InfoCaps,
+        iovec::{IoVec, IoVecMut, RemoteMemAddrVec, RemoteMemAddrVecMut},
+        msg::{MsgRma, MsgRmaConnected, MsgRmaConnectedMut, MsgRmaMut},
+    };
+
     fn writeread(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().rma()))
@@ -19,12 +24,10 @@ pub mod sync_rma {
                     let v = (i % 256) as u8;
                     reg_mem[i] = v;
                 }
-            }
-            else{
+            } else {
                 reg_mem.fill(0);
             }
-        } 
-
+        }
 
         let expected: Vec<_> = (0..1024).map(|v: usize| (v % 256) as u8).collect();
         if server {
@@ -48,7 +51,7 @@ pub mod sync_rma {
                 let borrow = ofi.mr.borrow();
                 let mr = borrow.as_ref().unwrap();
                 let descs = [mr.descriptor(), mr.descriptor()];
-                
+
                 // Write vector of buffers
                 let iovs = [
                     IoVec::from_slice(&reg_mem[..512]),
@@ -88,7 +91,7 @@ pub mod sync_rma {
             // Read buffer from remote memory
             ofi.read(1024..1536, 0);
             if let Err(_) = ofi.cq_type.tx_cq().sread(1, -1) {
-                let err =  ofi.cq_type.tx_cq().readerr(0).unwrap();
+                let err = ofi.cq_type.tx_cq().readerr(0).unwrap();
                 panic!("Error in read: {}", err.error());
             }
             assert_eq!(&ofi.reg_mem.borrow()[1024..1536], &expected[512..1024]);
@@ -103,10 +106,9 @@ pub mod sync_rma {
                 let iovs = [IoVecMut::from_slice(mem0), IoVecMut::from_slice(mem1)];
                 ofi.readv(&iovs, 0, Some(&descs));
                 ofi.cq_type.tx_cq().sread(1, -1).unwrap();
-                
+
                 assert_eq!(mem0, &expected[..256]);
                 assert_eq!(&mem1[..256], &expected[..256]);
-                
             }
             // Send completion ack
             ofi.send(512..1024, None, false);
@@ -150,12 +152,10 @@ pub mod sync_rma {
                     let v = (i % 256) as u8;
                     reg_mem[i] = v;
                 }
-            }
-            else {
+            } else {
                 reg_mem.fill(0);
             }
         }
-
 
         // let descs = [mr.descriptor(), mr.descriptor()];
         // let desc0 = Some(mr.descriptor());
@@ -177,7 +177,7 @@ pub mod sync_rma {
                 let borrow = ofi.mr.borrow();
                 let mr = borrow.as_ref().unwrap();
                 let desc0 = Some(mr.descriptor());
-                
+
                 let msg = if connected {
                     Either::Right(MsgRmaConnected::from_iov(
                         &iov,
@@ -260,18 +260,15 @@ pub mod sync_rma {
                 Some([mr.unwrap().descriptor(), mr.unwrap().descriptor()])
             };
 
-            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> = descs.as_ref().map(|d| &d[..]);
+            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> =
+                descs.as_ref().map(|d| &d[..]);
             let mut rma_iov = RemoteMemAddrVec::new();
             rma_iov.push(rma_addr0);
             rma_iov.push(rma_addr1);
 
             let msg = if connected {
                 Either::Right(MsgRmaConnected::from_iov_slice(
-                    &iovs,
-                    desc_ref,
-                    &rma_iov,
-                    None,
-                    &mut ctx,
+                    &iovs, desc_ref, &rma_iov, None, &mut ctx,
                 ))
             } else {
                 Either::Left(MsgRma::from_iov_slice(
@@ -296,7 +293,7 @@ pub mod sync_rma {
             ofi.cq_type.rx_cq().sread(1, -1).unwrap();
         } else {
             let mut remote_mem_info = ofi.remote_mem_info.as_ref().unwrap().borrow_mut();
-            
+
             // Recv a completion ack
             ofi.recv(512..1024, false);
             ofi.cq_type.rx_cq().sread(1, -1).unwrap();
@@ -319,7 +316,7 @@ pub mod sync_rma {
             ofi.reg_mem.borrow_mut().iter_mut().for_each(|v| *v = 0);
             // let base_addr = remote_mem_info.borrow().mem_address();
             // let mapped_key  = &remote_mem_info.borrow().key();
-            
+
             let mut reg_mem = ofi.reg_mem.borrow_mut();
             {
                 let mut iov = IoVecMut::from_slice(&mut reg_mem[1024..1536]);
@@ -352,7 +349,7 @@ pub mod sync_rma {
                 };
                 ofi.readmsg(&msg);
                 if let Err(_) = ofi.cq_type.tx_cq().sread(1, -1) {
-                    let err =  ofi.cq_type.tx_cq().readerr(0).unwrap();
+                    let err = ofi.cq_type.tx_cq().readerr(0).unwrap();
                     panic!("Error in read: {}", err.error());
                 }
                 assert_eq!(&reg_mem[1024..1536], &expected[512..1024]);
@@ -375,15 +372,12 @@ pub mod sync_rma {
                 Some([mr.unwrap().descriptor(), mr.unwrap().descriptor()])
             };
 
-            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> = descs.as_ref().map(|d| &d[..]);
+            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> =
+                descs.as_ref().map(|d| &d[..]);
 
             let msg = if connected {
                 Either::Right(MsgRmaConnectedMut::from_iov_slice(
-                    &mut iovs,
-                    desc_ref,
-                    &rma_iov,
-                    None,
-                    &mut ctx,
+                    &mut iovs, desc_ref, &rma_iov, None, &mut ctx,
                 ))
             } else {
                 Either::Left(MsgRmaMut::from_iov_slice(
@@ -426,17 +420,20 @@ pub mod sync_rma {
     #[test]
     fn conn_writereadmsg1() {
         writereadmsg(false, "conn_writereadmsg0", true);
-    }    
+    }
 }
 
 #[cfg(any(feature = "use-async-std", feature = "use-tokio"))]
 pub mod async_;
 #[cfg(any(feature = "use-async-std", feature = "use-tokio"))]
 pub mod async_rma {
-    use libfabric::{infocapsoptions::InfoCaps, iovec::{IoVec, IoVecMut, RemoteMemAddrVec, RemoteMemAddrVecMut}, msg::{MsgRma, MsgRmaConnected, MsgRmaConnectedMut, MsgRmaMut}};
+    use libfabric::{
+        infocapsoptions::InfoCaps,
+        iovec::{IoVec, IoVecMut, RemoteMemAddrVec, RemoteMemAddrVecMut},
+        msg::{MsgRma, MsgRmaConnected, MsgRmaConnectedMut, MsgRmaMut},
+    };
 
-    use crate::async_::{handshake, handshake_connectionless, Either};
-
+    use crate::async_::{Either, handshake, handshake_connectionless};
 
     fn writeread(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
@@ -444,7 +441,7 @@ pub mod async_rma {
         } else {
             handshake_connectionless(None, server, name, Some(InfoCaps::new().msg().rma()))
         };
-        
+
         ofi.exchange_keys();
 
         {
@@ -454,11 +451,10 @@ pub mod async_rma {
                     let v = (i % 256) as u8;
                     reg_mem[i] = v;
                 }
-            }
-            else{
+            } else {
                 reg_mem.fill(0);
             }
-        } 
+        }
 
         let expected: Vec<_> = (0..1024).map(|v: usize| (v % 256) as u8).collect();
 
@@ -568,14 +564,11 @@ pub mod async_rma {
                     let v = (i % 256) as u8;
                     reg_mem[i] = v;
                 }
-            }
-            else {
+            } else {
                 reg_mem.fill(0);
             }
         }
 
-
-        
         let mapped_addr = ofi.mapped_addr.clone();
         let expected: Vec<u8> = (0..1024).map(|v: usize| (v % 256) as u8).collect();
 
@@ -593,7 +586,7 @@ pub mod async_rma {
                 let borrow = ofi.mr.borrow();
                 let mr = borrow.as_ref().unwrap();
                 let desc0 = Some(mr.descriptor());
-                
+
                 let mut msg = if connected {
                     Either::Right(MsgRmaConnected::from_iov(
                         &iov,
@@ -616,7 +609,6 @@ pub mod async_rma {
                 ofi.writemsg(&mut msg);
             }
 
-
             // Send completion ack
             ofi.send(512..1024, None);
 
@@ -627,7 +619,6 @@ pub mod async_rma {
             let rma_addr = remote_mem_info.slice::<u8>(..512);
             let mut rma_iov = RemoteMemAddrVec::new();
             rma_iov.push(rma_addr);
-
 
             let borrow = ofi.mr.borrow();
             let mr = borrow.as_ref().unwrap();
@@ -675,18 +666,15 @@ pub mod async_rma {
                 Some([mr.unwrap().descriptor(), mr.unwrap().descriptor()])
             };
 
-            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> = descs.as_ref().map(|d| &d[..]);
+            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> =
+                descs.as_ref().map(|d| &d[..]);
             let mut rma_iov = RemoteMemAddrVec::new();
             rma_iov.push(rma_addr0);
             rma_iov.push(rma_addr1);
 
             let mut msg = if connected {
                 Either::Right(MsgRmaConnected::from_iov_slice(
-                    &iovs,
-                    desc_ref,
-                    &rma_iov,
-                    None,
-                    &mut ctx,
+                    &iovs, desc_ref, &rma_iov, None, &mut ctx,
                 ))
             } else {
                 Either::Left(MsgRma::from_iov_slice(
@@ -778,15 +766,12 @@ pub mod async_rma {
                 Some([mr.unwrap().descriptor(), mr.unwrap().descriptor()])
             };
 
-            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> = descs.as_ref().map(|d| &d[..]);
+            let desc_ref: Option<&[libfabric::mr::MemoryRegionDesc<'_>]> =
+                descs.as_ref().map(|d| &d[..]);
 
             let mut msg = if connected {
                 Either::Right(MsgRmaConnectedMut::from_iov_slice(
-                    &mut iovs,
-                    desc_ref,
-                    &rma_iov,
-                    None,
-                    &mut ctx,
+                    &mut iovs, desc_ref, &rma_iov, None, &mut ctx,
                 ))
             } else {
                 Either::Left(MsgRmaMut::from_iov_slice(
@@ -828,5 +813,4 @@ pub mod async_rma {
     fn async_conn_writereadmsg1() {
         writereadmsg(false, "conn_writereadmsg0", true);
     }
-
 }

@@ -1,12 +1,24 @@
 pub mod sync_;
 #[cfg(test)]
 pub mod sync_collective {
-    use libfabric::{av_set::AddressVectorSetBuilder, comm::collective::CollectiveEp, cq::{ReadCq, WaitCq}, enums::CollectiveOptions, eq::{Event, ReadEq}, infocapsoptions::{CollCap, InfoCaps}, mcast::MultiCastGroup, mr::{MemoryRegion, MemoryRegionBuilder}};
+    use libfabric::{
+        av_set::AddressVectorSetBuilder,
+        comm::collective::CollectiveEp,
+        cq::{ReadCq, WaitCq},
+        enums::CollectiveOptions,
+        eq::{Event, ReadEq},
+        infocapsoptions::{CollCap, InfoCaps},
+        mcast::MultiCastGroup,
+        mr::{MemoryRegion, MemoryRegionBuilder},
+    };
 
-    use crate::sync_::tests::{enable_ep_mr, handshake, handshake_connectionless, MyEndpoint, Ofi};
+    use crate::sync_::tests::{MyEndpoint, Ofi, enable_ep_mr, handshake, handshake_connectionless};
 
-
-    fn collective(server: bool, name: &str, connected: bool) -> (Ofi<impl CollCap + use<>>, MultiCastGroup) {
+    fn collective(
+        server: bool,
+        name: &str,
+        connected: bool,
+    ) -> (Ofi<impl CollCap + use<>>, MultiCastGroup) {
         let mut ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().collective()))
         } else {
@@ -113,7 +125,7 @@ pub mod sync_collective {
     fn broadcast(server: bool, name: &str, connected: bool) {
         println!("Start broadcast sync Collective!");
         let (ofi, mc) = collective(server, name, connected);
-        
+
         {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
             if server {
@@ -122,7 +134,6 @@ pub mod sync_collective {
                 reg_mem.fill(1);
             };
         }
-
 
         let expected = if server {
             ofi.reg_mem.borrow()[..4096].to_vec()
@@ -229,13 +240,8 @@ pub mod sync_collective {
                 reg_mem.fill(1);
             };
         }
-        
-        let expected = if server {
-            vec![3; 1024]
-        } else {
-            vec![3; 1024]
-        };
 
+        let expected = if server { vec![3; 1024] } else { vec![3; 1024] };
 
         let mut reg_mem = ofi.reg_mem.borrow_mut();
         let (send_buf, recv_buf) = reg_mem.split_at_mut(1024);
@@ -334,12 +340,8 @@ pub mod sync_collective {
             reg_mem.fill(1);
         };
 
-        let expected = if server {
-            vec![3; 1024]
-        } else {
-            vec![3; 1024]
-        };
-        
+        let expected = if server { vec![3; 1024] } else { vec![3; 1024] };
+
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
@@ -384,12 +386,8 @@ pub mod sync_collective {
         } else {
             reg_mem.fill(1);
         };
-        let expected = if server {
-            vec![3; 1024]
-        } else {
-            vec![1; 1024]
-        };
-        
+        let expected = if server { vec![3; 1024] } else { vec![1; 1024] };
+
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
@@ -437,12 +435,8 @@ pub mod sync_collective {
             reg_mem.fill(1);
         };
 
-        let expected = if server {
-            vec![2; 512]
-        } else {
-            vec![2; 512]
-        };
-        
+        let expected = if server { vec![2; 512] } else { vec![2; 512] };
+
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
@@ -494,7 +488,7 @@ pub mod sync_collective {
         } else {
             vec![1; 512]
         };
-        
+
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
@@ -537,10 +531,16 @@ pub mod async_;
 
 #[cfg(any(feature = "use-async-std", feature = "use-tokio"))]
 pub mod async_collective {
-    use libfabric::{async_::comm::collective::AsyncCollectiveEp, av_set::AddressVectorSetBuilder, enums::CollectiveOptions, infocapsoptions::{CollCap, InfoCaps}, mcast::MultiCastGroup, mr::{MemoryRegion, MemoryRegionBuilder}};
+    use libfabric::{
+        async_::comm::collective::AsyncCollectiveEp,
+        av_set::AddressVectorSetBuilder,
+        enums::CollectiveOptions,
+        infocapsoptions::{CollCap, InfoCaps},
+        mcast::MultiCastGroup,
+        mr::{MemoryRegion, MemoryRegionBuilder},
+    };
 
-    use crate::async_::{enable_ep_mr, handshake, handshake_connectionless, MyEndpoint, Ofi};
-
+    use crate::async_::{MyEndpoint, Ofi, enable_ep_mr, handshake, handshake_connectionless};
 
     fn collective(
         server: bool,
@@ -648,7 +648,7 @@ pub mod async_collective {
     fn broadcast(server: bool, name: &str, connected: bool) {
         println!("Start broadcast Collective!");
         let (ofi, mc) = collective(server, name, connected);
-        
+
         let mut reg_mem = ofi.reg_mem.borrow_mut();
         if server {
             reg_mem.fill(2);
@@ -661,7 +661,7 @@ pub mod async_collective {
         } else {
             reg_mem[..4096].iter().map(|v| v + 1).collect()
         };
-        
+
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
@@ -700,7 +700,7 @@ pub mod async_collective {
     fn alltoall(server: bool, name: &str, connected: bool) {
         println!("Start alltoall Collective!");
         let (ofi, mc) = collective(server, name, connected);
-        
+
         let mut reg_mem = ofi.reg_mem.borrow_mut();
         if server {
             reg_mem.fill(2);
@@ -713,7 +713,7 @@ pub mod async_collective {
         } else {
             vec![2; 1024 * 2]
         };
-        
+
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
@@ -755,7 +755,7 @@ pub mod async_collective {
     fn allreduce(server: bool, name: &str, connected: bool) {
         println!("Start allreduce Collective!");
         let (ofi, mc) = collective(server, name, connected);
-                
+
         let mut reg_mem = ofi.reg_mem.borrow_mut();
         if server {
             reg_mem.fill(2);
@@ -768,7 +768,7 @@ pub mod async_collective {
         } else {
             vec![3; 1024 * 1]
         };
-        
+
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
@@ -824,7 +824,7 @@ pub mod async_collective {
         } else {
             [vec![2; 512], vec![1; 512]].concat()
         };
-        
+
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
@@ -875,13 +875,9 @@ pub mod async_collective {
         } else {
             reg_mem.fill(1);
         };
-        
-        let expected = if server {
-            vec![3; 1024]
-        } else {
-            vec![3; 1024]
-        };
-        
+
+        let expected = if server { vec![3; 1024] } else { vec![3; 1024] };
+
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 
@@ -932,12 +928,8 @@ pub mod async_collective {
             reg_mem.fill(1);
         };
 
-        let expected = if server {
-            vec![3; 1024]
-        } else {
-            vec![1; 1024]
-        };
-        
+        let expected = if server { vec![3; 1024] } else { vec![1; 1024] };
+
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
 

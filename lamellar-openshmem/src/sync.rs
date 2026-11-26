@@ -1,8 +1,8 @@
 use std::os::raw::{c_int, c_long};
-use std::sync::atomic::{fence, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering, fence};
 
 use crate::rma::put_off;
-use crate::state::{progress, state, wait_for, CollState};
+use crate::state::{CollState, progress, state, wait_for};
 
 /// A legacy OpenSHMEM active set: PEs `start + i * 2^logstride` for `i in 0..size`.
 #[derive(Clone, Copy)]
@@ -25,7 +25,10 @@ impl ActiveSet {
             size: size as usize,
         };
         if set.pe(set.size - 1) >= s.num_pes {
-            eprintln!("shmem: active set ({start}, {logstride}, {size}) exceeds {} PEs", s.num_pes);
+            eprintln!(
+                "shmem: active set ({start}, {logstride}, {size}) exceeds {} PEs",
+                s.num_pes
+            );
             std::process::abort();
         }
         set
@@ -38,7 +41,10 @@ impl ActiveSet {
     /// Index of the calling PE within the set.
     pub fn my_index(&self) -> usize {
         let me = state().my_pe;
-        if me >= self.start && (me - self.start) % self.stride == 0 && (me - self.start) / self.stride < self.size {
+        if me >= self.start
+            && (me - self.start) % self.stride == 0
+            && (me - self.start) / self.stride < self.size
+        {
             (me - self.start) / self.stride
         } else {
             eprintln!("shmem: PE {me} called a collective on an active set it is not part of");
@@ -88,7 +94,12 @@ fn runtime_barrier_for(set: &ActiveSet) -> bool {
 
 /// Barrier including a quiet, as `shmem_barrier` requires.
 #[no_mangle]
-pub unsafe extern "C" fn shmem_barrier(start: c_int, logstride: c_int, size: c_int, _psync: *mut c_long) {
+pub unsafe extern "C" fn shmem_barrier(
+    start: c_int,
+    logstride: c_int,
+    size: c_int,
+    _psync: *mut c_long,
+) {
     let set = ActiveSet::new(start, logstride, size);
     crate::state::shmem_quiet();
     if runtime_barrier_for(&set) {
@@ -101,7 +112,12 @@ pub unsafe extern "C" fn shmem_barrier(start: c_int, logstride: c_int, size: c_i
 
 /// Sync without the completion guarantee of a barrier (orders only prior local loads/stores).
 #[no_mangle]
-pub unsafe extern "C" fn shmem_sync(start: c_int, logstride: c_int, size: c_int, _psync: *mut c_long) {
+pub unsafe extern "C" fn shmem_sync(
+    start: c_int,
+    logstride: c_int,
+    size: c_int,
+    _psync: *mut c_long,
+) {
     let set = ActiveSet::new(start, logstride, size);
     if runtime_barrier_for(&set) {
         state().team.barrier();

@@ -10,8 +10,12 @@
     improper_ctypes
 )]
 // the shmem_* symbols come from this crate; the extern block below only declares them
-#[cfg(any(feature = "lamellar-openshmem", feature = "lamellar-openshmem-ucx", feature = "lamellar-openshmem-libfabric"))]
-extern crate shmem as _;   // the lamellar-openshmem crate's library is named `shmem`
+#[cfg(any(
+    feature = "lamellar-openshmem",
+    feature = "lamellar-openshmem-ucx",
+    feature = "lamellar-openshmem-libfabric"
+))]
+extern crate shmem as _; // the lamellar-openshmem crate's library is named `shmem`
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 

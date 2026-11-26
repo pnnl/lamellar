@@ -1,10 +1,9 @@
 use lamellar::active_messaging::prelude::*;
 use lamellar::darc::prelude::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use tracing_subscriber::prelude::*;
-
 
 // Each member has a darc so we use AmGroup(static) to only update its reference count once per AmGroup rather than once per instance (in the AmGroup)
 #[lamellar::AmData(Clone, AmGroup)]
@@ -20,7 +19,7 @@ struct DarcAm {
     #[AmGroup(static)]
     wrapped_tuple: (WrappedWrappedWrappedDarc, WrappedWrappedWrappedDarc),
     #[AmGroup(static)]
-    darc_tuple: (Darc<usize>, Darc<usize>), 
+    darc_tuple: (Darc<usize>, Darc<usize>),
     #[AmGroup(static)]
     my_arc: Darc<Arc<usize>>,
 }

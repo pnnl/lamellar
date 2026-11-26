@@ -3,12 +3,12 @@ use std::{
     ffi::c_void,
     mem::MaybeUninit,
     sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
-use super::{context::Context, endpoint::Endpoint, error::Error, UcxBasicAlloc, UcxBasicBarrier};
+use super::{UcxBasicAlloc, UcxBasicBarrier, context::Context, endpoint::Endpoint, error::Error};
 use lamellar_ucx_sys::*;
 use pmi::pmi::Pmi;
 
@@ -32,7 +32,11 @@ static MEMREGION_CNT: AtomicUsize = AtomicUsize::new(0);
 /// Bytes appended to the slot every PE writes in `exchange_key_pmi` / `exchange_key_alloc`: one `u64` token that the
 /// on-node shared-memory backing uses to hand a same-node peer what it needs to attach (the xpmem segid; 0 = nothing).
 /// A compile-time constant, so every PE uses the same slot size; zero (and no token at all) without `enable-on-node-shmem`.
-pub(crate) const SLOT_TOKEN_BYTES: usize = if cfg!(feature = "enable-on-node-shmem") { 8 } else { 0 };
+pub(crate) const SLOT_TOKEN_BYTES: usize = if cfg!(feature = "enable-on-node-shmem") {
+    8
+} else {
+    0
+};
 
 fn push_token(slot: &mut Vec<u8>, token: u64) {
     if SLOT_TOKEN_BYTES > 0 {
@@ -127,7 +131,11 @@ impl MemoryHandleInner {
     /// peers can target it. Nothing is allocated or freed: dropping the handle only unmaps the
     /// registration. The base address is the one passed in, not the one `ucp_mem_query` reports
     /// (UCX's registration cache may round a region out to page boundaries).
-    pub(crate) fn register_external(context: &Arc<Context>, addr: *mut c_void, size: usize) -> Arc<Self> {
+    pub(crate) fn register_external(
+        context: &Arc<Context>,
+        addr: *mut c_void,
+        size: usize,
+    ) -> Arc<Self> {
         let params = ucp_mem_map_params_t {
             field_mask: (ucp_mem_map_params_field::UCP_MEM_MAP_PARAM_FIELD_ADDRESS
                 | ucp_mem_map_params_field::UCP_MEM_MAP_PARAM_FIELD_LENGTH
@@ -403,7 +411,10 @@ impl MemoryHandleInner {
             tokens[pe] = tok;
             let remote_rkey = RKey::unpack(&endpoints[pe], key);
             if remote_address == 0 || remote_rkey.handle.is_null() {
-                panic!("PE {}: Received remote address 0 or null rkey handle, indicating an error in key exchange", pe);
+                panic!(
+                    "PE {}: Received remote address 0 or null rkey handle, indicating an error in key exchange",
+                    pe
+                );
             }
             // println!("[exchange_key] {pe}: remote_rkey: {:?}", remote_rkey);
             all_rkeys.insert(

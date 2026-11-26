@@ -7,21 +7,21 @@ use std::ops::{
 use parking_lot::Mutex;
 
 use crate::{
+    DistributedIterator, GenericAtomicArray, IndexedDistributedIterator, LamellarArray,
+    LamellarArrayIterators, LamellarArrayMutIterators, LocalIterator, Remote,
     array::{
+        ElementArithmeticOps, ElementBitWiseOps, ElementShiftOps, InnerArray,
         iterator::{
+            IterLockFuture,
             distributed_iterator::DistIteratorLauncher,
             local_iterator::LocalIteratorLauncher,
             one_sided_iterator::OneSidedIter,
             private::{InnerIter, Sealed},
-            IterLockFuture,
         },
         private::LamellarArrayPrivate,
         r#unsafe::private::UnsafeArrayInner,
-        ElementArithmeticOps, ElementBitWiseOps, ElementShiftOps, InnerArray,
     },
     memregion::Dist,
-    DistributedIterator, GenericAtomicArray, IndexedDistributedIterator, LamellarArray,
-    LamellarArrayIterators, LamellarArrayMutIterators, LocalIterator, Remote,
 };
 
 impl<T: Remote> InnerArray for GenericAtomicArray<T> {

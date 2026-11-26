@@ -3,8 +3,8 @@ use std::{
     mem::MaybeUninit,
     pin::Pin,
     sync::{
-        atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering},
     },
     task::{Poll, Waker},
 };
@@ -17,12 +17,11 @@ use futures_util::task::AtomicWaker;
 // use ucx1_sys::*;
 
 use lamellar_ucx_sys::{
-    ucp_atomic_op_nbx, ucp_atomic_op_t, ucp_dt_make_contig, ucp_ep_close_nbx, ucp_ep_create,
-    ucp_ep_flush_nbx, ucp_ep_h, ucp_ep_params, ucp_ep_params_field, ucp_err_handler,
-    ucp_err_handling_mode_t, ucp_get_nbx, ucp_mem_h, ucp_op_attr_t, ucp_put_nbx, ucp_request_check_status,
-    ucp_request_free, ucp_request_param_t,
-    ucs_memory_type, ucs_sock_addr, ucs_status_ptr_t,
-    ucs_status_t, UCS_PTR_IS_PTR,
+    UCS_PTR_IS_PTR, ucp_atomic_op_nbx, ucp_atomic_op_t, ucp_dt_make_contig, ucp_ep_close_nbx,
+    ucp_ep_create, ucp_ep_flush_nbx, ucp_ep_h, ucp_ep_params, ucp_ep_params_field, ucp_err_handler,
+    ucp_err_handling_mode_t, ucp_get_nbx, ucp_mem_h, ucp_op_attr_t, ucp_put_nbx,
+    ucp_request_check_status, ucp_request_free, ucp_request_param_t, ucs_memory_type,
+    ucs_sock_addr, ucs_status_ptr_t, ucs_status_t,
 };
 
 use parking_lot::Mutex;
@@ -243,7 +242,11 @@ unsafe impl Send for UcxRequest {}
 impl UcxRequest {
     /// Constructor for the [`issue_ticketed`] result (D1 callback-based completion).
     #[inline]
-    fn new_pending_local(local: LocalState, worker: &Arc<Worker>, epoch_wait: Option<EpochWait>) -> Self {
+    fn new_pending_local(
+        local: LocalState,
+        worker: &Arc<Worker>,
+        epoch_wait: Option<EpochWait>,
+    ) -> Self {
         let worker = match local {
             LocalState::Resolved(_) => None,
             _ => Some(worker.clone()),
@@ -288,7 +291,11 @@ impl UcxRequest {
                     self.local = LocalState::Resolved(res);
                     return LocalPoll::Ready(res);
                 }
-                let acquired = progress(self.worker.as_ref().expect("in-flight request without a worker"));
+                let acquired = progress(
+                    self.worker
+                        .as_ref()
+                        .expect("in-flight request without a worker"),
+                );
                 if ticket.is_done() {
                     let status = ticket.status();
                     let res = Error::from_status(status);
@@ -310,7 +317,11 @@ impl UcxRequest {
                 // No waker to register here -- there is no callback to wake it, so (like
                 // plain `ucx_basic_lamellae`'s equivalent path) this relies on the caller re-polling,
                 // which is exactly what `wait()`'s loop below does.
-                let acquired = progress(self.worker.as_ref().expect("in-flight request without a worker"));
+                let acquired = progress(
+                    self.worker
+                        .as_ref()
+                        .expect("in-flight request without a worker"),
+                );
                 let request = *request;
                 let status = unsafe { ucp_request_check_status(request.cast()) };
                 if status == ucs_status_t::UCS_INPROGRESS {
@@ -471,7 +482,8 @@ impl Endpoint {
         };
         let mut handle = MaybeUninit::uninit();
         // let lock_handle = worker.lock.lock();
-        let status = unsafe { ucp_ep_create(worker.handle, &raw const params, handle.as_mut_ptr()) };
+        let status =
+            unsafe { ucp_ep_create(worker.handle, &raw const params, handle.as_mut_ptr()) };
         Error::from_status(status)?;
         // let request_size = worker.request_size();
         // drop(lock_handle);
@@ -488,18 +500,15 @@ impl Endpoint {
     /// Issues one `ucp_ep_flush_nbx` on this endpoint, ticket-tracked like every other op.
     fn issue_flush(&self) -> UcxRequest {
         let local = issue_ticketed(None, |user_data| unsafe {
-            ucp_ep_flush_nbx(
-                self.handle,
-                &{
-                    let mut p: ucp_request_param_t = std::mem::zeroed();
-                    p.op_attr_mask = ucp_op_attr_t::UCP_OP_ATTR_FIELD_CALLBACK as u32
-                        | ucp_op_attr_t::UCP_OP_ATTR_FIELD_USER_DATA as u32;
-                    p.cb.send = Some(completion_cb);
-                    p.user_data = user_data;
-                    p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
-                    p
-                },
-            )
+            ucp_ep_flush_nbx(self.handle, &{
+                let mut p: ucp_request_param_t = std::mem::zeroed();
+                p.op_attr_mask = ucp_op_attr_t::UCP_OP_ATTR_FIELD_CALLBACK as u32
+                    | ucp_op_attr_t::UCP_OP_ATTR_FIELD_USER_DATA as u32;
+                p.cb.send = Some(completion_cb);
+                p.user_data = user_data;
+                p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
+                p
+            })
         });
         UcxRequest::new_pending_local(local, &self.worker, None)
     }
@@ -511,7 +520,11 @@ impl Endpoint {
     /// flush polls its `request` directly; everyone else parks on `settled` instead of racing
     /// to register on the same request's single-slot ticket waker (see [`EpochFlush`]'s doc
     /// comment -- this used to lose a coalesced caller's wakeup permanently).
-    fn poll_wait_epoch(&self, ew: &mut EpochWait, cx: &mut std::task::Context<'_>) -> Poll<Result<(), Error>> {
+    fn poll_wait_epoch(
+        &self,
+        ew: &mut EpochWait,
+        cx: &mut std::task::Context<'_>,
+    ) -> Poll<Result<(), Error>> {
         let target = ew.target;
         loop {
             // A wait that owns the in-flight flush must drive it to completion even if a
@@ -886,11 +899,7 @@ impl Endpoint {
             None
         };
         let req = UcxRequest::new_pending_local(local, &self.worker, epoch_wait);
-        if managed {
-            Some(req)
-        } else {
-            None
-        }
+        if managed { Some(req) } else { None }
     }
 
     pub(crate) fn atomic_get<T>(
@@ -986,11 +995,7 @@ impl Endpoint {
             None
         };
         let req = UcxRequest::new_pending_local(local, &self.worker, epoch_wait);
-        if managed {
-            Some(req)
-        } else {
-            None
-        }
+        if managed { Some(req) } else { None }
     }
 
     pub(crate) fn atomic_compare_swap<T>(
@@ -1071,14 +1076,11 @@ impl Drop for Endpoint {
         // println!("dropping endpoint");
         debug!("Dropping Endpoint");
         unsafe {
-            let request = ucp_ep_close_nbx(
-                self.handle,
-                &{
-                    let mut p: ucp_request_param_t = std::mem::zeroed();
-                    p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
-                    p
-                },
-            );
+            let request = ucp_ep_close_nbx(self.handle, &{
+                let mut p: ucp_request_param_t = std::mem::zeroed();
+                p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
+                p
+            });
             if request.is_null() {
                 // println!("Close return null");
             } else if UCS_PTR_IS_PTR(request) {
@@ -1090,7 +1092,8 @@ impl Drop for Endpoint {
                     self.worker.progress_blocking(32);
                     if UCS_PTR_IS_PTR(request) {
                         // println!("Close request in progress");
-                        if ucp_request_check_status(request.cast()) != ucs_status_t::UCS_INPROGRESS {
+                        if ucp_request_check_status(request.cast()) != ucs_status_t::UCS_INPROGRESS
+                        {
                             // println!("Close request completed");
                             break;
                         }

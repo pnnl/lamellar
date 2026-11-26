@@ -1,4 +1,4 @@
-use crate::array::iterator::{distributed_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, distributed_iterator::*};
 
 /// `StepBy` is an iterator that produces elements from the input iterator at a specified step size.
 #[derive(Clone, Debug)]

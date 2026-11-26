@@ -1,4 +1,3 @@
-
 use std::{env, path::PathBuf};
 
 mod compiler_probe;
@@ -97,7 +96,6 @@ fn build_ucc(out_path: &PathBuf) -> PathBuf {
     let _ucx_lib_path = std::path::PathBuf::from(&ucx_root_path).join("lib");
     let _ucx_include_path = std::path::PathBuf::from(&ucx_root_path).join("include");
 
-
     let dest = out_path.clone().join("ucc_src");
     copy_rec(&std::path::PathBuf::from("ucc"), &dest).expect("Failed to copy UCC source files");
 
@@ -109,7 +107,11 @@ fn build_ucc(out_path: &PathBuf) -> PathBuf {
     if sharp_dir().is_none() {
         if let Ok(entries) = std::fs::read_dir(out_path.join("lib").join("ucc")) {
             for entry in entries.flatten() {
-                if entry.file_name().to_string_lossy().starts_with("libucc_tl_sharp") {
+                if entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("libucc_tl_sharp")
+                {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
@@ -180,8 +182,18 @@ fn build_ucc(out_path: &PathBuf) -> PathBuf {
         &out_path.join("compiler_probe"),
         vec![PathBuf::from(&ucx_root_path).join("lib")],
         &[
-            "-Wl,--start-group", "-lucp", "-luct", "-lucs", "-lucm", "-Wl,--end-group",
-            "-libverbs", "-lrdmacm", "-lpthread", "-lm", "-ldl", "-lrt",
+            "-Wl,--start-group",
+            "-lucp",
+            "-luct",
+            "-lucs",
+            "-lucm",
+            "-Wl,--end-group",
+            "-libverbs",
+            "-lrdmacm",
+            "-lpthread",
+            "-lm",
+            "-ldl",
+            "-lrt",
         ],
     ) {
         config.env("CC", &fb.cc);
@@ -284,8 +296,10 @@ fn build_bindings() {
         Ok(val) => std::path::PathBuf::from(val),
         Err(_) => {
             let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
-             println!("cargo::warning=UCC_DIR environment variable not set, building UCC from source. This may take a while. To use a pre-built version of UCC, set the UCC_DIR environment variable to the path of the UCC installation.");
-             build_ucc(&out_dir)
+            println!(
+                "cargo::warning=UCC_DIR environment variable not set, building UCC from source. This may take a while. To use a pre-built version of UCC, set the UCC_DIR environment variable to the path of the UCC installation."
+            );
+            build_ucc(&out_dir)
         }
     };
     println!("cargo::metadata=root={}", ucc_path.display());
@@ -345,7 +359,9 @@ fn build_bindings() {
     let static_ucc = ucc_lib_path.join("libucc.a").exists()
         && !(system_ucc && ucc_lib_path.join("libucc.so").exists());
     if system_ucc && ucc_lib_path.join("libucc.a").exists() && !static_ucc {
-        println!("cargo::warning=UCC_DIR has both libucc.a and libucc.so; linking the shared library.");
+        println!(
+            "cargo::warning=UCC_DIR has both libucc.a and libucc.so; linking the shared library."
+        );
     }
     if static_ucc {
         // UCC's CL/TL/MC/EC/sysinfo components are dlopen()ed plugins in a
@@ -386,7 +402,6 @@ fn build_bindings() {
     }
 }
 
-
 fn main() {
     // Changing the selected UCX installation must reconfigure/relink UCC even
     // when the Cargo feature set and the UCC output directory are unchanged.
@@ -394,7 +409,10 @@ fn main() {
     println!("cargo::rerun-if-changed={}", "build.rs");
     println!("cargo::rerun-if-changed={}", "wrapper.h");
     println!("cargo::rerun-if-changed={}", "wrapper.c");
-    println!("cargo::rerun-if-changed={}", "ucc/src/utils/ucc_component.c");
+    println!(
+        "cargo::rerun-if-changed={}",
+        "ucc/src/utils/ucc_component.c"
+    );
     build_bindings();
 }
 

@@ -14,8 +14,7 @@ fn main() {
     let my_pe = world.my_pe();
     let num_pes = world.num_pes();
     let max_elems = 1 << 17; // 1 MiB of u64
-    let mr: SharedMemoryRegion<u64> =
-        world.alloc_shared_mem_region(max_elems * num_pes).block();
+    let mr: SharedMemoryRegion<u64> = world.alloc_shared_mem_region(max_elems * num_pes).block();
 
     let report = |name: &str, bytes: usize, t: &mut Vec<f64>| {
         let n = t.len() as f64;
@@ -75,7 +74,11 @@ fn main() {
                 for pe in 0..num_pes {
                     for i in 0..elems {
                         let exp = (pe * 1_000_000 + i + it) as u64;
-                        assert_eq!(res[pe * elems + i], exp, "gather_all mismatch pe {my_pe} src {pe} i {i}");
+                        assert_eq!(
+                            res[pe * elems + i],
+                            exp,
+                            "gather_all mismatch pe {my_pe} src {pe} i {i}"
+                        );
                     }
                 }
             }

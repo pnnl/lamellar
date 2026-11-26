@@ -631,7 +631,11 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             self.inner.data.team.inc_outstanding(1);
             let index_vec = index.to_vec();
             let the_array: UnsafeArray<T> = self.clone();
-            self.inner.data.team.scheduler.submit_immediate_task(async move {
+            self.inner
+                .data
+                .team
+                .scheduler
+                .submit_immediate_task(async move {
                     // let mut buffs = vec![index_size.create_buf(num_per_batch); num_pes];
                     // Start the per-destination buffers small: with many destinations and a big batch, allocating
                     // `num_per_batch` slots for each of them up front costs more than the whole operation.  They grow as
@@ -644,7 +648,9 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                         (0..num_pes)
                             .map(|_| PackedIndicies::new_with_capacity(index_size, init_elems))
                             .collect(),
-                        (0..num_pes).map(|_| Vec::with_capacity(init_elems)).collect(),
+                        (0..num_pes)
+                            .map(|_| Vec::with_capacity(init_elems))
+                            .collect(),
                     );
                     let mut reqs: Vec<(AmHandle<R>, Vec<usize>)> = Vec::new();
 
@@ -767,30 +773,38 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             self.inner.data.team.inc_outstanding(1);
             let the_array: UnsafeArray<T> = self.clone();
             let val_chunks = val.into_vec_chunks(num_per_batch);
-            self.inner.data.team.scheduler.submit_immediate_task(async move {
-                let mut inner_start_i = start_i;
-                let mut reqs: Vec<(AmHandle<R>, Vec<usize>)> = Vec::new();
-                for val_chunk in val_chunks.into_iter() {
-                    let val_len = val_chunk.len();
-                    let am =
-                        MultiValSingleIndex::new(byte_array2.clone(), op, local_index, val_chunk)
-                            .await
-                            .into_am::<T>(ret);
-                    let req = the_array.inner.data.team.exec_arc_am_pe::<R>(
-                        pe,
-                        am,
-                        Some(the_array.inner.data.array_counters.clone()),
-                    );
-                    let res_buffer =
-                        (inner_start_i..inner_start_i + val_len).collect::<Vec<usize>>();
-                    reqs.push((req, res_buffer));
-                    inner_start_i += val_len;
-                }
-                results2.lock().extend(reqs);
-                tasks_done2.fetch_add(1, Ordering::SeqCst);
-                the_array.inner.data.array_counters.dec_outstanding(1);
-                the_array.inner.data.team.dec_outstanding(1);
-            });
+            self.inner
+                .data
+                .team
+                .scheduler
+                .submit_immediate_task(async move {
+                    let mut inner_start_i = start_i;
+                    let mut reqs: Vec<(AmHandle<R>, Vec<usize>)> = Vec::new();
+                    for val_chunk in val_chunks.into_iter() {
+                        let val_len = val_chunk.len();
+                        let am = MultiValSingleIndex::new(
+                            byte_array2.clone(),
+                            op,
+                            local_index,
+                            val_chunk,
+                        )
+                        .await
+                        .into_am::<T>(ret);
+                        let req = the_array.inner.data.team.exec_arc_am_pe::<R>(
+                            pe,
+                            am,
+                            Some(the_array.inner.data.array_counters.clone()),
+                        );
+                        let res_buffer =
+                            (inner_start_i..inner_start_i + val_len).collect::<Vec<usize>>();
+                        reqs.push((req, res_buffer));
+                        inner_start_i += val_len;
+                    }
+                    results2.lock().extend(reqs);
+                    tasks_done2.fetch_add(1, Ordering::SeqCst);
+                    the_array.inner.data.array_counters.dec_outstanding(1);
+                    the_array.inner.data.team.dec_outstanding(1);
+                });
             start_i += len;
         }
 
@@ -839,7 +853,11 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             let index_vec = index.to_vec();
             let vals_vec = val.to_vec();
             let the_array: UnsafeArray<T> = self.clone();
-            self.inner.data.team.scheduler.submit_immediate_task(async move {
+            self.inner
+                .data
+                .team
+                .scheduler
+                .submit_immediate_task(async move {
                     let init_elems = std::cmp::min(
                         num_per_batch,
                         std::cmp::max(num_per_batch / num_pes.max(1), 256 / idx_val_bytes.max(1)),
@@ -1015,13 +1033,21 @@ impl SingleValMultiIndex {
                 (Some(ScalarValBuf::Inline(inline)), None)
             } else {
                 // SAFETY: the uninitialized region is fully written (copy_nonoverlapping below) before it is read or sent.
-                let mut mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit(indices.len()) };
+                let mut mem_region = unsafe {
+                    array
+                        .team()
+                        .try_alloc_one_sided_mem_region_uninit(indices.len())
+                };
                 while let None = mem_region {
                     // println!("Failed to allocate mem region, retrying...");
                     // async_io::Timer::after(std::time::Duration::from_millis(10)).await;
                     crate::utils::yield_now().await;
                     // SAFETY: the uninitialized region is fully written (copy_nonoverlapping below) before it is read or sent.
-                    mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit(indices.len()) };
+                    mem_region = unsafe {
+                        array
+                            .team()
+                            .try_alloc_one_sided_mem_region_uninit(indices.len())
+                    };
                 }
                 let mem_region = mem_region.unwrap();
                 // SAFETY: source holds `indices.len()` elements and the destination region was allocated for that many; they are distinct allocations.
@@ -1120,13 +1146,21 @@ impl MultiValSingleIndex {
                 (Some(ScalarValBuf::Inline(inline)), None)
             } else {
                 // SAFETY: the uninitialized region is fully written (copy_from_slice below) before it is read or sent.
-                let mut mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit::<T>(val.len()) };
+                let mut mem_region = unsafe {
+                    array
+                        .team()
+                        .try_alloc_one_sided_mem_region_uninit::<T>(val.len())
+                };
                 while let None = mem_region {
                     // println!("Failed to allocate mem region, retrying...");
                     // async_io::Timer::after(std::time::Duration::from_millis(10)).await;
                     crate::utils::yield_now().await;
                     // SAFETY: the uninitialized region is fully written (copy_from_slice below) before it is read or sent.
-                    mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit::<T>(val.len()) };
+                    mem_region = unsafe {
+                        array
+                            .team()
+                            .try_alloc_one_sided_mem_region_uninit::<T>(val.len())
+                    };
                 }
                 let mem_region = mem_region.unwrap();
                 // SAFETY: the region has `val.len()` elements and is written in full before `to_base::<u8>` reinterprets the same allocation as bytes.
@@ -1213,13 +1247,21 @@ impl MultiValMultiIndex {
                 (Some(ScalarValBuf::Inline(inline)), None)
             } else {
                 // SAFETY: the uninitialized region is fully written (copy_nonoverlapping below) before it is read or sent.
-                let mut mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit(idxs_vals.len()) };
+                let mut mem_region = unsafe {
+                    array
+                        .team()
+                        .try_alloc_one_sided_mem_region_uninit(idxs_vals.len())
+                };
                 while let None = mem_region {
                     // println!("Failed to allocate mem region, retrying...");
                     // async_io::Timer::after(std::time::Duration::from_millis(10)).await;
                     crate::utils::yield_now().await;
                     // SAFETY: the uninitialized region is fully written (copy_nonoverlapping below) before it is read or sent.
-                    mem_region = unsafe { array.team().try_alloc_one_sided_mem_region_uninit(idxs_vals.len()) };
+                    mem_region = unsafe {
+                        array
+                            .team()
+                            .try_alloc_one_sided_mem_region_uninit(idxs_vals.len())
+                    };
                 }
                 let mem_region = mem_region.unwrap();
                 // SAFETY: source holds `idxs_vals.len()` elements and the destination region was allocated for that many; they are distinct allocations.
@@ -1349,7 +1391,8 @@ impl<T: ElementOps + 'static> UnsafeAccessOps<T> for UnsafeArray<T> {
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
             // SAFETY: `(pe, offset)` comes from the array's own index translation so it is in bounds; the caller upholds this fn's contract about concurrent access.
             unsafe {
-                self.mem_region.put_unmanaged(self.world_pe(pe), offset, val);
+                self.mem_region
+                    .put_unmanaged(self.world_pe(pe), offset, val);
             }
         } else {
             panic!(
@@ -1367,9 +1410,11 @@ impl<T: ElementOps + 'static> UnsafeAccessOps<T> for UnsafeArray<T> {
         // println!("in Network atomic swap");
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
             if self.atomic_support.swap {
-                let handle =
-                    self.mem_region
-                        .atomic_fetch_op(self.world_pe(pe), offset, AtomicOp::Write(Box::pin(val)));
+                let handle = self.mem_region.atomic_fetch_op(
+                    self.world_pe(pe),
+                    offset,
+                    AtomicOp::Write(Box::pin(val)),
+                );
                 ArrayFetchOpHandle {
                     array: self.clone().into(),
                     state: FetchOpState::Network(handle),
@@ -1393,8 +1438,11 @@ impl<T: ElementOps + 'static> UnsafeAccessOps<T> for UnsafeArray<T> {
         // println!("in Network atomic blocking swap");
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
             if self.atomic_support.swap {
-                self.mem_region
-                    .atomic_fetch_op_blocking(self.world_pe(pe), offset, AtomicOp::Write(Box::pin(val)))
+                self.mem_region.atomic_fetch_op_blocking(
+                    self.world_pe(pe),
+                    offset,
+                    AtomicOp::Write(Box::pin(val)),
+                )
             } else {
                 self.initiate_batch_fetch_op_2(val, index, ArrayOpCmd::Swap, self.clone().into())
                     .block()[0]
@@ -1412,16 +1460,22 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn add<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x += val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x += val;
+                    x
+                })
+            };
             return self.ready_op();
         }
         if !self.atomic_support.add {
             return self.initiate_op(val, index, ArrayOpCmd::Add, self.clone().into());
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .mem_region
-                .atomic_op(self.world_pe(pe), offset, AtomicOp::Sum(Box::pin(val)));
+            let handle =
+                self.mem_region
+                    .atomic_op(self.world_pe(pe), offset, AtomicOp::Sum(Box::pin(val)));
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -1437,7 +1491,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn blocking_add(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x += val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x += val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.add {
@@ -1446,8 +1506,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_blocking(self.world_pe(pe), offset, AtomicOp::Sum(Box::pin(val)));
+            self.mem_region.atomic_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::Sum(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1459,7 +1522,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn add_unmanaged(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x += val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x += val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.add {
@@ -1469,8 +1538,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_unmanaged(self.world_pe(pe), offset, AtomicOp::Sum(Box::pin(val)));
+            self.mem_region.atomic_op_unmanaged(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::Sum(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1482,16 +1554,22 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn sub<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x -= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x -= val;
+                    x
+                })
+            };
             return self.ready_op();
         }
         if !self.atomic_support.add {
             return self.initiate_op(val, index, ArrayOpCmd::Sub, self.clone().into());
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .mem_region
-                .atomic_op(self.world_pe(pe), offset, AtomicOp::Sub(Box::pin(val)));
+            let handle =
+                self.mem_region
+                    .atomic_op(self.world_pe(pe), offset, AtomicOp::Sub(Box::pin(val)));
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -1507,7 +1585,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn sub_unmanaged(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x -= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x -= val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.add {
@@ -1517,8 +1601,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_unmanaged(self.world_pe(pe), offset, AtomicOp::Sub(Box::pin(val)));
+            self.mem_region.atomic_op_unmanaged(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::Sub(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1530,7 +1617,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn blocking_sub(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x -= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x -= val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.add {
@@ -1539,8 +1632,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_blocking(self.world_pe(pe), offset, AtomicOp::Sub(Box::pin(val)));
+            self.mem_region.atomic_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::Sub(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1552,7 +1648,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn fetch_add<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x += val; x }) });
+            return self.ready_fetch(unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x += val;
+                    x
+                })
+            });
         }
         if !self.atomic_support.fetch_add {
             return self
@@ -1560,9 +1662,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
                 .into();
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.mem_region
-                    .atomic_fetch_op(self.world_pe(pe), offset, AtomicOp::FetchSum(Box::pin(val)));
+            let handle = self.mem_region.atomic_fetch_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchSum(Box::pin(val)),
+            );
             ArrayFetchOpHandle {
                 array: self.clone().into(),
                 state: FetchOpState::Network(handle),
@@ -1578,7 +1682,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn blocking_fetch_add(&self, index: usize, val: T) -> T {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x += val; x }) };
+            return unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x += val;
+                    x
+                })
+            };
         }
         if !self.atomic_support.fetch_add {
             return self
@@ -1586,8 +1696,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
                 .block()[0];
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_fetch_op_blocking(self.world_pe(pe), offset, AtomicOp::FetchSum(Box::pin(val)))
+            self.mem_region.atomic_fetch_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchSum(Box::pin(val)),
+            )
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1599,7 +1712,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn fetch_sub<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x -= val; x }) });
+            return self.ready_fetch(unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x -= val;
+                    x
+                })
+            });
         }
         if !self.atomic_support.fetch_add {
             return self
@@ -1607,9 +1726,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
                 .into();
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.mem_region
-                    .atomic_fetch_op(self.world_pe(pe), offset, AtomicOp::FetchSub(Box::pin(val)));
+            let handle = self.mem_region.atomic_fetch_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchSub(Box::pin(val)),
+            );
             ArrayFetchOpHandle {
                 array: self.clone().into(),
                 state: FetchOpState::Network(handle),
@@ -1625,7 +1746,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn blocking_fetch_sub(&self, index: usize, val: T) -> T {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x -= val; x }) };
+            return unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x -= val;
+                    x
+                })
+            };
         }
         if !self.atomic_support.fetch_add {
             return self
@@ -1633,8 +1760,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
                 .block()[0];
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_fetch_op_blocking(self.world_pe(pe), offset, AtomicOp::FetchSub(Box::pin(val)))
+            self.mem_region.atomic_fetch_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchSub(Box::pin(val)),
+            )
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1646,16 +1776,22 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn mul<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x *= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x *= val;
+                    x
+                })
+            };
             return self.ready_op();
         }
         if !self.atomic_support.prod {
             return self.initiate_op(val, index, ArrayOpCmd::Mul, self.clone().into());
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .mem_region
-                .atomic_op(self.world_pe(pe), offset, AtomicOp::Prod(Box::pin(val)));
+            let handle =
+                self.mem_region
+                    .atomic_op(self.world_pe(pe), offset, AtomicOp::Prod(Box::pin(val)));
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -1671,7 +1807,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn blocking_mul(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x *= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x *= val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.prod {
@@ -1680,8 +1822,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_blocking(self.world_pe(pe), offset, AtomicOp::Prod(Box::pin(val)));
+            self.mem_region.atomic_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::Prod(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1693,7 +1838,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn mul_unmanaged(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x *= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x *= val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.prod {
@@ -1703,8 +1854,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_unmanaged(self.world_pe(pe), offset, AtomicOp::Prod(Box::pin(val)));
+            self.mem_region.atomic_op_unmanaged(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::Prod(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1716,7 +1870,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn fetch_mul<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x *= val; x }) });
+            return self.ready_fetch(unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x *= val;
+                    x
+                })
+            });
         }
         if !self.atomic_support.fetch_prod {
             return self
@@ -1724,9 +1884,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
                 .into();
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.mem_region
-                    .atomic_fetch_op(self.world_pe(pe), offset, AtomicOp::FetchProd(Box::pin(val)));
+            let handle = self.mem_region.atomic_fetch_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchProd(Box::pin(val)),
+            );
             ArrayFetchOpHandle {
                 array: self.clone().into(),
                 state: FetchOpState::Network(handle),
@@ -1742,7 +1904,13 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
     unsafe fn blocking_fetch_mul(&self, index: usize, val: T) -> T {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x *= val; x }) };
+            return unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x *= val;
+                    x
+                })
+            };
         }
         if !self.atomic_support.fetch_prod {
             return self
@@ -1750,8 +1918,11 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
                 .block()[0];
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_fetch_op_blocking(self.world_pe(pe), offset, AtomicOp::FetchProd(Box::pin(val)))
+            self.mem_region.atomic_fetch_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchProd(Box::pin(val)),
+            )
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1765,16 +1936,24 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn bit_and<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x &= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x &= val;
+                    x
+                })
+            };
             return self.ready_op();
         }
         if !self.atomic_support.bit_and {
             return self.initiate_op(val, index, ArrayOpCmd::And, self.clone().into());
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .mem_region
-                .atomic_op(self.world_pe(pe), offset, AtomicOp::BitAnd(Box::pin(val)));
+            let handle = self.mem_region.atomic_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::BitAnd(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -1790,7 +1969,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn blocking_bit_and(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x &= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x &= val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.bit_and {
@@ -1799,8 +1984,11 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_blocking(self.world_pe(pe), offset, AtomicOp::BitAnd(Box::pin(val)));
+            self.mem_region.atomic_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::BitAnd(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1812,7 +2000,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn bit_and_unmanaged(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x &= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x &= val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.bit_and {
@@ -1822,8 +2016,11 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_unmanaged(self.world_pe(pe), offset, AtomicOp::BitAnd(Box::pin(val)));
+            self.mem_region.atomic_op_unmanaged(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::BitAnd(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1835,7 +2032,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn blocking_fetch_bit_and(&self, index: usize, val: T) -> T {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x &= val; x }) };
+            return unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x &= val;
+                    x
+                })
+            };
         }
         if !self.atomic_support.fetch_bit_and {
             return self
@@ -1859,7 +2062,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn fetch_bit_and<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x &= val; x }) });
+            return self.ready_fetch(unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x &= val;
+                    x
+                })
+            });
         }
         if !self.atomic_support.fetch_bit_and {
             return self
@@ -1867,9 +2076,11 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
                 .into();
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.mem_region
-                    .atomic_fetch_op(self.world_pe(pe), offset, AtomicOp::FetchBitAnd(Box::pin(val)));
+            let handle = self.mem_region.atomic_fetch_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchBitAnd(Box::pin(val)),
+            );
             ArrayFetchOpHandle {
                 array: self.clone().into(),
                 state: FetchOpState::Network(handle),
@@ -1885,16 +2096,24 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn bit_or<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x |= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x |= val;
+                    x
+                })
+            };
             return self.ready_op();
         }
         if !self.atomic_support.bit_or {
             return self.initiate_op(val, index, ArrayOpCmd::Or, self.clone().into());
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .mem_region
-                .atomic_op(self.world_pe(pe), offset, AtomicOp::BitOr(Box::pin(val)));
+            let handle = self.mem_region.atomic_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::BitOr(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -1910,7 +2129,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn blocking_bit_or(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x |= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x |= val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.bit_or {
@@ -1919,8 +2144,11 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_blocking(self.world_pe(pe), offset, AtomicOp::BitOr(Box::pin(val)));
+            self.mem_region.atomic_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::BitOr(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1932,7 +2160,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn bit_or_unmanaged(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x |= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x |= val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.bit_or {
@@ -1942,8 +2176,11 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_unmanaged(self.world_pe(pe), offset, AtomicOp::BitOr(Box::pin(val)));
+            self.mem_region.atomic_op_unmanaged(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::BitOr(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -1955,7 +2192,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn blocking_fetch_bit_or(&self, index: usize, val: T) -> T {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x |= val; x }) };
+            return unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x |= val;
+                    x
+                })
+            };
         }
         if !self.atomic_support.fetch_bit_or {
             return self
@@ -1979,7 +2222,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn fetch_bit_or<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x |= val; x }) });
+            return self.ready_fetch(unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x |= val;
+                    x
+                })
+            });
         }
         if !self.atomic_support.fetch_bit_or {
             return self
@@ -1987,9 +2236,11 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
                 .into();
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.mem_region
-                    .atomic_fetch_op(self.world_pe(pe), offset, AtomicOp::FetchBitOr(Box::pin(val)));
+            let handle = self.mem_region.atomic_fetch_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchBitOr(Box::pin(val)),
+            );
             ArrayFetchOpHandle {
                 array: self.clone().into(),
                 state: FetchOpState::Network(handle),
@@ -2005,16 +2256,24 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn bit_xor<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x ^= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x ^= val;
+                    x
+                })
+            };
             return self.ready_op();
         }
         if !self.atomic_support.bit_xor {
             return self.initiate_op(val, index, ArrayOpCmd::Xor, self.clone().into());
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .mem_region
-                .atomic_op(self.world_pe(pe), offset, AtomicOp::BitXor(Box::pin(val)));
+            let handle = self.mem_region.atomic_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::BitXor(Box::pin(val)),
+            );
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -2030,7 +2289,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn blocking_bit_xor(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x ^= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x ^= val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.bit_xor {
@@ -2039,8 +2304,11 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_blocking(self.world_pe(pe), offset, AtomicOp::BitXor(Box::pin(val)));
+            self.mem_region.atomic_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::BitXor(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -2052,7 +2320,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn bit_xor_unmanaged(&self, index: usize, val: T) {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            unsafe { self.local_rmw(offset, |old| { let mut x = old; x ^= val; x }) };
+            unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x ^= val;
+                    x
+                })
+            };
             return;
         }
         if !self.atomic_support.bit_xor {
@@ -2062,8 +2336,11 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_unmanaged(self.world_pe(pe), offset, AtomicOp::BitXor(Box::pin(val)));
+            self.mem_region.atomic_op_unmanaged(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::BitXor(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -2075,7 +2352,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn fetch_bit_xor<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return self.ready_fetch(unsafe { self.local_rmw(offset, |old| { let mut x = old; x ^= val; x }) });
+            return self.ready_fetch(unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x ^= val;
+                    x
+                })
+            });
         }
         if !self.atomic_support.fetch_bit_xor {
             return self
@@ -2083,9 +2366,11 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
                 .into();
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle =
-                self.mem_region
-                    .atomic_fetch_op(self.world_pe(pe), offset, AtomicOp::FetchBitXor(Box::pin(val)));
+            let handle = self.mem_region.atomic_fetch_op(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::FetchBitXor(Box::pin(val)),
+            );
             ArrayFetchOpHandle {
                 array: self.clone().into(),
                 state: FetchOpState::Network(handle),
@@ -2101,7 +2386,13 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
     unsafe fn blocking_fetch_bit_xor(&self, index: usize, val: T) -> T {
         if let Some(offset) = self.local_offset_for(index) {
             // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
-            return unsafe { self.local_rmw(offset, |old| { let mut x = old; x ^= val; x }) };
+            return unsafe {
+                self.local_rmw(offset, |old| {
+                    let mut x = old;
+                    x ^= val;
+                    x
+                })
+            };
         }
         if !self.atomic_support.fetch_bit_xor {
             return self
@@ -2129,9 +2420,9 @@ impl<T: ElementMinMaxOps + 'static> UnsafeMinMaxOps<T> for UnsafeArray<T> {
             return self.initiate_op(val, index, ArrayOpCmd::Min, self.clone().into());
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .mem_region
-                .atomic_op(self.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+            let handle =
+                self.mem_region
+                    .atomic_op(self.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -2151,8 +2442,11 @@ impl<T: ElementMinMaxOps + 'static> UnsafeMinMaxOps<T> for UnsafeArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_blocking(self.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+            self.mem_region.atomic_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::Min(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -2169,8 +2463,11 @@ impl<T: ElementMinMaxOps + 'static> UnsafeMinMaxOps<T> for UnsafeArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_unmanaged(self.world_pe(pe), offset, AtomicOp::Min(Box::pin(val)));
+            self.mem_region.atomic_op_unmanaged(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::Min(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -2228,9 +2525,9 @@ impl<T: ElementMinMaxOps + 'static> UnsafeMinMaxOps<T> for UnsafeArray<T> {
             return self.initiate_op(val, index, ArrayOpCmd::Max, self.clone().into());
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .mem_region
-                .atomic_op(self.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+            let handle =
+                self.mem_region
+                    .atomic_op(self.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
             ArrayOpHandle {
                 array: self.clone().into(),
                 state: OpState::Network(handle),
@@ -2250,8 +2547,11 @@ impl<T: ElementMinMaxOps + 'static> UnsafeMinMaxOps<T> for UnsafeArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_blocking(self.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+            self.mem_region.atomic_op_blocking(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::Max(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -2268,8 +2568,11 @@ impl<T: ElementMinMaxOps + 'static> UnsafeMinMaxOps<T> for UnsafeArray<T> {
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_op_unmanaged(self.world_pe(pe), offset, AtomicOp::Max(Box::pin(val)));
+            self.mem_region.atomic_op_unmanaged(
+                self.world_pe(pe),
+                offset,
+                AtomicOp::Max(Box::pin(val)),
+            );
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",
@@ -2357,9 +2660,9 @@ impl<T: ElementCompareEqOps + 'static> UnsafeCompareExchangeOps<T> for UnsafeArr
                 .into();
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            let handle = self
-                .mem_region
-                .atomic_compare_exchange(self.world_pe(pe), offset, current, new);
+            let handle =
+                self.mem_region
+                    .atomic_compare_exchange(self.world_pe(pe), offset, current, new);
             ArrayResultOpHandle {
                 array: self.clone().into(),
                 state: ResultOpState::Network(handle),
@@ -2398,8 +2701,12 @@ impl<T: ElementCompareEqOps + 'static> UnsafeCompareExchangeOps<T> for UnsafeArr
                 .block()[0];
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
-            self.mem_region
-                .atomic_compare_exchange_blocking(self.world_pe(pe), offset, current, new)
+            self.mem_region.atomic_compare_exchange_blocking(
+                self.world_pe(pe),
+                offset,
+                current,
+                new,
+            )
         } else {
             panic!(
                 "Index: {index} out of bounds for array of len: {:?}",

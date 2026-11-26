@@ -16,14 +16,14 @@ mod field_info;
 use am_data::derive_am_data;
 
 use proc_macro::TokenStream;
-use quote::{quote, quote_spanned, ToTokens};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::parse_macro_input;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 // use syn::Meta;
 // use syn::visit_mut::VisitMut;
-use syn::parse::{Parse, ParseStream, Result};
 use syn::Token;
+use syn::parse::{Parse, ParseStream, Result};
 fn type_name(ty: &syn::Type) -> Option<String> {
     match ty {
         syn::Type::Path(syn::TypePath { qself: None, path }) => {
@@ -45,10 +45,7 @@ fn get_impl_associated_type(name: String, tys: &Vec<syn::ImplItem>) -> Option<sy
     None
 }
 
-fn get_return_of_method(
-    name: String,
-    tys: &Vec<syn::ImplItem>,
-) -> syn::Result<Option<syn::Type>> {
+fn get_return_of_method(name: String, tys: &Vec<syn::ImplItem>) -> syn::Result<Option<syn::Type>> {
     for ty in tys {
         if let syn::ImplItem::Fn(item) = ty {
             if item.sig.asyncness.is_some() {
@@ -59,7 +56,10 @@ fn get_return_of_method(
                     });
                 }
             } else {
-                return Err(syn::Error::new(item.sig.fn_token.span(),"implementing lamellar::am expects the exec function to be async (e.g. 'async fn exec(...)')"));
+                return Err(syn::Error::new(
+                    item.sig.fn_token.span(),
+                    "implementing lamellar::am expects the exec function to be async (e.g. 'async fn exec(...)')",
+                ));
             }
         }
     }
@@ -90,7 +90,10 @@ fn get_expr(stmt: &syn::Stmt) -> syn::Result<Option<syn::Expr>> {
             }
         },
         syn::Stmt::Macro(mac) => {
-            return Err(syn::Error::new(mac.span(),"we currently do not support macros in return position, assign macro output to a variable, and return the variable"));
+            return Err(syn::Error::new(
+                mac.span(),
+                "we currently do not support macros in return position, assign macro output to a variable, and return the variable",
+            ));
         }
         _ => {
             println!("something else!");

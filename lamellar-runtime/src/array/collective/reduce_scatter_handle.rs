@@ -9,8 +9,8 @@ use crate::array::LamellarByteArray;
 use crate::lamellae::comm::collective::CollectiveReduceScatterOpHandle;
 use crate::warnings::RuntimeWarning;
 use crate::{
-    active_messaging::AMCounters, lamellae::collective::CollectiveReduceScatterIntoBufferOpHandle,
-    scheduler::Scheduler, AsLamellarBuffer, Dist, LamellarTask,
+    AsLamellarBuffer, Dist, LamellarTask, active_messaging::AMCounters,
+    lamellae::collective::CollectiveReduceScatterIntoBufferOpHandle, scheduler::Scheduler,
 };
 
 #[pin_project]

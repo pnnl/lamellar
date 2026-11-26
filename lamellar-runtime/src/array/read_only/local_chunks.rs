@@ -1,10 +1,10 @@
 use crate::array::{
+    LamellarArray, ReadOnlyArray,
     iterator::{
+        IterLockFuture,
         local_iterator::{IndexedLocalIterator, LocalIterator},
         private::{InnerIter, Sealed},
-        IterLockFuture,
     },
-    LamellarArray, ReadOnlyArray,
 };
 use crate::memregion::Dist;
 

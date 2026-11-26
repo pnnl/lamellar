@@ -5,10 +5,10 @@ use std::{
 };
 
 use crate::{
+    AmHandle, AtomicOpHandle, Dist, LamellarTask, RdmaHandle,
     active_messaging::{LocalAmHandle, MultiAmHandle},
     array::{ArrayOpHandle, LamellarByteArray},
     warnings::RuntimeWarning,
-    AmHandle, AtomicOpHandle, Dist, LamellarTask, RdmaHandle,
 };
 
 /// Handle returned by array RDMA put operations.

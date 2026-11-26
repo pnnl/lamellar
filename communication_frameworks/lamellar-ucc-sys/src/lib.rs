@@ -5,7 +5,9 @@
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
 pub const fn ucc_predefined_dt(id: u64) -> ucc_datatype_t {
-    ((id as ucc_datatype_t) << (ucc_dt_type_t_UCC_DATATYPE_SHIFT as ucc_datatype_t)) as ucc_datatype_t | (ucc_dt_type_t_UCC_DATATYPE_PREDEFINED as ucc_datatype_t) 
+    ((id as ucc_datatype_t) << (ucc_dt_type_t_UCC_DATATYPE_SHIFT as ucc_datatype_t))
+        as ucc_datatype_t
+        | (ucc_dt_type_t_UCC_DATATYPE_PREDEFINED as ucc_datatype_t)
 }
 
 pub const UCC_DT_INT8: ucc_datatype_t = ucc_predefined_dt(0);

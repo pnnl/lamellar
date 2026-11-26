@@ -3,7 +3,6 @@ mod build_support;
 #[cfg(any(feature = "vendored", feature = "openpmix-src"))]
 extern crate openpmix_src;
 
-
 // ---- system-library lookup helpers. The same code is in libfabric-src, pmix-sys, rofi-sys, lamellar-ucx-sys and
 // lamellar-ucc-sys (their build scripts are standalone). ----
 
@@ -88,21 +87,31 @@ fn find_pmix_normal(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::
         // vendored dependency for an externally supplied PMIx installation.
         let event_prefix = env_inner("LIBEVENT_DIR")
             .or_else(|| std::env::var("DEP_EVENT_ROOT").ok())
-            .or_else(|| std::env::var("DEP_EVENT_INCLUDE").ok().map(|include| {
-                PathBuf::from(include).parent().unwrap().display().to_string()
-            }));
+            .or_else(|| {
+                std::env::var("DEP_EVENT_INCLUDE").ok().map(|include| {
+                    PathBuf::from(include)
+                        .parent()
+                        .unwrap()
+                        .display()
+                        .to_string()
+                })
+            });
         if let Some(prefix) = event_prefix {
             println!("cargo::metadata=event_root={prefix}");
         }
         if let Some(prefix) = env_inner("HWLOC_DIR") {
             println!("cargo::metadata=hwloc_root={prefix}");
-            println!("cargo::metadata=hwloc_include={}", PathBuf::from(prefix).join("include").display());
+            println!(
+                "cargo::metadata=hwloc_include={}",
+                PathBuf::from(prefix).join("include").display()
+            );
         }
         println!("cargo::metadata=root={}", out_path.display());
         return (out_path.join("lib"), out_path.join("include"));
-    }
-    else {
-        panic!("PMIX_LIB_DIR and PMIX_INCLUDE_DIR must be set to use a non-vendored PMI implementation");
+    } else {
+        panic!(
+            "PMIX_LIB_DIR and PMIX_INCLUDE_DIR must be set to use a non-vendored PMI implementation"
+        );
     }
 }
 
@@ -115,34 +124,59 @@ fn find_pmix(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::path::P
             // (see openpmix-src's build.rs), and this link-search/link-lib emission
             // below falls back to trusting the linker's default search paths.
             let libevent_from_env = env_inner("LIBEVENT_DIR");
-            let lib_event_dir = libevent_from_env.clone()
+            let lib_event_dir = libevent_from_env
+                .clone()
                 .or_else(|| std::env::var("DEP_EVENT_ROOT").ok())
-                .or_else(|| std::env::var("DEP_EVENT_INCLUDE").ok().map(|include_str| {
-                    std::path::Path::new(&include_str).parent().unwrap().display().to_string()
-                }));
-            let artifacts =  openpmix_src::Build::new().build();
+                .or_else(|| {
+                    std::env::var("DEP_EVENT_INCLUDE").ok().map(|include_str| {
+                        std::path::Path::new(&include_str)
+                            .parent()
+                            .unwrap()
+                            .display()
+                            .to_string()
+                    })
+                });
+            let artifacts = openpmix_src::Build::new().build();
             // Propagate DEP_PMIX_ROOT to consumers (e.g. prrte-src) via the `links = "pmix"`
             // mechanism -- find_pmix_normal() below already does this for the non-vendored
             // path, but this vendored path never did, leaving DEP_PMIX_ROOT unset even on a
             // successful vendored build.
-            println!("cargo::metadata=root={}", artifacts.lib_dir().parent().unwrap_or(artifacts.lib_dir()).display());
+            println!(
+                "cargo::metadata=root={}",
+                artifacts
+                    .lib_dir()
+                    .parent()
+                    .unwrap_or(artifacts.lib_dir())
+                    .display()
+            );
             // Re-export the hwloc openpmix-src actually built/used, so prrte-sys can
             // reuse the exact same hwloc (via DEP_PMIX_HWLOC_ROOT/DEP_PMIX_HWLOC_INCLUDE)
             // instead of needing its own hwloc-src vendoring.
             let hwloc_link_kind = if let Some(dir) = artifacts.hwloc_dir() {
                 println!("cargo::metadata=hwloc_root={}", dir.display());
-                println!("cargo::metadata=hwloc_include={}", dir.join("include").display());
+                println!(
+                    "cargo::metadata=hwloc_include={}",
+                    dir.join("include").display()
+                );
                 let hwloc_lib = lib_dir_of(dir, &["libhwloc.so", "libhwloc.a"]);
                 println!("cargo::rustc-link-search={}", hwloc_lib.display());
                 // The vendored hwloc is static-only; an HWLOC_DIR install is typically shared (or both).
-                if hwloc_lib.join("libhwloc.so").exists() { "dylib" } else { "static" }
+                if hwloc_lib.join("libhwloc.so").exists() {
+                    "dylib"
+                } else {
+                    "static"
+                }
             } else {
                 "dylib"
             };
             if let Some(dir) = lib_event_dir.as_ref() {
                 println!(
                     "cargo::rustc-link-search={}",
-                    lib_dir_of(std::path::Path::new(dir), &["libevent_core.so", "libevent_core.a"]).display()
+                    lib_dir_of(
+                        std::path::Path::new(dir),
+                        &["libevent_core.so", "libevent_core.a"]
+                    )
+                    .display()
                 );
                 // Re-export libevent's dir (mirrors hwloc_root/hwloc_include
                 // above) so rofi-sys -- which links PMIx directly but has no
@@ -157,7 +191,10 @@ fn find_pmix(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::path::P
             // build (DEP_EVENT_ROOT case) which always produces static archives.
             let event_link_kind = match lib_event_dir.as_ref() {
                 Some(dir) => {
-                    let event_lib = lib_dir_of(std::path::Path::new(dir), &["libevent_core.so", "libevent_core.a"]);
+                    let event_lib = lib_dir_of(
+                        std::path::Path::new(dir),
+                        &["libevent_core.so", "libevent_core.a"],
+                    );
                     if event_lib.join("libevent_core.so").exists() {
                         "dylib"
                     } else if event_lib.join("libevent_core.a").exists() {
@@ -182,8 +219,7 @@ fn find_pmix(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::path::P
     find_pmix_normal(out_path)
 }
 
-
-fn main(){
+fn main() {
     let out_path = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());
 
     println!("cargo::rerun-if-changed={}", "build.rs");
@@ -225,17 +261,22 @@ fn main(){
     // its shared library instead when there is one.
     let pmix_a = artifacts.0.join("libpmix.a");
     let pmix_so = artifacts.0.join("libpmix.so");
-    let pmix_link_kind = if pmix_a.exists() && !(pmix_so.exists() && !archive_is_pic(&pmix_a, &out_path)) {
+    let pmix_link_kind = if pmix_a.exists()
+        && !(pmix_so.exists() && !archive_is_pic(&pmix_a, &out_path))
+    {
         "static"
     } else {
         if pmix_a.exists() {
-            println!("cargo::warning=libpmix.a in {} is not position-independent; linking the shared libpmix.so instead", artifacts.0.display());
+            println!(
+                "cargo::warning=libpmix.a in {} is not position-independent; linking the shared libpmix.so instead",
+                artifacts.0.display()
+            );
         }
         "dylib"
     };
     println!("cargo::rustc-link-lib={}=pmix", pmix_link_kind);
     println!("cargo::rustc-link-search=native={}", artifacts.0.display());
-    println!("cargo::rustc-link-arg=-Wl,-rpath,{}",  artifacts.0.display());
+    println!("cargo::rustc-link-arg=-Wl,-rpath,{}", artifacts.0.display());
     // PMIx's configure auto-detects zlib via pkg-config when present and,
     // if so, compiles in the compress_zlib PSEC/modex codepath. A shared
     // libpmix.so would record libz as DT_NEEDED and the dynamic linker
@@ -254,23 +295,31 @@ fn main(){
         if external {
             let event_prefix = env_inner("LIBEVENT_DIR")
                 .or_else(|| std::env::var("DEP_EVENT_ROOT").ok())
-                .or_else(|| std::env::var("DEP_EVENT_INCLUDE").ok().map(|include| {
-                    std::path::PathBuf::from(include).parent().unwrap().display().to_string()
-                }));
+                .or_else(|| {
+                    std::env::var("DEP_EVENT_INCLUDE").ok().map(|include| {
+                        std::path::PathBuf::from(include)
+                            .parent()
+                            .unwrap()
+                            .display()
+                            .to_string()
+                    })
+                });
             for (prefix, libraries) in [
                 (event_prefix, &["event_core", "event_pthreads"][..]),
                 (env_inner("HWLOC_DIR"), &["hwloc"][..]),
             ] {
                 if let Some(prefix) = prefix {
                     for library in libraries {
-                        let dependency = build_support::dependency(std::path::Path::new(&prefix), library);
-                        println!("cargo::rustc-link-search=native={}", dependency.library_dir.display());
+                        let dependency =
+                            build_support::dependency(std::path::Path::new(&prefix), library);
+                        println!(
+                            "cargo::rustc-link-search=native={}",
+                            dependency.library_dir.display()
+                        );
                         println!("cargo::rustc-link-lib={}={library}", dependency.kind);
                     }
                 }
             }
         }
     }
-
-
 }

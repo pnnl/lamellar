@@ -34,8 +34,8 @@
 
 use parking_lot::Mutex;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll, Waker};
 
 /// Smallest block class: 64 bytes.
@@ -165,7 +165,9 @@ impl<B: StagingBacking> StagingPool<B> {
             max_bytes,
             free: (0..NUM_CLASSES).map(|_| Mutex::new(Vec::new())).collect(),
             holders: (0..NUM_CLASSES).map(|_| AtomicUsize::new(0)).collect(),
-            waiters: (0..NUM_CLASSES).map(|_| Mutex::new(VecDeque::new())).collect(),
+            waiters: (0..NUM_CLASSES)
+                .map(|_| Mutex::new(VecDeque::new()))
+                .collect(),
             fallbacks: AtomicUsize::new(0),
             warned: AtomicBool::new(false),
         })
@@ -263,7 +265,9 @@ impl<B: StagingBacking> StagingPool<B> {
                     return Poll::Pending;
                 }
                 SlotState::Granted(_) => {
-                    let SlotState::Granted(block) = std::mem::replace(&mut *state, SlotState::Cancelled) else {
+                    let SlotState::Granted(block) =
+                        std::mem::replace(&mut *state, SlotState::Cancelled)
+                    else {
                         unreachable!()
                     };
                     drop(state);
@@ -339,7 +343,9 @@ impl<B: StagingBacking> StagingPool<B> {
             };
             let mut state = slot.state.lock();
             if let SlotState::Waiting(_) = &*state {
-                let SlotState::Waiting(waker) = std::mem::replace(&mut *state, SlotState::Granted(block)) else {
+                let SlotState::Waiting(waker) =
+                    std::mem::replace(&mut *state, SlotState::Granted(block))
+                else {
                     unreachable!()
                 };
                 drop(state);
@@ -361,7 +367,8 @@ impl<B: StagingBacking> StagingPool<B> {
         for slot in stranded {
             let mut state = slot.state.lock();
             if let SlotState::Waiting(_) = &*state {
-                let SlotState::Waiting(waker) = std::mem::replace(&mut *state, SlotState::Fallback) else {
+                let SlotState::Waiting(waker) = std::mem::replace(&mut *state, SlotState::Fallback)
+                else {
                     unreachable!()
                 };
                 drop(state);
@@ -588,7 +595,10 @@ mod tests {
         let mut cx = Context::from_waker(&w);
         let mut wait = None;
         // a 2 KiB request: nothing of that class is checked out, so waiting would never end
-        assert!(matches!(p.poll_acquire(&mut cx, 2048, &mut wait), Poll::Ready(None)));
+        assert!(matches!(
+            p.poll_acquire(&mut cx, 2048, &mut wait),
+            Poll::Ready(None)
+        ));
         assert_eq!(p.fallbacks(), 1);
         drop(a);
     }
@@ -596,13 +606,20 @@ mod tests {
     #[test]
     fn a_class_with_nothing_cached_is_forced_a_block_when_the_room_is_held_by_other_sizes() {
         // 4 KiB of room, all of it taken by cached 512 B blocks; forcing may go to 8 KiB
-        let p = StagingPool::new("test", FakeBacking::with_hard_cap(4096, 8192), true, 512, 1 << 20);
+        let p = StagingPool::new(
+            "test",
+            FakeBacking::with_hard_cap(4096, 8192),
+            true,
+            512,
+            1 << 20,
+        );
         let held: Vec<_> = (0..8).map(|_| p.acquire(512).unwrap()).collect();
         drop(held); // 8 cached 512 B blocks fill the normal cap
         // a 2 KiB request cannot be served normally and has nothing to wait for, so it is forced
         let (_, w) = waker();
         let mut wait = None;
-        let Poll::Ready(Some(big)) = p.poll_acquire(&mut Context::from_waker(&w), 2048, &mut wait) else {
+        let Poll::Ready(Some(big)) = p.poll_acquire(&mut Context::from_waker(&w), 2048, &mut wait)
+        else {
             panic!("a block should have been forced")
         };
         assert_eq!(p.fallbacks(), 0);
@@ -618,24 +635,38 @@ mod tests {
         let (cb, wb) = waker();
         let (cc, wc) = waker();
         let (mut wait_b, mut wait_c) = (None, None);
-        assert!(p.poll_acquire(&mut Context::from_waker(&wb), 1024, &mut wait_b).is_pending());
-        assert!(p.poll_acquire(&mut Context::from_waker(&wc), 1024, &mut wait_c).is_pending());
+        assert!(
+            p.poll_acquire(&mut Context::from_waker(&wb), 1024, &mut wait_b)
+                .is_pending()
+        );
+        assert!(
+            p.poll_acquire(&mut Context::from_waker(&wc), 1024, &mut wait_c)
+                .is_pending()
+        );
         let ptr = a.ptr();
         drop(a); // goes straight to b
         assert_eq!(cb.0.load(Ordering::SeqCst), 1);
         assert_eq!(cc.0.load(Ordering::SeqCst), 0);
-        let Poll::Ready(Some(b)) = p.poll_acquire(&mut Context::from_waker(&wb), 1024, &mut wait_b) else {
+        let Poll::Ready(Some(b)) = p.poll_acquire(&mut Context::from_waker(&wb), 1024, &mut wait_b)
+        else {
             panic!("b should have its block")
         };
         assert_eq!(b.ptr(), ptr);
-        assert!(p.poll_acquire(&mut Context::from_waker(&wc), 1024, &mut wait_c).is_pending());
+        assert!(
+            p.poll_acquire(&mut Context::from_waker(&wc), 1024, &mut wait_c)
+                .is_pending()
+        );
         drop(b); // now c
         assert_eq!(cc.0.load(Ordering::SeqCst), 1);
-        let Poll::Ready(Some(c)) = p.poll_acquire(&mut Context::from_waker(&wc), 1024, &mut wait_c) else {
+        let Poll::Ready(Some(c)) = p.poll_acquire(&mut Context::from_waker(&wc), 1024, &mut wait_c)
+        else {
             panic!("c should have its block")
         };
         drop(c);
-        assert_eq!(p.holders[class_of(1024).unwrap().0].load(Ordering::SeqCst), 0);
+        assert_eq!(
+            p.holders[class_of(1024).unwrap().0].load(Ordering::SeqCst),
+            0
+        );
         assert!(p.acquire(1024).is_some()); // and it went back to the free list
     }
 
@@ -646,8 +677,14 @@ mod tests {
         let (_, wb) = waker();
         let (cc, wc) = waker();
         let (mut wait_b, mut wait_c) = (None, None);
-        assert!(p.poll_acquire(&mut Context::from_waker(&wb), 1024, &mut wait_b).is_pending());
-        assert!(p.poll_acquire(&mut Context::from_waker(&wc), 1024, &mut wait_c).is_pending());
+        assert!(
+            p.poll_acquire(&mut Context::from_waker(&wb), 1024, &mut wait_b)
+                .is_pending()
+        );
+        assert!(
+            p.poll_acquire(&mut Context::from_waker(&wc), 1024, &mut wait_c)
+                .is_pending()
+        );
         drop(a); // handed to b
         drop(wait_b); // b is cancelled before claiming it: the block must go to c
         assert_eq!(cc.0.load(Ordering::SeqCst), 1);
@@ -663,7 +700,10 @@ mod tests {
         let a = p.acquire(1024).unwrap();
         let (_, wb) = waker();
         let mut wait_b = None;
-        assert!(p.poll_acquire(&mut Context::from_waker(&wb), 1024, &mut wait_b).is_pending());
+        assert!(
+            p.poll_acquire(&mut Context::from_waker(&wb), 1024, &mut wait_b)
+                .is_pending()
+        );
         drop(wait_b); // gave up while still queued
         drop(a); // skips the stale entry and frees the block
         assert!(p.acquire(1024).is_some());
@@ -675,7 +715,10 @@ mod tests {
         let a = p.acquire(1024).unwrap();
         let (cb, wb) = waker();
         let mut wait_b = None;
-        assert!(p.poll_acquire(&mut Context::from_waker(&wb), 1024, &mut wait_b).is_pending());
+        assert!(
+            p.poll_acquire(&mut Context::from_waker(&wb), 1024, &mut wait_b)
+                .is_pending()
+        );
         a.forget_in_flight(); // the operation holding the only block was dropped mid-flight
         assert_eq!(cb.0.load(Ordering::SeqCst), 1);
         assert!(matches!(
@@ -713,6 +756,9 @@ mod tests {
             }
         });
         assert_eq!(done.load(Ordering::SeqCst), 16000);
-        assert_eq!(p.holders[class_of(4096).unwrap().0].load(Ordering::SeqCst), 0);
+        assert_eq!(
+            p.holders[class_of(4096).unwrap().0].load(Ordering::SeqCst),
+            0
+        );
     }
 }

@@ -1,4 +1,5 @@
 use crate::{
+    Context, FI_ADDR_UNSPEC, MappedAddress,
     conn_ep::ConnectedEp,
     connless_ep::ConnlessEp,
     cq::ReadCq,
@@ -9,9 +10,8 @@ use crate::{
     infocapsoptions::{MsgCap, RecvMod, SendMod},
     mr::MemoryRegionDesc,
     trigger::TriggeredContext,
-    utils::{check_error, Either},
+    utils::{Either, check_error},
     xcontext::{RxContextBase, RxContextImplBase, TxContextBase, TxContextImplBase},
-    Context, MappedAddress, FI_ADDR_UNSPEC,
 };
 
 pub(crate) fn extract_raw_ctx(context: Option<*mut std::ffi::c_void>) -> *mut std::ffi::c_void {
@@ -430,11 +430,8 @@ pub trait ConnectedRecvEpMrSlice: ConnectedRecvEp {
         &self,
         mr_slice: &mut crate::mr::MemoryRegionSliceMut,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
-        self.recv(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-        )
+        let desc = mr_slice.desc();
+        self.recv(mr_slice.as_mut_slice(), Some(desc))
     }
 
     fn recv_mr_slice_with_context(
@@ -442,26 +439,18 @@ pub trait ConnectedRecvEpMrSlice: ConnectedRecvEp {
         mr_slice: &mut crate::mr::MemoryRegionSliceMut,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
-        self.recv_with_context(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            context,
-        )
+        self.recv_with_context(mr_slice.as_mut_slice(), Some(desc), context)
     }
     fn recv_mr_slice_triggered(
         &self,
         mr_slice: &mut crate::mr::MemoryRegionSliceMut,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
-        self.recv_triggered(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            context,
-        )
+        self.recv_triggered(mr_slice.as_mut_slice(), Some(desc), context)
     }
 }
 
@@ -471,13 +460,9 @@ pub trait RecvEpMrSlice: RecvEp {
         mr_slice: &mut crate::mr::MemoryRegionSliceMut,
         mapped_addr: &crate::MappedAddress,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
-        
-        self.recv_from(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            mapped_addr,
-        )
+        let desc = mr_slice.desc();
+
+        self.recv_from(mr_slice.as_mut_slice(), Some(desc), mapped_addr)
     }
 
     fn recv_mr_slice_from_with_context(
@@ -486,14 +471,9 @@ pub trait RecvEpMrSlice: RecvEp {
         mapped_addr: &crate::MappedAddress,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
-        self.recv_from_with_context(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            mapped_addr,
-            context,
-        )
+        self.recv_from_with_context(mr_slice.as_mut_slice(), Some(desc), mapped_addr, context)
     }
 
     fn recv_mr_slice_from_triggered(
@@ -502,26 +482,18 @@ pub trait RecvEpMrSlice: RecvEp {
         mapped_addr: &crate::MappedAddress,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
-        self.recv_from_triggered(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            mapped_addr,
-            context,
-        )
+        self.recv_from_triggered(mr_slice.as_mut_slice(), Some(desc), mapped_addr, context)
     }
 
     fn recv_mr_slice_from_any(
         &self,
         mr_slice: &mut crate::mr::MemoryRegionSliceMut,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
-        self.recv_from_any(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-        )
+        self.recv_from_any(mr_slice.as_mut_slice(), Some(desc))
     }
 
     fn recv_mr_slice_from_any_with_context(
@@ -529,13 +501,9 @@ pub trait RecvEpMrSlice: RecvEp {
         mr_slice: &mut crate::mr::MemoryRegionSliceMut,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
-        self.recv_from_any_with_context(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            context,
-        )
+        self.recv_from_any_with_context(mr_slice.as_mut_slice(), Some(desc), context)
     }
 
     fn recv_mr_slice_from_any_triggered(
@@ -543,16 +511,11 @@ pub trait RecvEpMrSlice: RecvEp {
         mr_slice: &mut crate::mr::MemoryRegionSliceMut,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        let desc =  mr_slice.desc();
+        let desc = mr_slice.desc();
 
-        self.recv_from_any_triggered(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            context,
-        )
+        self.recv_from_any_triggered(mr_slice.as_mut_slice(), Some(desc), context)
     }
 }
-
 
 impl<EP: MsgCap + RecvMod, EQ: ?Sized + ReadEq, CQ: ?Sized + ReadCq> RecvEpImpl
     for EndpointImplBase<EP, EQ, CQ>
@@ -574,7 +537,6 @@ impl<EP: MsgCap + RecvMod, STATE: EpState, CQ: ?Sized + ReadCq> RecvEpImpl
 
 impl<EP: ConnectedRecvEp> ConnectedRecvEpMrSlice for EP {}
 impl<EP: RecvEp> RecvEpMrSlice for EP {}
-
 
 pub(crate) trait SendEpImpl: AsTypedFid<EpRawFid> {
     fn sendv_impl(
@@ -858,10 +820,7 @@ pub trait ConnectedSendEpMrSlice: ConnectedSendEp {
         &self,
         mr_slice: &crate::mr::MemoryRegionSlice<'_>,
     ) -> Result<(), crate::error::Error> {
-        self.send(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-        )
+        self.send(mr_slice.as_slice(), Some(mr_slice.desc()))
     }
 
     fn send_mr_slice_with_context(
@@ -869,11 +828,7 @@ pub trait ConnectedSendEpMrSlice: ConnectedSendEp {
         mr_slice: &crate::mr::MemoryRegionSlice<'_>,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.send_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            context,
-        )
+        self.send_with_context(mr_slice.as_slice(), Some(mr_slice.desc()), context)
     }
 
     fn send_mr_slice_triggered(
@@ -881,22 +836,14 @@ pub trait ConnectedSendEpMrSlice: ConnectedSendEp {
         mr_slice: &crate::mr::MemoryRegionSlice<'_>,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.send_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            context,
-        )
+        self.send_triggered(mr_slice.as_slice(), Some(mr_slice.desc()), context)
     }
     fn senddata_mr_slice(
         &self,
         mr_slice: &crate::mr::MemoryRegionSlice<'_>,
         data: u64,
     ) -> Result<(), crate::error::Error> {
-        self.senddata(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            data,
-        )
+        self.senddata(mr_slice.as_slice(), Some(mr_slice.desc()), data)
     }
 
     fn senddata_mr_slice_with_context(
@@ -905,12 +852,7 @@ pub trait ConnectedSendEpMrSlice: ConnectedSendEp {
         data: u64,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.senddata_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            data,
-            context,
-        )
+        self.senddata_with_context(mr_slice.as_slice(), Some(mr_slice.desc()), data, context)
     }
 
     fn senddata_mr_slice_triggered(
@@ -919,12 +861,7 @@ pub trait ConnectedSendEpMrSlice: ConnectedSendEp {
         data: u64,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.senddata_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            data,
-            context,
-        )
+        self.senddata_triggered(mr_slice.as_slice(), Some(mr_slice.desc()), data, context)
     }
 
     fn inject_mr_slice(
@@ -949,11 +886,7 @@ pub trait SendEpMrSlice: SendEp {
         mr_slice: &crate::mr::MemoryRegionSlice<'_>,
         mapped_addr: &crate::MappedAddress,
     ) -> Result<(), crate::error::Error> {
-        self.send_to(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            mapped_addr,
-        )
+        self.send_to(mr_slice.as_slice(), Some(mr_slice.desc()), mapped_addr)
     }
 
     fn send_mr_slice_to_with_context(

@@ -11,7 +11,8 @@ use lamellar::array::prelude::*;
 #[lamellar::main]
 fn main() {
     let world = lamellar::LamellarWorldBuilder::new().build();
-    let array = NetworkAtomicArray::<u8>::new(&world, world.num_pes() * 4, Distribution::Block).block();
+    let array =
+        NetworkAtomicArray::<u8>::new(&world, world.num_pes() * 4, Distribution::Block).block();
     if world.my_pe() == 0 {
         array.print_network_atomic_avail();
     }
@@ -19,5 +20,8 @@ fn main() {
     // a 3 PE (or more) run stays inside u8: every PE multiplies element 0 by 1
     array.blocking_mul(0, 1);
     array.barrier();
-    println!("PE {}: network_atomic_unsupported PASSED (the operation was accepted)", world.my_pe());
+    println!(
+        "PE {}: network_atomic_unsupported PASSED (the operation was accepted)",
+        world.my_pe()
+    );
 }

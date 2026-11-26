@@ -10,6 +10,7 @@ pub(crate) mod operations;
 mod rdma;
 use crate::array::atomic::AtomicElement;
 // use crate::array::private::LamellarArrayPrivate;
+use crate::Remote;
 use crate::array::private::ArrayExecAm;
 use crate::array::r#unsafe::__UnsafeByteArray;
 use crate::array::*;
@@ -19,7 +20,6 @@ use crate::darc::DarcMode;
 use crate::lamellar_team::{IntoLamellarTeam, LamellarTeamRT};
 use crate::memregion::Dist;
 use crate::scheduler::LamellarTask;
-use crate::Remote;
 
 use parking_lot::{Mutex, MutexGuard};
 use serde::ser::SerializeSeq;

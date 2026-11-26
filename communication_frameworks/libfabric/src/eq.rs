@@ -7,9 +7,9 @@ use std::{
 #[allow(unused_imports)]
 // use crate::fid::AsFid;
 use crate::{
+    Context, MyRc, MyRefCell, SyncSend,
     cq::WaitObjectRetrieve,
     fid::{AsRawFid, AsRawTypedFid, EqRawFid, OwnedEqFid},
-    Context, MyRc, MyRefCell, SyncSend,
 };
 use crate::{
     enums::WaitObjType,
@@ -18,7 +18,7 @@ use crate::{
     info::{InfoEntry, InfoHints},
     infocapsoptions::Caps,
 };
-use libfabric_sys::{fi_mutex_cond, FI_AFFINITY, FI_CONNECTED, FI_CONNREQ, FI_SHUTDOWN, FI_WRITE};
+use libfabric_sys::{FI_AFFINITY, FI_CONNECTED, FI_CONNREQ, FI_SHUTDOWN, FI_WRITE, fi_mutex_cond};
 
 /// Represents a connection request event.
 pub type ConnReqEvent = EventQueueCmEntry<{ libfabric_sys::FI_CONNREQ }>;
@@ -767,7 +767,9 @@ impl<const WRITE: bool, const WAIT: bool, const RETRIEVE: bool, const FD: bool> 
 }
 
 impl<const WRITE: bool, const WAIT: bool, const RETRIEVE: bool, const FD: bool> SyncEq
-    for EventQueueImpl<WRITE, WAIT, RETRIEVE, FD>{}
+    for EventQueueImpl<WRITE, WAIT, RETRIEVE, FD>
+{
+}
 
 // impl<const WRITE: bool, const WAIT: bool, const RETRIEVE: bool, const FD: bool> AsRawTypedFid
 //     for EventQueueImpl<WRITE, WAIT, RETRIEVE, FD>
@@ -804,7 +806,6 @@ impl<const WRITE: bool> AsRawFd for EventQueueImpl<WRITE, true, true, true> {
         }
     }
 }
-
 
 // impl<const WRITE: bool, const WAIT: bool, const RETRIEVE: bool, const FD: bool> BindImpl for EventQueueImpl<WRITE, WAIT, RETRIEVE, FD> {}
 // impl<T: ReadEq + 'static> crate::Bind for EventQueue<T> {
@@ -1168,7 +1169,7 @@ impl<const ETYPE: libfabric_sys::_bindgen_ty_18> EventQueueCmEntry<ETYPE> {
     }
 
     pub(crate) fn info_handle(&self) -> libfabric_sys::fid_t {
-        unsafe { (*self.c_entry.info).handle}
+        unsafe { (*self.c_entry.info).handle }
     }
 
     //[TODO] Should returen the proper type of info entry

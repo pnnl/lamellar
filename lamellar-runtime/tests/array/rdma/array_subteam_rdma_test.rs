@@ -17,7 +17,13 @@ const PER: usize = 4;
 trait Raw: Sized {
     const WRITABLE: bool;
     // creates the array on the team and sets this PE's elements to `init(team_pe, offset)`
-    fn make(team: &std::sync::Arc<LamellarTeam>, len: usize, dist: Distribution, team_pe: usize, init: &dyn Fn(usize, usize) -> i64) -> Self;
+    fn make(
+        team: &std::sync::Arc<LamellarTeam>,
+        len: usize,
+        dist: Distribution,
+        team_pe: usize,
+        init: &dyn Fn(usize, usize) -> i64,
+    ) -> Self;
     fn local(&self) -> Vec<i64>;
     fn sync(&self);
     fn r_get(&self, g: usize) -> i64;
@@ -71,7 +77,13 @@ macro_rules! raw_writes {
 impl Raw for UnsafeArray<i64> {
     raw_common!();
     raw_writes!();
-    fn make(team: &std::sync::Arc<LamellarTeam>, len: usize, dist: Distribution, team_pe: usize, init: &dyn Fn(usize, usize) -> i64) -> Self {
+    fn make(
+        team: &std::sync::Arc<LamellarTeam>,
+        len: usize,
+        dist: Distribution,
+        team_pe: usize,
+        init: &dyn Fn(usize, usize) -> i64,
+    ) -> Self {
         let array = UnsafeArray::<i64>::new(team.clone(), len, dist).block();
         unsafe {
             for (off, e) in array.local_as_mut_slice().iter_mut().enumerate() {
@@ -89,7 +101,13 @@ impl Raw for UnsafeArray<i64> {
 impl Raw for AtomicArray<i64> {
     raw_common!();
     raw_writes!();
-    fn make(team: &std::sync::Arc<LamellarTeam>, len: usize, dist: Distribution, team_pe: usize, init: &dyn Fn(usize, usize) -> i64) -> Self {
+    fn make(
+        team: &std::sync::Arc<LamellarTeam>,
+        len: usize,
+        dist: Distribution,
+        team_pe: usize,
+        init: &dyn Fn(usize, usize) -> i64,
+    ) -> Self {
         let array = AtomicArray::<i64>::new(team.clone(), len, dist).block();
         let data = array.local_data();
         for off in 0..PER {
@@ -109,7 +127,13 @@ macro_rules! raw_lock_array {
         impl Raw for $array<i64> {
             raw_common!();
             raw_writes!();
-            fn make(team: &std::sync::Arc<LamellarTeam>, len: usize, dist: Distribution, team_pe: usize, init: &dyn Fn(usize, usize) -> i64) -> Self {
+            fn make(
+                team: &std::sync::Arc<LamellarTeam>,
+                len: usize,
+                dist: Distribution,
+                team_pe: usize,
+                init: &dyn Fn(usize, usize) -> i64,
+            ) -> Self {
                 let array = $array::<i64>::new(team.clone(), len, dist).block();
                 {
                     let mut data = array.write_local_data().block();
@@ -147,7 +171,13 @@ impl Raw for ReadOnlyArray<i64> {
     fn r_put_all(&self, _: usize, _: i64) {
         unreachable!()
     }
-    fn make(team: &std::sync::Arc<LamellarTeam>, len: usize, dist: Distribution, team_pe: usize, init: &dyn Fn(usize, usize) -> i64) -> Self {
+    fn make(
+        team: &std::sync::Arc<LamellarTeam>,
+        len: usize,
+        dist: Distribution,
+        team_pe: usize,
+        init: &dyn Fn(usize, usize) -> i64,
+    ) -> Self {
         let array = UnsafeArray::<i64>::new(team.clone(), len, dist).block();
         unsafe {
             for (off, e) in array.local_as_mut_slice().iter_mut().enumerate() {
@@ -162,45 +192,88 @@ impl Raw for ReadOnlyArray<i64> {
     }
 }
 
-fn run<A: Raw>(team: &std::sync::Arc<LamellarTeam>, cyclic: bool, my_pe: usize, team_pe: usize) -> bool {
-    let dist = if cyclic { Distribution::Cyclic } else { Distribution::Block };
+fn run<A: Raw>(
+    team: &std::sync::Arc<LamellarTeam>,
+    cyclic: bool,
+    my_pe: usize,
+    team_pe: usize,
+) -> bool {
+    let dist = if cyclic {
+        Distribution::Cyclic
+    } else {
+        Distribution::Block
+    };
     let size = team.num_pes();
     let len = PER * size;
     let next = (team_pe + 1) % size;
     let prev = (team_pe + size - 1) % size;
     let mut success = true;
     // (team PE, offset in that PE's local data) of global element g
-    let loc = |g: usize| if cyclic { (g % size, g / size) } else { (g / PER, g % PER) };
+    let loc = |g: usize| {
+        if cyclic {
+            (g % size, g / size)
+        } else {
+            (g / PER, g % PER)
+        }
+    };
     // global element held at (team_pe, offset)
-    let glob = |r: usize, off: usize| if cyclic { r + off * size } else { r * PER + off };
+    let glob = |r: usize, off: usize| {
+        if cyclic {
+            r + off * size
+        } else {
+            r * PER + off
+        }
+    };
     let init = |r: usize, off: usize| (r * 100 + off) as i64;
 
     macro_rules! check {
         ($name:expr, $got:expr, $want:expr) => {
             let (got, want) = ($got, $want);
             if got != want {
-                eprintln!("{} wrong on team_pe {} (world pe {}): got {:?} expected {:?}", $name, team_pe, my_pe, got, want);
+                eprintln!(
+                    "{} wrong on team_pe {} (world pe {}): got {:?} expected {:?}",
+                    $name, team_pe, my_pe, got, want
+                );
                 success = false;
             }
         };
     }
 
     let array = A::make(team, len, dist, team_pe, &init);
-    eprintln!("[progress] team_pe {} (world pe {}): array made", team_pe, my_pe);
+    eprintln!(
+        "[progress] team_pe {} (world pe {}): array made",
+        team_pe, my_pe
+    );
 
     // reads by global index, by PE and offset, and the whole array in one call
     for g in 0..len {
         let (pe, off) = loc(g);
-        check!(format!("blocking_get({})", g), array.r_get(g), init(pe, off));
+        check!(
+            format!("blocking_get({})", g),
+            array.r_get(g),
+            init(pe, off)
+        );
     }
-    let want: Vec<i64> = (0..len).map(|g| { let (pe, off) = loc(g); init(pe, off) }).collect();
+    let want: Vec<i64> = (0..len)
+        .map(|g| {
+            let (pe, off) = loc(g);
+            init(pe, off)
+        })
+        .collect();
     check!("blocking_get_buffer", array.r_get_buffer(0, len), want);
     for pe in 0..size {
         for off in 0..PER {
-            check!(format!("blocking_get_pe({}, {})", pe, off), array.r_get_pe(pe, off), init(pe, off));
+            check!(
+                format!("blocking_get_pe({}, {})", pe, off),
+                array.r_get_pe(pe, off),
+                init(pe, off)
+            );
         }
     }
-    eprintln!("[progress] team_pe {} (world pe {}): reads done", team_pe, my_pe);
+    eprintln!(
+        "[progress] team_pe {} (world pe {}): reads done",
+        team_pe, my_pe
+    );
     array.sync();
 
     if A::WRITABLE {
@@ -212,9 +285,16 @@ fn run<A: Raw>(team: &std::sync::Arc<LamellarTeam>, cyclic: bool, my_pe: usize, 
         array.sync();
         let local = array.local();
         for off in 0..PER {
-            check!(format!("put_pe at offset {}", off), local[off], w(prev, off));
+            check!(
+                format!("put_pe at offset {}", off),
+                local[off],
+                w(prev, off)
+            );
         }
-        eprintln!("[progress] team_pe {} (world pe {}): put_pe done", team_pe, my_pe);
+        eprintln!(
+            "[progress] team_pe {} (world pe {}): put_pe done",
+            team_pe, my_pe
+        );
         array.sync();
 
         // writes to the next team PE by global index
@@ -227,7 +307,10 @@ fn run<A: Raw>(team: &std::sync::Arc<LamellarTeam>, cyclic: bool, my_pe: usize, 
         for off in 0..PER {
             check!(format!("put at offset {}", off), local[off], x(prev, off));
         }
-        eprintln!("[progress] team_pe {} (world pe {}): put done", team_pe, my_pe);
+        eprintln!(
+            "[progress] team_pe {} (world pe {}): put done",
+            team_pe, my_pe
+        );
         array.sync();
 
         // team PE 0 writes the whole array with one call
@@ -238,9 +321,16 @@ fn run<A: Raw>(team: &std::sync::Arc<LamellarTeam>, cyclic: bool, my_pe: usize, 
         array.sync();
         let local = array.local();
         for off in 0..PER {
-            check!(format!("put_buffer at offset {}", off), local[off], z(glob(team_pe, off)));
+            check!(
+                format!("put_buffer at offset {}", off),
+                local[off],
+                z(glob(team_pe, off))
+            );
         }
-        eprintln!("[progress] team_pe {} (world pe {}): put_buffer done", team_pe, my_pe);
+        eprintln!(
+            "[progress] team_pe {} (world pe {}): put_buffer done",
+            team_pe, my_pe
+        );
         array.sync();
 
         // team PE 0 writes the same value at one offset on every PE of the team
@@ -249,7 +339,10 @@ fn run<A: Raw>(team: &std::sync::Arc<LamellarTeam>, cyclic: bool, my_pe: usize, 
         }
         array.sync();
         check!("put_all", array.local()[PER - 1], 7777i64);
-        eprintln!("[progress] team_pe {} (world pe {}): put_all done", team_pe, my_pe);
+        eprintln!(
+            "[progress] team_pe {} (world pe {}): put_all done",
+            team_pe, my_pe
+        );
         array.sync();
     }
     success

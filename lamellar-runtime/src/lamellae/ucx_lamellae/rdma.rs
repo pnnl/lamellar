@@ -8,25 +8,24 @@ use pin_project::{pin_project, pinned_drop};
 use tracing::trace;
 
 use crate::{
+    LamellarTask,
     active_messaging::AMCounters,
     lamellae::{
+        CommAllocRdma,
         comm::rdma::{
             RdmaGetBufferFuture, RdmaGetBufferHandle, RdmaGetFuture, RdmaGetHandle,
             RdmaGetIntoBufferFuture, RdmaGetIntoBufferHandle, RdmaHandle, RdmaPutFuture, Remote,
         },
-        CommAllocRdma,
     },
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
     warnings::RuntimeWarning,
-    LamellarTask,
 };
 
 use super::{
-    fabric::{
-        AllocFlushState, GetWait, OneSidedUcxAlloc, StagedGet, UcxAlloc, UcxRequest,
-        UcxStagingWait,
-    },
     Scheduler,
+    fabric::{
+        AllocFlushState, GetWait, OneSidedUcxAlloc, StagedGet, UcxAlloc, UcxRequest, UcxStagingWait,
+    },
 };
 
 #[derive(Clone)]
@@ -83,9 +82,9 @@ impl<T: Remote> UcxPutFuture<T> {
             src.len(),
             src.len() * std::mem::size_of::<T>()
         );
-        if let Some(request) =
-            unsafe { UcxAlloc::put_inner(&self.alloc, pe, self.offset, src.as_slice(), false, true) }
-        {
+        if let Some(request) = unsafe {
+            UcxAlloc::put_inner(&self.alloc, pe, self.offset, src.as_slice(), false, true)
+        } {
             self.requests.push(request);
         }
     }
@@ -174,14 +173,15 @@ impl<T: Remote> Future for UcxPutFuture<T> {
         *this.spawned = true;
         if !this.requests.is_empty() {
             let mut pending = false;
-            this.requests.retain_mut(|request| match request.poll_wait(cx) {
-                Poll::Pending => {
-                    pending = true;
-                    true
-                }
-                Poll::Ready(Ok(())) => false,
-                Poll::Ready(Err(e)) => panic!("ucx put failed: {:?}", e),
-            });
+            this.requests
+                .retain_mut(|request| match request.poll_wait(cx) {
+                    Poll::Pending => {
+                        pending = true;
+                        true
+                    }
+                    Poll::Ready(Ok(())) => false,
+                    Poll::Ready(Err(e)) => panic!("ucx put failed: {:?}", e),
+                });
             if pending {
                 // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
                 // lock, and otherwise trusts the ticket's registered waker -- don't hammer the
@@ -634,7 +634,9 @@ impl CommAllocRdma for UcxAlloc {
         // Waiting on the request only ensures the input buffer is free to reuse, not that the put has
         // completed on the remote side. Registered sources of at least UNMANAGED_NOWAIT_MIN_BYTES are not
         // even waited on: they must stay valid until the next `wait_all`, which drains the put.
-        let _ = unsafe { UcxAlloc::put_inner_unmanaged(&self, pe, offset, src.as_slice(), src.is_registered()) };
+        let _ = unsafe {
+            UcxAlloc::put_inner_unmanaged(&self, pe, offset, src.as_slice(), src.is_registered())
+        };
     }
     fn put_all<T: Remote>(
         &self,
@@ -706,7 +708,15 @@ impl CommAllocRdma for UcxAlloc {
             // Waiting on the request only ensures the input buffer is free to reuse, not that the put has
             // completed on the remote side. Registered sources of at least UNMANAGED_NOWAIT_MIN_BYTES are not
             // even waited on: they must stay valid until the next `wait_all`, which drains the put.
-            let _ = unsafe { UcxAlloc::put_inner_unmanaged(&self, pe, offset, src.as_slice(), src.is_registered()) };
+            let _ = unsafe {
+                UcxAlloc::put_inner_unmanaged(
+                    &self,
+                    pe,
+                    offset,
+                    src.as_slice(),
+                    src.is_registered(),
+                )
+            };
         }
     }
 
@@ -750,10 +760,7 @@ impl CommAllocRdma for UcxAlloc {
     ) -> RdmaGetBufferHandle<T> {
         trace!(
             "get buffer ucxalloc pe: {:?} index: {:?} num_elems: {:?} alloc {:?}",
-            pe,
-            offset,
-            len,
-            self
+            pe, offset, len, self
         );
         let local_op = self.direct_op(pe);
         UcxGetBufferFuture {
@@ -783,7 +790,16 @@ impl CommAllocRdma for UcxAlloc {
         len: usize,
     ) -> Vec<T> {
         let mut buf: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
-        let _ = unsafe { self.inner_get_staged(pe, offset, true, buf.as_mut_slice(), false, GetWait::Fallback) };
+        let _ = unsafe {
+            self.inner_get_staged(
+                pe,
+                offset,
+                true,
+                buf.as_mut_slice(),
+                false,
+                GetWait::Fallback,
+            )
+        };
         buf
     }
 
@@ -821,7 +837,16 @@ impl CommAllocRdma for UcxAlloc {
         mut dst: LamellarBuffer<T, B>,
     ) {
         let registered = dst.is_registered();
-        let _ = unsafe { self.inner_get_staged(pe, offset, true, dst.as_mut_slice(), registered, GetWait::Fallback) };
+        let _ = unsafe {
+            self.inner_get_staged(
+                pe,
+                offset,
+                true,
+                dst.as_mut_slice(),
+                registered,
+                GetWait::Fallback,
+            )
+        };
     }
     fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
@@ -946,7 +971,13 @@ impl CommAllocRdma for OneSidedUcxAlloc {
         // completed on the remote side. Registered sources of at least UNMANAGED_NOWAIT_MIN_BYTES are not
         // even waited on: they must stay valid until the next `wait_all`, which drains the put.
         let _ = unsafe {
-            UcxAlloc::put_inner_unmanaged(&self.alloc, pe, offset, src.as_slice(), src.is_registered())
+            UcxAlloc::put_inner_unmanaged(
+                &self.alloc,
+                pe,
+                offset,
+                src.as_slice(),
+                src.is_registered(),
+            )
         };
     }
     fn put_all<T: Remote>(
@@ -1061,7 +1092,16 @@ impl CommAllocRdma for OneSidedUcxAlloc {
             pe, self.remote_pe
         );
         let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
-        let _ = unsafe { self.alloc.inner_get_staged(pe, offset, true, dst.as_mut_slice(), false, GetWait::Fallback) };
+        let _ = unsafe {
+            self.alloc.inner_get_staged(
+                pe,
+                offset,
+                true,
+                dst.as_mut_slice(),
+                false,
+                GetWait::Fallback,
+            )
+        };
         dst
     }
 
@@ -1109,7 +1149,15 @@ impl CommAllocRdma for OneSidedUcxAlloc {
         );
         let registered = dst.is_registered();
         let _ = unsafe {
-            UcxAlloc::inner_get_staged(&self.alloc, pe, offset, true, dst.as_mut_slice(), registered, GetWait::Fallback)
+            UcxAlloc::inner_get_staged(
+                &self.alloc,
+                pe,
+                offset,
+                true,
+                dst.as_mut_slice(),
+                registered,
+                GetWait::Fallback,
+            )
         };
     }
     fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(

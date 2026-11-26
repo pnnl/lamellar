@@ -695,8 +695,7 @@ pub trait UnsafeCompareExchangeEpsilonOps<T: ElementComparePartialEqOps>:
         eps: T,
     ) -> Result<T, T> {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::compare_exchange_epsilon` carries over.
-        unsafe { self.compare_exchange_epsilon(index, current, new, eps) }
-            .block()
+        unsafe { self.compare_exchange_epsilon(index, current, new, eps) }.block()
     }
 
     /// This call performs a batched version of the [compare_exchange_epsilon][CompareExchangeEpsilonOps::compare_exchange_epsilon] function,

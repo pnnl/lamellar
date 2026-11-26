@@ -19,7 +19,7 @@ use crate::lamellae::{
     AllocationType, AtomicCompareExchangeOpHandle, LamellaeUtil, RdmaGetBufferHandle,
     RdmaGetIntoBufferHandle,
 };
-use crate::{memregion::*, LamellarEnv, LamellarTeam};
+use crate::{LamellarEnv, LamellarTeam, memregion::*};
 
 // use crate::active_messaging::AmDist;
 use core::marker::PhantomData;
@@ -246,13 +246,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
                 // writable through lazy registration and the distributed region lifetime. The address is only
                 // restored on its originating PE; the existing exposed-address boundary is unchanged. The world
                 // restriction and barrier preserve the underlying registration's collective participation.
-                let mr_t: MemoryRegion<T> = unsafe { MemoryRegion::try_new_external(
-                    ptr as *mut T,
-                    len,
-                    &team.scheduler,
-                    team.counters(),
-                    &team.lamellae,
-                ) }?;
+                let mr_t: MemoryRegion<T> = unsafe {
+                    MemoryRegion::try_new_external(
+                        ptr as *mut T,
+                        len,
+                        &team.scheduler,
+                        team.counters(),
+                        &team.lamellae,
+                    )
+                }?;
                 // SAFETY: rebinding the registration owner to u8 preserves its bytes and backing ownership;
                 // it creates no reference or initialized-byte copy. The Darc drop hook releases registration,
                 // not caller storage, whose lifetime remains the external constructor caller's responsibility.
@@ -844,7 +846,9 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: the unsafe caller arranges valid source/destination ranges, exclusion of conflicting accesses and
         // completion detection/retention. Forwarding preserves the existing unmanaged provider path; no managed
         // completion or extra ownership guarantee is introduced here.
-        unsafe { RTMemoryRegionRDMA::<T>::put_all_buffer_unmanaged(self, index, data.into()); }
+        unsafe {
+            RTMemoryRegionRDMA::<T>::put_all_buffer_unmanaged(self, index, data.into());
+        }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1013,7 +1017,9 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: the unsafe caller arranges valid source/destination ranges, exclusion of conflicting accesses and
         // completion detection/retention. Forwarding preserves the existing unmanaged provider path; no managed
         // completion or extra ownership guarantee is introduced here.
-        unsafe { RTMemoryRegionRDMA::<T>::get_into_buffer_unmanaged(self, pe, index, data); }
+        unsafe {
+            RTMemoryRegionRDMA::<T>::get_into_buffer_unmanaged(self, pe, index, data);
+        }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1220,7 +1226,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
-    pub unsafe fn atomic_fetch_add(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
+    pub unsafe fn atomic_fetch_add(
+        &self,
+        pe: usize,
+        index: usize,
+        val: T,
+    ) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
             self.sub_region_offset + index,
@@ -1262,7 +1273,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
-    pub unsafe fn atomic_fetch_bit_and(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
+    pub unsafe fn atomic_fetch_bit_and(
+        &self,
+        pe: usize,
+        index: usize,
+        val: T,
+    ) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
             self.sub_region_offset + index,
@@ -1304,7 +1320,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
-    pub unsafe fn atomic_fetch_bit_or(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
+    pub unsafe fn atomic_fetch_bit_or(
+        &self,
+        pe: usize,
+        index: usize,
+        val: T,
+    ) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
             self.sub_region_offset + index,
@@ -1346,7 +1367,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
-    pub unsafe fn atomic_fetch_bit_xor(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
+    pub unsafe fn atomic_fetch_bit_xor(
+        &self,
+        pe: usize,
+        index: usize,
+        val: T,
+    ) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
             self.sub_region_offset + index,
@@ -1386,7 +1412,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_store_blocking(&self, pe: usize, index: usize, val: T) {
-        self.mr.atomic_op_blocking(pe, self.sub_region_offset + index, AtomicOp::Write(Box::pin(val)))
+        self.mr.atomic_op_blocking(
+            pe,
+            self.sub_region_offset + index,
+            AtomicOp::Write(Box::pin(val)),
+        )
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1862,7 +1892,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
-    pub unsafe fn atomic_fetch_sub(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
+    pub unsafe fn atomic_fetch_sub(
+        &self,
+        pe: usize,
+        index: usize,
+        val: T,
+    ) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
             self.sub_region_offset + index,
@@ -2041,7 +2076,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// }
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
-    pub unsafe fn atomic_fetch_mul(&self, pe: usize, index: usize, val: T) -> AtomicFetchOpHandle<T> {
+    pub unsafe fn atomic_fetch_mul(
+        &self,
+        pe: usize,
+        index: usize,
+        val: T,
+    ) -> AtomicFetchOpHandle<T> {
         self.mr.atomic_fetch_op(
             pe,
             self.sub_region_offset + index,
@@ -2428,7 +2468,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::Min)
+        unsafe { self.collective_ops() }.reduce_all(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::Min,
+        )
     }
     /// Performs a collective all-reduce maximum over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2466,7 +2510,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::Max)
+        unsafe { self.collective_ops() }.reduce_all(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::Max,
+        )
     }
     /// Performs a collective all-reduce sum over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2504,7 +2552,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::Sum)
+        unsafe { self.collective_ops() }.reduce_all(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::Sum,
+        )
     }
     /// Performs a collective all-reduce product over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2542,7 +2594,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::Prod)
+        unsafe { self.collective_ops() }.reduce_all(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::Prod,
+        )
     }
     /// Performs a collective all-reduce bitwise OR over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2580,7 +2636,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::BitOr)
+        unsafe { self.collective_ops() }.reduce_all(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::BitOr,
+        )
     }
     /// Performs a collective all-reduce bitwise XOR over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2618,7 +2678,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::BitXor)
+        unsafe { self.collective_ops() }.reduce_all(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::BitXor,
+        )
     }
     /// Performs a collective all-reduce bitwise AND over `len` elements starting at `index`.
     /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2656,7 +2720,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all(self.sub_region_offset + index, len, ReduceOp::BitAnd)
+        unsafe { self.collective_ops() }.reduce_all(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::BitAnd,
+        )
     }
     /// Performs a collective all-reduce minimum, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2700,7 +2768,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Min, buffer)
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::Min,
+            buffer,
+        )
     }
     /// Performs a collective all-reduce maximum, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2744,7 +2817,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Max, buffer)
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::Max,
+            buffer,
+        )
     }
     /// Performs a collective all-reduce sum, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2788,7 +2866,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Sum, buffer)
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::Sum,
+            buffer,
+        )
     }
     /// Performs a collective all-reduce product, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2832,7 +2915,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::Prod, buffer)
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::Prod,
+            buffer,
+        )
     }
     /// Performs a collective all-reduce bitwise OR, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2876,7 +2964,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::BitOr, buffer)
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::BitOr,
+            buffer,
+        )
     }
     /// Performs a collective all-reduce bitwise XOR, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2920,7 +3013,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::BitXor, buffer)
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::BitXor,
+            buffer,
+        )
     }
     /// Performs a collective all-reduce bitwise AND, storing results into `buffer`.
     /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -2964,7 +3062,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_all_into_buffer(self.sub_region_offset + index, len, ReduceOp::BitAnd, buffer)
+        unsafe { self.collective_ops() }.reduce_all_into_buffer(
+            self.sub_region_offset + index,
+            len,
+            ReduceOp::BitAnd,
+            buffer,
+        )
     }
     /// Performs an in-place collective all-reduce minimum using `src_and_dst` as both source and destination.
     /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -3997,7 +4100,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.gather_all_into_buffer(self.sub_region_offset + index, len, buffer)
+        unsafe { self.collective_ops() }.gather_all_into_buffer(
+            self.sub_region_offset + index,
+            len,
+            buffer,
+        )
     }
     /// Performs a collective gather to a single PE.
     ///
@@ -4091,7 +4198,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.gather_into_buffer(self.sub_region_offset + index, len, root_or_buffer)
+        unsafe { self.collective_ops() }.gather_into_buffer(
+            self.sub_region_offset + index,
+            len,
+            root_or_buffer,
+        )
     }
     /// Broadcasts `len` elements starting at `index` from the root PE to all PEs.
     /// Returns a [`CollectiveAllToAllOpHandle`] that must be `block()`ed or `spawn()`ed.
@@ -4157,7 +4268,11 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.alltoall_into_buffer(self.sub_region_offset + index, len, buffer)
+        unsafe { self.collective_ops() }.alltoall_into_buffer(
+            self.sub_region_offset + index,
+            len,
+            buffer,
+        )
     }
     /// Performs a collective broadcast from a root PE.
     ///
@@ -4701,7 +4816,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::Min, index, len, buffer)
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(
+            ReduceOp::Min,
+            index,
+            len,
+            buffer,
+        )
     }
     /// Performs a collective reduce-scatter maximum, storing results into `buffer`.
     ///
@@ -4749,7 +4869,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::Max, index, len, buffer)
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(
+            ReduceOp::Max,
+            index,
+            len,
+            buffer,
+        )
     }
     /// Performs a collective reduce-scatter sum, storing results into `buffer`.
     ///
@@ -4797,7 +4922,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::Sum, index, len, buffer)
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(
+            ReduceOp::Sum,
+            index,
+            len,
+            buffer,
+        )
     }
     /// Performs a collective reduce-scatter product, storing results into `buffer`.
     ///
@@ -4845,7 +4975,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::Prod, index, len, buffer)
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(
+            ReduceOp::Prod,
+            index,
+            len,
+            buffer,
+        )
     }
     /// Performs a collective reduce-scatter bitwise OR, storing results into `buffer`.
     ///
@@ -4893,7 +5028,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::BitOr, index, len, buffer)
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(
+            ReduceOp::BitOr,
+            index,
+            len,
+            buffer,
+        )
     }
     /// Performs a collective reduce-scatter bitwise XOR, storing results into `buffer`.
     ///
@@ -4941,7 +5081,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::BitXor, index, len, buffer)
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(
+            ReduceOp::BitXor,
+            index,
+            len,
+            buffer,
+        )
     }
     /// Performs a collective reduce-scatter bitwise AND, storing results into `buffer`.
     ///
@@ -4989,7 +5134,12 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: this operation's caller provides initialized, valid collective storage, excludes
         // conflicting accesses and coordinates matching participation through completion. Only the
         // whole-backing descriptor construction is unsafe; the existing algorithm call stays outside it.
-        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(ReduceOp::BitAnd, index, len, buffer)
+        unsafe { self.collective_ops() }.reduce_scatter_into_buffer(
+            ReduceOp::BitAnd,
+            index,
+            len,
+            buffer,
+        )
     }
 
     /// Blocks until all outstanding RDMA operations issued by this PE on this memory region
@@ -5068,13 +5218,14 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: the caller supplies a valid stable source for this blocking call, valid pe/window bounds and
         // synchronized aliases. The raw descriptor borrows rather than owns that source; the parent offset and
         // existing .block() local source-consumption contract are unchanged, without promising remote visibility.
-        unsafe { self.mr
-            .put_buffer(
+        unsafe {
+            self.mr.put_buffer(
                 pe,
                 self.sub_region_offset + index,
                 MemregionRdmaInputInner::unregistered_raw(src, len),
-            ) }
-            .block();
+            )
+        }
+        .block();
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -5093,11 +5244,13 @@ impl<T: Remote> SharedMemoryRegion<T> {
         // SAFETY: the caller supplies valid pe/window bounds, excludes conflicting access and keeps src mapped,
         // initialized and unmodified until explicitly arranged completion. Neither the borrowed raw descriptor
         // nor this unmanaged delegation establishes ownership or a new completion guarantee.
-        unsafe { self.mr.put_buffer_unmanaged(
-            pe,
-            self.sub_region_offset + index,
-            MemregionRdmaInputInner::unregistered_raw(src, len),
-        ) };
+        unsafe {
+            self.mr.put_buffer_unmanaged(
+                pe,
+                self.sub_region_offset + index,
+                MemregionRdmaInputInner::unregistered_raw(src, len),
+            )
+        };
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -5125,8 +5278,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         let buf = unsafe { LamellarBuffer::from_unregistered_raw(dst, len, self.mr.rdma.clone()) };
         // SAFETY: the caller validates pe and source window bounds and excludes conflicting source writes;
         // the blocking lower receive finishes before the borrowed destination may be reused.
-        unsafe { self.mr
-            .blocking_get_into_buffer(pe, self.sub_region_offset + index, buf) };
+        unsafe {
+            self.mr
+                .blocking_get_into_buffer(pe, self.sub_region_offset + index, buf)
+        };
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -5146,8 +5301,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         let buf = unsafe { LamellarBuffer::from_unregistered_raw(dst, len, self.mr.rdma.clone()) };
         // SAFETY: the caller supplies valid pe/window bounds and stable source data and keeps dst live until
         // completion. Existing unmanaged provider dispatch/accounting and caller-managed lifetime remain unchanged.
-        unsafe { self.mr
-            .get_into_buffer_unmanaged(pe, self.sub_region_offset + index, buf) };
+        unsafe {
+            self.mr
+                .get_into_buffer_unmanaged(pe, self.sub_region_offset + index, buf)
+        };
     }
 }
 
@@ -5419,14 +5576,15 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
     unsafe fn put(&self, pe: usize, index: usize, data: T) -> RdmaHandle<T> {
         // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
         // typed operation retains the original arguments and adds the same subregion offset exactly once.
-        unsafe { self.mr
-            .put(pe, self.sub_region_offset + index, data) }
+        unsafe { self.mr.put(pe, self.sub_region_offset + index, data) }
     }
     unsafe fn put_blocking(&self, pe: usize, index: usize, data: T) {
         // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
         // typed operation retains the original arguments and adds the same subregion offset exactly once.
-        unsafe { self.mr
-            .put_blocking(pe, self.sub_region_offset + index, data) }
+        unsafe {
+            self.mr
+                .put_blocking(pe, self.sub_region_offset + index, data)
+        }
     }
     unsafe fn put_unmanaged(&self, pe: usize, index: usize, data: T) {
         self.mr
@@ -5442,8 +5600,7 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
     ) -> RdmaHandle<T> {
         // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
         // typed operation retains the original arguments and adds the same subregion offset exactly once.
-        unsafe { self.mr
-            .put_buffer(pe, self.sub_region_offset + index, data) }
+        unsafe { self.mr.put_buffer(pe, self.sub_region_offset + index, data) }
     }
     unsafe fn put_buffer_unmanaged(
         &self,
@@ -5459,8 +5616,7 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
     unsafe fn put_all(&self, index: usize, data: T) -> RdmaHandle<T> {
         // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
         // typed operation retains the original arguments and adds the same subregion offset exactly once.
-        unsafe { self.mr
-            .put_all(self.sub_region_offset + index, data) }
+        unsafe { self.mr.put_all(self.sub_region_offset + index, data) }
     }
     unsafe fn put_all_unmanaged(&self, index: usize, data: T) {
         self.mr
@@ -5475,8 +5631,7 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
     ) -> RdmaHandle<T> {
         // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
         // typed operation retains the original arguments and adds the same subregion offset exactly once.
-        unsafe { self.mr
-            .put_all_buffer(self.sub_region_offset + index, data) }
+        unsafe { self.mr.put_all_buffer(self.sub_region_offset + index, data) }
     }
     unsafe fn put_all_buffer_unmanaged(
         &self,
@@ -5492,14 +5647,12 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
     unsafe fn get(&self, pe: usize, index: usize) -> RdmaGetHandle<T> {
         // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
         // typed operation retains the original arguments and adds the same subregion offset exactly once.
-        unsafe { self.mr
-            .get(pe, self.sub_region_offset + index) }
+        unsafe { self.mr.get(pe, self.sub_region_offset + index) }
     }
     unsafe fn get_buffer(&self, pe: usize, index: usize, len: usize) -> RdmaGetBufferHandle<T> {
         // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
         // typed operation retains the original arguments and adds the same subregion offset exactly once.
-        unsafe { self.mr
-            .get_buffer(pe, self.sub_region_offset + index, len) }
+        unsafe { self.mr.get_buffer(pe, self.sub_region_offset + index, len) }
     }
     unsafe fn get_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
@@ -5509,8 +5662,10 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
     ) -> RdmaGetIntoBufferHandle<T, B> {
         // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
         // typed operation retains the original arguments and adds the same subregion offset exactly once.
-        unsafe { self.mr
-            .get_into_buffer(pe, self.sub_region_offset + index, data) }
+        unsafe {
+            self.mr
+                .get_into_buffer(pe, self.sub_region_offset + index, data)
+        }
     }
     unsafe fn get_into_buffer_unmanaged<B: AsLamellarBuffer<T>>(
         &self,
@@ -5520,8 +5675,10 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
     ) {
         // SAFETY: the trait caller arranges range/access validity and unmanaged completion/retention.
         // This is the original unmanaged route, with the same offset and no new completion guarantee.
-        unsafe { self.mr
-            .get_into_buffer_unmanaged(pe, self.sub_region_offset + index, data); }
+        unsafe {
+            self.mr
+                .get_into_buffer_unmanaged(pe, self.sub_region_offset + index, data);
+        }
     }
     // unsafe fn put_comm_slice(&self, pe: usize, index: usize, data: CommSlice<T>) -> RdmaHandle<T> {
     //     self.mr

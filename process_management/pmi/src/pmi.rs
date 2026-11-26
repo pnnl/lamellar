@@ -310,7 +310,6 @@ fn init() {
     );
 }
 
-
 #[test]
 fn put_get() {
     let pmi = PmiBuilder::init().unwrap();

@@ -8,20 +8,20 @@ use pin_project::{pin_project, pinned_drop};
 use tracing::trace;
 
 use crate::{
+    LamellarTask,
     active_messaging::AMCounters,
     lamellae::{
+        CommAllocAddr,
         comm::rdma::{
             CommAllocRdma, RdmaGetBufferFuture, RdmaGetBufferHandle, RdmaGetFuture, RdmaGetHandle,
             RdmaGetIntoBufferFuture, RdmaGetIntoBufferHandle, RdmaHandle, RdmaPutFuture, Remote,
         },
-        CommAllocAddr,
     },
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
     warnings::RuntimeWarning,
-    LamellarTask,
 };
 
-use super::{fabric::*, rofi::*, Scheduler};
+use super::{Scheduler, fabric::*, rofi::*};
 
 // Mirror libfabric_safe_basic_lamellae's structure: separate futures for put/get/get_buffer/get_into_buffer.
 
@@ -512,7 +512,10 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
                 // moving the enum would move the bytes being read), then keep it until a wait has completed the put.
                 let src = Box::new(src);
                 unsafe { rofi_c_put(src.as_slice(), dst, pe).expect("rofi_c_put failed") }
-                let heap = matches!(&*src, MemregionRdmaInputInner::ArcVec(_) | MemregionRdmaInputInner::Owned(_));
+                let heap = matches!(
+                    &*src,
+                    MemregionRdmaInputInner::ArcVec(_) | MemregionRdmaInputInner::Owned(_)
+                );
                 rofi_c_park(src, if heap { bytes } else { 0 });
             }
         } else {
@@ -597,7 +600,10 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
             }
         }
         if large {
-            let heap = matches!(&*src, MemregionRdmaInputInner::ArcVec(_) | MemregionRdmaInputInner::Owned(_));
+            let heap = matches!(
+                &*src,
+                MemregionRdmaInputInner::ArcVec(_) | MemregionRdmaInputInner::Owned(_)
+            );
             rofi_c_park(src, if heap { bytes } else { 0 });
         }
     }

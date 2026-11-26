@@ -15,7 +15,11 @@ use lamellar::{BroadcastInput, LamellarEnv, ScatterInput, StridedArch};
 
 #[lamellar::main]
 fn main() {
-    let len = std::env::args().nth(1).expect("len").parse::<usize>().unwrap();
+    let len = std::env::args()
+        .nth(1)
+        .expect("len")
+        .parse::<usize>()
+        .unwrap();
     let world = lamellar::LamellarWorldBuilder::new().build();
     let num_pes = world.num_pes();
     let my_pe = world.my_pe();
@@ -25,7 +29,10 @@ fn main() {
     eprintln!("[progress] world pe {}: creating the team", my_pe);
     let team = world.create_team_from_arch(StridedArch::new(1, 2, num_pes / 2));
     let rank = team.as_ref().and_then(|t| t.team_pe_id().ok());
-    eprintln!("[progress] world pe {}: team created, rank {:?}", my_pe, rank);
+    eprintln!(
+        "[progress] world pe {}: team created, rank {:?}",
+        my_pe, rank
+    );
     let mut success = true;
     let mut out = String::new();
 
@@ -36,9 +43,15 @@ fn main() {
         let root = size - 1; // a rank other than 0, which is also a world PE other than the lowest in the team
         let value = |i: usize, r: usize| ((i % 5 + 2) * (r + 1)) as i32;
 
-        eprintln!("[progress] rank {} (world pe {}): allocating the region", rank, my_pe);
+        eprintln!(
+            "[progress] rank {} (world pe {}): allocating the region",
+            rank, my_pe
+        );
         let region: SharedMemoryRegion<i32> = team.alloc_shared_mem_region::<i32>(n).block();
-        eprintln!("[progress] rank {} (world pe {}): region allocated", rank, my_pe);
+        eprintln!(
+            "[progress] rank {} (world pe {}): region allocated",
+            rank, my_pe
+        );
         unsafe {
             for (i, e) in region.as_mut_slice().iter_mut().enumerate() {
                 *e = value(i, rank);
@@ -54,11 +67,16 @@ fn main() {
         }
         macro_rules! record {
             ($name:expr, $v:expr) => {
-                out.push_str(&format!("{} rank={} (world pe {}) {:?}\n", $name, rank, my_pe, $v));
+                out.push_str(&format!(
+                    "{} rank={} (world pe {}) {:?}\n",
+                    $name, rank, my_pe, $v
+                ));
             };
         }
         let reduce_expected = |f: &dyn Fn(Vec<i32>) -> i32| -> Vec<i32> {
-            (0..len).map(|j| f((0..size).map(|r| value(j, r)).collect())).collect()
+            (0..len)
+                .map(|j| f((0..size).map(|r| value(j, r)).collect()))
+                .collect()
         };
 
         unsafe {
@@ -72,7 +90,9 @@ fn main() {
             record!("sum_all", sum);
             step!("gather_all");
             let gathered = region.gather_all(0, len).block();
-            let want: Vec<i32> = (0..size).flat_map(|r| (0..len).map(move |j| value(j, r))).collect();
+            let want: Vec<i32> = (0..size)
+                .flat_map(|r| (0..len).map(move |j| value(j, r)))
+                .collect();
             if gathered.as_slice() != want.as_slice() {
                 eprintln!("gather_all wrong on rank {}: {:?}", rank, gathered);
                 success = false;
@@ -84,7 +104,10 @@ fn main() {
             } else {
                 BroadcastInput::not_root(root)
             };
-            record!("broadcast_from_pe", region.broadcast_from_pe(bcast, len).block());
+            record!(
+                "broadcast_from_pe",
+                region.broadcast_from_pe(bcast, len).block()
+            );
             step!("scatter_from_pe");
             let scat = if rank == root {
                 ScatterInput::root(0)
@@ -94,7 +117,10 @@ fn main() {
             let scattered = region.scatter_from_pe(scat, len).block();
             let want: Vec<i32> = (0..len).map(|j| value(rank * len + j, root)).collect();
             if scattered.as_slice() != want.as_slice() {
-                eprintln!("scatter_from_pe wrong on rank {}: {:?} expected {:?}", rank, scattered, want);
+                eprintln!(
+                    "scatter_from_pe wrong on rank {}: {:?} expected {:?}",
+                    rank, scattered, want
+                );
                 success = false;
             }
             record!("scatter_from_pe", scattered);
@@ -102,14 +128,18 @@ fn main() {
             // the rooted and reduce-scatter ones (put/get on rofi_c)
             step!("sum_at_pe");
             let at = region.sum_at_pe(0, len, root).block();
-            if rank == root && at.as_deref() != Some(reduce_expected(&|v| v.iter().sum()).as_slice()) {
+            if rank == root
+                && at.as_deref() != Some(reduce_expected(&|v| v.iter().sum()).as_slice())
+            {
                 eprintln!("sum_at_pe wrong on the root: {:?}", at);
                 success = false;
             }
             record!("sum_at_pe", at);
             step!("gather_at_pe");
             let at = region.gather_at_pe(0, len, root).block();
-            let want: Vec<i32> = (0..size).flat_map(|r| (0..len).map(move |j| value(j, r))).collect();
+            let want: Vec<i32> = (0..size)
+                .flat_map(|r| (0..len).map(move |j| value(j, r)))
+                .collect();
             if rank == root && at.as_deref() != Some(want.as_slice()) {
                 eprintln!("gather_at_pe wrong on the root: {:?}", at);
                 success = false;
@@ -136,7 +166,10 @@ fn main() {
             team.barrier();
             let after = region.sum_all(0, len).block();
             if after.as_slice() != reduce_expected(&|v| v.iter().sum()).as_slice() {
-                eprintln!("sum_all after a throwaway team handle wrong on rank {}: {:?}", rank, after);
+                eprintln!(
+                    "sum_all after a throwaway team handle wrong on rank {}: {:?}",
+                    rank, after
+                );
                 success = false;
             }
             record!("sum_all_after_throwaway_handles", after);

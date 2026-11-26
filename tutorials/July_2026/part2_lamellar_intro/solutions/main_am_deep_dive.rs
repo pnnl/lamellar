@@ -1,6 +1,6 @@
 use lamellar::active_messaging::prelude::*;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[AmData(Debug, Clone)]
 struct SquareAm {
@@ -50,7 +50,11 @@ fn main() {
 
     for t in 0..num_threads {
         let start = t * chunk;
-        let end = if t == num_threads - 1 { data.len() } else { start + chunk };
+        let end = if t == num_threads - 1 {
+            data.len()
+        } else {
+            start + chunk
+        };
         let _ = world
             .spawn_am_local(LocalSumAm {
                 data: data.clone(),
@@ -62,5 +66,8 @@ fn main() {
     }
     world.wait_all(); // wait for every local AM to finish before reading `total`
 
-    println!("PE {my_pe}: partial total = {:?}", total.load(Ordering::Relaxed));
+    println!(
+        "PE {my_pe}: partial total = {:?}",
+        total.load(Ordering::Relaxed)
+    );
 }

@@ -1,4 +1,4 @@
-use crate::array::iterator::{distributed_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, distributed_iterator::*};
 
 /// `Map` is an iterator that applies a function to each element of the input iterator, transforming it into a new type.
 #[derive(Clone, Debug)]

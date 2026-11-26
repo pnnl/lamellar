@@ -31,7 +31,7 @@ fn main() {
         let array_size = 1000000;
         let array =
             AtomicArray::<usize>::new(world.clone(), array_size, Distribution::Block).block(); //non intrinsic atomic, non bitwise
-                                                                                               //create vec of random indices between 0 & 1000000
+        //create vec of random indices between 0 & 1000000
         let mut rng = rand::rng();
         let indices = (0..10_000_000)
             .map(|_| rng.random_range(0..array_size))

@@ -1,4 +1,4 @@
-use crate::array::iterator::{distributed_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, distributed_iterator::*};
 
 /// `Filter` is an iterator that filters elements from the input iterator based on a predicate function.
 #[derive(Clone, Debug)]

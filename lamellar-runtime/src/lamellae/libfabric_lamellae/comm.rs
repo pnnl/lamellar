@@ -1,19 +1,18 @@
 use crate::{
-    config,
+    Backend, config,
     lamellae::{
-        comm::{background_progress_due, AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown},
         AllocationType, CollectiveOpKind,
+        comm::{AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown, background_progress_due},
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
-    Backend,
 };
 
-use super::{fabric::*, CommandQueue};
+use super::{CommandQueue, fabric::*};
 
 use tracing::trace;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Debug)]
 pub(crate) struct LibfabricComm {
@@ -64,7 +63,9 @@ impl LibfabricComm {
         );
         let mut initial_pool = BTreeAlloc::new("libfabric_basic_rt_mem".to_string());
         initial_pool.init(alloc_info.start(), total_mem);
-        ofi.runtime_allocs.write().push((alloc_info.clone(), initial_pool));
+        ofi.runtime_allocs
+            .write()
+            .push((alloc_info.clone(), initial_pool));
 
         let lib_fabric_comm = LibfabricComm {
             ofi: ofi.clone(),
@@ -161,7 +162,11 @@ impl Drop for LibfabricComm {
             );
         }
         if self.ofi.runtime_allocs.read().len() > 1 {
-            println!("[LAMELLAR INFO] {:?} additional rt memory pools were allocated, performance may be increased using a larger initial pool, set using the LAMELLAR_HEAP_SIZE envrionment variable. Current initial size = {:?}",self.ofi.runtime_allocs.read().len()-1, HEAP_SIZE.load(Ordering::SeqCst));
+            println!(
+                "[LAMELLAR INFO] {:?} additional rt memory pools were allocated, performance may be increased using a larger initial pool, set using the LAMELLAR_HEAP_SIZE envrionment variable. Current initial size = {:?}",
+                self.ofi.runtime_allocs.read().len() - 1,
+                HEAP_SIZE.load(Ordering::SeqCst)
+            );
             self.print_pools();
         }
         let fallbacks = self.ofi.staging_fallbacks();

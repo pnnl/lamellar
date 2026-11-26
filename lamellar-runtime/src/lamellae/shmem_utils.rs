@@ -83,7 +83,12 @@ impl ShmemSegment {
     /// before any owner drops its segment: the kernel's `xpmem_remove` then finds no attachments left to clear.
     pub(crate) fn release_peer(&self) {
         #[cfg(feature = "enable-xpmem")]
-        if let Backing::XpmemPeer { att, apid, released } = &self.backing {
+        if let Backing::XpmemPeer {
+            att,
+            apid,
+            released,
+        } = &self.backing
+        {
             if !released.swap(true, std::sync::atomic::Ordering::SeqCst) {
                 unsafe {
                     lamellar_xpmem_sys::xpmem_detach(*att);
@@ -98,7 +103,11 @@ impl Drop for Backing {
     fn drop(&mut self) {
         #[cfg(feature = "enable-xpmem")]
         match self {
-            Backing::XpmemOwner { map, map_len, segid } => {
+            Backing::XpmemOwner {
+                map,
+                map_len,
+                segid,
+            } => {
                 // stop exporting, then free the pages (the UCX registration of this range was already dropped: `mem`
                 // is declared before the segments in UcxAlloc)
                 unsafe {
@@ -108,7 +117,11 @@ impl Drop for Backing {
                     libc::munmap((*map).cast::<libc::c_void>(), *map_len);
                 }
             }
-            Backing::XpmemPeer { att, apid, released } => {
+            Backing::XpmemPeer {
+                att,
+                apid,
+                released,
+            } => {
                 if !released.swap(true, std::sync::atomic::Ordering::SeqCst) {
                     unsafe {
                         lamellar_xpmem_sys::xpmem_detach(*att);
@@ -118,7 +131,13 @@ impl Drop for Backing {
             }
             _ => {}
         }
-        if let Backing::Memfd { map, map_len, fd, side } = self {
+        if let Backing::Memfd {
+            map,
+            map_len,
+            fd,
+            side,
+        } = self
+        {
             unsafe {
                 libc::munmap((*map).cast::<libc::c_void>(), *map_len);
                 if let Some(fd) = fd.take() {
@@ -174,7 +193,11 @@ fn posix_fits(size: usize) -> bool {
 
 #[cfg(feature = "enable-xpmem")]
 fn xpmem_usable() -> bool {
-    std::fs::OpenOptions::new().read(true).write(true).open("/dev/xpmem").is_ok()
+    std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/xpmem")
+        .is_ok()
         && unsafe { lamellar_xpmem_sys::xpmem_version() } >= 0
 }
 
@@ -219,7 +242,9 @@ pub(crate) fn attach_shmem_segment(
     match backing_kind() {
         Kind::Posix => attach_posix(job_id, size, align, id, header, create),
         // (`Kind::Xpmem` only gets here for callers that cannot use xpmem, e.g. the plain shmem lamellae: same as `Auto`)
-        Kind::Auto | Kind::Xpmem if posix_fits(size) => attach_posix(job_id, size, align, id, header, create),
+        Kind::Auto | Kind::Xpmem if posix_fits(size) => {
+            attach_posix(job_id, size, align, id, header, create)
+        }
         // `Kind::Xpmem` never gets here: callers check `use_xpmem()` and use `create_xpmem_segment` /
         // `attach_xpmem_peer`, which need the key exchange; this is only the memfd/posix side-file path.
         _ => attach_memfd(job_id, size, align, id, header, create),
@@ -254,7 +279,11 @@ pub(crate) fn create_xpmem_segment(size: usize) -> (ShmemSegment, u64) {
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
     let len = size.max(1).div_ceil(page) * page;
     let huge = size >= HUGE;
-    let (len, align) = if huge { (len.div_ceil(HUGE) * HUGE, HUGE) } else { (len, 0) };
+    let (len, align) = if huge {
+        (len.div_ceil(HUGE) * HUGE, HUGE)
+    } else {
+        (len, 0)
+    };
     let raw = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
@@ -266,7 +295,10 @@ pub(crate) fn create_xpmem_segment(size: usize) -> (ShmemSegment, u64) {
         )
     };
     if raw == libc::MAP_FAILED {
-        panic!("unable to allocate {len} bytes for an xpmem segment: {}", std::io::Error::last_os_error());
+        panic!(
+            "unable to allocate {len} bytes for an xpmem segment: {}",
+            std::io::Error::last_os_error()
+        );
     }
     let map = if huge {
         let start = (raw as usize).div_ceil(HUGE) * HUGE;
@@ -285,7 +317,14 @@ pub(crate) fn create_xpmem_segment(size: usize) -> (ShmemSegment, u64) {
     } else {
         raw.cast::<u8>()
     };
-    let segid = unsafe { xpmem_make(map.cast(), len, XPMEM_PERMIT_MODE as i32, 0o600usize as *mut _) };
+    let segid = unsafe {
+        xpmem_make(
+            map.cast(),
+            len,
+            XPMEM_PERMIT_MODE as i32,
+            0o600usize as *mut _,
+        )
+    };
     let token = if segid == -1 {
         eprintln!(
             "lamellar: xpmem_make failed ({}); same-node peers will use UCX for this PE",
@@ -297,7 +336,11 @@ pub(crate) fn create_xpmem_segment(size: usize) -> (ShmemSegment, u64) {
     };
     let seg = ShmemSegment {
         base_addr: map,
-        backing: Backing::XpmemOwner { map, map_len: len, segid },
+        backing: Backing::XpmemOwner {
+            map,
+            map_len: len,
+            segid,
+        },
         len: size,
     };
     (seg, token)
@@ -316,7 +359,9 @@ pub(crate) fn attach_xpmem_peer(token: u64, size: usize, pe: usize) -> Option<Sh
             let mut w = WARNED.lock().unwrap();
             if !w.contains(&pe) {
                 w.push(pe);
-                eprintln!("lamellar: xpmem attach to PE {pe} failed ({e}); reaching it through UCX");
+                eprintln!(
+                    "lamellar: xpmem attach to PE {pe} failed ({e}); reaching it through UCX"
+                );
             }
             None
         }
@@ -338,7 +383,12 @@ fn try_attach_xpmem(token: u64, size: usize) -> Result<ShmemSegment, String> {
     }
     let err = || std::io::Error::last_os_error().to_string();
     unsafe {
-        let apid = xpmem_get(segid, XPMEM_RDWR as i32, XPMEM_PERMIT_MODE as i32, std::ptr::null_mut());
+        let apid = xpmem_get(
+            segid,
+            XPMEM_RDWR as i32,
+            XPMEM_PERMIT_MODE as i32,
+            std::ptr::null_mut(),
+        );
         if apid == -1 {
             return Err(format!("xpmem_get: {}", err()));
         }
@@ -348,7 +398,15 @@ fn try_attach_xpmem(token: u64, size: usize) -> Result<ShmemSegment, String> {
             xpmem_release(apid);
             return Err(format!("xpmem_attach: {e}"));
         }
-        Ok(ShmemSegment { base_addr: att.cast::<u8>(), backing: Backing::XpmemPeer { att, apid, released: Default::default() }, len: size })
+        Ok(ShmemSegment {
+            base_addr: att.cast::<u8>(),
+            backing: Backing::XpmemPeer {
+                att,
+                apid,
+                released: Default::default(),
+            },
+            len: size,
+        })
     }
 }
 
@@ -401,7 +459,10 @@ fn attach_memfd(
             )
         };
         if p == libc::MAP_FAILED {
-            panic!("unable to map shared segment {key}: {}", std::io::Error::last_os_error());
+            panic!(
+                "unable to map shared segment {key}: {}",
+                std::io::Error::last_os_error()
+            );
         }
         p.cast::<u8>()
     };
@@ -410,10 +471,16 @@ fn attach_memfd(
         let cname = std::ffi::CString::new(key.clone()).unwrap();
         let fd = unsafe { libc::memfd_create(cname.as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
-            panic!("memfd_create failed for {key}: {}", std::io::Error::last_os_error());
+            panic!(
+                "memfd_create failed for {key}: {}",
+                std::io::Error::last_os_error()
+            );
         }
         if unsafe { libc::ftruncate(fd, total as libc::off_t) } != 0 {
-            panic!("ftruncate of memfd {key} to {total} bytes failed: {}", std::io::Error::last_os_error());
+            panic!(
+                "ftruncate of memfd {key} to {total} bytes failed: {}",
+                std::io::Error::last_os_error()
+            );
         }
         let map = map_fd(fd);
         unsafe {
@@ -423,7 +490,8 @@ fn attach_memfd(
         let tmp = PathBuf::from(format!("{}.tmp", side.display()));
         std::fs::write(&tmp, format!("{} {}\n", std::process::id(), fd))
             .unwrap_or_else(|e| panic!("unable to write side file {:?}: {e}", tmp));
-        std::fs::rename(&tmp, &side).unwrap_or_else(|e| panic!("unable to publish {:?}: {e}", side));
+        std::fs::rename(&tmp, &side)
+            .unwrap_or_else(|e| panic!("unable to publish {:?}: {e}", side));
         (map, Some(fd), Some(side))
     } else {
         let start = std::time::Instant::now();
@@ -437,7 +505,10 @@ fn attach_memfd(
                 }
             }
             if start.elapsed().as_secs() > 120 {
-                panic!("timed out waiting for the owner of shared segment {key} to publish {:?}", side);
+                panic!(
+                    "timed out waiting for the owner of shared segment {key} to publish {:?}",
+                    side
+                );
             }
             std::thread::sleep(std::time::Duration::from_micros(200));
         };
@@ -457,7 +528,12 @@ fn attach_memfd(
     let base_addr = unsafe { map.add(std::mem::size_of::<usize>() + padding) };
     ShmemSegment {
         base_addr,
-        backing: Backing::Memfd { map, map_len: total, fd, side: side_owned },
+        backing: Backing::Memfd {
+            map,
+            map_len: total,
+            fd,
+            side: side_owned,
+        },
         len: size,
     }
 }
@@ -562,7 +638,10 @@ mod header_padding_tests {
         for align in [1usize, 2, 4, 8, 16, 32, 64, 128, 256, 4096] {
             let padding = header_padding(align);
             assert_eq!((header + padding) % align, 0, "align {align}");
-            assert!(padding < align.max(1), "align {align}: padding {padding} wastes a whole alignment unit");
+            assert!(
+                padding < align.max(1),
+                "align {align}: padding {padding} wastes a whole alignment unit"
+            );
         }
     }
 

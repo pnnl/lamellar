@@ -1,3 +1,5 @@
+use crate::ContextType;
+use crate::SyncSend;
 use crate::cq::ReadCq;
 use crate::cq::SingleCompletion;
 use crate::cq::WaitCq;
@@ -5,16 +7,14 @@ use crate::domain::{DomainBase, DomainImplBase};
 use crate::fid::AsTypedFid;
 use crate::fid::BorrowedTypedFid;
 use crate::fid::CqRawFid;
-use crate::ContextType;
-use crate::SyncSend;
+use crate::{Context, MyRc};
 use crate::{
+    MappedAddress,
     cq::{
         Completion, CompletionError, CompletionQueueAttr, CompletionQueueBase, CompletionQueueImpl,
     },
     error::Error,
-    MappedAddress,
 };
-use crate::{Context, MyRc};
 #[cfg(feature = "use-async-std")]
 use async_io::{Async, Readable};
 use std::pin::Pin;
@@ -315,29 +315,24 @@ impl AsyncFid for AsyncCompletionQueueImpl {
                 ._domain_rc
                 .fabric_impl()
                 .trywait(async_cq.get_ref()),
-            AsyncCompletionQueueImplBase::SpinningCQ(cq) => {
-                cq._domain_rc.fabric_impl().trywait(cq)
-            }
+            AsyncCompletionQueueImplBase::SpinningCQ(cq) => cq._domain_rc.fabric_impl().trywait(cq),
         }
     }
 }
 
 impl AsyncWaitCq for CompletionQueue<AsyncCompletionQueueImpl> {
-
     fn progress(&self) -> Result<(), Error> {
         if let Err(err) = self.inner.read(0) {
             if !matches!(err.kind, crate::error::ErrorKind::TryAgain) {
                 Err(err)
-            }
-            else {
+            } else {
                 Ok(())
             }
-        }
-        else {
+        } else {
             Ok(())
         }
     }
-    
+
     fn wait_for_ctx_async<'a>(&'a self, ctx: &'a mut Context) -> AsyncTransferCq<'a> {
         self.inner.wait_for_ctx_async(ctx)
     }
@@ -1001,9 +996,10 @@ impl<'a> Future for CqAsyncReadOwned<'a> {
                                     cx.waker().wake_by_ref();
                                     return std::task::Poll::Pending;
                                 }
-                            }
-                            else {
-                                return std::task::Poll::Ready(Err(Error::from_err_code(error.c_err)));
+                            } else {
+                                return std::task::Poll::Ready(Err(Error::from_err_code(
+                                    error.c_err,
+                                )));
                             }
                         } else {
                             // println!("Will continue");
@@ -1032,8 +1028,7 @@ impl<'a> Future for CqAsyncReadOwned<'a> {
                             // inject-class write) never registered a context, so
                             // there is no owner to route this completion to; drop
                             // it instead of dereferencing a null pointer.
-                            match (d.op_context() as *mut std::ffi::c_void
-                                as *mut crate::Context1)
+                            match (d.op_context() as *mut std::ffi::c_void as *mut crate::Context1)
                                 .as_mut()
                             {
                                 None => {
@@ -1053,8 +1048,7 @@ impl<'a> Future for CqAsyncReadOwned<'a> {
                             }
                         }
                         ContextType::Context2(_) => {
-                            match (d.op_context() as *mut std::ffi::c_void
-                                as *mut crate::Context2)
+                            match (d.op_context() as *mut std::ffi::c_void as *mut crate::Context2)
                                 .as_mut()
                             {
                                 None => {

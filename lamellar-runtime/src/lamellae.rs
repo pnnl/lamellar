@@ -272,14 +272,16 @@ impl SerializedData {
 
 impl std::fmt::Debug for SerializedData {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "SeralizedData addr: {:x} relative addr {:?} len {:?} data {:?} data_len {:?} alloc_size {:?}",
-
+        write!(
+            f,
+            "SeralizedData addr: {:x} relative addr {:?} len {:?} data {:?} data_len {:?} alloc_size {:?}",
             self.alloc.comm_addr(),
             self.ser_data_bytes.as_ptr(),
             self.ser_data_bytes.len(),
             self.payload_bytes.as_ptr(),
             self.payload_bytes.len(),
-            self.alloc.num_bytes())
+            self.alloc.num_bytes()
+        )
     }
 }
 
@@ -421,7 +423,12 @@ impl Lamellae {
     /// `fill` encodes it in place. Hands `fill` back if the backend has no stream or no
     /// room for it right now.
     #[inline(always)]
-    pub(crate) fn stream_write<F: FnOnce(&mut [u8])>(&self, dst: usize, len: usize, fill: F) -> Result<(), F> {
+    pub(crate) fn stream_write<F: FnOnce(&mut [u8])>(
+        &self,
+        dst: usize,
+        len: usize,
+        fill: F,
+    ) -> Result<(), F> {
         match self {
             Lamellae::Shmem(shmem) => shmem.stream_write(dst, len, fill),
             _ => {
@@ -471,7 +478,9 @@ impl LamellaeUtil for Lamellae {
             #[cfg(feature = "enable-libfabric")]
             Lamellae::Libfabric(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             #[cfg(feature = "enable-libfabric-safe-basic")]
-            Lamellae::LibfabricSafeBasic(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            Lamellae::LibfabricSafeBasic(l) => {
+                LamellaeUtil::send_to_pes_async(l, pe, team, data).await
+            }
             #[cfg(feature = "enable-ucx-basic")]
             Lamellae::UcxBasic(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             #[cfg(feature = "enable-ucx")]
@@ -491,7 +500,9 @@ impl LamellaeUtil for Lamellae {
             #[cfg(feature = "enable-libfabric")]
             Lamellae::Libfabric(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             #[cfg(feature = "enable-libfabric-safe-basic")]
-            Lamellae::LibfabricSafeBasic(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            Lamellae::LibfabricSafeBasic(l) => {
+                LamellaeUtil::send_vec_to_pe_async(l, pe, data).await
+            }
             #[cfg(feature = "enable-ucx-basic")]
             Lamellae::UcxBasic(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             #[cfg(feature = "enable-ucx")]
@@ -586,7 +597,9 @@ pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> Lamellae
         Backend::LibfabricSafeBasic => {
             let provider = config().rofi_provider.clone();
             let domain = config().rofi_domain.clone();
-            LamellaeBuilder::LibfabricSafeBasicBuilder(LibfabricSafeBasicBuilder::new(&provider, &domain))
+            LamellaeBuilder::LibfabricSafeBasicBuilder(LibfabricSafeBasicBuilder::new(
+                &provider, &domain,
+            ))
         }
         #[cfg(feature = "enable-ucx-basic")]
         Backend::UcxBasic => LamellaeBuilder::UcxBasicBuilder(UcxBasicBuilder::new()),

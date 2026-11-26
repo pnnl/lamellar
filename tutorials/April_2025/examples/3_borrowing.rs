@@ -1,43 +1,40 @@
-
-fn owned_vec(data: Vec<u32>) ->  Vec<u32>{
+fn owned_vec(data: Vec<u32>) -> Vec<u32> {
     data.push(10);
-    println!("owned vec {data} len: {}",data.len());
-    
+    println!("owned vec {data} len: {}", data.len());
+
     data
 }
 
-fn borrowed_vec(data: &Vec<u32>){
+fn borrowed_vec(data: &Vec<u32>) {
     data.push(10);
-    println!("borrow vec {data} len {}",data.len());
-    
+    println!("borrow vec {data} len {}", data.len());
 }
 
-fn slice(data: &[u32]){
+fn slice(data: &[u32]) {
     data.push(10);
-    println!("slice {data} len {}",data.len());
-    
+    println!("slice {data} len {}", data.len());
 }
 
-fn main(){
-    let data = vec![1,2,3,4,5];
+fn main() {
+    let data = vec![1, 2, 3, 4, 5];
     owned_vec(data);
     borrowed_vec(&data);
     slice(&data);
-    println!("data {data} len: {}",data.len())
+    println!("data {data} len: {}", data.len())
 }
 
 //--- Attempt one ---//
 // fn owned_vec(mut data: Vec<u32>) ->  Vec<u32>{
 //     data.push(10);
 //     println!("owned vec {data:?} len: {}",data.len());
-    
+
 //     data
 // }
 
 // fn borrowed_vec(data: &mut Vec<u32>){
 //     data.push(10);
 //     println!("borrow vec {data:?} len {}",data.len());
-    
+
 // }
 
 // fn slice(data: &mut [u32]){
@@ -57,14 +54,14 @@ fn main(){
 // fn owned_vec(mut data: Vec<u32>) ->  Vec<u32>{
 //     data.push(10);
 //     println!("owned vec {data:?} len: {}",data.len());
-    
+
 //     data
 // }
 
 // fn borrowed_vec(data: &mut Vec<u32>){
 //     data.push(10);
 //     println!("borrow vec {data:?} len {}",data.len());
-    
+
 // }
 
 // fn slice(data: &mut [u32]){
@@ -86,14 +83,14 @@ fn main(){
 // fn owned_vec(mut data: Vec<u32>) ->  Vec<u32>{
 //     data.push(10);
 //     println!("owned vec {data:?} len: {}",data.len());
-    
+
 //     data
 // }
 
 // fn borrowed_vec(data: &mut Vec<u32>){
 //     data.push(10);
 //     println!("borrow vec {data:?} len {}",data.len());
-    
+
 // }
 
 // fn slice(data: &mut [u32]){

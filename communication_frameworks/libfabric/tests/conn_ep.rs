@@ -1,4 +1,3 @@
-
 pub mod sync_;
 #[cfg(test)]
 pub mod sync_conn_ep {
@@ -8,12 +7,22 @@ pub mod sync_conn_ep {
 
     #[test]
     fn handshake_connected0() {
-        handshake(None, true, "handshake_connected0", Some(InfoCaps::new().msg()));
+        handshake(
+            None,
+            true,
+            "handshake_connected0",
+            Some(InfoCaps::new().msg()),
+        );
     }
 
     #[test]
     fn handshake_connected1() {
-        handshake(None, false, "handshake_connected0", Some(InfoCaps::new().msg()));
+        handshake(
+            None,
+            false,
+            "handshake_connected0",
+            Some(InfoCaps::new().msg()),
+        );
     }
 }
 
@@ -28,11 +37,21 @@ pub mod async_conn_ep {
 
     #[test]
     fn async_handshake_connected0() {
-        handshake(None, true, "handshake_connected0", Some(InfoCaps::new().msg()));
+        handshake(
+            None,
+            true,
+            "handshake_connected0",
+            Some(InfoCaps::new().msg()),
+        );
     }
 
     #[test]
     fn async_handshake_connected1() {
-        handshake(None, false, "handshake_connected0", Some(InfoCaps::new().msg()));
+        handshake(
+            None,
+            false,
+            "handshake_connected0",
+            Some(InfoCaps::new().msg()),
+        );
     }
 }

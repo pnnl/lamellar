@@ -1,21 +1,20 @@
 use crate::{
-    config,
+    Backend, config,
     lamellae::{
+        AllocationType,
         comm::atomic::AtomicOp,
         comm::{CollectiveOpKind, CommInfo, CommMem, CommProgress, CommShutdown},
-        AllocationType,
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
-    Backend,
 };
 
-use super::{fabric::*, rofi::*, CommandQueue};
+use super::{CommandQueue, fabric::*, rofi::*};
 
 use parking_lot::RwLock;
 use tracing::trace;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Debug)]
 pub(crate) struct RofiCComm {
@@ -137,7 +136,11 @@ impl Drop for RofiCComm {
             println!("dropping rofi_c -- memory in use {:?}", self.mem_occupied());
         }
         if self.runtime_allocs.read().len() > 1 {
-            println!("[LAMELLAR INFO] {:?} additional rt memory pools were allocated, performance may be increased using a larger initial pool, set using the LAMELLAR_HEAP_SIZE envrionment variable. Current initial size = {:?}",self.runtime_allocs.read().len()-1, HEAP_SIZE.load(Ordering::SeqCst));
+            println!(
+                "[LAMELLAR INFO] {:?} additional rt memory pools were allocated, performance may be increased using a larger initial pool, set using the LAMELLAR_HEAP_SIZE envrionment variable. Current initial size = {:?}",
+                self.runtime_allocs.read().len() - 1,
+                HEAP_SIZE.load(Ordering::SeqCst)
+            );
             self.print_pools();
         }
         self.runtime_allocs.write().clear();

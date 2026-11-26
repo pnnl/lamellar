@@ -7,9 +7,9 @@ pub struct Zip<A, B> {
 }
 
 impl<A: InnerIter, B: InnerIter> InnerIter for Zip<A, B> {
-fn lock_if_needed(&self, _s: Sealed) -> Option<IterLockFuture> {
-            None
-        }
+    fn lock_if_needed(&self, _s: Sealed) -> Option<IterLockFuture> {
+        None
+    }
     fn iter_clone(&self, _s: Sealed) -> Self {
         Zip {
             a: self.a.clone(),
@@ -77,7 +77,7 @@ where
     type Array = <A as DistributedIterator>::Array;
     fn init(&self, start_i: usize, cnt: usize, _s: Sealed) -> Zip<A, B> {
         // println!("init zip start_i: {:?} cnt {:?} end_i {:?}",start_i, cnt, start_i+cnt );
-        Zip::new(self.a.init(start_i, cnt,_s), self.b.init(start_i, cnt,_s))
+        Zip::new(self.a.init(start_i, cnt, _s), self.b.init(start_i, cnt, _s))
     }
     fn array(&self) -> Self::Array {
         self.a.array()

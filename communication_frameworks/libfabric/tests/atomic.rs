@@ -1,13 +1,17 @@
 pub mod sync_;
 #[cfg(test)]
 pub mod sync_atomic {
-    use libfabric::{cq::{ReadCq, WaitCq}, enums::AtomicOp, infocapsoptions::InfoCaps, iovec::{Ioc, RemoteMemAddrAtomicVec}, msg::{MsgAtomic, MsgAtomicConnected}};
+    use libfabric::{
+        cq::{ReadCq, WaitCq},
+        enums::AtomicOp,
+        infocapsoptions::InfoCaps,
+        iovec::{Ioc, RemoteMemAddrAtomicVec},
+        msg::{MsgAtomic, MsgAtomicConnected},
+    };
 
-    use crate::sync_::tests::{handshake, handshake_connectionless, Either};
-
+    use crate::sync_::tests::{Either, handshake, handshake_connectionless};
 
     // use crate::sync_::{handshake, handshake_connectionless, Either};
-
 
     fn atomic(server: bool, name: &str, connected: bool) {
         println!("Staring atomic");
@@ -17,9 +21,8 @@ pub mod sync_atomic {
             handshake_connectionless(None, server, name, Some(InfoCaps::new().msg().atomic()))
         };
 
-
         ofi.exchange_keys();
-        
+
         {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
             if server {
@@ -86,7 +89,6 @@ pub mod sync_atomic {
                 Ioc::from_slice(&reg_mem[256..512]),
             ];
 
-
             let borrow = ofi.mr.borrow();
             let mr = borrow.as_ref().unwrap();
 
@@ -115,7 +117,7 @@ pub mod sync_atomic {
             ofi.cq_type.rx_cq().sread(1, -1).unwrap();
             assert_eq!(&ofi.reg_mem.borrow()[..512], &expected[..512]);
             // Send completion ack
-            ofi.reg_mem.borrow_mut().iter_mut().for_each(|v| *v= 1);
+            ofi.reg_mem.borrow_mut().iter_mut().for_each(|v| *v = 1);
             // reg_mem = vec![1; 1024 * 2];
 
             ofi.send(512..1024, None, false);
@@ -129,7 +131,7 @@ pub mod sync_atomic {
             ofi.send(512..1024, None, false);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
 
-            expected = vec![2;1024*2];
+            expected = vec![2; 1024 * 2];
             // Recv a completion ack
             ofi.recv(512..1024, false);
             ofi.cq_type.rx_cq().sread(1, -1).unwrap();
@@ -140,7 +142,7 @@ pub mod sync_atomic {
             ofi.recv(512..1024, false);
             ofi.cq_type.rx_cq().sread(1, -1).unwrap();
             assert_eq!(&ofi.reg_mem.borrow()[..512], &expected[..512]);
-            
+
             // Send completion ack
             ofi.send(512..1024, None, false);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
@@ -158,7 +160,6 @@ pub mod sync_atomic {
     //     atomic(false, "conn_atomic0", true);
     // }
 
-
     #[test]
     fn atomic0() {
         atomic(true, "atomic0", false);
@@ -169,8 +170,6 @@ pub mod sync_atomic {
         atomic(false, "atomic0", false);
     }
 
-
-
     fn atomicmsg(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().atomic()))
@@ -179,7 +178,7 @@ pub mod sync_atomic {
         };
 
         ofi.exchange_keys();
-        
+
         {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
             if server {
@@ -190,7 +189,6 @@ pub mod sync_atomic {
         }
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
-
 
         let descs = [mr.descriptor(), mr.descriptor()];
         let mapped_addr = ofi.mapped_addr.clone();
@@ -230,7 +228,7 @@ pub mod sync_atomic {
                     &mut ctx,
                 ))
             };
-            
+
             ofi.atomicmsg(&msg);
             ofi.cq_type.tx_cq().sread(1, -1).unwrap();
 
@@ -281,13 +279,16 @@ pub mod async_;
 
 #[cfg(any(feature = "use-async-std", feature = "use-tokio"))]
 pub mod async_atomic {
-    use libfabric::{enums::AtomicOp, infocapsoptions::InfoCaps, iovec::{Ioc, RemoteMemAddrAtomicVec}, msg::{MsgAtomic, MsgAtomicConnected}};
+    use libfabric::{
+        enums::AtomicOp,
+        infocapsoptions::InfoCaps,
+        iovec::{Ioc, RemoteMemAddrAtomicVec},
+        msg::{MsgAtomic, MsgAtomicConnected},
+    };
 
-    use crate::async_::{handshake, handshake_connectionless, Either};
-
+    use crate::async_::{Either, handshake, handshake_connectionless};
 
     fn atomic(server: bool, name: &str, connected: bool) {
-
         let mut ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().atomic()))
         } else {
@@ -295,7 +296,6 @@ pub mod async_atomic {
         };
 
         ofi.exchange_keys();
-
 
         {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
@@ -337,11 +337,7 @@ pub mod async_atomic {
 
             // ofi.atomic(&reg_mem[..512], 0, desc, AtomicOp::Lxor);
 
-            ofi.atomic(
-                0..512,
-                0,
-                AtomicOp::AtomicWrite,
-            );
+            ofi.atomic(0..512, 0, AtomicOp::AtomicWrite);
             ofi.send(512..1024, None);
 
             let reg_mem = ofi.reg_mem.borrow();
@@ -379,7 +375,7 @@ pub mod async_atomic {
 
             assert_eq!(&ofi.reg_mem.borrow()[..512], &expected[..512]);
             // Send completion ack
-            ofi.reg_mem.borrow_mut().iter_mut().for_each(|v| *v= 1);
+            ofi.reg_mem.borrow_mut().iter_mut().for_each(|v| *v = 1);
 
             ofi.send(512..1024, None);
 
@@ -390,7 +386,7 @@ pub mod async_atomic {
             assert_eq!(&ofi.reg_mem.borrow()[..512], &expected[..512]);
             ofi.send(512..1024, None);
 
-            expected = vec![2;1024*2];
+            expected = vec![2; 1024 * 2];
             // Recv a completion ack
             ofi.recv(512..1024);
             assert_eq!(&ofi.reg_mem.borrow()[..512], &expected[..512]);
@@ -426,7 +422,6 @@ pub mod async_atomic {
         atomic(false, "atomic0", false);
     }
 
-
     fn atomicmsg(server: bool, name: &str, connected: bool) {
         let mut ofi = if connected {
             handshake(None, server, name, Some(InfoCaps::new().msg().atomic()))
@@ -435,7 +430,6 @@ pub mod async_atomic {
         };
 
         ofi.exchange_keys();
-
 
         {
             let mut reg_mem = ofi.reg_mem.borrow_mut();
@@ -447,7 +441,6 @@ pub mod async_atomic {
         }
         let borrow = ofi.mr.borrow();
         let mr = borrow.as_ref().unwrap();
-
 
         let descs = [mr.descriptor(), mr.descriptor()];
         let mapped_addr = ofi.mapped_addr.clone();

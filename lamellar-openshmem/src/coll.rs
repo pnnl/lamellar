@@ -13,9 +13,9 @@ use lamellar::BroadcastInput;
 
 use crate::heap::offset_of;
 use crate::rma::{get_bytes, get_off};
-use crate::state::{state, RED_LEN};
+use crate::state::{RED_LEN, state};
 use crate::sym::ReduceKind;
-use crate::sync::{barrier_locked, ActiveSet};
+use crate::sync::{ActiveSet, barrier_locked};
 
 /// Heap index of `source` if this call can be handed to the runtime's collectives: the active set is the
 /// whole team in PE order and the data is in the symmetric heap. Every PE must reach the same answer; that
@@ -32,7 +32,6 @@ fn runtime_path(set: &ActiveSet, source: *const c_void) -> Option<usize> {
         None
     }
 }
-
 
 /// Serializes use of the symmetric staging scratch (`State::red_off`).
 static STAGE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
@@ -58,21 +57,41 @@ unsafe fn stage(set: &ActiveSet, source: *const c_void, nbytes: usize) -> Option
 
 #[no_mangle]
 pub unsafe extern "C" fn shmem_broadcast64(
-    target: *mut c_void, source: *const c_void, nlong: usize,
-    root: c_int, start: c_int, logstride: c_int, size: c_int, _psync: *mut c_long,
+    target: *mut c_void,
+    source: *const c_void,
+    nlong: usize,
+    root: c_int,
+    start: c_int,
+    logstride: c_int,
+    size: c_int,
+    _psync: *mut c_long,
 ) {
     bcast(target, source, nlong * 8, root, start, logstride, size)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn shmem_broadcast32(
-    target: *mut c_void, source: *const c_void, nlong: usize,
-    root: c_int, start: c_int, logstride: c_int, size: c_int, _psync: *mut c_long,
+    target: *mut c_void,
+    source: *const c_void,
+    nlong: usize,
+    root: c_int,
+    start: c_int,
+    logstride: c_int,
+    size: c_int,
+    _psync: *mut c_long,
 ) {
     bcast(target, source, nlong * 4, root, start, logstride, size)
 }
 
-unsafe fn bcast(target: *mut c_void, source: *const c_void, nbytes: usize, root: c_int, start: c_int, lg: c_int, size: c_int) {
+unsafe fn bcast(
+    target: *mut c_void,
+    source: *const c_void,
+    nbytes: usize,
+    root: c_int,
+    start: c_int,
+    lg: c_int,
+    size: c_int,
+) {
     let set = ActiveSet::new(start, lg, size);
     if root < 0 || root as usize >= set.size {
         eprintln!("shmem: broadcast root {root} is outside the active set");
@@ -96,7 +115,11 @@ unsafe fn bcast(target: *mut c_void, source: *const c_void, nbytes: usize, root:
         // static/global source on a whole-team broadcast: stage it in the symmetric scratch (see `stage`)
         let _g = STAGE_LOCK.lock();
         if let Some(idx) = stage(&set, source, nbytes) {
-            let input = if me == root as usize { BroadcastInput::Root(idx) } else { BroadcastInput::NotRoot(root as usize) };
+            let input = if me == root as usize {
+                BroadcastInput::Root(idx)
+            } else {
+                BroadcastInput::NotRoot(root as usize)
+            };
             if let Some(v) = (*state().region).broadcast_from_pe(input, nbytes).block() {
                 std::ptr::copy_nonoverlapping(v.as_ptr(), target as *mut u8, nbytes);
             }
@@ -106,28 +129,50 @@ unsafe fn bcast(target: *mut c_void, source: *const c_void, nbytes: usize, root:
     barrier_locked(&mut st, &set);
     // The root's own target is not updated (per spec).
     if me != root as usize {
-        get_bytes(target as *mut u8, source as *const u8, nbytes, set.pe(root as usize));
+        get_bytes(
+            target as *mut u8,
+            source as *const u8,
+            nbytes,
+            set.pe(root as usize),
+        );
     }
     barrier_locked(&mut st, &set);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn shmem_fcollect64(
-    target: *mut c_void, source: *const c_void, nlong: usize,
-    start: c_int, logstride: c_int, size: c_int, _psync: *mut c_long,
+    target: *mut c_void,
+    source: *const c_void,
+    nlong: usize,
+    start: c_int,
+    logstride: c_int,
+    size: c_int,
+    _psync: *mut c_long,
 ) {
     fcollect(target, source, nlong * 8, start, logstride, size)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn shmem_fcollect32(
-    target: *mut c_void, source: *const c_void, nlong: usize,
-    start: c_int, logstride: c_int, size: c_int, _psync: *mut c_long,
+    target: *mut c_void,
+    source: *const c_void,
+    nlong: usize,
+    start: c_int,
+    logstride: c_int,
+    size: c_int,
+    _psync: *mut c_long,
 ) {
     fcollect(target, source, nlong * 4, start, logstride, size)
 }
 
-unsafe fn fcollect(target: *mut c_void, source: *const c_void, nbytes: usize, start: c_int, lg: c_int, size: c_int) {
+unsafe fn fcollect(
+    target: *mut c_void,
+    source: *const c_void,
+    nbytes: usize,
+    start: c_int,
+    lg: c_int,
+    size: c_int,
+) {
     let set = ActiveSet::new(start, lg, size);
     let mut st = state().coll.lock();
     if let Some(idx) = runtime_path(&set, source).filter(|_| nbytes > 0) {
@@ -145,30 +190,52 @@ unsafe fn fcollect(target: *mut c_void, source: *const c_void, nbytes: usize, st
     }
     barrier_locked(&mut st, &set);
     for j in 0..set.size {
-        get_bytes((target as *mut u8).add(j * nbytes), source as *const u8, nbytes, set.pe(j));
+        get_bytes(
+            (target as *mut u8).add(j * nbytes),
+            source as *const u8,
+            nbytes,
+            set.pe(j),
+        );
     }
     barrier_locked(&mut st, &set);
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn shmem_collect64(
-    target: *mut c_void, source: *const c_void, nlong: usize,
-    start: c_int, logstride: c_int, size: c_int, _psync: *mut c_long,
+    target: *mut c_void,
+    source: *const c_void,
+    nlong: usize,
+    start: c_int,
+    logstride: c_int,
+    size: c_int,
+    _psync: *mut c_long,
 ) {
     collect(target, source, nlong * 8, start, logstride, size)
 }
 
 #[no_mangle]
 pub unsafe extern "C" fn shmem_collect32(
-    target: *mut c_void, source: *const c_void, nlong: usize,
-    start: c_int, logstride: c_int, size: c_int, _psync: *mut c_long,
+    target: *mut c_void,
+    source: *const c_void,
+    nlong: usize,
+    start: c_int,
+    logstride: c_int,
+    size: c_int,
+    _psync: *mut c_long,
 ) {
     collect(target, source, nlong * 4, start, logstride, size)
 }
 
 /// Each PE contributes a different number of elements; publish the byte count in the
 /// metadata scratch word, read everyone's, then place data at the running offset.
-unsafe fn collect(target: *mut c_void, source: *const c_void, nbytes: usize, start: c_int, lg: c_int, size: c_int) {
+unsafe fn collect(
+    target: *mut c_void,
+    source: *const c_void,
+    nbytes: usize,
+    start: c_int,
+    lg: c_int,
+    size: c_int,
+) {
     let s = state();
     let set = ActiveSet::new(start, lg, size);
     let scratch = s.meta_off + 8 * s.num_pes;
@@ -179,7 +246,12 @@ unsafe fn collect(target: *mut c_void, source: *const c_void, nbytes: usize, sta
     for j in 0..set.size {
         let mut cnt = 0u64;
         get_off(scratch, &mut cnt as *mut u64 as *mut u8, 8, set.pe(j));
-        get_bytes((target as *mut u8).add(off), source as *const u8, cnt as usize, set.pe(j));
+        get_bytes(
+            (target as *mut u8).add(off),
+            source as *const u8,
+            cnt as usize,
+            set.pe(j),
+        );
         off += cnt as usize;
     }
     barrier_locked(&mut st, &set);
@@ -189,7 +261,12 @@ unsafe fn collect(target: *mut c_void, source: *const c_void, nbytes: usize, sta
 /// bit-identical result (matters for floating point). The second barrier precedes writing
 /// `dest`, so `dest` may alias `source`.
 unsafe fn reduce<T: Copy + lamellar::Remote>(
-    dest: *mut T, source: *const T, n: usize, set: &ActiveSet, rop: ReduceKind, f: impl Fn(T, T) -> T,
+    dest: *mut T,
+    source: *const T,
+    n: usize,
+    set: &ActiveSet,
+    rop: ReduceKind,
+    f: impl Fn(T, T) -> T,
 ) {
     // Whole team, symmetric-heap source: hand it to the runtime's allreduce (SHMEM_RUNTIME_REDUCE=1).
     if runtime_reduce_enabled() {
@@ -218,7 +295,12 @@ unsafe fn reduce<T: Copy + lamellar::Remote>(
     let mut acc: Vec<T> = Vec::with_capacity(n);
     let mut tmp: Vec<T> = Vec::with_capacity(n);
     for j in 0..set.size {
-        get_bytes(tmp.as_mut_ptr() as *mut u8, source as *const u8, bytes, set.pe(j));
+        get_bytes(
+            tmp.as_mut_ptr() as *mut u8,
+            source as *const u8,
+            bytes,
+            set.pe(j),
+        );
         tmp.set_len(n);
         if j == 0 {
             acc.extend_from_slice(&tmp);
@@ -241,13 +323,27 @@ fn runtime_reduce_enabled() -> bool {
 }
 
 macro_rules! rop {
-    (and) => { ReduceKind::And };
-    (or) => { ReduceKind::Or };
-    (xor) => { ReduceKind::Xor };
-    (max) => { ReduceKind::Max };
-    (min) => { ReduceKind::Min };
-    (sum) => { ReduceKind::Sum };
-    (prod) => { ReduceKind::Prod };
+    (and) => {
+        ReduceKind::And
+    };
+    (or) => {
+        ReduceKind::Or
+    };
+    (xor) => {
+        ReduceKind::Xor
+    };
+    (max) => {
+        ReduceKind::Max
+    };
+    (min) => {
+        ReduceKind::Min
+    };
+    (sum) => {
+        ReduceKind::Sum
+    };
+    (prod) => {
+        ReduceKind::Prod
+    };
 }
 
 macro_rules! to_all {

@@ -6,8 +6,8 @@ use crate::array::iterator::distributed_iterator::*;
 use crate::array::iterator::local_iterator::*;
 use crate::array::iterator::one_sided_iterator::OneSidedIter;
 use crate::array::iterator::{
-    private::{InnerIter, Sealed},
     LamellarArrayIterators, LamellarArrayMutIterators,
+    private::{InnerIter, Sealed},
 };
 use crate::array::private::LamellarArrayPrivate;
 use crate::array::r#unsafe::private::UnsafeArrayInner;

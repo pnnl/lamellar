@@ -1,3 +1,4 @@
+use lamellar::ActiveMessaging;
 /// ------------ Lamellar serialization RDMA ping-pong -----------------
 /// Measures the *real* cost of different serialization codecs (bincode,
 /// postcard, rkyv) over an actual RDMA line, with zero active-message/batcher
@@ -25,7 +26,6 @@
 /// postcard-varint-length-bug fix); this harness's job is isolating plain-data
 /// codec cost.
 use lamellar::memregion::prelude::*;
-use lamellar::ActiveMessaging;
 use serde::{Deserialize, Serialize};
 use std::time::Instant;
 

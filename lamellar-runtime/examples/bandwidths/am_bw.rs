@@ -46,7 +46,9 @@ fn main() {
         println!("==================Bandwidth test===========================");
     }
     let mut bws = vec![];
-    let only = std::env::var("AM_LOG2").ok().and_then(|v| v.parse::<u32>().ok());
+    let only = std::env::var("AM_LOG2")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok());
     let as_bytes = std::env::var("AM_BYTES").is_ok_and(|v| v == "1");
     for i in 0..27 {
         if only.is_some_and(|o| o != i) {
@@ -110,7 +112,9 @@ fn main() {
             bws.push((sum as f64 / 1048576.0) / cur_t);
         }
         println!("finished round");
-        println!("======================================================================================");
+        println!(
+            "======================================================================================"
+        );
     }
     if my_pe == 0 {
         println!(

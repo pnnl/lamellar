@@ -1,4 +1,8 @@
 use crate::{
+    AsLamellarBuffer,
+    LamellarBuffer,
+    LamellarTask,
+    Remote,
     active_messaging::AMCounters,
     lamellae::{
         collective::{
@@ -30,10 +34,6 @@ use crate::{
     // memregion::MemregionRdmaInputInner,
     scheduler::Scheduler,
     warnings::RuntimeWarning,
-    AsLamellarBuffer,
-    LamellarBuffer,
-    LamellarTask,
-    Remote,
 };
 
 use super::fabric::UcxBasicAlloc;
@@ -165,7 +165,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxBasicCollectiveAllReduceIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future
+    for UcxBasicCollectiveAllReduceIntoBufferFuture<T, B>
+{
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -220,7 +222,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxBasicCollectiveAllReduceInPlaceFuture
 }
 
 #[pinned_drop]
-impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxBasicCollectiveAllReduceInPlaceFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
+    for UcxBasicCollectiveAllReduceInPlaceFuture<T, B>
+{
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a UcxBasicCollectiveAllReduceInPlaceFuture").print();
@@ -367,7 +371,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxBasicCollectiveReduceIntoBufferFuture
 }
 
 #[pinned_drop]
-impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxBasicCollectiveReduceIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
+    for UcxBasicCollectiveReduceIntoBufferFuture<T, B>
+{
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a UcxBasicCollectiveReduceIntoBufferFuture").print();
@@ -553,7 +559,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxBasicCollectiveAllGatherIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future
+    for UcxBasicCollectiveAllGatherIntoBufferFuture<T, B>
+{
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -690,7 +698,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxBasicCollectiveGatherIntoBufferFuture
 }
 
 #[pinned_drop]
-impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxBasicCollectiveGatherIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
+    for UcxBasicCollectiveGatherIntoBufferFuture<T, B>
+{
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a UcxBasicCollectiveGatherIntoBufferFuture").print();
@@ -825,7 +835,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxBasicCollectiveAllToAllIntoBufferFutu
 }
 
 #[pinned_drop]
-impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxBasicCollectiveAllToAllIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
+    for UcxBasicCollectiveAllToAllIntoBufferFuture<T, B>
+{
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a UcxBasicCollectiveAllToAllIntoBufferFuture").print();
@@ -833,7 +845,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxBasicCollectiveAllToAl
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxBasicCollectiveAllToAllIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future
+    for UcxBasicCollectiveAllToAllIntoBufferFuture<T, B>
+{
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -978,7 +992,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxBasicCollectiveBroadcastIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future
+    for UcxBasicCollectiveBroadcastIntoBufferFuture<T, B>
+{
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -1113,7 +1129,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxBasicCollectiveScatterIntoBufferFutur
 }
 
 #[pinned_drop]
-impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxBasicCollectiveScatterIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
+    for UcxBasicCollectiveScatterIntoBufferFuture<T, B>
+{
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a UcxBasicCollectiveScatterIntoBufferFuture").print();
@@ -1213,7 +1231,8 @@ impl<T: Remote> Future for UcxBasicCollectiveReduceScatterFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct UcxBasicCollectiveReduceScatterIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+pub(crate) struct UcxBasicCollectiveReduceScatterIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>>
+{
     pub(crate) alloc: UcxBasicAlloc,
     pub(super) op: ReduceOp,
     pub(crate) index: usize,
@@ -1231,7 +1250,16 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxBasicCollectiveReduceScatterIntoBuffe
         let src = &alloc_slice[self.index..self.index + self.len];
         let req = self
             .alloc
-            .reduce_scatter_inner(&self.op, src, crate::lamellae::collective::reduce_scatter_dst(self.result.as_mut_slice(), self.len, self.alloc.num_pes), false)
+            .reduce_scatter_inner(
+                &self.op,
+                src,
+                crate::lamellae::collective::reduce_scatter_dst(
+                    self.result.as_mut_slice(),
+                    self.len,
+                    self.alloc.num_pes,
+                ),
+                false,
+            )
             .unwrap();
         self.req = req;
         self.spawned = true;
@@ -1257,7 +1285,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop
 {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
-            RuntimeWarning::DroppedHandle("a UcxBasicCollectiveReduceScatterIntoBufferFuture").print();
+            RuntimeWarning::DroppedHandle("a UcxBasicCollectiveReduceScatterIntoBufferFuture")
+                .print();
         }
     }
 }
@@ -1343,15 +1372,17 @@ impl CommAllocCollectiveAllReduce for UcxBasicAlloc {
         op: ReduceOp,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
         CollectiveAllReduceInPlaceOpHandle {
-            future: CollectiveAllReduceInPlaceOpFuture::UcxBasic(UcxBasicCollectiveAllReduceInPlaceFuture {
-                alloc: self.clone(),
-                op,
-                result: source_and_dst,
-                scheduler: scheduler.clone(),
-                counters,
-                req: None,
-                spawned: false,
-            }),
+            future: CollectiveAllReduceInPlaceOpFuture::UcxBasic(
+                UcxBasicCollectiveAllReduceInPlaceFuture {
+                    alloc: self.clone(),
+                    op,
+                    result: source_and_dst,
+                    scheduler: scheduler.clone(),
+                    counters,
+                    req: None,
+                    spawned: false,
+                },
+            ),
         }
     }
 }
@@ -1396,17 +1427,19 @@ impl CommAllocCollectiveReduce for UcxBasicAlloc {
         root_or_buffer: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
         CollectiveReduceIntoBufferOpHandle {
-            future: CollectiveReduceIntoBufferOpFuture::UcxBasic(UcxBasicCollectiveReduceIntoBufferFuture {
-                alloc: self.clone(),
-                index,
-                len,
-                op,
-                target: root_or_buffer,
-                scheduler: scheduler.clone(),
-                counters,
-                req: None,
-                spawned: false,
-            }),
+            future: CollectiveReduceIntoBufferOpFuture::UcxBasic(
+                UcxBasicCollectiveReduceIntoBufferFuture {
+                    alloc: self.clone(),
+                    index,
+                    len,
+                    op,
+                    target: root_or_buffer,
+                    scheduler: scheduler.clone(),
+                    counters,
+                    req: None,
+                    spawned: false,
+                },
+            ),
         }
     }
 }
@@ -1502,16 +1535,18 @@ impl CommAllocCollectiveGather for UcxBasicAlloc {
         root_or_buffer: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveGatherIntoBufferOpHandle<T, B> {
         CollectiveGatherIntoBufferOpHandle {
-            future: CollectiveGatherIntoBufferOpFuture::UcxBasic(UcxBasicCollectiveGatherIntoBufferFuture {
-                alloc: self.clone(),
-                index,
-                len,
-                target: root_or_buffer,
-                scheduler: scheduler.clone(),
-                counters,
-                req: None,
-                spawned: false,
-            }),
+            future: CollectiveGatherIntoBufferOpFuture::UcxBasic(
+                UcxBasicCollectiveGatherIntoBufferFuture {
+                    alloc: self.clone(),
+                    index,
+                    len,
+                    target: root_or_buffer,
+                    scheduler: scheduler.clone(),
+                    counters,
+                    req: None,
+                    spawned: false,
+                },
+            ),
         }
     }
 }
@@ -1674,19 +1709,21 @@ impl CommAllocCollectiveReduceScatter for UcxBasicAlloc {
         len: usize,
     ) -> CollectiveReduceScatterOpHandle<T> {
         CollectiveReduceScatterOpHandle {
-            future: CollectiveReduceScatterOpFuture::UcxBasic(UcxBasicCollectiveReduceScatterFuture {
-                alloc: self.clone(),
-                op,
-                index,
-                len,
-                result: (0..len / self.num_pes)
-                    .map(|_| unsafe { std::mem::zeroed() })
-                    .collect(),
-                scheduler: scheduler.clone(),
-                counters,
-                req: None,
-                spawned: false,
-            }),
+            future: CollectiveReduceScatterOpFuture::UcxBasic(
+                UcxBasicCollectiveReduceScatterFuture {
+                    alloc: self.clone(),
+                    op,
+                    index,
+                    len,
+                    result: (0..len / self.num_pes)
+                        .map(|_| unsafe { std::mem::zeroed() })
+                        .collect(),
+                    scheduler: scheduler.clone(),
+                    counters,
+                    req: None,
+                    spawned: false,
+                },
+            ),
         }
     }
 

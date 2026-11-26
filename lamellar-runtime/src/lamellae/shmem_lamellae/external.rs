@@ -24,12 +24,12 @@
 //! part of the range, so the copy and the remap are kept in one short section that touches only locals.
 
 use std::ffi::CString;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::lamellae::comm::{
-    error::{AllocError, AllocResult},
     CommAllocAddr,
+    error::{AllocError, AllocResult},
 };
 
 use super::heap::ShmemHeap;
@@ -75,7 +75,10 @@ impl std::fmt::Debug for ShmemExternAlloc {
             .field("my_pe", &self.inner.my_pe)
             .field("num_pes", &self.inner.num_pes)
             .field("len", &self.inner.len)
-            .field("local", &format_args!("{:#x}", self.inner.peer_base[self.inner.my_pe]))
+            .field(
+                "local",
+                &format_args!("{:#x}", self.inner.peer_base[self.inner.my_pe]),
+            )
             .finish()
     }
 }
@@ -108,7 +111,9 @@ impl ShmemExternAlloc {
         None
     }
     pub(crate) fn sub_alloc(&self, _offset: usize, _len: usize) -> AllocResult<Self> {
-        Err(AllocError::Unsupported("sub-allocation of externally registered memory"))
+        Err(AllocError::Unsupported(
+            "sub-allocation of externally registered memory",
+        ))
     }
     /// Stores are complete when issued; nothing to wait for.
     pub(crate) fn wait(&self) {}
@@ -128,11 +133,15 @@ fn rw_private_mappings() -> Vec<(usize, usize)> {
             continue;
         };
         let p = perms.as_bytes();
-        if p.len() >= 4 && p[0] == b'r' && p[1] == b'w' && p[3] == b'p'
+        if p.len() >= 4
+            && p[0] == b'r'
+            && p[1] == b'w'
+            && p[3] == b'p'
             && let Some((lo, hi)) = range.split_once('-')
-                && let (Ok(lo), Ok(hi)) = (usize::from_str_radix(lo, 16), usize::from_str_radix(hi, 16)) {
-                    maps.push((lo, hi));
-                }
+            && let (Ok(lo), Ok(hi)) = (usize::from_str_radix(lo, 16), usize::from_str_radix(hi, 16))
+        {
+            maps.push((lo, hi));
+        }
     }
     maps.sort();
     maps
@@ -195,7 +204,7 @@ pub(crate) fn register_with(
         _ => {
             return Err(AllocError::Unsupported(
                 "the external range is not entirely private writable memory",
-            ))
+            ));
         }
     }
     let map_len = end - start;
@@ -214,7 +223,13 @@ pub(crate) fn register_with(
     let my_name = name(my_pe);
     let rw = libc::PROT_READ | libc::PROT_WRITE;
 
-    let fd = unsafe { libc::shm_open(my_name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600) };
+    let fd = unsafe {
+        libc::shm_open(
+            my_name.as_ptr(),
+            libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+            0o600,
+        )
+    };
     if fd < 0 {
         fatal("shm_open");
     }
@@ -243,7 +258,11 @@ pub(crate) fn register_with(
                 i += 1;
             }
             if nonzero {
-                std::ptr::copy_nonoverlapping(src.cast::<u8>(), (staging as usize + off) as *mut u8, page);
+                std::ptr::copy_nonoverlapping(
+                    src.cast::<u8>(),
+                    (staging as usize + off) as *mut u8,
+                    page,
+                );
             }
             off += page;
         }

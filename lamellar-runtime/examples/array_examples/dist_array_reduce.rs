@@ -9,18 +9,7 @@ use lamellar::array::prelude::*;
 use lamellar::memregion::prelude::*;
 use std::time::Instant;
 
-lamellar::register_reduction!(
-    my_min,
-    |a, b| {
-        if a < b {
-            a
-        } else {
-            b
-        }
-    },
-    usize,
-    u8
-);
+lamellar::register_reduction!(my_min, |a, b| { if a < b { a } else { b } }, usize, u8);
 
 #[lamellar::main]
 fn main() {

@@ -3,16 +3,17 @@ use std::{
     task::{Context, Poll},
 };
 
-
 use pin_project::{pin_project, pinned_drop};
 
+use crate::Remote;
 use crate::active_messaging::handle::AmHandle;
 use crate::darc::Darc;
 use crate::lamellar_request::LamellarRequest;
-use crate::Remote;
-use crate::{scheduler::LamellarTask, warnings::RuntimeWarning, AmDist, Dist, LamellarTeamRT};
+use crate::{AmDist, Dist, LamellarTeamRT, scheduler::LamellarTask, warnings::RuntimeWarning};
 
-use super::{AtomicArray, NetworkAtomicArray, GlobalLockArray, LocalLockArray, ReadOnlyArray, UnsafeArray};
+use super::{
+    AtomicArray, GlobalLockArray, LocalLockArray, NetworkAtomicArray, ReadOnlyArray, UnsafeArray,
+};
 
 // #[pin_project(project = InnerRdmaHandleProj)]
 // pub(crate) enum InnerRdmaHandle<T: Dist> {
@@ -1207,4 +1208,3 @@ impl<T: Dist> Future for IntoNetworkAtomicArrayHandle<T> {
         }
     }
 }
-

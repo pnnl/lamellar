@@ -26,11 +26,11 @@ use zip::*;
 // mod buffered;
 // use buffered::*;
 
-use crate::array::rdma::private::Sealed;
+use crate::LamellarTask;
 use crate::array::LamellarArray;
+use crate::array::rdma::private::Sealed;
 use crate::memregion::Dist;
 use crate::warnings::RuntimeWarning;
-use crate::LamellarTask;
 use futures_util::Stream;
 use pin_project::pin_project;
 use std::pin::Pin;
@@ -473,9 +473,7 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                 };
                 trace!(
                     "one sided iter buffered next: index: {} buf_index: {} data: {:?}",
-                    self.index,
-                    self.buf_index,
-                    data_usize_slice
+                    self.index, self.buf_index, data_usize_slice
                 );
                 let val = data[self.buf_index];
                 self.index += 1;

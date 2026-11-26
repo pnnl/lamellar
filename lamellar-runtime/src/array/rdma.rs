@@ -1,8 +1,8 @@
 pub(crate) mod cyclic_get;
 pub(crate) mod cyclic_put;
 pub(crate) mod pe_bounds;
-pub(crate) mod sub_array_guard;
 pub(crate) mod put_handle;
+pub(crate) mod sub_array_guard;
 
 pub use put_handle::ArrayRdmaPutHandle;
 pub(crate) use put_handle::ArrayRdmaPutState;
@@ -21,12 +21,12 @@ pub(crate) use get_handle::{
 // we prevent users from even calling them directly via the Sealed struct
 pub(crate) mod private {
     use crate::{
+        Dist,
         array::{
             ArrayRdmaGetBufferHandle, ArrayRdmaGetHandle, ArrayRdmaGetIntoBufferHandle,
             ArrayRdmaPutHandle,
         },
         memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
-        Dist,
     };
     use enum_dispatch::enum_dispatch;
 
@@ -126,7 +126,7 @@ pub(crate) mod private {
         );
 
         unsafe fn get_pe(&self, pe: usize, offset: usize, _marker: Sealed)
-            -> ArrayRdmaGetHandle<T>;
+        -> ArrayRdmaGetHandle<T>;
         unsafe fn blocking_get_pe(&self, pe: usize, offset: usize, _marker: Sealed) -> T;
         unsafe fn get_buffer_pe(
             &self,

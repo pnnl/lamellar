@@ -3,16 +3,17 @@ use std::ops::{
     ShrAssign, SubAssign,
 };
 use std::sync::atomic::{
-    AtomicI16, AtomicI32, AtomicI64, AtomicI8, AtomicIsize, AtomicU16, AtomicU32, AtomicU64,
-    AtomicU8, AtomicUsize, Ordering,
+    AtomicI8, AtomicI16, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU16, AtomicU32,
+    AtomicU64, AtomicUsize, Ordering,
 };
 
+use crate::Remote;
 use crate::array::iterator::distributed_iterator::*;
 use crate::array::iterator::local_iterator::*;
 use crate::array::iterator::one_sided_iterator::OneSidedIter;
 use crate::array::iterator::{
-    private::{InnerIter, Sealed},
     LamellarArrayIterators, LamellarArrayMutIterators,
+    private::{InnerIter, Sealed},
 };
 use crate::array::network_atomic::*;
 use crate::array::private::LamellarArrayPrivate;
@@ -20,7 +21,6 @@ use crate::array::r#unsafe::private::UnsafeArrayInner;
 use crate::array::*;
 use crate::array::{ElementArithmeticOps, ElementBitWiseOps, ElementShiftOps};
 use crate::memregion::Dist;
-use crate::Remote;
 
 use self::iterator::IterLockFuture;
 
@@ -104,34 +104,74 @@ macro_rules! ptr_net_load {
         unsafe {
             match $self.orig_t {
                 NetworkAtomicType::I8 => {
-                    *(std::ptr::from_ref::<i8>(&(AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>())).load(Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<i8>(
+                        &(AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>()))
+                            .load(Ordering::SeqCst),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::I16 => {
-                    *(std::ptr::from_ref::<i16>(&(AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>())).load(Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<i16>(
+                        &(AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>()))
+                            .load(Ordering::SeqCst),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::I32 => {
-                    *(std::ptr::from_ref::<i32>(&(AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>())).load(Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<i32>(
+                        &(AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>()))
+                            .load(Ordering::SeqCst),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::I64 => {
-                    *(std::ptr::from_ref::<i64>(&(AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>())).load(Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<i64>(
+                        &(AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>()))
+                            .load(Ordering::SeqCst),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::Isize => {
-                    *(std::ptr::from_ref::<isize>(&(AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>())).load(Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<isize>(
+                        &(AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>()))
+                            .load(Ordering::SeqCst),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::U8 => {
-                    *(std::ptr::from_ref::<u8>(&(AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>())).load(Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<u8>(
+                        &(AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>()))
+                            .load(Ordering::SeqCst),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::U16 => {
-                    *(std::ptr::from_ref::<u16>(&(AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>())).load(Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<u16>(
+                        &(AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>()))
+                            .load(Ordering::SeqCst),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::U32 => {
-                    *(std::ptr::from_ref::<u32>(&(AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>())).load(Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<u32>(
+                        &(AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>()))
+                            .load(Ordering::SeqCst),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::U64 => {
-                    *(std::ptr::from_ref::<u64>(&(AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>())).load(Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<u64>(
+                        &(AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>()))
+                            .load(Ordering::SeqCst),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::Usize => {
-                    *(std::ptr::from_ref::<usize>(&(AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>())).load(Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<usize>(
+                        &(AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>()))
+                            .load(Ordering::SeqCst),
+                    )
+                    .cast::<T>())
                 }
             }
         }
@@ -143,25 +183,63 @@ macro_rules! ptr_net_store {
         unsafe {
             match $self.orig_t {
                 NetworkAtomicType::I8 => (AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>()))
-                    .store(*(std::ptr::from_ref::<T>(&$val).cast::<i8>()), Ordering::SeqCst),
-                NetworkAtomicType::I16 => (AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>()))
-                    .store(*(std::ptr::from_ref::<T>(&$val).cast::<i16>()), Ordering::SeqCst),
-                NetworkAtomicType::I32 => (AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>()))
-                    .store(*(std::ptr::from_ref::<T>(&$val).cast::<i32>()), Ordering::SeqCst),
-                NetworkAtomicType::I64 => (AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>()))
-                    .store(*(std::ptr::from_ref::<T>(&$val).cast::<i64>()), Ordering::SeqCst),
-                NetworkAtomicType::Isize => (AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>()))
-                    .store(*(std::ptr::from_ref::<T>(&$val).cast::<isize>()), Ordering::SeqCst),
+                    .store(
+                        *(std::ptr::from_ref::<T>(&$val).cast::<i8>()),
+                        Ordering::SeqCst,
+                    ),
+                NetworkAtomicType::I16 => {
+                    (AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>())).store(
+                        *(std::ptr::from_ref::<T>(&$val).cast::<i16>()),
+                        Ordering::SeqCst,
+                    )
+                }
+                NetworkAtomicType::I32 => {
+                    (AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>())).store(
+                        *(std::ptr::from_ref::<T>(&$val).cast::<i32>()),
+                        Ordering::SeqCst,
+                    )
+                }
+                NetworkAtomicType::I64 => {
+                    (AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>())).store(
+                        *(std::ptr::from_ref::<T>(&$val).cast::<i64>()),
+                        Ordering::SeqCst,
+                    )
+                }
+                NetworkAtomicType::Isize => {
+                    (AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>())).store(
+                        *(std::ptr::from_ref::<T>(&$val).cast::<isize>()),
+                        Ordering::SeqCst,
+                    )
+                }
                 NetworkAtomicType::U8 => (AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>()))
-                    .store(*(std::ptr::from_ref::<T>(&$val).cast::<u8>()), Ordering::SeqCst),
-                NetworkAtomicType::U16 => (AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>()))
-                    .store(*(std::ptr::from_ref::<T>(&$val).cast::<u16>()), Ordering::SeqCst),
-                NetworkAtomicType::U32 => (AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>()))
-                    .store(*(std::ptr::from_ref::<T>(&$val).cast::<u32>()), Ordering::SeqCst),
-                NetworkAtomicType::U64 => (AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>()))
-                    .store(*(std::ptr::from_ref::<T>(&$val).cast::<u64>()), Ordering::SeqCst),
-                NetworkAtomicType::Usize => (AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>()))
-                    .store(*(std::ptr::from_ref::<T>(&$val).cast::<usize>()), Ordering::SeqCst),
+                    .store(
+                        *(std::ptr::from_ref::<T>(&$val).cast::<u8>()),
+                        Ordering::SeqCst,
+                    ),
+                NetworkAtomicType::U16 => {
+                    (AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>())).store(
+                        *(std::ptr::from_ref::<T>(&$val).cast::<u16>()),
+                        Ordering::SeqCst,
+                    )
+                }
+                NetworkAtomicType::U32 => {
+                    (AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>())).store(
+                        *(std::ptr::from_ref::<T>(&$val).cast::<u32>()),
+                        Ordering::SeqCst,
+                    )
+                }
+                NetworkAtomicType::U64 => {
+                    (AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>())).store(
+                        *(std::ptr::from_ref::<T>(&$val).cast::<u64>()),
+                        Ordering::SeqCst,
+                    )
+                }
+                NetworkAtomicType::Usize => {
+                    (AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>())).store(
+                        *(std::ptr::from_ref::<T>(&$val).cast::<usize>()),
+                        Ordering::SeqCst,
+                    )
+                }
             }
         }
     };
@@ -172,44 +250,94 @@ macro_rules! ptr_net_fetch_op {
         unsafe {
             match $self.orig_t {
                 NetworkAtomicType::I8 => {
-                    *(std::ptr::from_ref::<i8>(&(AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>()))
-                        .$op(*(std::ptr::from_ref::<T>(&$val).cast::<i8>()), Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<i8>(
+                        &(AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>())).$op(
+                            *(std::ptr::from_ref::<T>(&$val).cast::<i8>()),
+                            Ordering::SeqCst,
+                        ),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::I16 => {
-                    *(std::ptr::from_ref::<i16>(&(AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>()))
-                        .$op(*(std::ptr::from_ref::<T>(&$val).cast::<i16>()), Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<i16>(
+                        &(AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>())).$op(
+                            *(std::ptr::from_ref::<T>(&$val).cast::<i16>()),
+                            Ordering::SeqCst,
+                        ),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::I32 => {
-                    *(std::ptr::from_ref::<i32>(&(AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>()))
-                        .$op(*(std::ptr::from_ref::<T>(&$val).cast::<i32>()), Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<i32>(
+                        &(AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>())).$op(
+                            *(std::ptr::from_ref::<T>(&$val).cast::<i32>()),
+                            Ordering::SeqCst,
+                        ),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::I64 => {
-                    *(std::ptr::from_ref::<i64>(&(AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>()))
-                        .$op(*(std::ptr::from_ref::<T>(&$val).cast::<i64>()), Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<i64>(
+                        &(AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>())).$op(
+                            *(std::ptr::from_ref::<T>(&$val).cast::<i64>()),
+                            Ordering::SeqCst,
+                        ),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::Isize => {
-                    *(std::ptr::from_ref::<isize>(&(AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>()))
-                        .$op(*(std::ptr::from_ref::<T>(&$val).cast::<isize>()), Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<isize>(
+                        &(AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>())).$op(
+                            *(std::ptr::from_ref::<T>(&$val).cast::<isize>()),
+                            Ordering::SeqCst,
+                        ),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::U8 => {
-                    *(std::ptr::from_ref::<u8>(&(AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>()))
-                        .$op(*(std::ptr::from_ref::<T>(&$val).cast::<u8>()), Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<u8>(
+                        &(AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>())).$op(
+                            *(std::ptr::from_ref::<T>(&$val).cast::<u8>()),
+                            Ordering::SeqCst,
+                        ),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::U16 => {
-                    *(std::ptr::from_ref::<u16>(&(AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>()))
-                        .$op(*(std::ptr::from_ref::<T>(&$val).cast::<u16>()), Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<u16>(
+                        &(AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>())).$op(
+                            *(std::ptr::from_ref::<T>(&$val).cast::<u16>()),
+                            Ordering::SeqCst,
+                        ),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::U32 => {
-                    *(std::ptr::from_ref::<u32>(&(AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>()))
-                        .$op(*(std::ptr::from_ref::<T>(&$val).cast::<u32>()), Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<u32>(
+                        &(AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>())).$op(
+                            *(std::ptr::from_ref::<T>(&$val).cast::<u32>()),
+                            Ordering::SeqCst,
+                        ),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::U64 => {
-                    *(std::ptr::from_ref::<u64>(&(AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>()))
-                        .$op(*(std::ptr::from_ref::<T>(&$val).cast::<u64>()), Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<u64>(
+                        &(AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>())).$op(
+                            *(std::ptr::from_ref::<T>(&$val).cast::<u64>()),
+                            Ordering::SeqCst,
+                        ),
+                    )
+                    .cast::<T>())
                 }
                 NetworkAtomicType::Usize => {
-                    *(std::ptr::from_ref::<usize>(&(AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>()))
-                        .$op(*(std::ptr::from_ref::<T>(&$val).cast::<usize>()), Ordering::SeqCst)).cast::<T>())
+                    *(std::ptr::from_ref::<usize>(
+                        &(AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>())).$op(
+                            *(std::ptr::from_ref::<T>(&$val).cast::<usize>()),
+                            Ordering::SeqCst,
+                        ),
+                    )
+                    .cast::<T>())
                 }
             }
         }
@@ -489,84 +617,134 @@ macro_rules! ptr_net_compare_exchange {
         unsafe {
             match $self.orig_t {
                 NetworkAtomicType::I8 => {
-                    *(std::ptr::from_ref::<Result<i8, i8>>(&(AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>())).compare_exchange(
-                        *(std::ptr::from_ref::<T>(&$old).cast::<i8>()),
-                        *(std::ptr::from_ref::<T>(&$new).cast::<i8>()),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<i8, i8>>(
+                        &(AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>()))
+                            .compare_exchange(
+                                *(std::ptr::from_ref::<T>(&$old).cast::<i8>()),
+                                *(std::ptr::from_ref::<T>(&$new).cast::<i8>()),
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            ),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::I16 => {
-                    *(std::ptr::from_ref::<Result<i16, i16>>(&(AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>())).compare_exchange(
-                        *(std::ptr::from_ref::<T>(&$old).cast::<i16>()),
-                        *(std::ptr::from_ref::<T>(&$new).cast::<i16>()),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<i16, i16>>(
+                        &(AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>()))
+                            .compare_exchange(
+                                *(std::ptr::from_ref::<T>(&$old).cast::<i16>()),
+                                *(std::ptr::from_ref::<T>(&$new).cast::<i16>()),
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            ),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::I32 => {
-                    *(std::ptr::from_ref::<Result<i32, i32>>(&(AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>())).compare_exchange(
-                        *(std::ptr::from_ref::<T>(&$old).cast::<i32>()),
-                        *(std::ptr::from_ref::<T>(&$new).cast::<i32>()),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<i32, i32>>(
+                        &(AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>()))
+                            .compare_exchange(
+                                *(std::ptr::from_ref::<T>(&$old).cast::<i32>()),
+                                *(std::ptr::from_ref::<T>(&$new).cast::<i32>()),
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            ),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::I64 => {
-                    *(std::ptr::from_ref::<Result<i64, i64>>(&(AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>())).compare_exchange(
-                        *(std::ptr::from_ref::<T>(&$old).cast::<i64>()),
-                        *(std::ptr::from_ref::<T>(&$new).cast::<i64>()),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<i64, i64>>(
+                        &(AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>()))
+                            .compare_exchange(
+                                *(std::ptr::from_ref::<T>(&$old).cast::<i64>()),
+                                *(std::ptr::from_ref::<T>(&$new).cast::<i64>()),
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            ),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::Isize => {
-                    *(std::ptr::from_ref::<Result<isize, isize>>(&(AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>())).compare_exchange(
-                        *(std::ptr::from_ref::<T>(&$old).cast::<isize>()),
-                        *(std::ptr::from_ref::<T>(&$new).cast::<isize>()),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<isize, isize>>(
+                        &(AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>()))
+                            .compare_exchange(
+                                *(std::ptr::from_ref::<T>(&$old).cast::<isize>()),
+                                *(std::ptr::from_ref::<T>(&$new).cast::<isize>()),
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            ),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::U8 => {
-                    *(std::ptr::from_ref::<Result<u8, u8>>(&(AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>())).compare_exchange(
-                        *(std::ptr::from_ref::<T>(&$old).cast::<u8>()),
-                        *(std::ptr::from_ref::<T>(&$new).cast::<u8>()),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<u8, u8>>(
+                        &(AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>()))
+                            .compare_exchange(
+                                *(std::ptr::from_ref::<T>(&$old).cast::<u8>()),
+                                *(std::ptr::from_ref::<T>(&$new).cast::<u8>()),
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            ),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::U16 => {
-                    *(std::ptr::from_ref::<Result<u16, u16>>(&(AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>())).compare_exchange(
-                        *(std::ptr::from_ref::<T>(&$old).cast::<u16>()),
-                        *(std::ptr::from_ref::<T>(&$new).cast::<u16>()),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<u16, u16>>(
+                        &(AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>()))
+                            .compare_exchange(
+                                *(std::ptr::from_ref::<T>(&$old).cast::<u16>()),
+                                *(std::ptr::from_ref::<T>(&$new).cast::<u16>()),
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            ),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::U32 => {
-                    *(std::ptr::from_ref::<Result<u32, u32>>(&(AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>())).compare_exchange(
-                        *(std::ptr::from_ref::<T>(&$old).cast::<u32>()),
-                        *(std::ptr::from_ref::<T>(&$new).cast::<u32>()),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<u32, u32>>(
+                        &(AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>()))
+                            .compare_exchange(
+                                *(std::ptr::from_ref::<T>(&$old).cast::<u32>()),
+                                *(std::ptr::from_ref::<T>(&$new).cast::<u32>()),
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            ),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::U64 => {
-                    *(std::ptr::from_ref::<Result<u64, u64>>(&(AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>())).compare_exchange(
-                        *(std::ptr::from_ref::<T>(&$old).cast::<u64>()),
-                        *(std::ptr::from_ref::<T>(&$new).cast::<u64>()),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<u64, u64>>(
+                        &(AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>()))
+                            .compare_exchange(
+                                *(std::ptr::from_ref::<T>(&$old).cast::<u64>()),
+                                *(std::ptr::from_ref::<T>(&$new).cast::<u64>()),
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            ),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::Usize => {
-                    *(std::ptr::from_ref::<Result<usize, usize>>(&(AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>())).compare_exchange(
-                        *(std::ptr::from_ref::<T>(&$old).cast::<usize>()),
-                        *(std::ptr::from_ref::<T>(&$new).cast::<usize>()),
-                        Ordering::SeqCst,
-                        Ordering::SeqCst,
-                    )).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<usize, usize>>(
+                        &(AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>()))
+                            .compare_exchange(
+                                *(std::ptr::from_ref::<T>(&$old).cast::<usize>()),
+                                *(std::ptr::from_ref::<T>(&$new).cast::<usize>()),
+                                Ordering::SeqCst,
+                                Ordering::SeqCst,
+                            ),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
             }
         }
@@ -601,7 +779,11 @@ macro_rules! ptr_net_compare_exchange_eps {
                             }
                         };
                     }
-                    *(std::ptr::from_ref::<Result<i8, i8>>(&(if done { Ok(cur) } else { Err(cur) })).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<i8, i8>>(
+                        &(if done { Ok(cur) } else { Err(cur) }),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::I16 => {
                     let a = AtomicI16::from_ptr($self.value.cast_mut().cast::<i16>());
@@ -627,7 +809,11 @@ macro_rules! ptr_net_compare_exchange_eps {
                             }
                         };
                     }
-                    *(std::ptr::from_ref::<Result<i16, i16>>(&(if done { Ok(cur) } else { Err(cur) })).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<i16, i16>>(
+                        &(if done { Ok(cur) } else { Err(cur) }),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::I32 => {
                     let a = AtomicI32::from_ptr($self.value.cast_mut().cast::<i32>());
@@ -653,7 +839,11 @@ macro_rules! ptr_net_compare_exchange_eps {
                             }
                         };
                     }
-                    *(std::ptr::from_ref::<Result<i32, i32>>(&(if done { Ok(cur) } else { Err(cur) })).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<i32, i32>>(
+                        &(if done { Ok(cur) } else { Err(cur) }),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::I64 => {
                     let a = AtomicI64::from_ptr($self.value.cast_mut().cast::<i64>());
@@ -679,7 +869,11 @@ macro_rules! ptr_net_compare_exchange_eps {
                             }
                         };
                     }
-                    *(std::ptr::from_ref::<Result<i64, i64>>(&(if done { Ok(cur) } else { Err(cur) })).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<i64, i64>>(
+                        &(if done { Ok(cur) } else { Err(cur) }),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::Isize => {
                     let a = AtomicIsize::from_ptr($self.value.cast_mut().cast::<isize>());
@@ -705,7 +899,11 @@ macro_rules! ptr_net_compare_exchange_eps {
                             }
                         };
                     }
-                    *(std::ptr::from_ref::<Result<isize, isize>>(&(if done { Ok(cur) } else { Err(cur) })).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<isize, isize>>(
+                        &(if done { Ok(cur) } else { Err(cur) }),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::U8 => {
                     let a = AtomicU8::from_ptr($self.value.cast_mut().cast::<u8>());
@@ -731,7 +929,11 @@ macro_rules! ptr_net_compare_exchange_eps {
                             }
                         };
                     }
-                    *(std::ptr::from_ref::<Result<u8, u8>>(&(if done { Ok(cur) } else { Err(cur) })).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<u8, u8>>(
+                        &(if done { Ok(cur) } else { Err(cur) }),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::U16 => {
                     let a = AtomicU16::from_ptr($self.value.cast_mut().cast::<u16>());
@@ -757,7 +959,11 @@ macro_rules! ptr_net_compare_exchange_eps {
                             }
                         };
                     }
-                    *(std::ptr::from_ref::<Result<u16, u16>>(&(if done { Ok(cur) } else { Err(cur) })).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<u16, u16>>(
+                        &(if done { Ok(cur) } else { Err(cur) }),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::U32 => {
                     let a = AtomicU32::from_ptr($self.value.cast_mut().cast::<u32>());
@@ -783,7 +989,11 @@ macro_rules! ptr_net_compare_exchange_eps {
                             }
                         };
                     }
-                    *(std::ptr::from_ref::<Result<u32, u32>>(&(if done { Ok(cur) } else { Err(cur) })).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<u32, u32>>(
+                        &(if done { Ok(cur) } else { Err(cur) }),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::U64 => {
                     let a = AtomicU64::from_ptr($self.value.cast_mut().cast::<u64>());
@@ -809,7 +1019,11 @@ macro_rules! ptr_net_compare_exchange_eps {
                             }
                         };
                     }
-                    *(std::ptr::from_ref::<Result<u64, u64>>(&(if done { Ok(cur) } else { Err(cur) })).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<u64, u64>>(
+                        &(if done { Ok(cur) } else { Err(cur) }),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
                 NetworkAtomicType::Usize => {
                     let a = AtomicUsize::from_ptr($self.value.cast_mut().cast::<usize>());
@@ -835,7 +1049,11 @@ macro_rules! ptr_net_compare_exchange_eps {
                             }
                         };
                     }
-                    *(std::ptr::from_ref::<Result<usize, usize>>(&(if done { Ok(cur) } else { Err(cur) })).cast_mut().cast::<Result<T, T>>())
+                    *(std::ptr::from_ref::<Result<usize, usize>>(
+                        &(if done { Ok(cur) } else { Err(cur) }),
+                    )
+                    .cast_mut()
+                    .cast::<Result<T, T>>())
                 }
             }
         }

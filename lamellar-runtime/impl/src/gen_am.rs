@@ -1,10 +1,10 @@
 #![allow(clippy::too_many_arguments)]
 
 use crate::replace::LamellarDSLReplace;
-use crate::{get_expr, get_impl_method, type_name, AmType};
+use crate::{AmType, get_expr, get_impl_method, type_name};
 
 use proc_macro2::Span;
-use quote::{quote, quote_spanned, ToTokens};
+use quote::{ToTokens, quote, quote_spanned};
 use syn::fold::Fold;
 use syn::spanned::Spanned;
 

@@ -10,29 +10,31 @@
 //! Memory without a sync allocation (external memory, local regions) cannot run the algorithms, so it keeps calling
 //! the native implementation and gets its panic message if the backend has none.
 
-use std::{pin::Pin, sync::atomic::Ordering, sync::Arc};
+use std::{pin::Pin, sync::Arc, sync::atomic::Ordering};
 
 use crate::{
+    AsLamellarBuffer, LamellarBuffer,
     array::collective::algorithm::{
-        do_all_gather, do_all_gather_in_buffer, do_all_reduce, do_all_reduce_bitwise,
-        do_all_reduce_bitwise_in_buffer, do_all_reduce_bitwise_in_place,
+        ManualCollectiveSource, ManualCollectiveUpdate, ManualCollectiveUpdateBitwise,
+        ManualCollectiveUpdateComparison, do_all_gather, do_all_gather_in_buffer, do_all_reduce,
+        do_all_reduce_bitwise, do_all_reduce_bitwise_in_buffer, do_all_reduce_bitwise_in_place,
         do_all_reduce_comparison, do_all_reduce_comparison_in_buffer,
         do_all_reduce_comparison_in_place, do_all_reduce_in_buffer, do_all_reduce_in_place,
-        do_all_to_all,
-        do_all_to_all_in_buffer, do_broadcast, do_broadcast_in_buffer, do_gather,
+        do_all_to_all, do_all_to_all_in_buffer, do_broadcast, do_broadcast_in_buffer, do_gather,
         do_gather_in_buffer, do_reduce, do_reduce_bitwise, do_reduce_bitwise_in_buffer,
         do_reduce_comparison, do_reduce_comparison_in_buffer, do_reduce_in_buffer,
         do_reduce_scatter, do_reduce_scatter_bitwise, do_reduce_scatter_bitwise_in_buffer,
         do_reduce_scatter_comparison, do_reduce_scatter_comparison_in_buffer,
-        do_reduce_scatter_in_buffer, do_scatter, do_scatter_in_buffer, ManualCollectiveSource,
-        ManualCollectiveUpdate, ManualCollectiveUpdateBitwise, ManualCollectiveUpdateComparison,
+        do_reduce_scatter_in_buffer, do_scatter, do_scatter_in_buffer,
     },
+    darc::Darc,
     lamellae::{
+        CollectiveOpKind, CommAlloc, CommInfo, Remote,
         collective::{
-            local_reduce, BroadcastInput, CollectiveAllGatherIntoBufferOpFuture,
+            BroadcastInput, CollectiveAllGatherIntoBufferOpFuture,
             CollectiveAllGatherIntoBufferOpHandle, CollectiveAllGatherOpFuture,
-            CollectiveAllGatherOpHandle, CollectiveAllReduceIntoBufferOpFuture,
-            CollectiveAllReduceInPlaceOpFuture, CollectiveAllReduceInPlaceOpHandle,
+            CollectiveAllGatherOpHandle, CollectiveAllReduceInPlaceOpFuture,
+            CollectiveAllReduceInPlaceOpHandle, CollectiveAllReduceIntoBufferOpFuture,
             CollectiveAllReduceIntoBufferOpHandle, CollectiveAllReduceOpFuture,
             CollectiveAllReduceOpHandle, CollectiveAllToAllIntoBufferOpFuture,
             CollectiveAllToAllIntoBufferOpHandle, CollectiveAllToAllOpFuture,
@@ -45,15 +47,12 @@ use crate::{
             CollectiveReduceScatterIntoBufferOpFuture, CollectiveReduceScatterIntoBufferOpHandle,
             CollectiveReduceScatterOpFuture, CollectiveReduceScatterOpHandle,
             CollectiveScatterIntoBufferOpFuture, CollectiveScatterIntoBufferOpHandle,
-            CollectiveScatterOpFuture, CollectiveScatterOpHandle, ManualCollectiveFuture,
-            ReduceOp, RootOrLamellarBuffer, RootSrcOrLamellarBuffer, ScatterInput,
+            CollectiveScatterOpFuture, CollectiveScatterOpHandle, ManualCollectiveFuture, ReduceOp,
+            RootOrLamellarBuffer, RootSrcOrLamellarBuffer, ScatterInput, local_reduce,
         },
-        CollectiveOpKind, CommAlloc, CommInfo, Remote,
     },
-    darc::Darc,
     lamellar_team::LamellarTeamRT,
     memregion::{CollTicketGate, MemoryRegion, SharedMemoryRegion},
-    AsLamellarBuffer, LamellarBuffer,
 };
 
 // A region is a valid source for the Manual algorithms: they only need the position in the team, a barrier, a remote
@@ -173,7 +172,11 @@ impl<T: Remote> ManualCollectiveSource<T> for ArrayRegionSource<T> {
     }
     async fn batch_load(&self, pe: usize, _num_pes: usize, start: usize, count: usize) -> Vec<T> {
         // `pe` is a team PE of the array and the region's get addresses a world PE
-        unsafe { self.mr.get_buffer::<T>(self.world_pe(pe), start, count).await }
+        unsafe {
+            self.mr
+                .get_buffer::<T>(self.world_pe(pe), start, count)
+                .await
+        }
     }
 }
 
@@ -238,20 +241,32 @@ impl<T: Remote> ManualCollectiveSource<T> for CollSource<T> {
     }
     fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
         match self {
-            CollSource::Region(s) => ManualCollectiveSource::copy_local_data(s, index, count, buffer),
-            CollSource::Array(s) => ManualCollectiveSource::copy_local_data(s, index, count, buffer),
+            CollSource::Region(s) => {
+                ManualCollectiveSource::copy_local_data(s, index, count, buffer)
+            }
+            CollSource::Array(s) => {
+                ManualCollectiveSource::copy_local_data(s, index, count, buffer)
+            }
         }
     }
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
         match self {
-            CollSource::Region(s) => ManualCollectiveSource::store_to_local_data(s, index, count, data),
-            CollSource::Array(s) => ManualCollectiveSource::store_to_local_data(s, index, count, data),
+            CollSource::Region(s) => {
+                ManualCollectiveSource::store_to_local_data(s, index, count, data)
+            }
+            CollSource::Array(s) => {
+                ManualCollectiveSource::store_to_local_data(s, index, count, data)
+            }
         }
     }
     async fn batch_load(&self, pe: usize, num_pes: usize, start: usize, count: usize) -> Vec<T> {
         match self {
-            CollSource::Region(s) => ManualCollectiveSource::batch_load(s, pe, num_pes, start, count).await,
-            CollSource::Array(s) => ManualCollectiveSource::batch_load(s, pe, num_pes, start, count).await,
+            CollSource::Region(s) => {
+                ManualCollectiveSource::batch_load(s, pe, num_pes, start, count).await
+            }
+            CollSource::Array(s) => {
+                ManualCollectiveSource::batch_load(s, pe, num_pes, start, count).await
+            }
         }
     }
 }
@@ -259,8 +274,12 @@ impl<T: Remote> ManualCollectiveSource<T> for CollSource<T> {
 impl<T: Remote> ManualCollectiveUpdate<T> for CollSource<T> {
     fn update_local_data(&self, index: usize, count: usize, data: &[T], op: ReduceOp) {
         match self {
-            CollSource::Region(s) => ManualCollectiveUpdate::update_local_data(s, index, count, data, op),
-            CollSource::Array(s) => ManualCollectiveUpdate::update_local_data(s, index, count, data, op),
+            CollSource::Region(s) => {
+                ManualCollectiveUpdate::update_local_data(s, index, count, data, op)
+            }
+            CollSource::Array(s) => {
+                ManualCollectiveUpdate::update_local_data(s, index, count, data, op)
+            }
         }
     }
 }
@@ -416,10 +435,19 @@ impl<T: Remote> RegionCollective<T> {
             self,
             c,
             op,
-            (do_all_reduce, do_all_reduce_bitwise, do_all_reduce_comparison),
+            (
+                do_all_reduce,
+                do_all_reduce_bitwise,
+                do_all_reduce_comparison
+            ),
             (index, len, op.clone())
         );
-        handle!(self, CollectiveAllReduceOpHandle, CollectiveAllReduceOpFuture, fut)
+        handle!(
+            self,
+            CollectiveAllReduceOpHandle,
+            CollectiveAllReduceOpFuture,
+            fut
+        )
     }
 
     pub(crate) fn reduce_all_into_buffer<B: AsLamellarBuffer<T>>(
@@ -499,7 +527,12 @@ impl<T: Remote> RegionCollective<T> {
             (do_reduce, do_reduce_bitwise, do_reduce_comparison),
             (index, len, root_pe, op.clone())
         );
-        handle!(self, CollectiveReduceOpHandle, CollectiveReduceOpFuture, fut)
+        handle!(
+            self,
+            CollectiveReduceOpHandle,
+            CollectiveReduceOpFuture,
+            fut
+        )
     }
 
     pub(crate) fn reduce_into_buffer<B: AsLamellarBuffer<T>>(
@@ -538,7 +571,12 @@ impl<T: Remote> RegionCollective<T> {
             return self.base.gather_all(index, len);
         };
         let fut = boxed(run!(self, c, do_all_gather, (index, len)));
-        handle!(self, CollectiveAllGatherOpHandle, CollectiveAllGatherOpFuture, fut)
+        handle!(
+            self,
+            CollectiveAllGatherOpHandle,
+            CollectiveAllGatherOpFuture,
+            fut
+        )
     }
 
     pub(crate) fn gather_all_into_buffer<B: AsLamellarBuffer<T>>(
@@ -571,7 +609,12 @@ impl<T: Remote> RegionCollective<T> {
             return self.base.gather(index, len, root_pe);
         };
         let fut = boxed(run!(self, c, do_gather, (index, len, root_pe)));
-        handle!(self, CollectiveGatherOpHandle, CollectiveGatherOpFuture, fut)
+        handle!(
+            self,
+            CollectiveGatherOpHandle,
+            CollectiveGatherOpFuture,
+            fut
+        )
     }
 
     pub(crate) fn gather_into_buffer<B: AsLamellarBuffer<T>>(
@@ -584,7 +627,12 @@ impl<T: Remote> RegionCollective<T> {
         let Some(c) = self.manual_ctx(CollectiveOpKind::Gather) else {
             return self.base.gather_into_buffer(index, len, root_or_buffer);
         };
-        let fut = boxed(run!(self, c, do_gather_in_buffer, (index, len, root_or_buffer)));
+        let fut = boxed(run!(
+            self,
+            c,
+            do_gather_in_buffer,
+            (index, len, root_or_buffer)
+        ));
         handle!(
             self,
             CollectiveGatherIntoBufferOpHandle,
@@ -599,7 +647,12 @@ impl<T: Remote> RegionCollective<T> {
             return self.base.alltoall(index, len);
         };
         let fut = boxed(run!(self, c, do_all_to_all, (index, len)));
-        handle!(self, CollectiveAllToAllOpHandle, CollectiveAllToAllOpFuture, fut)
+        handle!(
+            self,
+            CollectiveAllToAllOpHandle,
+            CollectiveAllToAllOpFuture,
+            fut
+        )
     }
 
     pub(crate) fn alltoall_into_buffer<B: AsLamellarBuffer<T>>(
@@ -639,7 +692,12 @@ impl<T: Remote> RegionCollective<T> {
             BroadcastInput::NotRoot(root) => (0, root),
         };
         let fut = boxed(run!(self, c, do_broadcast, (index, len, root)));
-        handle!(self, CollectiveBroadcastOpHandle, CollectiveBroadcastOpFuture, fut)
+        handle!(
+            self,
+            CollectiveBroadcastOpHandle,
+            CollectiveBroadcastOpFuture,
+            fut
+        )
     }
 
     pub(crate) fn broadcast_into_buffer<B: AsLamellarBuffer<T>>(
@@ -680,7 +738,12 @@ impl<T: Remote> RegionCollective<T> {
             ScatterInput::NotRoot(root) => (0, root),
         };
         let fut = boxed(run!(self, c, do_scatter, (index, len, root)));
-        handle!(self, CollectiveScatterOpHandle, CollectiveScatterOpFuture, fut)
+        handle!(
+            self,
+            CollectiveScatterOpHandle,
+            CollectiveScatterOpFuture,
+            fut
+        )
     }
 
     pub(crate) fn scatter_into_buffer<B: AsLamellarBuffer<T>>(
@@ -700,7 +763,12 @@ impl<T: Remote> RegionCollective<T> {
             ScatterInput::Root(index) => (index, ManualCollectiveSource::my_pe(&self.region)),
             ScatterInput::NotRoot(root) => (0, root),
         };
-        let fut = boxed(run!(self, c, do_scatter_in_buffer, (index, len, root, result)));
+        let fut = boxed(run!(
+            self,
+            c,
+            do_scatter_in_buffer,
+            (index, len, root, result)
+        ));
         handle!(
             self,
             CollectiveScatterIntoBufferOpHandle,
@@ -723,7 +791,11 @@ impl<T: Remote> RegionCollective<T> {
             self,
             c,
             op,
-            (do_reduce_scatter, do_reduce_scatter_bitwise, do_reduce_scatter_comparison),
+            (
+                do_reduce_scatter,
+                do_reduce_scatter_bitwise,
+                do_reduce_scatter_comparison
+            ),
             (index, len, op.clone())
         );
         handle!(

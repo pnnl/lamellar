@@ -1,8 +1,8 @@
 use std::{
     pin::Pin,
     sync::{
-        atomic::{fence, Ordering},
         Arc,
+        atomic::{Ordering, fence},
     },
     task::{Context, Poll},
 };
@@ -11,16 +11,16 @@ use pin_project::{pin_project, pinned_drop};
 use tracing::trace;
 
 use crate::{
+    LamellarTask,
     active_messaging::AMCounters,
     lamellae::{
-        comm::rdma::{RdmaHandle, RdmaPutFuture, Remote},
-        shmem_dist_emu_lamellae::fabric::{OneSidedShmemDistEmuAlloc, ShmemDistEmuAlloc},
         CommAllocAddr, CommAllocRdma, RdmaGetBufferFuture, RdmaGetBufferHandle, RdmaGetFuture,
         RdmaGetHandle, RdmaGetIntoBufferFuture, RdmaGetIntoBufferHandle,
+        comm::rdma::{RdmaHandle, RdmaPutFuture, Remote},
+        shmem_dist_emu_lamellae::fabric::{OneSidedShmemDistEmuAlloc, ShmemDistEmuAlloc},
     },
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
     warnings::RuntimeWarning,
-    LamellarTask,
 };
 
 use super::Scheduler;
@@ -693,7 +693,11 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
         pe: usize,
         offset: usize,
     ) {
-        assert_eq!(pe, self.remote_pe, "put_buffer_unmanaged called on OneSidedShmemDistEmuAlloc with incorrect pe: {} expected pe: {}", pe, self.remote_pe);
+        assert_eq!(
+            pe, self.remote_pe,
+            "put_buffer_unmanaged called on OneSidedShmemDistEmuAlloc with incorrect pe: {} expected pe: {}",
+            pe, self.remote_pe
+        );
         let offset = offset * std::mem::size_of::<T>();
         let src = src.into();
         assert!(offset + src.len() * std::mem::size_of::<T>() <= self.num_bytes());
@@ -893,7 +897,11 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
         offset: usize,
         mut dst: LamellarBuffer<T, B>,
     ) {
-        assert_eq!(pe, self.remote_pe, "get_into_buffer_unmanaged called on OneSidedShmemDistEmuAlloc with incorrect pe: {} expected pe: {}", pe, self.remote_pe);
+        assert_eq!(
+            pe, self.remote_pe,
+            "get_into_buffer_unmanaged called on OneSidedShmemDistEmuAlloc with incorrect pe: {} expected pe: {}",
+            pe, self.remote_pe
+        );
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + dst.len() * std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.start();

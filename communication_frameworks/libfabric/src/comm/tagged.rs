@@ -1,4 +1,7 @@
 use super::message::extract_raw_addr_and_ctx;
+use crate::Context;
+use crate::FI_ADDR_UNSPEC;
+use crate::MappedAddress;
 use crate::conn_ep::ConnectedEp;
 use crate::connless_ep::ConnlessEp;
 use crate::cq::ReadCq;
@@ -18,15 +21,12 @@ use crate::infocapsoptions::SendMod;
 use crate::infocapsoptions::TagCap;
 use crate::mr::MemoryRegionDesc;
 use crate::trigger::TriggeredContext;
-use crate::utils::check_error;
 use crate::utils::Either;
+use crate::utils::check_error;
 use crate::xcontext::RxContextBase;
 use crate::xcontext::RxContextImplBase;
 use crate::xcontext::TxContextBase;
 use crate::xcontext::TxContextImplBase;
-use crate::Context;
-use crate::MappedAddress;
-use crate::FI_ADDR_UNSPEC;
 
 pub(crate) trait TagRecvEpImpl: AsTypedFid<EpRawFid> {
     fn trecv_impl<T>(
@@ -260,7 +260,6 @@ pub trait ConnectedTagRecvEp {
     ) -> Result<(), crate::error::Error>;
 }
 
-
 pub trait ConnectedTagRecvEpMrSlice: ConnectedTagRecvEp {
     fn trecv_mr_slice(
         &self,
@@ -269,13 +268,8 @@ pub trait ConnectedTagRecvEpMrSlice: ConnectedTagRecvEp {
         ignore: Option<u64>,
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
-        
-        self.trecv(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            tag,
-            ignore
-        )
+
+        self.trecv(mr_slice.as_mut_slice(), Some(desc), tag, ignore)
     }
 
     fn trecv_mr_slice_with_context(
@@ -286,14 +280,8 @@ pub trait ConnectedTagRecvEpMrSlice: ConnectedTagRecvEp {
         ignore: Option<u64>,
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
-        
-        self.trecv_with_context(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            tag,
-            ignore,
-            context,
-        )
+
+        self.trecv_with_context(mr_slice.as_mut_slice(), Some(desc), tag, ignore, context)
     }
     fn trecv_mr_slice_triggered(
         &self,
@@ -303,14 +291,8 @@ pub trait ConnectedTagRecvEpMrSlice: ConnectedTagRecvEp {
         ignore: Option<u64>,
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
-        
-        self.trecv_triggered(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            tag,
-            ignore,
-            context,
-        )
+
+        self.trecv_triggered(mr_slice.as_mut_slice(), Some(desc), tag, ignore, context)
     }
 }
 
@@ -323,7 +305,7 @@ pub trait TagRecvEpMrSlice: TagRecvEp {
         ignore: Option<u64>,
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
-        
+
         self.trecv_from(
             mr_slice.as_mut_slice(),
             Some(desc),
@@ -342,7 +324,7 @@ pub trait TagRecvEpMrSlice: TagRecvEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
-        
+
         self.trecv_from_with_context(
             mr_slice.as_mut_slice(),
             Some(desc),
@@ -362,7 +344,7 @@ pub trait TagRecvEpMrSlice: TagRecvEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
-        
+
         self.trecv_from_triggered(
             mr_slice.as_mut_slice(),
             Some(desc),
@@ -380,13 +362,8 @@ pub trait TagRecvEpMrSlice: TagRecvEp {
         ignore: Option<u64>,
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
-        
-        self.trecv_from_any(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            tag,
-            ignore,
-        )
+
+        self.trecv_from_any(mr_slice.as_mut_slice(), Some(desc), tag, ignore)
     }
 
     fn trecv_mr_slice_from_any_with_context(
@@ -397,14 +374,8 @@ pub trait TagRecvEpMrSlice: TagRecvEp {
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
-        
-        self.trecv_from_any_with_context(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            tag,
-            ignore,
-            context,
-        )
+
+        self.trecv_from_any_with_context(mr_slice.as_mut_slice(), Some(desc), tag, ignore, context)
     }
 
     fn trecv_mr_slice_from_any_triggered(
@@ -415,14 +386,8 @@ pub trait TagRecvEpMrSlice: TagRecvEp {
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
         let desc = mr_slice.desc();
-        
-        self.trecv_from_any_triggered(
-            mr_slice.as_mut_slice(),
-            Some(desc),
-            tag,
-            ignore,
-            context,
-        )
+
+        self.trecv_from_any_triggered(mr_slice.as_mut_slice(), Some(desc), tag, ignore, context)
     }
 }
 
@@ -1026,11 +991,7 @@ pub trait ConnectedTagSendEpMrSlice: ConnectedTagSendEp {
         mr_slice: &crate::mr::MemoryRegionSlice<'_>,
         tag: u64,
     ) -> Result<(), crate::error::Error> {
-        self.tsend(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            tag,
-        )
+        self.tsend(mr_slice.as_slice(), Some(mr_slice.desc()), tag)
     }
 
     fn tsend_mr_slice_with_context(
@@ -1039,12 +1000,7 @@ pub trait ConnectedTagSendEpMrSlice: ConnectedTagSendEp {
         tag: u64,
         context: &mut Context,
     ) -> Result<(), crate::error::Error> {
-        self.tsend_with_context(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            tag,
-            context,
-        )
+        self.tsend_with_context(mr_slice.as_slice(), Some(mr_slice.desc()), tag, context)
     }
 
     fn tsend_mr_slice_triggered(
@@ -1053,12 +1009,7 @@ pub trait ConnectedTagSendEpMrSlice: ConnectedTagSendEp {
         tag: u64,
         context: &mut TriggeredContext,
     ) -> Result<(), crate::error::Error> {
-        self.tsend_triggered(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            tag,
-            context,
-        )
+        self.tsend_triggered(mr_slice.as_slice(), Some(mr_slice.desc()), tag, context)
     }
     fn tinject_mr_slice(
         &self,
@@ -1083,12 +1034,7 @@ pub trait ConnectedTagSendEpMrSlice: ConnectedTagSendEp {
         data: u64,
         tag: u64,
     ) -> Result<(), crate::error::Error> {
-        self.tsenddata(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            data,
-            tag,
-        )
+        self.tsenddata(mr_slice.as_slice(), Some(mr_slice.desc()), data, tag)
     }
 
     fn tsenddata_mr_slice_with_context(
@@ -1131,12 +1077,7 @@ pub trait TagSendEpMrSlice: TagSendEp {
         mapped_addr: &MappedAddress,
         tag: u64,
     ) -> Result<(), crate::error::Error> {
-        self.tsend_to(
-            mr_slice.as_slice(),
-            Some(mr_slice.desc()),
-            mapped_addr,
-            tag,
-        )
+        self.tsend_to(mr_slice.as_slice(), Some(mr_slice.desc()), mapped_addr, tag)
     }
 
     fn tsend_mr_slice_to_with_context(

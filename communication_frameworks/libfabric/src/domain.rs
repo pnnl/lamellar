@@ -2,6 +2,7 @@ use crate::fid::{AsTypedFid, BorrowedTypedFid};
 #[allow(unused_imports)]
 // use crate::fid::AsFid;
 use crate::{
+    AsFiType, Context, MyOnceCell, MyRc, SyncSend,
     enums::{
         AddressVectorType, AtomicOperation, DomainCaps, Mode, MrMode, Progress, ResourceMgmt,
         Threading, TrafficClass,
@@ -11,7 +12,6 @@ use crate::{
     fid::{self, AsRawFid, AsRawTypedFid, DomainRawFid, OwnedDomainFid},
     info::InfoEntry,
     utils::check_error,
-    AsFiType, Context, MyOnceCell, MyRc, SyncSend,
 };
 use core::slice;
 use std::ffi::CString;
@@ -498,7 +498,9 @@ impl DomainAttr {
             _c_name: c_name,
             threading: crate::enums::Threading::from_raw(unsafe { *value }.threading),
             control_progress: crate::enums::Progress::from_raw(unsafe { *value }.control_progress),
-            data_progress: crate::enums::Progress::from_raw(unsafe { Self::raw_data_progress(value) }),
+            data_progress: crate::enums::Progress::from_raw(unsafe {
+                Self::raw_data_progress(value)
+            }),
             resource_mgmt: crate::enums::ResourceMgmt::from_raw(unsafe { *value }.resource_mgmt),
             av_type: crate::enums::AddressVectorType::from_raw(unsafe { *value }.av_type),
             mr_mode: crate::enums::MrMode::from_raw(unsafe { *value }.mr_mode as u32),
@@ -534,12 +536,16 @@ impl DomainAttr {
     }
 
     #[cfg(ofi_domain_data_progress_flat)]
-    unsafe fn raw_data_progress(value: *const libfabric_sys::fi_domain_attr) -> libfabric_sys::fi_progress {
+    unsafe fn raw_data_progress(
+        value: *const libfabric_sys::fi_domain_attr,
+    ) -> libfabric_sys::fi_progress {
         (*value).data_progress
     }
 
     #[cfg(not(ofi_domain_data_progress_flat))]
-    unsafe fn raw_data_progress(value: *const libfabric_sys::fi_domain_attr) -> libfabric_sys::fi_progress {
+    unsafe fn raw_data_progress(
+        value: *const libfabric_sys::fi_domain_attr,
+    ) -> libfabric_sys::fi_progress {
         // SAFETY: `value` is a valid, aligned pointer to an initialized `fi_domain_attr` (the caller's
         // obligation); `data_progress` is the only member of the anonymous union, so reading it is valid.
         unsafe { (*value).__bindgen_anon_1.data_progress }

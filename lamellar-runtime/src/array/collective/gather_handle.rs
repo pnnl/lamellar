@@ -8,6 +8,7 @@ use std::{
 use pin_project::pin_project;
 
 use crate::{
+    AsLamellarBuffer, Dist, LamellarTask,
     active_messaging::AMCounters,
     array::LamellarByteArray,
     lamellae::collective::{
@@ -16,7 +17,6 @@ use crate::{
     },
     scheduler::Scheduler,
     warnings::RuntimeWarning,
-    AsLamellarBuffer, Dist, LamellarTask,
 };
 
 #[pin_project]

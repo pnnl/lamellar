@@ -1,21 +1,21 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
 use parking_lot::{Mutex, RwLock};
 use tracing::{debug, trace};
 
-use super::heap::{round_up, spin_until, ShmemHeap, LARGE_GRANULE, SMALL_GRANULE};
+use super::heap::{LARGE_GRANULE, SMALL_GRANULE, ShmemHeap, round_up, spin_until};
 use super::mailbox::MailboxRelease;
 use crate::{
     lamellae::{
+        AllocError, AllocResult, CommAlloc, CommAllocAddr, CommAllocInner,
         calc_alloc_padding_size_align, decode_padding, decode_ref_count, decrement_ref_count,
-        encode_ref_count_and_padding, increment_ref_count, AllocError, AllocResult, CommAlloc,
-        CommAllocAddr, CommAllocInner,
+        encode_ref_count_and_padding, increment_ref_count,
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
@@ -42,7 +42,7 @@ struct SymMeta {
     portion_len: usize,
     sync: Vec<usize>, // universal address of each alloc PE's collective sync block
     seen_all: AtomicUsize, // highest epoch this PE has seen every alloc PE arrive at
-    rd_subs: usize,        // recursive-doubling subslots per parity (0: RD unused)
+    rd_subs: usize,   // recursive-doubling subslots per parity (0: RD unused)
 }
 
 impl Drop for SymMeta {
@@ -58,7 +58,7 @@ pub(crate) struct ShmemAlloc {
     pub(crate) data_num_bytes: usize,
     pub(crate) base_ptr: *mut u8, // start of this PE's portion
     pub(crate) base_data_len: usize,
-    pub(crate) base_len: usize,   // per-PE portion length
+    pub(crate) base_len: usize,    // per-PE portion length
     pub(crate) my_alloc_pe: usize, //pe id relative to the pes associated with the alloc
     my_pe: usize,
     region_shift: u32,
@@ -70,8 +70,12 @@ pub(crate) struct ShmemAlloc {
 impl std::fmt::Debug for ShmemAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.base_ptr.add(self.fabric_ref_cnt_offset).cast::<usize>())
-                .load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(
+                self.base_ptr
+                    .add(self.fabric_ref_cnt_offset)
+                    .cast::<usize>(),
+            )
+            .load(Ordering::SeqCst)
         };
 
         let mut temp = f.debug_struct("ShmemAlloc");
@@ -246,7 +250,13 @@ impl ShmemAlloc {
         )
     }
 
-    fn derive(&self, data: *mut u8, data_num_bytes: usize, rt_ref_cnt_offset: usize, alloc_table: AllocTable) -> Self {
+    fn derive(
+        &self,
+        data: *mut u8,
+        data_num_bytes: usize,
+        rt_ref_cnt_offset: usize,
+        alloc_table: AllocTable,
+    ) -> Self {
         ShmemAlloc {
             data,
             data_num_bytes,
@@ -270,7 +280,12 @@ impl ShmemAlloc {
         let new_data = unsafe { self.data.add(offset) };
         self.retain();
         //keep the same ref count offset as the parent allocation if this is actually a rt alloc, it will be updated when converted to a rt_alloc
-        let alloc = self.derive(new_data, len, self.rt_ref_cnt_offset, self.alloc_table.clone());
+        let alloc = self.derive(
+            new_data,
+            len,
+            self.rt_ref_cnt_offset,
+            self.alloc_table.clone(),
+        );
         debug!(target: "shmem", "Created Shmem sub-allocation: {:?}", alloc);
         Ok(alloc)
     }
@@ -324,7 +339,8 @@ impl ShmemAlloc {
         let ref_cnt_offset = ((self.start() - self.base_ptr as usize) + self.num_bytes())
             - std::mem::size_of::<AtomicUsize>();
         let encoded_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.base_ptr.add(ref_cnt_offset).cast::<usize>()).load(Ordering::SeqCst)
+            AtomicUsize::from_ptr(self.base_ptr.add(ref_cnt_offset).cast::<usize>())
+                .load(Ordering::SeqCst)
         };
         let padding = decode_padding(encoded_ref_count);
 
@@ -352,25 +368,37 @@ impl ShmemAlloc {
     }
 
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.fabric_ref_cnt_offset).cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(
+                self.base_ptr
+                    .add(self.fabric_ref_cnt_offset)
+                    .cast::<usize>(),
+            )
+        };
         increment_ref_count(ref_count)
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.fabric_ref_cnt_offset).cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(
+                self.base_ptr
+                    .add(self.fabric_ref_cnt_offset)
+                    .cast::<usize>(),
+            )
+        };
         decrement_ref_count(ref_count)
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>())
+        };
         increment_ref_count(ref_count)
     }
     pub(crate) fn decrement_rt_ref_count(&self) -> usize {
-        let ref_count =
-            unsafe { AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>()) };
+        let ref_count = unsafe {
+            AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>())
+        };
         decrement_ref_count(ref_count)
     }
 
@@ -412,8 +440,10 @@ impl ShmemAlloc {
     pub(crate) fn coll_arrive(&self, index: usize) -> usize {
         let me = self.my_alloc_pe;
         let epoch = self.sync_word(me, SYNC_ARRIVE).load(Ordering::Relaxed) + 1;
-        self.sync_word(me, SYNC_INDEX).store(index, Ordering::Relaxed);
-        self.sync_word(me, SYNC_ARRIVE).store(epoch, Ordering::Release);
+        self.sync_word(me, SYNC_INDEX)
+            .store(index, Ordering::Relaxed);
+        self.sync_word(me, SYNC_ARRIVE)
+            .store(epoch, Ordering::Release);
         epoch
     }
 
@@ -467,10 +497,15 @@ impl ShmemAlloc {
                 self.coll_wait_all_arrive(epoch - 1);
             }
             unsafe {
-                std::ptr::copy_nonoverlapping(src.as_ptr(), self.eager_slot(me, epoch) as *mut u8, src.len());
+                std::ptr::copy_nonoverlapping(
+                    src.as_ptr(),
+                    self.eager_slot(me, epoch) as *mut u8,
+                    src.len(),
+                );
             }
         }
-        self.sync_word(me, SYNC_ARRIVE).store(epoch, Ordering::Release);
+        self.sync_word(me, SYNC_ARRIVE)
+            .store(epoch, Ordering::Release);
         epoch
     }
 
@@ -483,7 +518,10 @@ impl ShmemAlloc {
 
     #[inline(always)]
     fn rd_sub(&self, idx: usize, epoch: usize, k: usize) -> usize {
-        self.meta.sync[idx] + SYNC_LEN + 2 * EAGER_SLOT + ((epoch & 1) * self.meta.rd_subs + k) * RD_SUB
+        self.meta.sync[idx]
+            + SYNC_LEN
+            + 2 * EAGER_SLOT
+            + ((epoch & 1) * self.meta.rd_subs + k) * RD_SUB
     }
 
     /// Whether this allocation has recursive-doubling scratch.

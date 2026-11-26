@@ -167,7 +167,9 @@ impl<T: Dist> NetworkAtomicArray<T> {
     ) {
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
-        unsafe { <Self as LamellarRdmaPut<T>>::put_buffer_unmanaged(self, index, buf.into(), Sealed) }
+        unsafe {
+            <Self as LamellarRdmaPut<T>>::put_buffer_unmanaged(self, index, buf.into(), Sealed)
+        }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -202,7 +204,8 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// not supported on sub-arrays. Call this on the parent array instead.
     #[track_caller]
     pub fn put_pe(&self, pe: usize, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_pe");
         // SAFETY: the value is passed by value and written by the backend's network atomic operation. The offset is
         // forwarded to the backend unchanged; whether it is range-checked depends on the backend and was not verified here.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe(self, pe, offset, data, Sealed) }
@@ -236,7 +239,8 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// not supported on sub-arrays. Call this on the parent array instead.
     #[track_caller]
     pub fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T) {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_pe_unmanaged");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_pe_unmanaged");
         // SAFETY: the value is passed by value and written by the backend's network atomic operation. The offset is
         // forwarded to the backend unchanged; whether it is range-checked depends on the backend and was not verified here.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_unmanaged(self, pe, offset, data, Sealed) }
@@ -287,7 +291,8 @@ impl<T: Dist> NetworkAtomicArray<T> {
         offset: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_pe_buffer");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_pe_buffer");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer(self, pe, offset, buf.into(), Sealed) }
@@ -333,10 +338,19 @@ impl<T: Dist> NetworkAtomicArray<T> {
         offset: usize,
         buf: U,
     ) {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_pe_buffer_unmanaged");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_pe_buffer_unmanaged");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
-        unsafe { <Self as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(self, pe, offset, buf.into(), Sealed) }
+        unsafe {
+            <Self as LamellarRdmaPut<T>>::put_pe_buffer_unmanaged(
+                self,
+                pe,
+                offset,
+                buf.into(),
+                Sealed,
+            )
+        }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -370,7 +384,8 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// not supported on sub-arrays. Call this on the parent array instead.
     #[track_caller]
     pub fn put_all(&self, offset: usize, data: T) -> ArrayRdmaPutHandle<T> {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_all");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_all");
         // SAFETY: the value is passed by value and written by the backend's network atomic operation. The offset is
         // forwarded to the backend unchanged; whether it is range-checked depends on the backend and was not verified here.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all(self, offset, data, Sealed) }
@@ -404,7 +419,8 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// not supported on sub-arrays. Call this on the parent array instead.
     #[track_caller]
     pub fn put_all_unmanaged(&self, offset: usize, data: T) {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_all_unmanaged");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_all_unmanaged");
         // SAFETY: the value is passed by value and written by the backend's network atomic operation. The offset is
         // forwarded to the backend unchanged; whether it is range-checked depends on the backend and was not verified here.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_unmanaged(self, offset, data, Sealed) }
@@ -453,7 +469,8 @@ impl<T: Dist> NetworkAtomicArray<T> {
         offset: usize,
         buf: U,
     ) -> ArrayRdmaPutHandle<T> {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_all_buffer");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_all_buffer");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer(self, offset, buf.into(), Sealed) }
@@ -498,10 +515,13 @@ impl<T: Dist> NetworkAtomicArray<T> {
         offset: usize,
         buf: U,
     ) {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_all_buffer_unmanaged");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::put_all_buffer_unmanaged");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
-        unsafe { <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed) }
+        unsafe {
+            <Self as LamellarRdmaPut<T>>::put_all_buffer_unmanaged(self, offset, buf.into(), Sealed)
+        }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -766,7 +786,9 @@ impl<T: Dist> NetworkAtomicArray<T> {
     ) {
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
-        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(self, index, data, Sealed) }
+        unsafe {
+            <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged(self, index, data, Sealed)
+        }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -800,7 +822,8 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// not supported on sub-arrays. Call this on the parent array instead.
     #[track_caller]
     pub fn get_pe(&self, pe: usize, offset: usize) -> ArrayRdmaGetHandle<T> {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::get_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::get_pe");
         // SAFETY: the reply is owned by the returned handle and written by the backend's network atomic operation. The
         // offset is forwarded to the backend unchanged; whether it is range-checked depends on the backend and was not verified here.
         unsafe { <Self as LamellarRdmaGet<T>>::get_pe(self, pe, offset, Sealed) }
@@ -836,7 +859,8 @@ impl<T: Dist> NetworkAtomicArray<T> {
     /// not supported on sub-arrays. Call this on the parent array instead.
     #[track_caller]
     pub fn blocking_get_pe(&self, pe: usize, offset: usize) -> T {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::blocking_get_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::blocking_get_pe");
         // SAFETY: the reply is owned by the returned handle and written by the backend's network atomic operation. The
         // offset is forwarded to the backend unchanged; whether it is range-checked depends on the backend and was not verified here.
         unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_pe(self, pe, offset, Sealed) }
@@ -881,7 +905,8 @@ impl<T: Dist> NetworkAtomicArray<T> {
         offset: usize,
         num_elems: usize,
     ) -> ArrayRdmaGetBufferHandle<T> {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::get_buffer_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::get_buffer_pe");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }
@@ -926,10 +951,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
         offset: usize,
         num_elems: usize,
     ) -> Vec<T> {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::blocking_get_buffer_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::blocking_get_buffer_pe");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
-        unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(self, pe, offset, num_elems, Sealed) }
+        unsafe {
+            <Self as LamellarRdmaGet<T>>::blocking_get_buffer_pe(
+                self, pe, offset, num_elems, Sealed,
+            )
+        }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -977,7 +1007,8 @@ impl<T: Dist> NetworkAtomicArray<T> {
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::get_into_buffer_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::get_into_buffer_pe");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
         unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
@@ -1028,10 +1059,15 @@ impl<T: Dist> NetworkAtomicArray<T> {
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::blocking_get_into_buffer_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::blocking_get_into_buffer_pe");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
-        unsafe { <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(self, pe, offset, data, Sealed) }
+        unsafe {
+            <Self as LamellarRdmaGet<T>>::blocking_get_into_buffer_pe(
+                self, pe, offset, data, Sealed,
+            )
+        }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1078,19 +1114,25 @@ impl<T: Dist> NetworkAtomicArray<T> {
         offset: usize,
         data: LamellarBuffer<T, B>,
     ) {
-        self.array.reject_per_pe_call_on_sub_array("NetworkAtomicArray::get_into_buffer_unmanaged_pe");
+        self.array
+            .reject_per_pe_call_on_sub_array("NetworkAtomicArray::get_into_buffer_unmanaged_pe");
         // SAFETY: the caller upholds this method's documented range/buffer/completion contract; the
         // arguments are forwarded unchanged to the sealed implementation, which adds no further requirement.
-        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(self, pe, offset, data, Sealed) }
+        unsafe {
+            <Self as LamellarRdmaGet<T>>::get_into_buffer_unmanaged_pe(
+                self, pe, offset, data, Sealed,
+            )
+        }
     }
 }
 impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
     unsafe fn put(&self, index: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            let req = self
-                .array
-                .mem_region
-                .atomic_op(self.array.world_pe(pe), offset, AtomicOp::Write(Box::pin(data)));
+            let req = self.array.mem_region.atomic_op(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Write(Box::pin(data)),
+            );
             ArrayRdmaPutHandle {
                 array: self.as_lamellar_byte_array(),
                 state: ArrayRdmaPutState::AtomicPut(req),
@@ -1102,9 +1144,11 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
     }
     unsafe fn put_unmanaged(&self, index: usize, data: T, _: Sealed) {
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::Write(Box::pin(data)));
+            self.array.mem_region.atomic_op_unmanaged(
+                self.array.world_pe(pe),
+                offset,
+                AtomicOp::Write(Box::pin(data)),
+            );
         } else {
             panic!("index out of bounds in LamellarArray put");
         }
@@ -1140,10 +1184,11 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
         });
     }
     unsafe fn put_pe(&self, pe: usize, offset: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
-        let req = self
-            .array
-            .mem_region
-            .atomic_op(self.array.world_pe(pe), offset, AtomicOp::Write(Box::pin(data)));
+        let req = self.array.mem_region.atomic_op(
+            self.array.world_pe(pe),
+            offset,
+            AtomicOp::Write(Box::pin(data)),
+        );
         ArrayRdmaPutHandle {
             array: self.as_lamellar_byte_array(),
             state: ArrayRdmaPutState::AtomicPut(req),
@@ -1151,10 +1196,11 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
         }
     }
     unsafe fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T, _: Sealed) {
-        let _ =
-            self.array
-                .mem_region
-                .atomic_op_unmanaged(self.array.world_pe(pe), offset, AtomicOp::Write(Box::pin(data)));
+        let _ = self.array.mem_region.atomic_op_unmanaged(
+            self.array.world_pe(pe),
+            offset,
+            AtomicOp::Write(Box::pin(data)),
+        );
     }
     unsafe fn put_pe_buffer<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
@@ -1333,7 +1379,8 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
     ) {
         // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
         // the arguments are forwarded unchanged to the sibling sealed operation.
-        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }.spawn();
+        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }
+            .spawn();
     }
 
     unsafe fn get_pe(&self, pe: usize, offset: usize, _: Sealed) -> ArrayRdmaGetHandle<T> {
@@ -1367,7 +1414,11 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
         // filled by the remote get-buffer AM before the handle returns it
         // SAFETY: the region is only read after the remote get AM(s) awaited by the returned handle / below have
         // written every element of it; it is not exposed before that.
-        let buf = unsafe { self.array.team_rt().alloc_one_sided_mem_region_uninit(num_elems) };
+        let buf = unsafe {
+            self.array
+                .team_rt()
+                .alloc_one_sided_mem_region_uninit(num_elems)
+        };
         let req = self.exec_am_pe_tg(
             pe,
             NetworkAtomicRemoteGetBufferPeAm {
@@ -1395,7 +1446,8 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
     ) -> Vec<T> {
         // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
         // the arguments are forwarded unchanged to the sibling sealed operation.
-        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }.block()
+        unsafe { <Self as LamellarRdmaGet<T>>::get_buffer_pe(self, pe, offset, num_elems, Sealed) }
+            .block()
     }
     unsafe fn get_into_buffer_pe<B: AsLamellarBuffer<T>>(
         &self,
@@ -1427,7 +1479,8 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
     ) {
         // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
         // the arguments are forwarded unchanged to the sibling sealed operation.
-        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }.block()
+        unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
+            .block()
     }
     unsafe fn get_into_buffer_unmanaged_pe<B: AsLamellarBuffer<T>>(
         &self,
@@ -1438,8 +1491,10 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
     ) {
         // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
         // the arguments are forwarded unchanged to the sibling sealed operation.
-        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed) }
-            .spawn();
+        let _ = unsafe {
+            <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
+        }
+        .spawn();
     }
 }
 
@@ -1491,11 +1546,14 @@ impl<T: Dist + 'static> LamellarAm for NetworkAtomicInitGetBufferAm<T> {
             // elements are initialized; no other handle to this region is still in use.
             Distribution::Block => unsafe { buf.as_slice().to_vec() },
             Distribution::Cyclic => {
-                let shards: Vec<&[T]> = bufs.iter().map(|buf| {
-                    // SAFETY: all get-buffer AMs completed above; these disjoint received shards are initialized
-                    // and kept live by bufs while the safe interleaver copies them into global cyclic order.
-                    unsafe { buf.as_slice() }
-                }).collect();
+                let shards: Vec<&[T]> = bufs
+                    .iter()
+                    .map(|buf| {
+                        // SAFETY: all get-buffer AMs completed above; these disjoint received shards are initialized
+                        // and kept live by bufs while the safe interleaver copies them into global cyclic order.
+                        unsafe { buf.as_slice() }
+                    })
+                    .collect();
                 crate::array::rdma::cyclic_get::interleave(&shards, self.len)
             }
         }
@@ -1517,11 +1575,11 @@ impl LamellarAm for NetworkAtomicRemoteGetBufferAm {
         // SAFETY: `local_elements_for_range` panics if the requested range is outside the array, so the returned bytes
         // are this PE's elements of that range. Other tasks may access the same elements concurrently; they are only
         // read or written below through the array's atomic/lock discipline or as plain bytes of `Copy` data.
-        let data = if let Some((elems, _indices)) = unsafe { self
-            .array
-            .array
-            .local_elements_for_range(self.start_index, self.len) }
-        {
+        let data = if let Some((elems, _indices)) = unsafe {
+            self.array
+                .array
+                .local_elements_for_range(self.start_index, self.len)
+        } {
             let mut data = elems.to_vec();
             let src_ptr = elems.as_mut_ptr();
             let dst_ptr = data.as_mut_ptr();
@@ -1618,10 +1676,12 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
                 let buf_slice = buf.as_mut_slice();
                 // SAFETY: views the caller's exclusively borrowed `[T]` destination as bytes of the same total length; `u8` has
                 // no alignment requirement. The bytes written into it are object bytes of `T` elements read on the remote PE.
-                let buf_u8_slice = unsafe { std::slice::from_raw_parts_mut(
-                    buf_slice.as_mut_ptr().cast::<u8>(),
-                    buf_slice.len() * std::mem::size_of::<T>(),
-                ) };
+                let buf_u8_slice = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        buf_slice.as_mut_ptr().cast::<u8>(),
+                        buf_slice.len() * std::mem::size_of::<T>(),
+                    )
+                };
                 for req in reqs.drain(..) {
                     let data = req.await;
                     buf_u8_slice[cur_index..(cur_index + data.len())].copy_from_slice(&data);
@@ -1633,14 +1693,17 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
                 let num_pes = reqs.len();
                 for (start_index, req) in reqs.drain(..).enumerate() {
                     let data = req.await;
-                    let data_aligned = (data.as_ptr() as usize).is_multiple_of(std::mem::align_of::<T>());
+                    let data_aligned =
+                        (data.as_ptr() as usize).is_multiple_of(std::mem::align_of::<T>());
                     if data_aligned {
                         // SAFETY: the alignment of `data` for `T` was checked just above, and the length is the number of whole
                         // elements in the reply, whose bytes are object bytes of `T` elements read on the remote PE.
-                        let data_t_slice = unsafe { std::slice::from_raw_parts(
-                            data.as_ptr().cast::<T>(),
-                            data.len() / std::mem::size_of::<T>(),
-                        ) };
+                        let data_t_slice = unsafe {
+                            std::slice::from_raw_parts(
+                                data.as_ptr().cast::<T>(),
+                                data.len() / std::mem::size_of::<T>(),
+                            )
+                        };
                         for (i, val) in data_t_slice.iter().enumerate() {
                             buf_slice[start_index + i * num_pes] = *val;
                         }
@@ -1675,11 +1738,11 @@ impl LamellarAm for NetworkAtomicRemoteGetIntoBufferAm {
         // SAFETY: `local_elements_for_range` panics if the requested range is outside the array, so the returned bytes
         // are this PE's elements of that range. Other tasks may access the same elements concurrently; they are only
         // read or written below through the array's atomic/lock discipline or as plain bytes of `Copy` data.
-        match unsafe { self
-            .array
-            .array
-            .local_elements_for_range(self.start_index, self.len) }
-        {
+        match unsafe {
+            self.array
+                .array
+                .local_elements_for_range(self.start_index, self.len)
+        } {
             Some((elems, _indices)) => {
                 let mut data = elems.to_vec();
                 let src_ptr = elems.as_mut_ptr();
@@ -1793,9 +1856,7 @@ impl<T: Dist + 'static> LamellarAm for NetworkAtomicInitPutBufferAm<T> {
                         pe_u8_vecs.insert(pe, u8_vec);
                     }
                 }
-                for (buf_index, index) in
-                    (self.index..(self.index + self.buf.len())).enumerate()
-                {
+                for (buf_index, index) in (self.index..(self.index + self.buf.len())).enumerate() {
                     let pe = match self.array.array.pe_for_dist_index(index) {
                         Some(pe) => pe % num_pes,
                         None => panic!(
@@ -1814,8 +1875,7 @@ impl<T: Dist + 'static> LamellarAm for NetworkAtomicInitPutBufferAm<T> {
                 for (pe, vec) in pe_u8_vecs.drain() {
                     // println!("pe {:?} vec {:?}",pe,vec);
                     let remote_am = NativeAtomicRemotePutAm {
-                        array: Into::<__NetworkAtomicByteArray>::into(self.array.clone())
-                            .into(), //inner of the indices we need to place data into
+                        array: Into::<__NetworkAtomicByteArray>::into(self.array.clone()).into(), //inner of the indices we need to place data into
                         start_index: self.index,
                         len: self.buf.len(),
                         data: vec,

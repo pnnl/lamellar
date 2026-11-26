@@ -1,4 +1,4 @@
-use crate::array::iterator::{distributed_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, distributed_iterator::*};
 /// `Take` is an iterator that limits the number of elements produced by the input iterator to a specified count.
 #[derive(Clone, Debug)]
 pub struct Take<I> {

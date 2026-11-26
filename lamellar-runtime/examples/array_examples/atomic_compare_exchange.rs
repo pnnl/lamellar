@@ -1,6 +1,6 @@
 use lamellar::array::prelude::*;
-use rand::seq::SliceRandom;
 use rand::SeedableRng;
+use rand::seq::SliceRandom;
 
 // use tracing_flame::FlameLayer;
 // use tracing_subscriber::{fmt, prelude::*, registry::Registry};

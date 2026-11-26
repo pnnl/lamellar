@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::LazyLock;
 use std::task::{Context, Poll};
 
-use super::wire::{Record, RecordIter};
 use super::Batcher;
-use crate::active_messaging::registered_active_message::{RegisteredActiveMessages, AMS_EXECS};
+use super::wire::{Record, RecordIter};
+use crate::active_messaging::registered_active_message::{AMS_EXECS, RegisteredActiveMessages};
 use crate::active_messaging::*;
 use crate::lamellae::Lamellae;
 

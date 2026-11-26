@@ -206,7 +206,6 @@ impl Build {
                     .out_dir(self.out_dir.as_ref().unwrap())
                     .cflag("-O3")
                     .cxxflag("-O3")
-                    
                     .disable("mpi-fortran", None)
                     .enable("mpi-fortran", Some("no"))
                     .disable("mpi", None)

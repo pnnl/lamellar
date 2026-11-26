@@ -8,7 +8,8 @@ use super::{
 };
 use crate::av::AVSyncMode;
 use crate::{
-    av::{AddressVectorBase},
+    Context, MyRc, SyncSend,
+    av::AddressVectorBase,
     cq::ReadCq,
     enums::EndpointType,
     ep::{
@@ -20,7 +21,6 @@ use crate::{
     fid::{AsRawFid, AsRawTypedFid, AsTypedFid, EpRawFid, Fid, RawFid},
     info::InfoEntry,
     utils::check_error,
-    Context, MyRc, SyncSend,
 };
 
 pub struct ConnectionListener {
@@ -48,10 +48,9 @@ impl ConnectionListener {
             .await?;
         let conn_req: ConnReqEvent = match res {
             Event::ConnReq(eq_entry) => eq_entry,
-            _ => panic!("Unexpected event received from connection listener")
+            _ => panic!("Unexpected event received from connection listener"),
         };
 
-        
         Ok(conn_req)
     }
 }
@@ -77,13 +76,12 @@ impl EndpointBase<EndpointImplBase<(), dyn AsyncReadEq, dyn AsyncCq>, UninitConn
             None => std::ptr::null_mut(),
         };
 
-        Ok(EndpointBase::<
-            EndpointImplBase<E, dyn AsyncReadEq, dyn AsyncCq>,
-            UninitConnectionless,
-        > {
-            inner: MyRc::new(EndpointImplBase::new(&domain.inner, info, flags, c_void)?),
-            phantom: PhantomData,
-        })
+        Ok(
+            EndpointBase::<EndpointImplBase<E, dyn AsyncReadEq, dyn AsyncCq>, UninitConnectionless> {
+                inner: MyRc::new(EndpointImplBase::new(&domain.inner, info, flags, c_void)?),
+                phantom: PhantomData,
+            },
+        )
     }
 }
 impl EndpointBase<EndpointImplBase<(), dyn AsyncReadEq, dyn AsyncCq>, UninitUnconnected> {
@@ -102,10 +100,7 @@ impl EndpointBase<EndpointImplBase<(), dyn AsyncReadEq, dyn AsyncCq>, UninitUnco
         };
 
         Ok(
-            EndpointBase::<
-                EndpointImplBase<E, dyn AsyncReadEq, dyn AsyncCq>,
-                UninitUnconnected,
-            > {
+            EndpointBase::<EndpointImplBase<E, dyn AsyncReadEq, dyn AsyncCq>, UninitUnconnected> {
                 inner: MyRc::new(EndpointImplBase::new(&domain.inner, info, flags, c_void)?),
                 phantom: PhantomData,
             },
@@ -276,7 +271,7 @@ impl<EP, CQ: ?Sized + ReadCq> EndpointImplBase<EP, dyn AsyncReadEq, CQ> {
         } else {
             if self.eq.set(eq.clone()).is_err() {
                 panic!("Endpoint is already bound to another EventQueue"); // Should never reach this since inlined_fi_ep_bind will throw an error ealier
-                                                                           // but keep it here to satisfy the compiler.
+                // but keep it here to satisfy the compiler.
             }
             Ok(())
         }
@@ -326,14 +321,12 @@ impl<EP> EndpointBase<EndpointImplBase<EP, dyn AsyncReadEq, dyn AsyncCq>, Uninit
     }
 }
 
-impl<EP>
-    EndpointBase<EndpointImplBase<EP, dyn AsyncReadEq, dyn AsyncCq>, UninitConnectionless>
-{
+impl<EP> EndpointBase<EndpointImplBase<EP, dyn AsyncReadEq, dyn AsyncCq>, UninitConnectionless> {
     pub fn bind_cntr(&self) -> IncompleteBindCntr<'_, EP, dyn AsyncReadEq, dyn AsyncCq> {
         self.inner.bind_cntr()
     }
 
-    pub(crate) fn bind_av<Mode: AVSyncMode,EQ: ?Sized + ReadEq + 'static>(
+    pub(crate) fn bind_av<Mode: AVSyncMode, EQ: ?Sized + ReadEq + 'static>(
         &self,
         av: &AddressVectorBase<Mode, EQ>,
     ) -> Result<(), crate::error::Error> {

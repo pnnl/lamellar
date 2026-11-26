@@ -1,4 +1,4 @@
-use crate::array::iterator::{local_iterator::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, local_iterator::*};
 
 /// `FilterMap` is an iterator that applies a function to each element of the input iterator,
 /// transforming it into a new type, while also filtering out elements that do not satisfy the function.

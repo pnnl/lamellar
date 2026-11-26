@@ -99,7 +99,9 @@ impl<E> UninitUnconnectedEndpointBase<EndpointImplBase<E, dyn AsyncReadEq, dyn A
 
         let has_conn_req = match self.inner.eptype {
             crate::ep::EpType::Connected(has_conn_req) => has_conn_req,
-            crate::ep::EpType::Connectionless => panic!("Trying to create unconnected ep from connectionless impl"),
+            crate::ep::EpType::Connectionless => {
+                panic!("Trying to create unconnected ep from connectionless impl")
+            }
         };
 
         if has_conn_req {

@@ -14,7 +14,10 @@ pub(crate) struct CoarseTimer {
 impl CoarseTimer {
     #[inline]
     pub(crate) const fn new() -> Self {
-        Self { calls: 0, start: None }
+        Self {
+            calls: 0,
+            start: None,
+        }
     }
 
     /// True (and the timer restarts) when more than `secs` seconds have passed since the timer was last restarted.

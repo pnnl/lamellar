@@ -1,16 +1,16 @@
 use crate::{
+    LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::comm::atomic::{
         AtomicCompareExchangeFuture, AtomicCompareExchangeOpHandle, AtomicFetchOpFuture,
         AtomicFetchOpHandle, AtomicOp, AtomicOpFuture, AtomicOpHandle, CommAllocAtomic,
     },
     warnings::RuntimeWarning,
-    LamellarTask, Remote,
 };
 
 use super::{
-    fabric::{LibfabricSafeBasicAlloc, OneSidedLibfabricSafeBasicAlloc},
     Scheduler,
+    fabric::{LibfabricSafeBasicAlloc, OneSidedLibfabricSafeBasicAlloc},
 };
 
 use pin_project::{pin_project, pinned_drop};
@@ -24,11 +24,7 @@ use std::{
 use tracing::trace;
 
 fn compare_exchange_result<T: PartialEq>(old: T, current: T) -> Result<T, T> {
-    if old == current {
-        Ok(old)
-    } else {
-        Err(old)
-    }
+    if old == current { Ok(old) } else { Err(old) }
 }
 
 #[pin_project(PinnedDrop)]
@@ -47,12 +43,17 @@ impl<T: Send + 'static> LibfabricSafeBasicAtomicFuture<T> {
     fn exec_op(&mut self) {
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
-            self.op,
-            self.offset
+            self.op, self.offset
         );
         for pe in &self.remote_pes {
-            LibfabricSafeBasicAlloc::atomic_op_inner(&self.alloc, *pe, self.offset, &mut self.op, false)
-                .unwrap();
+            LibfabricSafeBasicAlloc::atomic_op_inner(
+                &self.alloc,
+                *pe,
+                self.offset,
+                &mut self.op,
+                false,
+            )
+            .unwrap();
         }
         self.spawned = true;
     }
@@ -121,9 +122,7 @@ impl<T: Remote> LibfabricSafeBasicAtomicFetchFuture<T> {
         let result_ptr = std::ptr::from_mut::<T>(self.result.as_mut());
         trace!(
             "performing atomic op: {:?} offset: {:?} result ptr: {:?} ",
-            self.op,
-            self.offset,
-            result_ptr
+            self.op, self.offset, result_ptr
         );
         LibfabricSafeBasicAlloc::atomic_fetch_op_inner(
             &self.alloc,
@@ -238,8 +237,12 @@ impl<T> PinnedDrop for LibfabricSafeBasicAtomicCompareExchangeFuture<T> {
     }
 }
 
-impl<T> From<LibfabricSafeBasicAtomicCompareExchangeFuture<T>> for AtomicCompareExchangeOpHandle<T> {
-    fn from(f: LibfabricSafeBasicAtomicCompareExchangeFuture<T>) -> AtomicCompareExchangeOpHandle<T> {
+impl<T> From<LibfabricSafeBasicAtomicCompareExchangeFuture<T>>
+    for AtomicCompareExchangeOpHandle<T>
+{
+    fn from(
+        f: LibfabricSafeBasicAtomicCompareExchangeFuture<T>,
+    ) -> AtomicCompareExchangeOpHandle<T> {
         AtomicCompareExchangeOpHandle {
             future: AtomicCompareExchangeFuture::LibfabricSafeBasic(f),
         }
@@ -357,8 +360,15 @@ impl CommAllocAtomic for LibfabricSafeBasicAlloc {
     ) -> T {
         let mut result: T = unsafe { std::mem::zeroed() };
         let mut_result_slice = std::slice::from_mut(&mut result);
-        LibfabricSafeBasicAlloc::atomic_fetch_op_inner(self, pe, offset, &mut op, mut_result_slice, true)
-            .unwrap();
+        LibfabricSafeBasicAlloc::atomic_fetch_op_inner(
+            self,
+            pe,
+            offset,
+            &mut op,
+            mut_result_slice,
+            true,
+        )
+        .unwrap();
         result
     }
     fn atomic_compare_exchange<T: Remote + PartialEq>(

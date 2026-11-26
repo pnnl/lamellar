@@ -2,7 +2,7 @@ use crate::active_messaging::{LamellarArcLocalAm, SyncSend};
 use crate::array::iterator::distributed_iterator::DistributedIterator;
 use crate::array::iterator::one_sided_iterator::OneSidedIterator;
 use crate::array::iterator::private::*;
-use crate::array::iterator::{consumer::*, IterLockFuture};
+use crate::array::iterator::{IterLockFuture, consumer::*};
 use crate::array::r#unsafe::private::UnsafeArrayInner;
 use crate::array::{ArrayOps, Distribution, UnsafeArray};
 use crate::barrier::BarrierHandle;
@@ -14,11 +14,11 @@ use crate::warnings::RuntimeWarning;
 use crate::{Darc, Dist};
 
 use futures_util::StreamExt;
-use std::task::ready;
 use pin_project::{pin_project, pinned_drop};
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::task::ready;
 use std::task::{Context, Poll};
 
 #[derive(Clone, Debug)]

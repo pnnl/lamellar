@@ -3,21 +3,21 @@ use std::{marker::PhantomData, sync::Arc};
 use parking_lot::Mutex;
 
 use crate::{
+    Dist, DistributedIterator, IndexedDistributedIterator, IndexedLocalIterator, LamellarArray,
+    LamellarArrayIterators, LamellarArrayMutIterators, LocalIterator, LocalLockArray, Remote,
     array::{
+        InnerArray,
         iterator::{
+            IterLockFuture,
             distributed_iterator::DistIteratorLauncher,
             local_iterator::LocalIteratorLauncher,
             one_sided_iterator::OneSidedIter,
             private::{InnerIter, Sealed},
-            IterLockFuture,
         },
         private::LamellarArrayPrivate,
         r#unsafe::private::UnsafeArrayInner,
-        InnerArray,
     },
     darc::local_rw_darc::{LocalRwDarcReadGuard, LocalRwDarcWriteGuard},
-    Dist, DistributedIterator, IndexedDistributedIterator, IndexedLocalIterator, LamellarArray,
-    LamellarArrayIterators, LamellarArrayMutIterators, LocalIterator, LocalLockArray, Remote,
 };
 
 // use crate::array::iterator::distributed_iterator::*;

@@ -41,13 +41,16 @@ struct GetAm {
 impl LamellarAM for GetAm {
     async fn exec(self) -> usize {
         let end = self.base + self.count * self.num_bytes;
-        let mut buffer =
-            unsafe { LamellarBuffer::from_one_sided_memory_region(self.data.sub_region(self.base..end)) };
+        let mut buffer = unsafe {
+            LamellarBuffer::from_one_sided_memory_region(self.data.sub_region(self.base..end))
+        };
         let mut got = 0;
         for _ in 0..self.count {
             let remaining = buffer.split_off(self.num_bytes);
             unsafe {
-                let _ = self.mem_reg.get_into_buffer_unmanaged(self.src_pe, 0, buffer);
+                let _ = self
+                    .mem_reg
+                    .get_into_buffer_unmanaged(self.src_pe, 0, buffer);
             }
             buffer = remaining;
             got += self.num_bytes;
@@ -88,7 +91,11 @@ fn main() {
             "destinations: {} of {} peers ({})",
             other_pes.len(),
             num_pes - 1,
-            if any_dst { "any host" } else { "remote hosts only" }
+            if any_dst {
+                "any host"
+            } else {
+                "remote hosts only"
+            }
         );
     }
 
@@ -101,7 +108,11 @@ fn main() {
         println!(
             "==================Bandwidth test (multi-threaded: {} threads, {})===========================",
             num_threads,
-            if single_dst { "single dst" } else { "spread dsts" }
+            if single_dst {
+                "single dst"
+            } else {
+                "spread dsts"
+            }
         );
     }
     let mut bws = vec![];
@@ -162,7 +173,11 @@ fn main() {
             let data_slice = unsafe { data.as_slice() };
             let last = (cnt as usize * num_bytes as usize).min(data_slice.len());
             if last > 0 && data_slice[last - 1] == my_pe as u8 {
-                panic!("Error: get did not land at {:?}: {:?}", last - 1, data_slice[last - 1]);
+                panic!(
+                    "Error: get did not land at {:?}: {:?}",
+                    last - 1,
+                    data_slice[last - 1]
+                );
             }
             println!(
                 "tx_size: {:?}B num_tx: {:?} num_bytes: {:?}MB time: {:?} throughput (avg): {:?}MB/s (cuml): {:?}MB/s latency: {:?}us",

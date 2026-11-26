@@ -1,4 +1,4 @@
-use quote::{format_ident, quote, quote_spanned, ToTokens};
+use quote::{ToTokens, format_ident, quote, quote_spanned};
 use syn::spanned::Spanned;
 // use syn::parse_quote;
 
@@ -34,10 +34,7 @@ impl FieldInfo {
                 _ => {
                     return Err(syn::Error::new(
                         field.span(),
-                        format!(
-                            "unsupported type in Remote Active Message {:?}",
-                            field.ty
-                        ),
+                        format!("unsupported type in Remote Active Message {:?}", field.ty),
                     ));
                 }
             }
@@ -64,10 +61,7 @@ impl FieldInfo {
                 _ => {
                     return Err(syn::Error::new(
                         field.span(),
-                        format!(
-                            "unsupported type in Remote Active Message {:?}",
-                            field.ty
-                        ),
+                        format!("unsupported type in Remote Active Message {:?}", field.ty),
                     ));
                 }
             }

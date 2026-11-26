@@ -5,7 +5,7 @@
 use hpc_launch_codegen::{self as codegen, LaunchConfig, Launcher};
 use proc_macro::TokenStream;
 use quote::quote;
-use syn::{parse_macro_input, ItemFn};
+use syn::{ItemFn, parse_macro_input};
 
 #[cfg(not(any(feature = "use-prterun", feature = "use-srun")))]
 compile_error!(

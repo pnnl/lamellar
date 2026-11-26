@@ -1,3 +1,4 @@
+use lamellar::ActiveMessaging;
 /// ------------Lamellar Bandwidth: random exchange -------------------
 /// Every PE sends `size` bytes to a randomly chosen PE with an unmanaged put, followed (unless
 /// `EXCH_ATOMIC=0`) by an atomic add on a counter at the same PE, `num_pes` times per round, then
@@ -15,7 +16,6 @@
 /// every size.
 /// --------------------------------------------------------------------
 use lamellar::memregion::prelude::*;
-use lamellar::ActiveMessaging;
 use std::time::Instant;
 
 fn env_usize(name: &str, default: usize) -> usize {
@@ -69,11 +69,7 @@ fn target(rng: &mut u64, me: usize, num_pes: usize, self_ok: bool) -> usize {
         return (next(rng) % num_pes as u64) as usize;
     }
     let t = (next(rng) % (num_pes as u64 - 1)) as usize;
-    if t >= me {
-        t + 1
-    } else {
-        t
-    }
+    if t >= me { t + 1 } else { t }
 }
 
 #[lamellar::main]
@@ -187,7 +183,11 @@ fn main() {
         let slots = unsafe { recv.as_slice() };
         for src in 0..num_pes {
             let slot = &slots[src * size..(src + 1) * size];
-            let want = if use_put && from[src] > 0 { src as u8 } else { 0xFF };
+            let want = if use_put && from[src] > 0 {
+                src as u8
+            } else {
+                0xFF
+            };
             assert!(
                 slot.iter().all(|&b| b == want),
                 "PE {my_pe}: slot for PE {src} is not {want:#x} at size {size}"

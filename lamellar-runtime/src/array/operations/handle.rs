@@ -1,4 +1,5 @@
 use crate::{
+    AmHandle, Dist, RdmaHandle,
     array::{AmDist, LamellarByteArray},
     lamellae::{
         AtomicCompareExchangeOpHandle, AtomicFetchOpHandle, AtomicOpHandle, RdmaGetHandle, Remote,
@@ -6,7 +7,6 @@ use crate::{
     memregion::one_sided::OneSidedMemoryRegion,
     scheduler::LamellarTask,
     warnings::RuntimeWarning,
-    AmHandle, Dist, RdmaHandle,
 };
 
 use std::{
@@ -1342,7 +1342,10 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
                                     mem_region
                                         .clone()
                                         .to_base::<Result<R, R>>()
-                                        .get_buffer(0, num_bytes / std::mem::size_of::<Result<R, R>>())
+                                        .get_buffer(
+                                            0,
+                                            num_bytes / std::mem::size_of::<Result<R, R>>(),
+                                        )
                                         .spawn()
                                 };
                                 req.0 = None;

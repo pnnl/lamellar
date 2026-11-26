@@ -1,8 +1,8 @@
+use crate::MAIN_THREAD;
 use crate::env_var::config;
 use crate::scheduler::{
     Executor, LamellarExecutor, LamellarTask, LamellarTaskInner, SchedulerStatus,
 };
-use crate::MAIN_THREAD;
 
 //use tracing::*;
 use tracing::trace;
@@ -16,8 +16,8 @@ use std::collections::HashMap;
 use std::panic;
 use std::pin::Pin;
 use std::process;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::task::Context;
 use std::task::Poll;
 //, Weak};
@@ -444,7 +444,10 @@ impl WorkStealing2 {
     // //#[tracing::instrument(skip_all)]
     fn init(&mut self, my_pe: usize) {
         let mut num_groups = self.max_num_threads / self.num_threads_per_group;
-        if !self.max_num_threads.is_multiple_of(self.num_threads_per_group) {
+        if !self
+            .max_num_threads
+            .is_multiple_of(self.num_threads_per_group)
+        {
             num_groups += 1;
         }
 

@@ -1,4 +1,8 @@
-#[cfg(any(feature = "vendored-prrte", feature = "vendored", feature = "prrte-src"))]
+#[cfg(any(
+    feature = "vendored-prrte",
+    feature = "vendored",
+    feature = "prrte-src"
+))]
 extern crate prrte_src;
 
 fn env_inner(name: &str) -> Option<String> {
@@ -17,7 +21,9 @@ fn env_inner(name: &str) -> Option<String> {
     }
 }
 
-fn find_prrte_normal(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+fn find_prrte_normal(
+    out_path: &std::path::PathBuf,
+) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
     use std::path::PathBuf;
 
     let lib_dir = env_inner("PRRTE_LIB_DIR").map(PathBuf::from);
@@ -53,21 +59,32 @@ fn find_prrte_normal(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std:
             }
         }
         println!("cargo::metadata=root={}", out_path.display());
-        return (out_path.join("lib"), out_path.join("include"), out_path.join("bin"));
-    }
-    else {
-        panic!("PRRTE_LIB_DIR and PRRTE_INCLUDE_DIR must be set to use a non-vendored PRRTE implementation");
+        return (
+            out_path.join("lib"),
+            out_path.join("include"),
+            out_path.join("bin"),
+        );
+    } else {
+        panic!(
+            "PRRTE_LIB_DIR and PRRTE_INCLUDE_DIR must be set to use a non-vendored PRRTE implementation"
+        );
     }
 }
 
-fn find_prrte(out_path: &std::path::PathBuf) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
-    #[cfg(any(feature = "vendored-prrte", feature = "vendored", feature = "prrte-src"))]
+fn find_prrte(
+    out_path: &std::path::PathBuf,
+) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    #[cfg(any(
+        feature = "vendored-prrte",
+        feature = "vendored",
+        feature = "prrte-src"
+    ))]
     {
         if env_inner("PRRTE_NO_VENDORED").map_or(true, |v| v == "0") {
             let artifacts = prrte_src::Build::new().build();
             return (
-                artifacts.lib_dir().to_path_buf(), 
-                artifacts.include_dir().to_path_buf(), 
+                artifacts.lib_dir().to_path_buf(),
+                artifacts.include_dir().to_path_buf(),
                 artifacts.bin_dir().to_path_buf(),
             );
         }
@@ -94,7 +111,7 @@ fn main() {
         .write_to_file(out_path.join("bindings.rs"))
         .expect("Couldn't write bindings!");
 
-    // Link with the pmi to access its symbols. 
+    // Link with the pmi to access its symbols.
     println!("cargo::rustc-link-search={}", artifacts.0.display());
 
     println!("cargo::rustc-link-lib=prrte");

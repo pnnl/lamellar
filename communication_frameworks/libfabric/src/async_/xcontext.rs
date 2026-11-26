@@ -1,12 +1,12 @@
-use std::marker::PhantomData;
-#[cfg(feature = "threading-completion")]
-use crate::fid::EpCompletionOwnedTypedFid;
 use super::{
     cq::AsyncCq,
     ep::{AsyncRxEp, AsyncTxEp},
     eq::AsyncReadEq,
 };
+#[cfg(feature = "threading-completion")]
+use crate::fid::EpCompletionOwnedTypedFid;
 use crate::{
+    Context, MyOnceCell, MyRc,
     cntr::{Counter, ReadCntr},
     enums::TransferOptions,
     ep::{ActiveEndpoint, Connected, Connectionless, EndpointBase, EndpointImplBase, EpState},
@@ -15,8 +15,8 @@ use crate::{
         MsgOrder, Receive, RxAttr, RxCompOrder, RxContextBase, Transmit, TxAttr, TxCompOrder,
         TxContextBase, XContextBase, XContextBaseImpl,
     },
-    Context, MyOnceCell, MyRc,
 };
+use std::marker::PhantomData;
 pub(crate) type TxContextImplBase<I, STATE, CQ> = XContextBaseImpl<Transmit, I, STATE, CQ>;
 pub(crate) type TxContextImpl<I, STATE> = XContextBaseImpl<Transmit, I, STATE, dyn AsyncCq>;
 

@@ -10,20 +10,20 @@ mod collective;
 mod iteration;
 pub(crate) mod operations;
 mod rdma;
+use crate::Remote;
 use crate::array::private::ArrayExecAm;
 use crate::array::r#unsafe::__UnsafeByteArray;
 use crate::barrier::BarrierHandle;
+use crate::darc::DarcMode;
 use crate::darc::global_rw_darc::{
     GlobalRwDarc, GlobalRwDarcCollectiveWriteGuard, GlobalRwDarcReadGuard, GlobalRwDarcWriteGuard,
 };
-use crate::darc::DarcMode;
 use crate::lamellar_request::LamellarRequest;
 use crate::lamellar_team::{IntoLamellarTeam, LamellarTeamRT};
 use crate::memregion::Dist;
 use crate::scheduler::LamellarTask;
 use crate::warnings::RuntimeWarning;
-use crate::Remote;
-use crate::{array::*, Darc};
+use crate::{Darc, array::*};
 
 use pin_project::pin_project;
 

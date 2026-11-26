@@ -1,14 +1,14 @@
 extern crate libc;
 
+use crate::lamellae::comm::CollectiveOpKind;
 use crate::lamellae::comm::atomic::AtomicOp;
 use crate::lamellae::comm::collective::ReduceOp;
-use crate::lamellae::comm::CollectiveOpKind;
 use crate::lamellae::{AllocError, AllocResult, AllocationType, RdmaError, RdmaResult};
 
 use std::any::{Any, TypeId};
 use std::ffi::CString;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::{error, trace};
 
 pub(crate) fn rofi_c_init(provider: &str, domain: &str) -> Result<(), &'static str> {
@@ -116,8 +116,10 @@ pub(crate) fn rofi_c_local_addr(remote_pe: usize, remote_addr: usize) -> AllocRe
 pub(crate) fn rofi_c_remote_addr(pe: usize, local_addr: usize) -> AllocResult<usize> {
     let addr = unsafe {
         // println!("{:x} {:?} {:?} {:?}",local_addr,(local_addr as *mut u8) as *mut std::ffi::c_void,pe,pe as u32);
-        rofisys::rofi_get_remote_addr((local_addr as *mut u8).cast::<std::ffi::c_void>(), pe as u32)
-            as usize
+        rofisys::rofi_get_remote_addr(
+            (local_addr as *mut u8).cast::<std::ffi::c_void>(),
+            pe as u32,
+        ) as usize
     };
     // println!("remote addr {:?} 0x{:x}", addr as *mut u8 ,addr as usize);
     if addr == 0 {
@@ -171,7 +173,10 @@ struct Parked {
     bytes: usize,
 }
 
-static PARKED: Mutex<Parked> = Mutex::new(Parked { bufs: Vec::new(), bytes: 0 });
+static PARKED: Mutex<Parked> = Mutex::new(Parked {
+    bufs: Vec::new(),
+    bytes: 0,
+});
 
 /// The transport's inject size: puts smaller than this are copied while they are posted. Read once from rofi.
 pub(crate) fn rofi_c_inject_size() -> usize {
@@ -362,7 +367,10 @@ mod domain_tests {
     fn verbs_is_cpu_coherent_and_other_providers_are_unknown() {
         assert_eq!(domain_for_rofi_provider("verbs"), AtomicDomain::Cpu);
         assert_eq!(domain_for_rofi_provider("cxi"), AtomicDomain::Unknown);
-        assert_eq!(domain_for_rofi_provider("something-new"), AtomicDomain::Unknown);
+        assert_eq!(
+            domain_for_rofi_provider("something-new"),
+            AtomicDomain::Unknown
+        );
     }
 }
 
@@ -525,13 +533,16 @@ pub(crate) unsafe fn rofi_c_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaResu
     let size = src.len() * std::mem::size_of::<T>();
 
     // SAFETY: src_addr/size describe the live `src` slice, which the fn contract requires to stay valid until the put completes; dst is a remote address supplied by the caller.
-    let mut ret = unsafe { rofisys::rofi_put(dst as *mut std::ffi::c_void, src_addr, size, pe as u32, 0) };
+    let mut ret =
+        unsafe { rofisys::rofi_put(dst as *mut std::ffi::c_void, src_addr, size, pe as u32, 0) };
     //FI_EAGAIN should this be handled here, at c-rofi_c layer, or application layer?
 
     while ret == -11 {
         std::thread::yield_now();
         // SAFETY: same as the initial rofi_put above (retry with identical arguments).
-        ret = unsafe { rofisys::rofi_put(dst as *mut std::ffi::c_void, src_addr, size, pe as u32, 0) };
+        ret = unsafe {
+            rofisys::rofi_put(dst as *mut std::ffi::c_void, src_addr, size, pe as u32, 0)
+        };
         // println!("[{:?}] ({:?}:{:?}) rofi_c_put src_addr {:?} dst_addr 0x{:x} {:?}",rofi_c_get_id(),file!(),line!(),src.as_ptr(),dst,ret);
     }
     if ret == 0 {
@@ -1028,23 +1039,34 @@ fn rofi_c_collective_op(
 ) -> Option<(rofisys::rofi_collective_op_t, Option<&ReduceOp>)> {
     match kind {
         CollectiveOpKind::Barrier => None,
-        CollectiveOpKind::Broadcast => Some((rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_BROADCAST, None)),
+        CollectiveOpKind::Broadcast => Some((
+            rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_BROADCAST,
+            None,
+        )),
         // the region/array `alltoall` is an all-gather on every lamellae that implements it natively (see
         // `CommAllocCollectiveAllToAll`), so it is asked of, and run as, ROFI's all-gather
-        CollectiveOpKind::AllToAll | CollectiveOpKind::AllGather => {
-            Some((rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_ALLGATHER, None))
+        CollectiveOpKind::AllToAll | CollectiveOpKind::AllGather => Some((
+            rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_ALLGATHER,
+            None,
+        )),
+        CollectiveOpKind::AllReduce(op) => Some((
+            rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_ALLREDUCE,
+            Some(op),
+        )),
+        CollectiveOpKind::ReduceScatter(op) => Some((
+            rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_REDUCE_SCATTER,
+            Some(op),
+        )),
+        CollectiveOpKind::Reduce(op) => Some((
+            rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_REDUCE,
+            Some(op),
+        )),
+        CollectiveOpKind::Scatter => {
+            Some((rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_SCATTER, None))
         }
-        CollectiveOpKind::AllReduce(op) => {
-            Some((rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_ALLREDUCE, Some(op)))
+        CollectiveOpKind::Gather => {
+            Some((rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_GATHER, None))
         }
-        CollectiveOpKind::ReduceScatter(op) => {
-            Some((rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_REDUCE_SCATTER, Some(op)))
-        }
-        CollectiveOpKind::Reduce(op) => {
-            Some((rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_REDUCE, Some(op)))
-        }
-        CollectiveOpKind::Scatter => Some((rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_SCATTER, None)),
-        CollectiveOpKind::Gather => Some((rofisys::rofi_collective_op_t_ROFI_COLLECTIVE_GATHER, None)),
     }
 }
 
@@ -1064,8 +1086,9 @@ fn rofi_c_collective_type<T: 'static>(
     }
 }
 
-static COLLECTIVE_AVAIL: std::sync::LazyLock<Mutex<std::collections::HashMap<(TypeId, u32, u32), bool>>> =
-    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+static COLLECTIVE_AVAIL: std::sync::LazyLock<
+    Mutex<std::collections::HashMap<(TypeId, u32, u32), bool>>,
+> = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
 
 /// Whether the provider implements `kind` for `T` (and the reduction in `kind`). Asked of libfabric once per combination.
 pub(crate) fn rofi_c_collective_avail<T: 'static>(kind: &CollectiveOpKind) -> bool {
@@ -1125,28 +1148,32 @@ pub(crate) unsafe fn rofi_c_collective_post<T: 'static>(
     dst: *mut T,
     count: usize,
 ) -> RofiCCollectiveReq {
-    let (op, reduce) = rofi_c_collective_op(kind).expect("rofi_c collective kind has no ROFI collective");
-    let (dt, scale) = rofi_c_collective_type::<T>(reduce).expect("rofi_c collective on an unsupported type");
+    let (op, reduce) =
+        rofi_c_collective_op(kind).expect("rofi_c collective kind has no ROFI collective");
+    let (dt, scale) =
+        rofi_c_collective_type::<T>(reduce).expect("rofi_c collective on an unsupported type");
     let (pes, num_pes) = match team {
         Some(team) => (team.as_ptr().cast::<u64>(), team.len() as u64),
         None => (std::ptr::null(), 0),
     };
     let mut req: *mut std::ffi::c_void = std::ptr::null_mut();
     // SAFETY: src/dst validity until completion and identical collective ordering on all PEs are the fn's contract; pes/num_pes come from the live `team` slice (or null/0) and req is a live out-pointer.
-    let ret = unsafe { rofisys::rofi_collective_post(
-        op,
-        pes,
-        num_pes,
-        root as u64,
-        src.cast::<std::ffi::c_void>(),
-        dst.cast::<std::ffi::c_void>(),
-        count * scale,
-        dt,
-        reduce
-            .map(rofi_c_reduce_op)
-            .unwrap_or(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_MIN),
-        &raw mut req,
-    ) };
+    let ret = unsafe {
+        rofisys::rofi_collective_post(
+            op,
+            pes,
+            num_pes,
+            root as u64,
+            src.cast::<std::ffi::c_void>(),
+            dst.cast::<std::ffi::c_void>(),
+            count * scale,
+            dt,
+            reduce
+                .map(rofi_c_reduce_op)
+                .unwrap_or(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_MIN),
+            &raw mut req,
+        )
+    };
     if ret != 0 {
         panic!("rofi_c collective (ROFI op {op}) could not be started: error code {ret}");
     }

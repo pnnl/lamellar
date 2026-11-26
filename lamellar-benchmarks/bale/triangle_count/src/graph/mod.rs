@@ -227,7 +227,8 @@ impl LamellarAM for LocalNeighborsAM {
         // slice of it. Allocating a region per node meant one RDMA registration
         // per node on every PE.
         let total: usize = self.node_and_neighbors.iter().map(|(_, n)| n.len()).sum();
-        let batch_region = lamellar::world.alloc_one_sided_mem_region::<u32>(std::cmp::max(total, 1));
+        let batch_region =
+            lamellar::world.alloc_one_sided_mem_region::<u32>(std::cmp::max(total, 1));
         let mut nodes = Vec::with_capacity(self.node_and_neighbors.len());
         let mut remotes = Vec::with_capacity(self.node_and_neighbors.len());
         let mut offset = 0;

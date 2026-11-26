@@ -1,18 +1,18 @@
 use std::sync::Arc;
 
+use crate::LamellarTask;
+use crate::Remote;
 use crate::active_messaging::AMCounters;
 use crate::lamellae::comm::atomic::{
     AtomicCompareExchangeFuture, AtomicCompareExchangeOpHandle, AtomicFetchOpFuture,
     AtomicFetchOpHandle, AtomicOp, AtomicOpFuture, AtomicOpHandle, CommAllocAtomic,
 };
 use crate::warnings::RuntimeWarning;
-use crate::LamellarTask;
-use crate::Remote;
 
 use super::{
+    Scheduler,
     fabric::{OneSidedRofiCAlloc, RofiCAlloc},
     rofi::{rofi_c_atomic_fetch, rofi_c_atomic_op, rofi_c_compare_atomic},
-    Scheduler,
 };
 use pin_project::{pin_project, pinned_drop};
 use std::{
@@ -212,11 +212,7 @@ impl<T: Remote + Copy + 'static> Future for RofiCAtomicFetchFuture<T> {
 }
 
 fn compare_exchange_result<T: PartialEq>(old: T, current: T) -> Result<T, T> {
-    if old == current {
-        Ok(old)
-    } else {
-        Err(old)
-    }
+    if old == current { Ok(old) } else { Err(old) }
 }
 
 #[pin_project(PinnedDrop)]
@@ -425,7 +421,14 @@ impl CommAllocAtomic for RofiCAlloc {
         offset: usize,
     ) -> Result<T, T> {
         let mut result = new;
-        exec_rofi_compare_atomic(self, pe, offset, &raw const current, &raw const new, &mut result);
+        exec_rofi_compare_atomic(
+            self,
+            pe,
+            offset,
+            &raw const current,
+            &raw const new,
+            &mut result,
+        );
         self.wait().expect("rofi-c atomic wait failed");
         compare_exchange_result(result, current)
     }

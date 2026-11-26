@@ -36,14 +36,14 @@ use take::*;
 
 pub(crate) use consumer::*;
 
+use crate::LamellarTeam;
 use crate::active_messaging::SyncSend;
-use crate::array::iterator::{private::*, Schedule};
+use crate::array::iterator::{Schedule, private::*};
 use crate::array::{
-    operations::{ArrayOps, ElementArithmeticOps},
     AsyncTeamFrom, Distribution, InnerArray, LamellarArray,
+    operations::{ArrayOps, ElementArithmeticOps},
 };
 use crate::memregion::Dist;
-use crate::LamellarTeam;
 
 use paste::paste;
 use std::marker::PhantomData;
@@ -935,10 +935,8 @@ impl<T: Dist, A: LamellarArray<T>> DistIter<'_, T, A> {
     }
 }
 
-impl<
-        T: Dist + 'static,
-        A: LamellarArray<T> + DistIteratorLauncher + SyncSend + Clone + 'static,
-    > DistributedIterator for DistIter<'static, T, A>
+impl<T: Dist + 'static, A: LamellarArray<T> + DistIteratorLauncher + SyncSend + Clone + 'static>
+    DistributedIterator for DistIter<'static, T, A>
 {
     type Item = &'static T;
     type Array = A;
@@ -979,10 +977,8 @@ impl<
     }
 }
 
-impl<
-        T: Dist + 'static,
-        A: LamellarArray<T> + SyncSend + DistIteratorLauncher + Clone + 'static,
-    > IndexedDistributedIterator for DistIter<'static, T, A>
+impl<T: Dist + 'static, A: LamellarArray<T> + SyncSend + DistIteratorLauncher + Clone + 'static>
+    IndexedDistributedIterator for DistIter<'static, T, A>
 {
     fn iterator_index(&self, index: usize) -> Option<usize> {
         let g_index = self.data.subarray_index_from_local(index, 1);
@@ -1049,10 +1045,8 @@ impl<T: Dist, A: LamellarArray<T>> DistIterMut<'_, T, A> {
     }
 }
 
-impl<
-        T: Dist + 'static,
-        A: LamellarArray<T> + SyncSend + DistIteratorLauncher + Clone + 'static,
-    > DistributedIterator for DistIterMut<'static, T, A>
+impl<T: Dist + 'static, A: LamellarArray<T> + SyncSend + DistIteratorLauncher + Clone + 'static>
+    DistributedIterator for DistIterMut<'static, T, A>
 {
     type Item = &'static mut T;
     type Array = A;
@@ -1098,10 +1092,8 @@ impl<
     }
 }
 
-impl<
-        T: Dist + 'static,
-        A: LamellarArray<T> + SyncSend + DistIteratorLauncher + Clone + 'static,
-    > IndexedDistributedIterator for DistIterMut<'static, T, A>
+impl<T: Dist + 'static, A: LamellarArray<T> + SyncSend + DistIteratorLauncher + Clone + 'static>
+    IndexedDistributedIterator for DistIterMut<'static, T, A>
 {
     fn iterator_index(&self, index: usize) -> Option<usize> {
         let g_index = self.data.subarray_index_from_local(index, 1);

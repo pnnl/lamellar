@@ -45,7 +45,8 @@ pub(crate) fn configure_mr_cache_monitor(my_pe: usize) {
     assert!(
         !configuration_conflicts(
             cfg!(any(feature = "enable-ucx-basic", feature = "enable-ucx")),
-            env::var_os("FI_MR_CACHE_MONITOR").is_some() || env::var_os("FI_MR_CACHE_MAX_COUNT").is_some(),
+            env::var_os("FI_MR_CACHE_MONITOR").is_some()
+                || env::var_os("FI_MR_CACHE_MAX_COUNT").is_some(),
             events.as_deref(),
             hook_mode.as_deref(),
         ),
@@ -62,7 +63,9 @@ fn configuration_conflicts(
     events: Option<&str>,
     hook_mode: Option<&str>,
 ) -> bool {
-    ucx_linked && !explicit_mr_override && crate::launch_env::ucx_memory_hooks_active(events, hook_mode)
+    ucx_linked
+        && !explicit_mr_override
+        && crate::launch_env::ucx_memory_hooks_active(events, hook_mode)
 }
 
 #[cfg(test)]

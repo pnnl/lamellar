@@ -11,17 +11,39 @@ impl<T> LocalView<T> {
     /// Check numeric/layout invariants without accessing memory or creating any references to it.
     pub(super) fn new(base: *mut T, bytes: usize, offset: usize, requested: usize) -> Self {
         let size = std::mem::size_of::<T>();
-        assert!(size != 0, "zero-sized memory region elements are unsupported");
-        assert!(bytes <= isize::MAX as usize, "memory region exceeds slice address range");
-        assert!(bytes.is_multiple_of(size), "memory region size does not match element layout");
+        assert!(
+            size != 0,
+            "zero-sized memory region elements are unsupported"
+        );
+        assert!(
+            bytes <= isize::MAX as usize,
+            "memory region exceeds slice address range"
+        );
+        assert!(
+            bytes.is_multiple_of(size),
+            "memory region size does not match element layout"
+        );
         let available = bytes / size;
-        assert!(offset <= available, "subregion offset exceeds local allocation");
+        assert!(
+            offset <= available,
+            "subregion offset exceeds local allocation"
+        );
         let len = requested.min(available - offset);
         let byte_offset = offset.checked_mul(size).expect("subregion offset overflow");
         let byte_len = len.checked_mul(size).expect("subregion length overflow");
-        assert!(byte_offset.checked_add(byte_len).is_some_and(|end| end <= bytes));
-        assert!(!base.is_null(), "local memory region pointer must be non-null");
-        assert!(base.is_aligned(), "local memory region pointer is misaligned");
+        assert!(
+            byte_offset
+                .checked_add(byte_len)
+                .is_some_and(|end| end <= bytes)
+        );
+        assert!(
+            !base.is_null(),
+            "local memory region pointer must be non-null"
+        );
+        assert!(
+            base.is_aligned(),
+            "local memory region pointer is misaligned"
+        );
         // Raw arithmetic preserves provenance and creates no borrow, including for an empty one-past view.
         let ptr = base.wrapping_add(offset);
         Self { ptr, len }
@@ -104,7 +126,12 @@ mod tests {
     #[test]
     #[should_panic(expected = "exceeds slice address range")]
     fn rejects_oversized_slice_extent() {
-        LocalView::new(std::ptr::NonNull::<u8>::dangling().as_ptr(), usize::MAX, 0, 0);
+        LocalView::new(
+            std::ptr::NonNull::<u8>::dangling().as_ptr(),
+            usize::MAX,
+            0,
+            0,
+        );
     }
 
     #[test]

@@ -186,10 +186,7 @@ impl std::fmt::Debug for CmdBuf {
         write!(
             f,
             "addr {:#x}({:?}) index {:?} a_cnt {:?}",
-            self.addr,
-            self.addr,
-            self.index,
-            self.allocated_cnt
+            self.addr, self.addr, self.index, self.allocated_cnt
         )
     }
 }
@@ -596,9 +593,10 @@ impl InnerCQ {
 
     fn available_to_send(&self, pe: usize) -> bool {
         if let Some(send_buf) = self.send_buffer[pe].try_lock()
-            && send_buf[0].hash() == self.clear_cmd.hash() {
-                return true;
-            }
+            && send_buf[0].hash() == self.clear_cmd.hash()
+        {
+            return true;
+        }
         false
     }
 
@@ -615,12 +613,14 @@ impl InnerCQ {
             let mut min_size = 0;
             for pe in 0..self.num_pes {
                 if let Some(alloc_buf) = self.alloc_buffer[pe].try_lock()
-                    && alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].check_hash() {
-                        info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
-                        do_alloc = true;
-                        min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
-                        // break;
-                    }
+                    && alloc_buf[0].cmd == Cmd::Alloc
+                    && alloc_buf[0].check_hash()
+                {
+                    info!("pe {} (allegedly) needs alloc {:?}", pe, alloc_buf[0]);
+                    do_alloc = true;
+                    min_size = std::cmp::max(min_size, alloc_buf[0].dsize);
+                    // break;
+                }
             }
             if do_alloc {
                 info!(
@@ -951,21 +951,19 @@ impl InnerCQ {
             for pe in 0..self.num_pes {
                 if pe == self.my_pe {
                     while !my_alloc_buf[0].check_hash() || my_alloc_buf[0].cmd != Cmd::Clear {
-                        if my_alloc_buf[0].cmd == Cmd::Alloc
-                            && my_alloc_buf[0].daddr > alloc_id {
-                                new_alloc = true;
-                                break;
-                            }
+                        if my_alloc_buf[0].cmd == Cmd::Alloc && my_alloc_buf[0].daddr > alloc_id {
+                            new_alloc = true;
+                            break;
+                        }
                         crate::utils::yield_now().await;
                     }
                 } else {
                     let alloc_buf = self.alloc_buffer[pe].lock().await;
                     while !alloc_buf[0].check_hash() || alloc_buf[0].cmd != Cmd::Clear {
-                        if alloc_buf[0].cmd == Cmd::Alloc
-                            && alloc_buf[0].daddr > alloc_id {
-                                new_alloc = true;
-                                break;
-                            }
+                        if alloc_buf[0].cmd == Cmd::Alloc && alloc_buf[0].daddr > alloc_id {
+                            new_alloc = true;
+                            break;
+                        }
                         crate::utils::yield_now().await;
                     }
                 }
@@ -1572,10 +1570,7 @@ impl CQBatched {
                 // println!("waiting buf: {:?}", buf);
                 for cmd in buf.iter() {
                     if cmd.dsize > 0 {
-                        debug!(
-                            "waiting cmd: {:?}",
-                            cmd
-                        );
+                        debug!("waiting cmd: {:?}", cmd);
                     }
                 }
             }

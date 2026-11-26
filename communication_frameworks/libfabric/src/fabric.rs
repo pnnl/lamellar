@@ -5,10 +5,10 @@ use crate::fid::{AsTypedFid, BorrowedTypedFid};
 #[expect(unused_imports)]
 // use crate::fid::AsFid;
 use crate::{
+    Context, MyRc,
     fid::{AsRawFid, AsRawTypedFid, FabricRawFid, OwnedFabricFid, RawFid},
     info::{InfoEntry, Version},
     utils::check_error,
-    Context, MyRc,
 };
 
 pub(crate) struct FabricImpl {

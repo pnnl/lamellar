@@ -1,18 +1,17 @@
 use crate::{
-    config,
+    Backend, config,
     lamellae::{
-        comm::{
-            atomic::atomic_type_supported, AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown,
-        },
         CollectiveOpKind,
+        comm::{
+            AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown, atomic::atomic_type_supported,
+        },
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
-    Backend,
 };
 
 use super::{
-    fabric::{ShmemDistEmuAlloc, ShmemDistEmuAllocator},
     CommandQueue,
+    fabric::{ShmemDistEmuAlloc, ShmemDistEmuAllocator},
 };
 
 #[cfg(feature = "pmi")]
@@ -21,8 +20,8 @@ use pmi::pmi::{Pmi, PmiBuilder};
 use parking_lot::RwLock;
 
 use std::env;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tracing::trace;
 
 #[derive(Debug)]
@@ -175,7 +174,11 @@ impl Drop for ShmemDistEmuComm {
             println!("dropping shmem -- memory in use {:?}", self.mem_occupied());
         }
         if self.runtime_allocs.read().len() > 1 {
-            println!("[LAMELLAR INFO] {:?} additional rt memory pools were allocated, performance may be increased using a larger initial pool, set using the LAMELLAR_HEAP_SIZE envrionment variable. Current initial size = {:?}",self.runtime_allocs.read().len()-1, SHMEM_SIZE.load(Ordering::SeqCst));
+            println!(
+                "[LAMELLAR INFO] {:?} additional rt memory pools were allocated, performance may be increased using a larger initial pool, set using the LAMELLAR_HEAP_SIZE envrionment variable. Current initial size = {:?}",
+                self.runtime_allocs.read().len() - 1,
+                SHMEM_SIZE.load(Ordering::SeqCst)
+            );
             self.print_pools();
         }
         trace!(target: "drop", "end drop ShmemDistEmuComm");

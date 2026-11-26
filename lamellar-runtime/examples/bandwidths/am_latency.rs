@@ -124,7 +124,9 @@ fn main() {
     world.barrier();
     if my_pe == 0 {
         println!();
-        println!("# P2P spawn_am_pe().block()  (eager: AM submitted to scheduler immediately, worker thread sends)");
+        println!(
+            "# P2P spawn_am_pe().block()  (eager: AM submitted to scheduler immediately, worker thread sends)"
+        );
         println!(
             "# {:>12}  {:>9}  {:>9}  {:>9}  {:>9}  {:>9}",
             "size_B", "min_us", "p50_us", "p95_us", "p99_us", "max_us"
@@ -313,7 +315,9 @@ fn main() {
     world.barrier();
     if my_pe == 0 {
         println!();
-        println!("# P2P spawn_am_pe() (eager: AM submitted to scheduler immediately, worker thread sends)");
+        println!(
+            "# P2P spawn_am_pe() (eager: AM submitted to scheduler immediately, worker thread sends)"
+        );
         println!(
             "# {:>12} {:>9}  {:>9}  {:>9}  {:>9}  {:>9}  {:>9}",
             "size_B", "wait_us", "min_us", "p50_us", "p95_us", "p99_us", "max_us"

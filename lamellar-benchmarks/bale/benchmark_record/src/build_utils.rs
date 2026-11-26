@@ -27,8 +27,8 @@ macro_rules! embed_build_time_info {
 /// Attempts to read the rust edition from Cargo.toml in the current directory or CARGO_MANIFEST_DIR
 /// Record the edition and specific package version information.
 fn record_manifest_info(manifest_path: String) {
-    let the_edition = manifest_edition(Path::new(&manifest_path))
-        .unwrap_or_else(|| "Unknown".to_string());
+    let the_edition =
+        manifest_edition(Path::new(&manifest_path)).unwrap_or_else(|| "Unknown".to_string());
     println!("cargo:rustc-env=BUILD_RUST_EDITION={}", the_edition);
 
     let mut package_info = HashMap::new();
@@ -93,7 +93,9 @@ fn edition_setting(contents: &str, wanted_section: &str) -> Option<String> {
         if line.starts_with('[') {
             section = line;
         } else if section == wanted_section {
-            let Some((key, value)) = line.split_once('=') else { continue };
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
             if key.trim() == "edition" {
                 return Some(value.trim().trim_matches('"').to_owned());
             }
@@ -113,7 +115,9 @@ fn manifest_edition(manifest: &Path) -> Option<String> {
     }
     for directory in manifest.parent()?.ancestors() {
         let workspace = directory.join("Cargo.toml");
-        let Ok(contents) = fs::read_to_string(&workspace) else { continue };
+        let Ok(contents) = fs::read_to_string(&workspace) else {
+            continue;
+        };
         if let Some(edition) = edition_setting(&contents, "[workspace.package]") {
             println!("cargo:rerun-if-changed={}", workspace.display());
             return Some(edition);
@@ -323,8 +327,14 @@ mod tests {
     fn edition_settings_respect_manifest_sections() {
         let manifest = "[package]\nedition = \"2021\"\n[workspace.package]\nedition = \"2024\"\n";
         assert_eq!(edition_setting(manifest, "[package]"), Some("2021".into()));
-        assert_eq!(edition_setting(manifest, "[workspace.package]"), Some("2024".into()));
-        assert_eq!(edition_setting("[package]\nedition.workspace = true\n", "[package]"), Some("workspace".into()));
+        assert_eq!(
+            edition_setting(manifest, "[workspace.package]"),
+            Some("2024".into())
+        );
+        assert_eq!(
+            edition_setting("[package]\nedition.workspace = true\n", "[package]"),
+            Some("workspace".into())
+        );
     }
 
     #[test]

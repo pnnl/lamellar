@@ -1,17 +1,17 @@
 use crate::{
+    Backend,
     lamellae::{
+        AllocError, AllocResult, CollectiveOpKind, CommAlloc, CommAllocAddr, CommAllocInner,
         comm::atomic::atomic_type_supported,
         comm::{AtomicOp, CommInfo, CommProgress, CommShutdown},
-        AllocError, AllocResult, CollectiveOpKind, CommAlloc, CommAllocAddr, CommAllocInner,
     },
-    Backend,
 };
 
 use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 #[derive(Debug)]
 pub(crate) struct LocalAlloc {
