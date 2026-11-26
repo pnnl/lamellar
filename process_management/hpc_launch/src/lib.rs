@@ -85,7 +85,7 @@ pub fn generic_help_text_with_prefix(prefix: &str) -> String {
         "  --time                 report wall-clock application time [env: {prefix}_MAIN_TIME]\n"
     ));
     s.push_str("  --gdb [bt]             launch each PE under `rust-gdb` (with `bt`: auto backtrace on crash)\n");
-    s.push_str("  (PEs are launched unbound and the runtime pins their threads; to bind them from the launcher, pass your own `--map-by`/`--bind-to`)\n");
+    s.push_str("  (PEs are placed in blocks of `--pes-per-node` consecutive ranks per node and launched unbound, and the runtime pins their threads; to place or bind them yourself, pass your own `--map-by`/`--bind-to`)\n");
     s
 }
 

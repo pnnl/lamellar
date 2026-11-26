@@ -233,19 +233,24 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                         prterun_args.push(p.to_string());
                     }
                 }
-                if pes_per_node.is_some() && !has_flag(&prterun_args, &["--map-by"]) {
-                    // Keep the mapping *policy* as "node" so ranks still spread across all allocated nodes, and launch the PEs
-                    // UNBOUND (`--bind-to none`): the runtime pins each PE's executor threads itself, splitting the node's cores
-                    // evenly among the PEs on it (or following LAMELLAR_NIC_NEAR), and leaves the PE's other threads free. Measured
-                    // on junction (`histo`, `index_gather`, `randperm`), that takes 0.5-0.8 of the iteration time of the old launcher
-                    // binding (`--map-by node:PE=<executor threads>`, each PE and ALL its threads confined to that many cores) at
-                    // 4-32 PEs per node and is equal at 1-2 PEs per node. To bind PEs from the launcher anyway, pass your own
-                    // `--map-by` (and `--bind-to`) after the `--`: this block is then skipped.
-                    prterun_args.push("--map-by".to_string());
-                    prterun_args.push("node".to_string());
-                    if !has_flag(&prterun_args, &["--bind-to"]) {
-                        prterun_args.push("--bind-to".to_string());
-                        prterun_args.push("none".to_string());
+                if let Some(ppn) = pes_per_node {
+                    if !has_flag(&prterun_args, &["--map-by"]) {
+                        // Place the ranks in BLOCKS, `ppn` consecutive ranks per node (ranks 0..ppn-1 on the first node, and so on),
+                        // like `srun --ntasks-per-node` and the OpenSHMEM shim's `oshrun`: a plain `--map-by node` deals the ranks
+                        // round-robin over the nodes, so neighbouring PEs (and the PEs of a block-distributed array) land on
+                        // different nodes. Launch the PEs UNBOUND (`--bind-to none`): the runtime pins each PE's executor threads
+                        // itself, splitting the node's cores evenly among the PEs on it (or following LAMELLAR_NIC_NEAR), and leaves
+                        // the PE's other threads free. Measured on junction (`histo`, `index_gather`, `randperm`), that takes 0.5-0.8
+                        // of the iteration time of the old launcher binding (`--map-by node:PE=<executor threads>`, each PE and ALL
+                        // its threads confined to that many cores) at 4-32 PEs per node and is equal at 1-2 PEs per node. To place
+                        // or bind PEs differently, pass your own `--map-by` (and `--bind-to`) after the `--`: this block is then
+                        // skipped.
+                        prterun_args.push("--map-by".to_string());
+                        prterun_args.push(format!("ppr:{}:node", ppn));
+                        if !has_flag(&prterun_args, &["--bind-to"]) {
+                            prterun_args.push("--bind-to".to_string());
+                            prterun_args.push("none".to_string());
+                        }
                     }
                 }
             }
