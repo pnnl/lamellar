@@ -33,10 +33,7 @@ use super::wire;
 /// frame twice and is best at 256K. shmem is best at 1M.
 fn high_water(backend: crate::lamellae::Backend) -> usize {
     use crate::lamellae::Backend;
-    if let Some(hw) = std::env::var("LAMELLAR_ADAPTIVE_HIGH_WATER")
-        .ok()
-        .and_then(|v| v.parse().ok())
-    {
+    if let Some(hw) = crate::config().adaptive_high_water {
         return hw;
     }
     match backend {

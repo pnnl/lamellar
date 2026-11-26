@@ -42,7 +42,7 @@ impl<'a> RuntimeWarning<'a> {
                         //     std::thread::current().id(),
                         //     *crate::MAIN_THREAD
                         // );
-                        match config().blocking_call_warning {
+                        match crate::env_var::blocking_call_warning() {
                             Some(true) => true,
                             Some(false) => false,
                             None => true,

@@ -15,7 +15,7 @@
 //! behind a cross-process lock. The team leader allocates and publishes the offset to each
 //! member through a per-(leader, member) slot.
 //!
-//! Backing (`LAMELLAR_SHMEM_BACKING` = `tmpfs` (default) | `xpmem`): with `xpmem` each PE's
+//! Backing (`LAMELLAR_ON_NODE_SHM_BACKING`: `xpmem`, else tmpfs, the default): with `xpmem` each PE's
 //! region is instead ordinary anonymous memory (THP-eligible, not charged to /dev/shm) exported
 //! with `xpmem_make` over the whole region; every other PE `xpmem_get` + `xpmem_attach`es it at
 //! exactly `base + pe * REGION`. Any failure on any PE makes the whole job fall back to tmpfs.
@@ -30,7 +30,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use crossbeam_utils::CachePadded;
-use tracing::{debug, trace};
+use tracing::{debug, info, trace};
 
 // MAP_FIXED_NOREPLACE (linux >= 4.17). Older kernels treat it as a hint, so the returned
 // address is always verified as well.
@@ -154,12 +154,9 @@ fn errno_str() -> String {
 }
 
 fn region_shift_for(num_pes: usize) -> u32 {
-    let region = match std::env::var("LAMELLAR_SHMEM_REGION") {
-        Ok(v) => v
-            .parse::<usize>()
-            .expect("LAMELLAR_SHMEM_REGION must be a size in bytes")
-            .next_power_of_two(),
-        Err(_) => {
+    let region = match crate::config().shmem_region {
+        Some(v) => v.next_power_of_two(),
+        None => {
             let fit = (MAX_WINDOW / num_pes.max(1)).max(WINDOW_ALIGN);
             // largest power of two <= fit
             let fit = 1usize << (usize::BITS - 1 - fit.leading_zeros());
@@ -169,23 +166,10 @@ fn region_shift_for(num_pes: usize) -> u32 {
     region.trailing_zeros()
 }
 
-fn env_flag(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|v| v == "1")
-}
-
-/// `LAMELLAR_SHMEM_BACKING`: true for `xpmem`; anything else (unset, `tmpfs`) is the tmpfs default.
+/// `LAMELLAR_ON_NODE_SHM_BACKING`: true for `xpmem`; anything else (unset, or a value meant for the other backends) is the
+/// tmpfs default of this backend.
 fn xpmem_requested() -> bool {
-    match std::env::var("LAMELLAR_SHMEM_BACKING") {
-        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
-            "xpmem" => true,
-            "" | "tmpfs" => false,
-            other => {
-                eprintln!("lamellar shmem: unknown LAMELLAR_SHMEM_BACKING={other:?}; using tmpfs");
-                false
-            }
-        },
-        Err(_) => false,
-    }
+    std::env::var("LAMELLAR_ON_NODE_SHM_BACKING").is_ok_and(|v| v.trim().eq_ignore_ascii_case("xpmem"))
 }
 
 /// This process's xpmem state when the active backing is xpmem.
@@ -270,14 +254,13 @@ impl ShmemHeap {
         let n_want = heap.hdr().xp_want.load(Ordering::Acquire);
         let n_unusable = heap.hdr().xp_unusable.load(Ordering::Acquire);
         let mut backing_xpmem = n_want == num_pes && n_unusable == 0;
-        let verbose = env_flag("LAMELLAR_SHMEM_VERBOSE");
 
         heap.base = unsafe { heap.reserve_window() };
         if backing_xpmem {
             backing_xpmem = unsafe { heap.xpmem_init(&mut my_reason) };
             if !backing_xpmem && my_pe == 0 {
                 eprintln!(
-                    "lamellar shmem: LAMELLAR_SHMEM_BACKING=xpmem failed ({}); falling back to tmpfs for all PEs",
+                    "lamellar shmem: LAMELLAR_ON_NODE_SHM_BACKING=xpmem failed ({}); falling back to tmpfs for all PEs",
                     if my_reason.is_empty() {
                         "an xpmem attach at the exact address failed on some PE"
                     } else {
@@ -287,7 +270,7 @@ impl ShmemHeap {
             }
         } else if n_want > 0 && my_pe == 0 {
             eprintln!(
-                "lamellar shmem: LAMELLAR_SHMEM_BACKING=xpmem requested on {n_want}/{num_pes} PEs, \
+                "lamellar shmem: LAMELLAR_ON_NODE_SHM_BACKING=xpmem requested on {n_want}/{num_pes} PEs, \
                  unusable on {n_unusable} ({}); falling back to tmpfs for all PEs",
                 if my_reason.is_empty() {
                     "see other PEs"
@@ -318,8 +301,9 @@ impl ShmemHeap {
                 libc::shm_unlink(shm_name(job_id, "ctl").as_ptr());
             }
         }
-        if verbose && my_pe == 0 {
-            eprintln!(
+        if my_pe == 0 {
+            info!(
+                target: "shmem",
                 "lamellar shmem: heap backing = {} (requested {}), {} PEs, region {:#x}, window {:#x}",
                 if backing_xpmem { "xpmem" } else { "tmpfs" },
                 if n_want > 0 { "xpmem" } else { "tmpfs" },

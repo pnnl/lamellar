@@ -34,8 +34,8 @@ macro_rules! create_test {
             #[cfg(feature="slurm-test")]
             fn [<$array _ $dist _ $elem _ $num_pes _ $len _ fetch_add>](){
                 let result = Command::new("srun")
-                    .env("LAMELLAE_BACKEND","rofi")
-                    .env("LAMELLLAR_THREADS","10")
+                    .env("LAMELLAR_BACKEND","rofi_c")
+                    .env("LAMELLAR_THREADS","10")
                     .arg(format!("-N {}",$num_pes))
                     .arg("--partition=all")
                     .arg("--mpi=pmi2")

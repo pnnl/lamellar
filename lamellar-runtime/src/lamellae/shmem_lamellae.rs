@@ -62,7 +62,7 @@ impl LamellaeInit for ShmemBuilder {
         // threads spinning in block_on/wait_all drain the mailbox themselves instead of waiting
         // for the recv task's next turn. Weak refs: the executor owning the hook must not keep
         // the lamellae (or the scheduler that owns it) alive
-        if std::env::var("LAMELLAR_SHMEM_NESTED").map_or(true, |v| v != "0") {
+        {
             let (mb, la, sc) = (
                 Arc::downgrade(&mailbox),
                 Arc::downgrade(&shmem),
@@ -91,13 +91,9 @@ impl LamellaeInit for ShmemBuilder {
         let task = async move {
             Shmem::recv_task(mailbox, lamellae, sched, active, recv_done).await;
         };
-        // opt-in immediate queue: re-queues ahead of AM work on every yield. Off by default:
-        // prompt draining defeats batcher aggregation (measured worse on am_bw small sizes)
-        if std::env::var("LAMELLAR_SHMEM_RECV_IMM").is_ok_and(|v| v != "0") {
-            scheduler.submit_immediate_task(task);
-        } else {
-            scheduler.submit_task(task);
-        }
+        // not the immediate queue: that re-queues ahead of AM work on every yield, and prompt
+        // draining defeats batcher aggregation (measured worse on am_bw small sizes)
+        scheduler.submit_task(task);
         shmem
     }
 }
@@ -151,9 +147,6 @@ impl Shmem {
         active: Arc<AtomicU8>,
         recv_done: Arc<AtomicBool>,
     ) {
-        let idle_spin = mailbox.idle_spin();
-        let futex = mailbox.futex();
-        let mut idle = 0;
         while active.load(Ordering::SeqCst) == CmdQStatus::Active as u8
             || scheduler.active(0)
             || !mailbox.quiescent()
@@ -170,15 +163,7 @@ impl Shmem {
             if active.load(Ordering::Relaxed) == CmdQStatus::Panic as u8 {
                 break;
             }
-            if mailbox.progress(&lamellae, &scheduler) > 0 {
-                idle = 0;
-            } else {
-                idle += 1;
-                if futex && idle > idle_spin {
-                    mailbox.sleep();
-                    idle = 0;
-                }
-            }
+            mailbox.progress(&lamellae, &scheduler);
             crate::utils::yield_now().await;
         }
         let _ = active.compare_exchange(

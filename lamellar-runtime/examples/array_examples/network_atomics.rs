@@ -5,7 +5,7 @@
 ///
 /// Run with different backends:
 /// - Local (single process):   cargo run --release --example network_atomics
-/// - Shared memory (4 PEs):    ./lamellar_run.sh -N=4 ./target/release/examples/network_atomics
+/// - Shared memory (4 PEs):    ./target/release/examples/network_atomics --pes 4
 /// - Distributed (UCX):        srun -N 2 --mpi=pmi2 ./target/release/examples/network_atomics
 use lamellar::array::prelude::*;
 use rand::rngs::StdRng;

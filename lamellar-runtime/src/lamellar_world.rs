@@ -529,6 +529,7 @@ pub struct LamellarWorldBuilder {
     // secondary_lamellae: HashSet<Backend>,
     executor: ExecutorType,
     num_threads: usize,
+    overrides: crate::env_var::Overrides,
 }
 
 impl LamellarWorldBuilder {
@@ -592,6 +593,7 @@ impl LamellarWorldBuilder {
             // secondary_lamellae: HashSet::new(),
             executor,
             num_threads,
+            overrides: Default::default(),
         }
     }
 
@@ -668,6 +670,64 @@ impl LamellarWorldBuilder {
     }
 
     #[doc(alias = "Collective")]
+    /// Specify the size in bytes of the RDMA-able memory pool each PE reserves, instead of `LAMELLAR_HEAP_SIZE` (which
+    /// this overrides)
+    ///
+    /// # Collective Operation
+    /// All PEs must use the same size.
+    ///
+    /// # Examples
+    ///
+    ///```
+    /// use lamellar::LamellarWorldBuilder;
+    ///
+    /// let builder = LamellarWorldBuilder::new()
+    ///                             .with_heap_size(1 << 30);
+    ///```
+    pub fn with_heap_size(mut self, bytes: usize) -> LamellarWorldBuilder {
+        self.overrides.heap_size = Some(bytes);
+        self
+    }
+
+    #[doc(alias = "One-sided")]
+    /// Choose whether the runtime warns about blocking calls made from worker threads, instead of
+    /// `LAMELLAR_BLOCKING_CALL_WARNING` (which this overrides)
+    ///
+    /// # Examples
+    ///
+    ///```
+    /// use lamellar::LamellarWorldBuilder;
+    ///
+    /// let builder = LamellarWorldBuilder::new()
+    ///                             .with_blocking_call_warning(false);
+    ///```
+    pub fn with_blocking_call_warning(mut self, warn: bool) -> LamellarWorldBuilder {
+        self.overrides.blocking_call_warning = Some(warn);
+        self
+    }
+
+    #[doc(alias = "Collective")]
+    /// Choose whether the `shmem` backend may register caller memory (such as the program's `.data`/`.bss`) as remotely
+    /// accessible, instead of `LAMELLAR_SHMEM_EXTERNAL` (which this overrides). This remaps that memory onto shared
+    /// memory, so it is off unless asked for.
+    ///
+    /// # Collective Operation
+    /// All PEs must use the same value.
+    ///
+    /// # Examples
+    ///
+    ///```
+    /// use lamellar::LamellarWorldBuilder;
+    ///
+    /// let builder = LamellarWorldBuilder::new()
+    ///                             .with_shmem_external(true);
+    ///```
+    pub fn with_shmem_external(mut self, enabled: bool) -> LamellarWorldBuilder {
+        self.overrides.shmem_external = Some(enabled);
+        self
+    }
+
+    #[doc(alias = "Collective")]
     /// Instantiate a LamellarWorld object
     ///
     /// # Collective Operation
@@ -695,6 +755,8 @@ impl LamellarWorldBuilder {
         // println!("{:?}: INIT", timer.elapsed());
 
         assert!(std::thread::current().id() == *MAIN_THREAD);
+
+        crate::env_var::set_overrides(self.overrides);
 
         // timer = std::time::Instant::now();
         // The work stealing executor always adds a worker thread to the main thread, so a request for a single

@@ -15,12 +15,7 @@ use crate::active_messaging::*;
 use crate::lamellae::Lamellae;
 
 /// Max remote AMs polled inline per frame (`LAMELLAR_AM_INLINE`, 0 disables).
-static AM_INLINE_BUDGET: LazyLock<usize> = LazyLock::new(|| {
-    std::env::var("LAMELLAR_AM_INLINE")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(4096)
-});
+static AM_INLINE_BUDGET: LazyLock<usize> = LazyLock::new(|| crate::config().am_inline);
 
 /// Per-frame cache of resolved (team, world) handles; frames rarely touch more than a
 /// couple of teams, so a linear scan beats hashing.

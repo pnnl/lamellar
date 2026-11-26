@@ -49,7 +49,7 @@ impl LamellaeInit for ShmemDistEmuBuilder {
             scheduler.clone(),
         );
         let cq = shmem.cq();
-        if crate::env_var::config().executor == "single_thread" {
+        if scheduler.is_single_thread() {
             // collectives spin on the only thread of the PE: let them keep serving incoming messages (see collective.rs)
             let sched = Arc::downgrade(&scheduler);
             collective::set_spin_progress(Box::new(move || match sched.upgrade() {

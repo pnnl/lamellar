@@ -61,7 +61,7 @@ impl ShmemComm {
         #[cfg(not(feature = "pmi"))]
         let (num_pes, my_pe, job_id) = Self::pe_info_from_env();
 
-        if let Some(size) = config().heap_size {
+        if let Some(size) = crate::env_var::heap_size() {
             SHMEM_SIZE.store(size, Ordering::SeqCst);
         }
 

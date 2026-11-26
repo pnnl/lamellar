@@ -14,9 +14,6 @@ use parking_lot::{Mutex, RwLock};
 use pmi::{Pmi, PmiBuilder};
 use tracing::{debug, trace};
 
-// only the on-node shared-memory path reads the config here
-#[cfg(feature = "enable-on-node-shmem")]
-use crate::config;
 use crate::{
     lamellae::{
         AllocError, AllocResult, AllocationType, AtomicOp, CollectiveOpKind, CommAlloc,
@@ -604,7 +601,7 @@ impl Ofi {
         crate::lamellae::comm::ofi_mr_cache::configure_mr_cache_monitor(my_pmi.rank());
 
         #[cfg(feature = "enable-on-node-shmem")]
-        let disable_on_node_shmem = config().disable_on_node_shmem.unwrap_or(false);
+        let disable_on_node_shmem = crate::env_var::on_node_shmem_disabled();
         #[cfg(feature = "enable-on-node-shmem")]
         let mut same_node_pes = vec![false; num_pes];
         #[cfg(feature = "enable-on-node-shmem")]

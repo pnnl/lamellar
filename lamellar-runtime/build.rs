@@ -189,10 +189,6 @@ fn copy_dependency_libs(lib_paths: &[String], out_dir: &Path) -> Option<PathBuf>
     }
 
     println!(
-        "cargo::rustc-env=LAMELLAR_SHARED_LIBS_DIR={}",
-        shared_libs_dir.display()
-    );
-    println!(
         "cargo::rustc-link-arg=-Wl,-rpath,{}",
         shared_libs_dir.display()
     );

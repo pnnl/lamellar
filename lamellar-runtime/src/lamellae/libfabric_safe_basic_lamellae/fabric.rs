@@ -22,13 +22,9 @@ use libfabric::{
     infocapsoptions::InfoCaps,
     mcast::{MultiCastGroup, MulticastGroupBuilder},
     mr::{DisabledMemoryRegion, MaybeDisabledMemoryRegion, MemoryRegion, MemoryRegionBuilder},
-    xcontext::RxCaps,
     *,
 };
 
-// only the on-node shared-memory path reads the config here
-#[cfg(feature = "enable-on-node-shmem")]
-use crate::config;
 use crate::{
     lamellae::{
         AllocationType, AtomicOp as LamellarAtomicOp, CollectiveOpKind,
@@ -53,7 +49,6 @@ use parking_lot::{Mutex, RwLock};
 use pmi::{pmi::Pmi, pmi::PmiBuilder};
 use std::{
     collections::HashMap,
-    env,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -695,7 +690,7 @@ impl Ofi {
         crate::lamellae::comm::ofi_mr_cache::configure_mr_cache_monitor(my_pmi.rank());
 
         #[cfg(feature = "enable-on-node-shmem")]
-        let disable_on_node_shmem = config().disable_on_node_shmem.unwrap_or(false);
+        let disable_on_node_shmem = crate::env_var::on_node_shmem_disabled();
         #[cfg(feature = "enable-on-node-shmem")]
         let mut same_node_pes = vec![false; num_pes];
         #[cfg(feature = "enable-on-node-shmem")]
@@ -716,8 +711,7 @@ impl Ofi {
 
         // trace!("Using PMI my_pe {} num_pes {}",my_pmi.rank(), num_pes);
 
-        let rofi_msg_hint = env::var_os("LAMELLAR_LIBFABRIC_MSG_HINT").is_some();
-        let mut info_tx_attr = Info::new(&libfabric_version())
+        let info_tx_attr = Info::new(&libfabric_version())
             .enter_hints()
             .caps(InfoCaps::new().rma().atomic().collective())
             .mode(Mode::new().context())
@@ -733,21 +727,12 @@ impl Ofi {
             .resource_mgmt(ResourceMgmt::Enabled)
             .data_progress(Progress::Manual)
             .leave_domain_attr()
-            .enter_tx_attr();
-        if env::var_os("LAMELLAR_LIBFABRIC_NO_TCLASS").is_none() {
-            info_tx_attr = info_tx_attr.traffic_class(TrafficClass::LowLatency);
-        }
-        if rofi_msg_hint {
-            info_tx_attr = info_tx_attr.size(1024);
-        }
-        let mut info_rx_attr = info_tx_attr
+            .enter_tx_attr()
+            .traffic_class(TrafficClass::LowLatency);
+        let info = info_tx_attr
             .op_flags(TransferOptions::new().delivery_complete())
             .leave_tx_attr()
-            .enter_rx_attr();
-        if rofi_msg_hint {
-            info_rx_attr = info_rx_attr.caps(RxCaps::new().recv()).size(1024);
-        }
-        let info = info_rx_attr
+            .enter_rx_attr()
             .leave_rx_attr()
             .addr_format(AddressFormat::Unspec)
             .leave_hints()

@@ -308,7 +308,7 @@ impl UcxWorld {
                 .collect(),
         );
         #[cfg(feature = "enable-on-node-shmem")]
-        let disable_on_node_shmem = config().disable_on_node_shmem.unwrap_or(false);
+        let disable_on_node_shmem = crate::env_var::on_node_shmem_disabled();
         #[cfg(feature = "enable-on-node-shmem")]
         let mut same_node_pes = vec![false; num_pes];
         #[cfg(feature = "enable-on-node-shmem")]
@@ -1910,7 +1910,7 @@ impl UcxAlloc {
     }
 
     /// Like `shard_idx`, but in the thread-sharded modes ("bulk" = gets and puts, "bulkget",
-    /// "bulkput") transfers of at least `ucx_shard_bulk_bytes` are sharded by issuing thread
+    /// "bulkput") transfers of at least `<bytes>` are sharded by issuing thread
     /// instead of target PE. Large transfers are where one peer's traffic can usefully spread
     /// over several workers; the small writes that runtime protocols order (headers, acks,
     /// flags) stay on the per-peer endpoint.
@@ -1923,11 +1923,16 @@ impl UcxAlloc {
         // (shard gets by thread, shard puts by thread, size threshold)
         static CFG: std::sync::OnceLock<(bool, bool, usize)> = std::sync::OnceLock::new();
         let (gets, puts, thresh) = *CFG.get_or_init(|| {
-            let mode = config().ucx_shard_mode.as_str();
+            // `LAMELLAR_UCX_SHARD_MODE=<mode>[:<bytes>]`
+            let spec = config().ucx_shard_mode.as_str();
+            let (mode, bytes) = spec.split_once(':').unwrap_or((spec, "0"));
+            let bytes = bytes.trim().parse::<usize>().unwrap_or_else(|_| {
+                panic!("LAMELLAR_UCX_SHARD_MODE must be <mode>[:<bytes>], got {spec:?}")
+            });
             (
                 mode == "bulk" || mode == "bulkget",
                 mode == "bulk" || mode == "bulkput",
-                config().ucx_shard_bulk_bytes,
+                bytes,
             )
         });
         if bytes >= thresh && ((is_get && gets) || (!is_get && puts)) {

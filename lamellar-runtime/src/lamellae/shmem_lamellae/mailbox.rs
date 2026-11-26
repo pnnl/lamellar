@@ -2,7 +2,7 @@
 //!
 //! One collective symmetric segment holds, in every PE's portion (the receiving side):
 //! ```text
-//! [ctl line: futex sleep word, panic word (PE0's is authoritative)]
+//! [ctl line: reserved word, panic word (PE0's is authoritative)]
 //! [doorbell: one bit per source PE, padded to a cache line]
 //! [free ring: tail line + FREE_DEPTH x {seq, addr}]   (buffers this PE leaked for peers)
 //! [ring src0: tail line + DEPTH x SLOT] [ring src1] ...   (MPSC per source)
@@ -36,7 +36,7 @@ use crate::active_messaging::batching::{adaptive_batcher::stream_header, wire};
 
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering, fence};
 use tracing::trace;
 use zerocopy::IntoBytes;
 
@@ -48,17 +48,16 @@ const KIND_SHIFT: u32 = 56;
 const LEN_MASK: u64 = (1 << KIND_SHIFT) - 1;
 const DRAIN_BATCH: usize = 64;
 const PUSH_SPIN: usize = 256;
+/// Bytes per ring slot (a multiple of `LINE`, at least two lines).
+const SLOT: usize = 256;
+/// Slots per pair ring (a power of two >= 2) and entries in the free ring (a power of two >= 2).
+const RING_DEPTH: usize = 2;
+const FREE_RING_DEPTH: usize = 4096;
+const _: () = assert!(SLOT >= 2 * LINE && SLOT.is_multiple_of(LINE));
+const _: () = assert!(RING_DEPTH >= 2 && RING_DEPTH.is_power_of_two());
+const _: () = assert!(FREE_RING_DEPTH >= 2 && FREE_RING_DEPTH.is_power_of_two());
 const FREE_BATCH: usize = 256;
 const REC_HDR_LEN64: u64 = wire::REC_HDR_LEN as u64;
-
-fn env_usize(name: &str, default: usize) -> usize {
-    match std::env::var(name) {
-        Ok(val) => val
-            .parse::<usize>()
-            .unwrap_or_else(|_| panic!("{name} must be an integer, got {val:?}")),
-        Err(_) => default,
-    }
-}
 
 fn round_up(v: usize, to: usize) -> usize {
     v.div_ceil(to) * to
@@ -71,8 +70,7 @@ fn lap(pos: u64, mask: u64) -> u64 {
 
 #[repr(C)]
 struct Ctl {
-    sleeping: AtomicU32,
-    _pad: u32,
+    _reserved: u64, // was the futex sleep word; kept so the segment layout does not change
     panic: AtomicU64,
 }
 
@@ -119,22 +117,7 @@ struct Geom {
 
 impl Geom {
     fn new(num_pes: usize) -> Geom {
-        let slot = env_usize("LAMELLAR_SHMEM_SLOT", 256);
-        let depth = env_usize("LAMELLAR_SHMEM_RING", 2);
-        let free_depth = env_usize("LAMELLAR_SHMEM_FREE_RING", 4096);
-        assert!(
-            slot >= 2 * LINE && slot.is_multiple_of(LINE),
-            "LAMELLAR_SHMEM_SLOT must be a multiple of {LINE} and >= {}",
-            2 * LINE
-        );
-        assert!(
-            depth >= 2 && depth.is_power_of_two(),
-            "LAMELLAR_SHMEM_RING must be a power of two >= 2"
-        );
-        assert!(
-            free_depth >= 2 && free_depth.is_power_of_two(),
-            "LAMELLAR_SHMEM_FREE_RING must be a power of two >= 2"
-        );
+        let (slot, depth, free_depth) = (SLOT, RING_DEPTH, FREE_RING_DEPTH);
         let bell_words = num_pes.div_ceil(64);
         let off_bells = LINE;
         let off_free = off_bells + round_up(bell_words * 8, LINE);
@@ -143,18 +126,9 @@ impl Geom {
         // per-pair byte ring: 32MB total per receiver, clamped, power of two
         let dflt = (32usize << 20) / num_pes.max(1);
         let dflt = 1usize << dflt.clamp(16 << 10, 256 << 10).ilog2();
-        let stream_cap = env_usize("LAMELLAR_SHMEM_STREAM", dflt);
-        assert!(
-            stream_cap == 0
-                || (stream_cap >= 4096 && stream_cap.is_power_of_two() && stream_cap <= 1 << 24),
-            "LAMELLAR_SHMEM_STREAM must be 0 or a power of two in [4096, 16M]"
-        );
+        let stream_cap = dflt;
         // past ~4K the ring's two copies lose to a staged frame sent by pointer
-        let stream_max = env_usize("LAMELLAR_SHMEM_STREAM_MAX", (stream_cap / 4).min(4096));
-        assert!(
-            stream_max <= stream_cap / 2,
-            "LAMELLAR_SHMEM_STREAM_MAX must be <= LAMELLAR_SHMEM_STREAM / 2"
-        );
+        let stream_max = (stream_cap / 4).min(4096);
         let off_streams = off_rings + num_pes * ring_stride;
         let stream_stride = if stream_cap == 0 {
             0
@@ -304,8 +278,6 @@ impl MailboxShared {
 
 /// Release action attached to a received view, run when the last reference drops
 pub(crate) enum MailboxRelease {
-    /// inline message: hand the ring slot back to its producers
-    Slot { seq: *const AtomicU64, val: u64 },
     /// zero-copy message: return the sender's buffer through its free ring
     Remote {
         shared: Arc<MailboxShared>,
@@ -318,14 +290,13 @@ pub(crate) enum MailboxRelease {
     Owned(Vec<u8>),
 }
 
-// the slot pointer targets the mailbox segment, which outlives every view
+// `MailboxShared` holds raw pointers into the mailbox segment, which outlives every view
 unsafe impl Send for MailboxRelease {}
 unsafe impl Sync for MailboxRelease {}
 
 impl Drop for MailboxRelease {
     fn drop(&mut self) {
         match self {
-            MailboxRelease::Slot { seq, val } => unsafe { (**seq).store(*val, Ordering::Release) },
             MailboxRelease::Remote {
                 shared,
                 owner,
@@ -353,10 +324,7 @@ pub(crate) struct Mailbox {
     free_head: Mutex<u64>,
     stream_head_cache: Vec<AtomicU64>, // last seen consumer head of our stream to each dst
     outstanding: AtomicUsize,          // leaked buffers peers have not returned yet
-    futex: bool,
-    inline_copy: bool,
     push_spin: usize,
-    idle_spin: usize,
     stats: Option<[AtomicUsize; 11]>, // inline msgs, inline bytes, ptr msgs, ptr bytes, claims that waited, claim yields, wait ns, stream recs, stream bytes, stream full, stream frames recvd
 }
 
@@ -426,19 +394,9 @@ impl Mailbox {
             free_head: Mutex::new(0),
             stream_head_cache: (0..num_pes).map(|_| AtomicU64::new(0)).collect(),
             outstanding: AtomicUsize::new(0),
-            futex: env_usize("LAMELLAR_SHMEM_FUTEX", 0) != 0,
-            inline_copy: env_usize("LAMELLAR_SHMEM_INLINE_COPY", 1) != 0,
-            push_spin: env_usize("LAMELLAR_SHMEM_PUSH_SPIN", PUSH_SPIN),
-            idle_spin: env_usize("LAMELLAR_SHMEM_SPIN", 1 << 14),
-            stats: (env_usize("LAMELLAR_SHMEM_STATS", 0) != 0).then(Default::default),
+            push_spin: PUSH_SPIN,
+            stats: crate::env_var::env_flag("LAMELLAR_SHMEM_STATS").then(Default::default),
         }
-    }
-
-    pub(crate) fn idle_spin(&self) -> usize {
-        self.idle_spin
-    }
-    pub(crate) fn futex(&self) -> bool {
-        self.futex
     }
 
     //------------------------------ producer ------------------------------
@@ -511,14 +469,6 @@ impl Mailbox {
         let bit = 1u64 << (self.my_pe % 64);
         if bell.load(Ordering::Relaxed) & bit == 0 {
             bell.fetch_or(bit, Ordering::SeqCst);
-        }
-        if self.futex {
-            let ctl = sh.ctl(dst);
-            if ctl.sleeping.load(Ordering::SeqCst) != 0
-                && ctl.sleeping.swap(0, Ordering::SeqCst) != 0
-            {
-                futex_wake(&ctl.sleeping);
-            }
         }
     }
 
@@ -731,21 +681,13 @@ impl Mailbox {
             let data = match kind {
                 // copy out so the slot frees at drain, not after the AM executes: holding
                 // it ties producer credit to consumer exec latency
-                KIND_INLINE if self.inline_copy => {
+                KIND_INLINE => {
                     let v =
                         unsafe { std::slice::from_raw_parts((slot + SLOT_HDR) as *const u8, len) }
                             .to_vec();
                     hdr.seq.store(released, Ordering::Release);
                     self.view(v.as_ptr() as usize, len, MailboxRelease::Owned(v))
                 }
-                KIND_INLINE => self.view(
-                    slot + SLOT_HDR,
-                    len,
-                    MailboxRelease::Slot {
-                        seq: &raw const hdr.seq,
-                        val: released,
-                    },
-                ),
                 KIND_PTR => {
                     let (ptr, free) = (hdr.ptr as usize, hdr.free);
                     hdr.seq.store(released, Ordering::Release);
@@ -842,20 +784,6 @@ impl Mailbox {
         (0..sh.geom.bell_words).any(|w| sh.bell(self.my_pe, w).load(Ordering::Relaxed) != 0)
     }
 
-    /// Block (bounded) until a producer rings our doorbell
-    pub(crate) fn sleep(&self) {
-        let sh = &self.shared;
-        let ctl = sh.ctl(self.my_pe);
-        ctl.sleeping.store(1, Ordering::SeqCst);
-        let idle = (0..sh.geom.bell_words)
-            .all(|w| sh.bell(self.my_pe, w).load(Ordering::SeqCst) == 0)
-            && self.consumer.lock().pending.iter().all(|p| *p == 0);
-        if idle {
-            futex_wait(&ctl.sleeping, 1, 1_000_000);
-        }
-        ctl.sleeping.store(0, Ordering::Relaxed);
-    }
-
     /// Nothing left to receive and every buffer we lent out has come back
     pub(crate) fn quiescent(&self) -> bool {
         let sh = &self.shared;
@@ -934,37 +862,6 @@ impl Mailbox {
     }
 }
 
-fn futex_wait(word: &AtomicU32, val: u32, timeout_ns: i64) {
-    let ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: timeout_ns,
-    };
-    unsafe {
-        libc::syscall(
-            libc::SYS_futex,
-            std::ptr::from_ref::<AtomicU32>(word),
-            libc::FUTEX_WAIT,
-            val,
-            &raw const ts,
-            std::ptr::null::<u32>(),
-            0u32,
-        );
-    }
-}
-
-fn futex_wake(word: &AtomicU32) {
-    unsafe {
-        libc::syscall(
-            libc::SYS_futex,
-            std::ptr::from_ref::<AtomicU32>(word),
-            libc::FUTEX_WAKE,
-            1i32,
-            std::ptr::null::<libc::timespec>(),
-            std::ptr::null::<u32>(),
-            0u32,
-        );
-    }
-}
 
 impl Drop for Mailbox {
     fn drop(&mut self) {

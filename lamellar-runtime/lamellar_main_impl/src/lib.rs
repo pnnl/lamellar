@@ -187,14 +187,14 @@ fn build_timed_body(stmts: &[syn::Stmt]) -> proc_macro2::TokenStream {
             let mut __lamellar_app_start;
             {
                 #world_stmt
-                if std::env::var("LAMELLAR_MAIN_TIME").is_ok() {
+                if ::lamellar::env_var::env_flag("LAMELLAR_MAIN_TIME") {
                     println!("[LAMELLAR_MAIN] world build time: {:?}", __lamellar_world_build_start.elapsed());
                 }
                 __lamellar_app_start = std::time::Instant::now();
                 #(#post)*
 
             } // this should enforce that world is dropped across all PEs before we print the application time, which is important for accurate timing of the application code.
-            if std::env::var("LAMELLAR_MAIN_TIME").is_ok() {
+            if ::lamellar::env_var::env_flag("LAMELLAR_MAIN_TIME") {
                 println!("[LAMELLAR_MAIN] application time: {:?}", __lamellar_app_start.elapsed());
             }
         }

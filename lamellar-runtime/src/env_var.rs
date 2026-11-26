@@ -15,6 +15,7 @@
 //! - `LAMELLAR_EXECUTOR` - the executor used during execution. Note that if a executor is explicitly set in the world builder, this variable is ignored.
 //!     - possible values
 //!         - `lamellar` -- default, work stealing backend
+//!         - `single_thread` -- no worker threads: the thread that calls into the runtime runs its tasks (the default of the OpenSHMEM shim)
 //!         - `smol` -- alternative backend built on the smol `async-executor` (the deprecated name `async_std` is still accepted as an alias)
 //!         - `tokio` -- only available with the `tokio-executor` feature in which case it is the default executor
 //! - `LAMELLAR_BATCHER` - selects how small active messages are batched for remote operations
@@ -25,8 +26,24 @@
 //!         - `team_am` -- active messages are batched hierarchically based on the remote PE, team sending the message, and AM id
 //!         - `adaptive` -- per-PE staging buffer, sent inline when the PE has no send in flight, otherwise coalesced until it completes
 //!         - `stream` -- `adaptive`, but small records go straight into a per-PE-pair byte ring (shmem only, falls back to staging elsewhere)
+//!         - `vec_simple`, `vec_team_am` -- (experimental) `simple` and `team_am` staging into `Vec`s
+//! - `LAMELLAR_ADAPTIVE_HIGH_WATER` - staged bytes beyond which the adaptive batcher's producer sends the buffer itself instead of waiting on the in-flight flusher; it also sets the typical frame size under load, default: 4 MiB (`shmem` 1 MiB, `shmem-dist-emu` and `local` 256 KiB)
+//! - `LAMELLAR_AM_INLINE` - the most remote active messages one received frame runs inline before handing the rest to the executor, default: 4096, 0 disables
+//! - `LAMELLAR_NIC_NEAR` - where the PEs that share a node run, when the launcher leaves them unbound. Default (unset): `rotate` on the
+//!   network backends, the node's cores split evenly among its PEs with PE 0's share starting at the NUMA domain of the network adapter
+//!   instead of at core 0 (which can be on the far socket); the single-node backends (`local`, `shmem`, `shmem-dist-emu`) have no adapter
+//!   and use the plain even split
+//!     - possible values
+//!         - `rotate` -- the default above, on any backend
+//!         - `0`, `off`, `false`, `no`, `none` -- the plain even split from core 0
+//!         - `1`, `domain` -- experimental: each PE takes its threads' worth of consecutive cores, nearest the adapter first
+//!         - `spread` -- experimental: one core per NUMA domain of the adapter's socket in turn
+//!         - `spread-node` -- experimental: one core per NUMA domain of the node in turn, alternating sockets from the adapter's. Measured no
+//!           better than `rotate` for single-threaded PEs and much worse for multi-threaded ones
+//! - `LAMELLAR_NIC_NUMA` - the NUMA node of the network adapter, for when `/sys/class/infiniband/*/device/numa_node` cannot be read or names the wrong adapter
+//! - `LAMELLAR_PLACEMENT_REPORT` - set it (to anything) to print, on stderr, the cores each PE's executor threads were given and why
 //! - `LAMELLAR_THREADS` - The number of worker threads used within a lamellar PE, defaults to [std::thread::available_parallelism] if available or else 4
-//! - `LAMELLAR_HEAP_SIZE` - Specify the initial size of the Runtime "RDMAable" memory pool. Defaults to 4GB
+//! - `LAMELLAR_HEAP_SIZE` - Specify the initial size of the Runtime "RDMAable" memory pool, in bytes or with a `K`/`M`/`G`/`T` suffix (`512M`, `4G`). Defaults to 4GB
 //!     - Internally, Lamellar utilizes memory pools of RDMAable memory for Runtime data structures (e.g. [Darcs][crate::Darc],
 //!       [OneSidedMemoryRegion][crate::memregion::OneSidedMemoryRegion],etc), aggregation buffers, and message queues.
 //!     - Note: when running multiple PEs on a single system, the total allocated memory for the pools would be equal to `LAMELLAR_HEAP_SIZE * number of processes`
@@ -66,21 +83,38 @@
 //!   on (e.g. `enable-rofi-c-cxi-pmix`) or `ROFI_OFI_PROVIDER=cxi` was set at build time, otherwise "verbs". The build itself is
 //!   not changed by this setting
 //! - `LAMELLAR_ROFI_DOMAIN` - the domain for the rofi backend (only used with the rofi backend), default: ""
-//! - `LAMELLAR_DISABLE_ON_NODE_SHMEM` - set to true or 1 to disable same-node shared-memory fast path (UCX/libfabric), default: false
 //! - `LAMELLAR_ON_NODE_SHM_BACKING` - how the same-node segments of the UCX/libfabric backends (and the `shmem-dist-emu` backend) are
 //!   backed, default: `xpmem` when lamellar was built with the `enable-xpmem` feature (on by default) and `/dev/xpmem` is usable on the
 //!   node, otherwise `posix` for each segment that fits (the segment size times the PEs of the node within three quarters of the
-//!   `/dev/shm` capacity) and `memfd` for the rest
+//!   `/dev/shm` capacity) and `memfd` for the rest. The `shmem` backend's symmetric heap uses `tmpfs` unless this is `xpmem`
+//!   (measured slower than tmpfs for bulk remote reads)
 //!     - possible values
 //!         - `xpmem` -- every PE exports its own anonymous memory with xpmem and its same-node peers attach it
 //!         - `memfd` -- anonymous in-memory files, mapped by the peers through `/proc/<pid>/fd` (not limited by the size of `/dev/shm`)
 //!         - `posix` -- `shm_open` segments under `/dev/shm`
-//! - `LAMELLAR_SHMEM_LAYOUT` - the layout of the plain `shmem` backend's allocations, default: `perpe` (every PE owns a segment of its
-//!   own, in memfd memory, and the others attach it); `shared` puts the data of every PE of an allocation in one segment, which
-//!   is slower to first-touch (the page allocation of one shared file serializes). With `perpe`, `LAMELLAR_ON_NODE_SHM_BACKING=xpmem`
-//!   uses xpmem regions instead of memfd segments
-//! - `LAMELLAR_SHMEM_BACKING` - the backing of the `shmem` backend's symmetric heap: `tmpfs` (default) or `xpmem`
-//!   (anonymous memory exported with xpmem; measured slower than tmpfs for bulk remote reads)
+//!         - `off` -- no same-node shared-memory fast path for the UCX/libfabric backends: same-node PEs talk through the network
+//! - `LAMELLAR_SHMEM_DIST_EMU_LAYOUT` - the layout of the `shmem-dist-emu` backend's allocations, default: `perpe` (every PE owns a
+//!   segment of its own, in memfd memory, and the others attach it); `shared` puts the data of every PE of an allocation in one segment,
+//!   which is slower to first-touch (the page allocation of one shared file serializes). With `perpe`,
+//!   `LAMELLAR_ON_NODE_SHM_BACKING=xpmem` uses xpmem regions instead of memfd segments
+//! - `LAMELLAR_SHMEM_REGION` - (`shmem` backend) the address space each PE's heap region may grow to, rounded up to a power of two, in
+//!   bytes or with a `K`/`M`/`G` suffix; raise it if a PE reports running out of region. Must be identical on all PEs. Default: the largest
+//!   power of two that fits every PE of the node into the mapping window, at most the built-in default
+//! - `LAMELLAR_SHMEM_EXTERNAL` - (`shmem` backend, boolean) let the runtime register caller memory such as the program's `.data`/`.bss`
+//!   as remotely accessible, by remapping it onto shared memory. Invasive, so off by default; `LamellarWorldBuilder::with_shmem_external` overrides it
+//! - `LAMELLAR_SHMEM_STATS` - (`shmem` backend, boolean) count mailbox traffic and print the totals, default: off
+//! - `LAMELLAR_ROFI_PARK_MB` - (rofi_c backend) heap MB of parked buffers (unmanaged puts) after which a put waits for the puts in flight,
+//!   so memory stays bounded, default: 0 (off; parked buffers are freed by the next barrier or `wait_all`)
+//! - `LAMELLAR_UCX_WORKERS` - (ucx backends) UCX workers per PE; data-path operations use worker `thread id % n`, barriers and key exchange
+//!   stay on worker 0. Clamped to [1, 16], must be identical on every PE, default: clamp(threads per PE, 1, 4)
+//! - `LAMELLAR_UCX_SHARD_MODE` - (ucx backend) how data-path operations choose a worker, `<mode>[:<bytes>]`: `bulk` (default) shards transfers
+//!   of at least `<bytes>` (default 0, every size) by issuing thread, `bulkget`/`bulkput` shard only gets/puts that way, `pe` always chooses by
+//!   target PE. For example `bulk:65536`
+//! - `LAMELLAR_UCX_FENCE_PUT_MAX` - (ucx backend) a blocking put of at most this many bytes is preceded by a `ucp_worker_fence`, so UCX does not
+//!   reorder it behind earlier small puts to the same peer, default: 8, 0 turns the fence off
+//! - `LAMELLAR_UCC_OOB_INIT_BUFFER_SIZE` - bytes per PE of the buffer UCC uses to exchange its out-of-band bootstrap data, default: 16384
+//! - `LAMELLAR_CMD_BUF` - the batched command queue's buffers, `<len>[:<cnt>]`: commands per buffer and buffers per PE, default: `50000:2`
+//!   (only used with `LAMELLAR_CMD_QUEUE=batched`)
 //! - `LAMELLAR_CMD_QUEUE` - selects the command queue protocol variant
 //!     - possible values
 //!         - `batched` -- GET-based protocol that batches multiple outgoing commands into shared buffers before flushing
@@ -105,13 +139,6 @@ fn default_dissemination_factor() -> usize {
     2
 }
 
-/// D5 progress discipline (`ucx_lamellae`): how many `spin_loop()` iterations a
-/// waiter runs before falling back to `yield_now()` when it can't take the worker's
-/// progress lock (i.e. someone else is already progressing it).
-fn default_ucx_spin() -> usize {
-    1000
-}
-
 /// `ucx_lamellae`: largest blocking put, in bytes, that is preceded by a `ucp_worker_fence`. 8 covers the
 /// 8-byte flag and acknowledgement writes that a program issues after bulk data and a quiet, and nothing larger.
 fn default_ucx_fence_put_max() -> usize {
@@ -127,15 +154,11 @@ fn default_ucx_workers() -> Option<usize> {
     None
 }
 
-/// `ucx_lamellae` D4: how data-path ops choose a worker. "pe" = by target PE (default,
-/// keeps per-peer ordering); "bulk" = transfers of at least `ucx_shard_bulk_bytes` are
+/// `ucx_lamellae` D4: how data-path ops choose a worker. "pe" = by target PE (keeps
+/// per-peer ordering); "bulk" (default) = transfers of at least `<bytes>` of `bulk:<bytes>` are
 /// sharded by issuing thread, everything else stays by target PE.
 fn default_ucx_shard_mode() -> String {
     "bulk".to_owned()
-}
-
-fn default_ucx_shard_bulk_bytes() -> usize {
-    0
 }
 
 fn default_backend() -> String {
@@ -223,17 +246,6 @@ fn default_heap_mode() -> HeapMode {
     HeapMode::Dynamic
 }
 
-#[doc(hidden)]
-#[derive(Deserialize, Debug, PartialEq)]
-#[serde(rename_all = "lowercase")]
-pub enum Alloc {
-    Heap,
-    Lamellae,
-}
-
-fn default_alloc() -> Alloc {
-    Alloc::Heap
-}
 
 #[doc(hidden)]
 #[derive(Deserialize, Debug, PartialEq)]
@@ -270,12 +282,31 @@ fn default_cmd_queue() -> CmdQueue {
     CmdQueue::Get
 }
 
-fn default_cmd_buf_len() -> usize {
-    50000
+fn default_am_inline() -> usize {
+    4096
 }
 
-fn default_cmd_buf_cnt() -> usize {
-    2
+fn default_cmd_buf() -> String {
+    "50000:2".to_owned()
+}
+
+/// `(commands per buffer, buffers per PE)` of the batched command queue, from `LAMELLAR_CMD_BUF=<len>[:<cnt>]`.
+pub(crate) fn cmd_buf() -> (usize, usize) {
+    static BUF: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *BUF.get_or_init(|| {
+        let spec = config().cmd_buf.as_str();
+        let (len, cnt) = spec.split_once(':').unwrap_or((spec, "2"));
+        let parse = |v: &str| {
+            v.trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n >= 1)
+                .unwrap_or_else(|| {
+                    panic!("LAMELLAR_CMD_BUF must be <len>[:<cnt>] with positive integers, got {spec:?}")
+                })
+        };
+        (parse(len), parse(cnt))
+    })
 }
 
 fn default_am_size_threshold() -> usize {
@@ -299,21 +330,120 @@ fn default_rofi_domain() -> String {
     "".to_owned()
 }
 
+/// Whether `LAMELLAR_ON_NODE_SHM_BACKING=off` turned the same-node shared-memory fast path of the UCX/libfabric backends off.
+#[cfg(feature = "enable-on-node-shmem")]
+pub(crate) fn on_node_shmem_disabled() -> bool {
+    static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OFF.get_or_init(|| {
+        std::env::var("LAMELLAR_ON_NODE_SHM_BACKING")
+            .is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
+    })
+}
+
+/// Parses a size in bytes: a plain number, or a number with a `K`, `M`, `G` or `T` suffix (powers of 1024; an optional trailing
+/// `B` or `iB` is accepted, case-insensitive), for example `4G`, `512MiB`, `65536`.
+pub fn parse_size(value: &str) -> Option<usize> {
+    let lower = value.trim().to_ascii_lowercase();
+    let digits = lower
+        .strip_suffix("ib")
+        .or_else(|| lower.strip_suffix('b'))
+        .unwrap_or(&lower);
+    let (number, shift) = match digits.chars().last()? {
+        'k' => (&digits[..digits.len() - 1], 10),
+        'm' => (&digits[..digits.len() - 1], 20),
+        'g' => (&digits[..digits.len() - 1], 30),
+        't' => (&digits[..digits.len() - 1], 40),
+        _ => (digits, 0),
+    };
+    number
+        .trim()
+        .parse::<usize>()
+        .ok()?
+        .checked_mul(1usize << shift)
+}
+
+fn deserialize_size_opt<'de, D>(deserializer: D) -> Result<Option<usize>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let s = String::deserialize(deserializer)?;
+    parse_size(&s).map(Some).ok_or_else(|| {
+        serde::de::Error::custom(format!(
+            "invalid size: {s} (use bytes, or a K/M/G/T suffix such as 512M or 4G)"
+        ))
+    })
+}
+
+/// Settings the world builder overrides after the environment was read; the builder wins over the environment, like
+/// `with_lamellae` and `with_executor` do.
+#[derive(Default, Debug)]
+pub(crate) struct Overrides {
+    pub heap_size: Option<usize>,
+    pub blocking_call_warning: Option<bool>,
+    pub shmem_external: Option<bool>,
+}
+
+static OVERRIDES: std::sync::OnceLock<Overrides> = std::sync::OnceLock::new();
+
+pub(crate) fn set_overrides(overrides: Overrides) {
+    let _ = OVERRIDES.set(overrides);
+}
+
+/// `LAMELLAR_HEAP_SIZE`, or the size set with `LamellarWorldBuilder::with_heap_size`.
+pub(crate) fn heap_size() -> Option<usize> {
+    OVERRIDES
+        .get()
+        .and_then(|o| o.heap_size)
+        .or(config().heap_size)
+}
+
+/// `LAMELLAR_BLOCKING_CALL_WARNING`, or the flag set with `LamellarWorldBuilder::with_blocking_call_warning`.
+pub(crate) fn blocking_call_warning() -> Option<bool> {
+    OVERRIDES
+        .get()
+        .and_then(|o| o.blocking_call_warning)
+        .or(config().blocking_call_warning)
+}
+
+/// `LAMELLAR_SHMEM_EXTERNAL`, or the flag set with `LamellarWorldBuilder::with_shmem_external`.
+pub(crate) fn shmem_external() -> bool {
+    OVERRIDES
+        .get()
+        .and_then(|o| o.shmem_external)
+        .unwrap_or_else(|| env_flag("LAMELLAR_SHMEM_EXTERNAL"))
+}
+
+/// The one rule for boolean environment variables: `1`, `true`, `on`, `yes` are on; `0`, `false`, `off`, `no` and the
+/// empty string are off (case-insensitive, surrounding whitespace ignored); anything else is not a boolean.
+pub fn parse_flag(value: &str) -> Option<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "on" | "yes" => Some(true),
+        "0" | "false" | "off" | "no" | "" => Some(false),
+        _ => None,
+    }
+}
+
+/// Reads the boolean environment variable `name` with the rule of [`parse_flag`]; unset is off. Panics on a value that
+/// is not a boolean, so a typo is not silently taken for "off" (or "on").
+pub fn env_flag(name: &str) -> bool {
+    match std::env::var(name) {
+        Ok(value) => parse_flag(&value).unwrap_or_else(|| {
+            panic!("{name} must be one of 1/true/on/yes or 0/false/off/no, got {value:?}")
+        }),
+        Err(_) => false,
+    }
+}
+
 fn deserialize_bool_or_int_to_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
     let s = String::deserialize(deserializer)?;
-    if let Ok(int) = s.parse::<u8>() {
-        Ok(Some(int != 0))
-    } else if let Ok(bool) = s.parse::<bool>() {
-        Ok(Some(bool))
-    } else {
-        Err(serde::de::Error::custom(format!(
-            "invalid boolean value: {}",
-            s
-        )))
-    }
+    parse_flag(&s).map(Some).ok_or_else(|| {
+        serde::de::Error::custom(format!(
+            "invalid boolean value: {s} (use 1/true/on/yes or 0/false/off/no)"
+        ))
+    })
 }
 
 fn default_ucc_oob_init_buffer_size() -> usize {
@@ -335,11 +465,6 @@ pub struct Config {
     #[serde(default = "default_dissemination_factor")]
     pub barrier_dissemination_factor: usize,
 
-    /// `ucx_lamellae` D5: spin_loop() iterations before yield_now() when a waiter
-    /// can't take the worker's progress lock, default: 1000
-    #[serde(default = "default_ucx_spin")]
-    pub ucx_spin: usize,
-
     /// `ucx_lamellae`: a blocking put of at most this many bytes is preceded by a `ucp_worker_fence`, so UCX
     /// orders it after the puts issued before it. On InfiniBand with PCIe relaxed ordering (the UCX default on
     /// many systems), a small flag write that follows bulk data to the same peer can otherwise become visible
@@ -351,20 +476,15 @@ pub struct Config {
 
     /// `ucx_lamellae` D4: UCX workers per PE. Data-path RDMA/atomic ops use worker
     /// `LAMELLAR_THREAD_ID % n`; barriers and key exchange stay on worker 0. Clamped to
-    /// [1, 16]. Must be identical on every PE. Default: clamp(threads per PE, 4, 16)
+    /// [1, 16]. Must be identical on every PE. Default: clamp(threads per PE, 1, 4)
     #[serde(default = "default_ucx_workers")]
     pub ucx_workers: Option<usize>,
 
-    /// `ucx_lamellae` D4: worker selection rule. "bulk" (default): transfers of at least
-    /// `ucx_shard_bulk_bytes` are sharded by issuing thread (0 = all sizes); "bulkget"/"bulkput"
-    /// shard only gets/puts that way; "pe": always by target PE.
+    /// `ucx_lamellae` D4: worker selection rule, `<mode>[:<bytes>]`. "bulk" (default): transfers of at least
+    /// `<bytes>` (default 0, every size) are sharded by issuing thread; "bulkget"/"bulkput" shard only
+    /// gets/puts that way; "pe": always by target PE. For example `bulk:65536`.
     #[serde(default = "default_ucx_shard_mode")]
     pub ucx_shard_mode: String,
-
-    /// `ucx_lamellae` D4: minimum transfer size (bytes) sharded by thread in the thread-sharded
-    /// modes. Default: 0 (every size)
-    #[serde(default = "default_ucx_shard_bulk_bytes")]
-    pub ucx_shard_bulk_bytes: usize,
 
     /// flag used to print warnings when users call barriers on worker threads. Default: true
     #[serde(deserialize_with = "deserialize_bool_or_int_to_bool", default)]
@@ -395,20 +515,38 @@ pub struct Config {
     #[serde(default = "default_threads")]
     pub threads: usize,
     pub batch_op_threads: Option<usize>, //number of threads used to process array batch ops sending
+    #[serde(deserialize_with = "deserialize_size_opt", default)]
     pub heap_size: Option<usize>,
     #[serde(default = "default_heap_mode")]
     pub heap_mode: HeapMode,
-    #[serde(default = "default_alloc")]
-    pub alloc: Alloc,
     #[serde(default = "default_array_dynamic_index")]
     pub array_index_size: IndexType,
 
-    //used internally by the command queues
-    #[serde(default = "default_cmd_buf_len")]
-    pub cmd_buf_len: usize,
-    //used internally by the command queues
-    #[serde(default = "default_cmd_buf_cnt")]
-    pub cmd_buf_cnt: usize,
+    /// `shmem` backend: the address space each PE's heap region may grow to, rounded up to a power of two (accepts
+    /// `K`/`M`/`G` suffixes). Raise it when the runtime reports that a PE ran out of region. Must be identical on all PEs.
+    /// Default: the largest power of two that lets all PEs of the node fit the mapping window, at most the built-in default
+    #[serde(deserialize_with = "deserialize_size_opt", default)]
+    pub shmem_region: Option<usize>,
+
+    /// Staged bytes beyond which the adaptive batcher's producer sends the buffer itself instead of waiting on the
+    /// in-flight flusher; also the typical frame size under load. Default: 4 MiB (shmem 1 MiB, shmem-dist-emu and
+    /// local 256 KiB)
+    pub adaptive_high_water: Option<usize>,
+
+    /// The most remote active messages one received frame runs inline, before handing the rest to the executor.
+    /// 0 disables. Default: 4096
+    #[serde(default = "default_am_inline")]
+    pub am_inline: usize,
+
+    /// rofi_c backend: heap MB of parked buffers (unmanaged puts) after which a put waits for the puts in flight, so
+    /// memory stays bounded. Default: 0 (off: parked buffers are freed by the next barrier or `wait_all`)
+    #[serde(default)]
+    pub rofi_park_mb: usize,
+
+    /// The batched command queue's buffers, `<len>[:<cnt>]`: commands per buffer and buffers per PE. Default: `50000:2`.
+    /// Used only by `LAMELLAR_CMD_QUEUE=batched`; read through [`cmd_buf`].
+    #[serde(default = "default_cmd_buf")]
+    pub cmd_buf: String,
     /// Command queue protocol variant: `batched`, `get` (default), `geteager`, `getslots`, `put`, `putslots`, or `puteager`
     #[serde(default = "default_cmd_queue")]
     pub cmd_queue: CmdQueue,
@@ -423,9 +561,6 @@ pub struct Config {
     #[serde(default = "default_rofi_domain")]
     pub rofi_domain: String,
 
-    /// Disable same-node shared-memory fast path for UCX/libfabric backends, default: false
-    #[serde(deserialize_with = "deserialize_bool_or_int_to_bool", default)]
-    pub disable_on_node_shmem: Option<bool>,
     /// libfabric backend: stage heap-backed RDMA local buffers through the pre-registered
     /// runtime memory pool instead of letting the provider register them on the fly, default: true
     #[serde(deserialize_with = "deserialize_bool_or_int_to_bool", default)]
@@ -457,4 +592,43 @@ pub fn config() -> &'static Config {
         Ok(config) => config,
         Err(error) => panic!("{}", error),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_flag, parse_size};
+
+    #[test]
+    fn flags_follow_one_rule() {
+        for on in ["1", "true", "TRUE", "on", "On", "yes", " yes "] {
+            assert_eq!(parse_flag(on), Some(true), "{on:?}");
+        }
+        for off in ["0", "false", "off", "no", "NO", "", "  "] {
+            assert_eq!(parse_flag(off), Some(false), "{off:?}");
+        }
+        // anything else is not a boolean: a typo must not silently mean on or off (before: `2` was on, `false`-like words weren't)
+        for bad in ["2", "enable", "y", "maybe", "-1"] {
+            assert_eq!(parse_flag(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn sizes_take_plain_bytes_and_binary_suffixes() {
+        assert_eq!(parse_size("65536"), Some(65536));
+        assert_eq!(parse_size(" 512 "), Some(512));
+        assert_eq!(parse_size("4K"), Some(4 << 10));
+        assert_eq!(parse_size("512m"), Some(512 << 20));
+        assert_eq!(parse_size("4G"), Some(4 << 30));
+        assert_eq!(parse_size("1T"), Some(1 << 40));
+        assert_eq!(parse_size("4GiB"), Some(4 << 30));
+        assert_eq!(parse_size("256MB"), Some(256 << 20));
+        assert_eq!(parse_size("64B"), Some(64));
+        assert_eq!(parse_size("0"), Some(0));
+        // not sizes
+        for bad in ["", "G", "4X", "four", "-4", "1.5G", "4 G G"] {
+            assert_eq!(parse_size(bad), None, "{bad:?}");
+        }
+        // overflow is reported, not wrapped
+        assert_eq!(parse_size("99999999999999999T"), None);
+    }
 }

@@ -160,12 +160,7 @@ pub(crate) fn rofi_c_wait() -> i32 {
 /// parked buffers are then freed by the next `rofi_c_wait` (a barrier or `wait_all`) only. Set `LAMELLAR_ROFI_PARK_MB` to enable it.
 fn park_cap_bytes() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CAP.get_or_init(|| {
-        std::env::var("LAMELLAR_ROFI_PARK_MB")
-            .ok()
-            .and_then(|v| v.parse::<usize>().ok())
-            .map_or(0, |mb| mb << 20)
-    })
+    *CAP.get_or_init(|| crate::config().rofi_park_mb << 20)
 }
 
 struct Parked {

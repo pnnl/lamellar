@@ -1,5 +1,5 @@
 use crate::{
-    Backend, config,
+    Backend,
     lamellae::{
         AllocationType,
         comm::atomic::AtomicOp,
@@ -36,7 +36,7 @@ const RT_MEM: usize = 100 * 1024 * 1024;
 impl RofiCComm {
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn new(provider: &str, domain: &str) -> RofiCComm {
-        if let Some(size) = config().heap_size {
+        if let Some(size) = crate::env_var::heap_size() {
             HEAP_SIZE.store(size, Ordering::SeqCst);
         }
         let rofi_c =

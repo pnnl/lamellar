@@ -315,6 +315,13 @@ pub(crate) struct Scheduler {
 }
 
 impl Scheduler {
+    /// Whether this scheduler runs the single thread executor, however it was chosen (`LAMELLAR_EXECUTOR`, the world
+    /// builder, or a thread count of 1 with the work stealing executor).
+    #[allow(dead_code)]
+    pub(crate) fn is_single_thread(&self) -> bool {
+        matches!(*self.executor, Executor::SingleThread(_))
+    }
+
     pub(crate) fn new(
         executor: Arc<Executor>,
         active_message_engine: RegisteredActiveMessages,

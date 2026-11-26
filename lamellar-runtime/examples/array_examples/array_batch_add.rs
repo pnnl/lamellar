@@ -21,10 +21,7 @@ impl LamellarAM for AddAm {
 #[lamellar::main]
 fn main() {
     unsafe {
-        let num_per_batch = match std::env::var("LAMELLAR_OP_BATCH") {
-            Ok(n) => n.parse::<usize>().unwrap(), //+ 1 to account for main thread
-            Err(_) => 10000,                      //+ 1 to account for main thread
-        };
+        let num_per_batch = 10000;
         let world = lamellar::LamellarWorldBuilder::new().build();
         let num_pes = world.num_pes();
         let my_pe = world.my_pe();

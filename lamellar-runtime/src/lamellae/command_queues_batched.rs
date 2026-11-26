@@ -211,7 +211,7 @@ impl CmdMsgBuffer {
                 addr: alloc.comm_addr().into(),
                 index: 0,
                 allocated_cnt: 0,
-                max_size: config().cmd_buf_len,
+                max_size: crate::env_var::cmd_buf().0,
             });
         }
         CmdMsgBuffer {
@@ -1392,10 +1392,10 @@ impl CQBatched {
         let mut cmd_buffers = vec![];
         for _pe in 0..num_pes {
             let mut addrs = vec![];
-            for _i in 0..config().cmd_buf_cnt {
+            for _i in 0..crate::env_var::cmd_buf().1 {
                 let addr = comm
                     .rt_alloc(
-                        config().cmd_buf_len * std::mem::size_of::<CmdMsg>() + 1,
+                        crate::env_var::cmd_buf().0 * std::mem::size_of::<CmdMsg>() + 1,
                         std::mem::align_of::<CmdMsg>(),
                     )
                     .unwrap();
@@ -1760,7 +1760,7 @@ impl CQBatched {
 
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn mem_per_pe() -> usize {
-        (config().cmd_buf_len * config().cmd_buf_cnt + 4) * std::mem::size_of::<CmdMsg>()
+        (crate::env_var::cmd_buf().0 * crate::env_var::cmd_buf().1 + 4) * std::mem::size_of::<CmdMsg>()
     }
 
     pub(crate) fn available_to_send(&self, pe: usize) -> bool {

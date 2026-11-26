@@ -39,13 +39,13 @@ enum Layout {
     Xpmem,
 }
 
-/// `LAMELLAR_SHMEM_LAYOUT=shared|perpe` (default perpe) and `LAMELLAR_ON_NODE_SHM_BACKING` (`xpmem` selects the xpmem
+/// `LAMELLAR_SHMEM_DIST_EMU_LAYOUT=shared|perpe` (default perpe) and `LAMELLAR_ON_NODE_SHM_BACKING` (`xpmem` selects the xpmem
 /// per-PE backing when usable; anything else, incl. unset, per-PE memfd segments -- never posix, see
 /// `attach_memfd_segment`).
 fn layout() -> Layout {
     static L: std::sync::OnceLock<Layout> = std::sync::OnceLock::new();
     *L.get_or_init(|| {
-        let l = std::env::var("LAMELLAR_SHMEM_LAYOUT")
+        let l = std::env::var("LAMELLAR_SHMEM_DIST_EMU_LAYOUT")
             .map(|v| v.to_ascii_lowercase())
             .ok();
         if l.as_deref() == Some("shared") {
@@ -1189,8 +1189,8 @@ impl ShmemDistEmuAllocator {
             .as_ref()
             .map_or(std::ptr::null_mut(), |o| o.base_ptr());
         let mut ok = token != NO_TOKEN;
-        // test hook: LAMELLAR_SHMEM_XPMEM_FAIL_PE=<world pe> makes that PE report a failed setup (exercises the fallback)
-        if std::env::var("LAMELLAR_SHMEM_XPMEM_FAIL_PE")
+        // test hook: LAMELLAR_SHMEM_DIST_EMU_XPMEM_FAIL_PE=<world pe> makes that PE report a failed setup (exercises the fallback)
+        if std::env::var("LAMELLAR_SHMEM_DIST_EMU_XPMEM_FAIL_PE")
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             == Some(self.my_pe)

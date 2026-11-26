@@ -244,7 +244,7 @@ static BLOCKING_PROGRESS: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>> =
 /// messages while one thread waits).
 #[allow(dead_code)]
 pub(crate) fn install_blocking_progress(scheduler: &std::sync::Arc<crate::scheduler::Scheduler>) {
-    if crate::env_var::config().executor == "single_thread" {
+    if scheduler.is_single_thread() {
         let sched = std::sync::Arc::downgrade(scheduler);
         let _ = BLOCKING_PROGRESS.set(Box::new(move || {
             if let Some(s) = sched.upgrade() {

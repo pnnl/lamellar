@@ -1,5 +1,5 @@
 use crate::{
-    Backend, config,
+    Backend,
     lamellae::{
         AllocationType, CollectiveOpKind,
         comm::{AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown},
@@ -35,7 +35,7 @@ const RT_MEM: usize = 100 * 1024 * 1024;
 impl LibfabricBasicComm {
     #[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn new(provider: Option<&str>, domain: Option<&str>) -> LibfabricBasicComm {
-        if let Some(size) = config().heap_size {
+        if let Some(size) = crate::env_var::heap_size() {
             HEAP_SIZE.store(size, Ordering::SeqCst);
         }
         let ofi = Ofi::new(provider, domain).expect("error in ofi init");
