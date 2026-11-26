@@ -10,7 +10,7 @@
 /// Useful env vars to compare variants:
 ///   LAMELLAR_CMD_QUEUE=batched|get|geteager|getslots|put|putslots|puteager
 ///   LAMELLAR_AM_SIZE_THRESHOLD=0    (disable aggregation batching)
-///   LAMELLAR_BATCHER=simple|direct|team_am
+///   LAMELLAR_BATCHER=auto|adaptive|stream|simple|direct|team_am|vec_simple|vec_team_am   (default auto: stream on shmem-opt, adaptive elsewhere)
 use lamellar::ActiveMessaging;
 use std::time::Instant;
 

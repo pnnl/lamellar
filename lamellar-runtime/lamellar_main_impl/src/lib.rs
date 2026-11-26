@@ -46,7 +46,7 @@ fn config(explicit_backend: Option<&str>) -> LaunchConfig {
         println!("  --cmd-queue <variant>  command queue protocol for the launched job [env: LAMELLAR_CMD_QUEUE]");
         println!("      available: batched, get (default), geteager, getslots, put, putslots, puteager");
         println!("  --batcher <variant>    active-message batcher for the launched job [env: LAMELLAR_BATCHER]");
-        println!("      available: simple (default), direct, team_am, vec_simple (experimental), vec_team_am (experimental)");
+        println!("      available: auto (default: stream on shmem-opt, adaptive elsewhere), adaptive, stream, simple, direct, team_am, vec_simple (experimental), vec_team_am (experimental)");
         println!("  --executor <variant>   executor used during execution for the launched job [env: LAMELLAR_EXECUTOR]");
         println!("      available: lamellar (default), single_thread, smol, tokio (if tokio-executor feature enabled)");
         println!("  --heap-size <bytes>    initial size of the RDMAable runtime memory pool [env: LAMELLAR_HEAP_SIZE]");

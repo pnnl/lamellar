@@ -103,7 +103,7 @@ also be set as an environment variable, which is useful in job scripts.
 | `--threads-per-pe <N>`| `LAMELLAR_THREADS`      | worker threads per PE                                                |
 | `--lamellae <name>`   | `LAMELLAR_BACKEND`      | communication backend: `local`, `shmem`, `ucx`, `libfabric`, `rofi_c`|
 | `--cmd-queue <name>`  | `LAMELLAR_CMD_QUEUE`    | command queue protocol (default `get`)                              |
-| `--batcher <name>`    | `LAMELLAR_BATCHER`      | active-message batcher (default `simple`)                           |
+| `--batcher <name>`    | `LAMELLAR_BATCHER`      | active-message batcher (default `auto`: `stream` on shmem-opt, else `adaptive`) |
 | `--output-dir <dir>`  | -                        | redirect each PE's stdout/stderr into `<dir>`                       |
 | `--salloc-opts ...`   | -                        | extra args forwarded to `salloc`, terminated by `--`                |
 
