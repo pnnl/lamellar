@@ -9,7 +9,7 @@
 //! * The sender therefore puts the data, waits for that put to complete (an awaited `put_buffer` is
 //!   flushed, i.e. remotely complete), and only then puts the flag as a SEPARATE write. Do NOT put the
 //!   flag in the same buffer as the data: a single write can be split across fragments, queue pairs or
-//!   (with ucx-opt) workers, and nothing orders the pieces. Do not rely on "RDMA write ordering"
+//!   (with ucx) workers, and nothing orders the pieces. Do not rely on "RDMA write ordering"
 //!   between separate writes either, for the same reason; the flush is what orders them.
 //! * `msg_hash` (the flag value) is a sentinel, not an integrity check: the receiver never verifies the data
 //!   against it. Completeness comes from the flush-then-flag ordering above. It is a per-sender sequence

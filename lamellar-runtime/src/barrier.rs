@@ -62,7 +62,7 @@ pub(crate) struct Barrier {
     barrier_mem_region: Option<MemoryRegion<usize>>, //keep mem region alive
     barrier_buf: Arc<Vec<CommSlice<usize>>>,
     // Per team index, the address of that PE's first progress line when the backend lets every
-    // team PE load the others' memory (shmem-opt). Each PE stores its own progress and polls
+    // team PE load the others' memory (shmem). Each PE stores its own progress and polls
     // its round partners' words, so a round is one store and n loads instead of n puts.
     // Valid while `barrier_buf` holds the allocation.
     native: Option<Arc<Vec<usize>>>,
@@ -154,7 +154,7 @@ impl Barrier {
             (None, vec![], None)
         };
         // Natively a round costs one dependent load per partner, so extra partners per round
-        // cost more than the rounds they save: binary dissemination measured fastest on shmem-opt
+        // cost more than the rounds they save: binary dissemination measured fastest on shmem
         // at every P. An explicitly set factor still wins.
         if native.is_some() && std::env::var("LAMELLAR_BARRIER_DISSEMINATION_FACTOR").is_err() {
             n = 1;

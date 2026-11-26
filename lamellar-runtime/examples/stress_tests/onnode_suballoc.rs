@@ -31,7 +31,7 @@
 /// Run (example, one node with 4 PEs):
 ///   cargo build --release --example onnode_suballoc \
 ///       --features with-salloc,enable-libfabric,enable-on-node-shmem
-///   LAMELLAR_BACKEND=libfabric-sys-opt timeout 120 ./target/release/examples/onnode_suballoc -- \
+///   LAMELLAR_BACKEND=libfabric timeout 120 ./target/release/examples/onnode_suballoc -- \
 ///       --nodes 1 --pes 4 --pes-per-node 4 --threads-per-pe 1
 /// --------------------------------------------------------------------
 use lamellar::memregion::prelude::*;

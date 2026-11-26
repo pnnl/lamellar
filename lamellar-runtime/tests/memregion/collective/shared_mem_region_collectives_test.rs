@@ -3,7 +3,7 @@
 /// and `_into_buffer` forms) and prints each PE's result, one line per operation.
 ///
 /// The output does not depend on the backend, so a backend that runs the collectives with the put/get algorithms
-/// (rofi_c) can be checked against one that has them natively (shmem-opt) by sorting both outputs and comparing them.
+/// (rofi_c) can be checked against one that has them natively (shmem) by sorting both outputs and comparing them.
 /// Reductions are also checked here against values computed from the input.
 ///
 /// usage: shared_mem_region_collectives_test <i32|u64|f64> <len>   (len must be a multiple of the number of PEs)

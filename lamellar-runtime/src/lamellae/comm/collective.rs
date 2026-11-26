@@ -1991,7 +1991,7 @@ pub(crate) fn reduce_scatter_dst<T>(result: &mut [T], len: usize, num_pes: usize
 }
 
 /// Broadcasts `buf` with `post`, working around an overrun in libfabric's collective provider. `prov/coll`'s
-/// `coll_ep_broadcast` (libfabric 1.22, and by the account of an earlier comment in the sys-opt lamellae current main as
+/// `coll_ep_broadcast` (libfabric 1.22, and by the account of an earlier comment in the libfabric lamellae current main as
 /// well) scatters and then allgathers `ceil(len / ranks)` elements per rank through the caller's buffer, so it reads and
 /// writes `ceil(len / ranks) * ranks` elements. When `len` is not a multiple of `ranks` that is past the end of `buf`
 /// (8 bytes on 64 PEs wrote 64 bytes): heap corruption that shows up as hangs, wrong data or errors closing the domain.

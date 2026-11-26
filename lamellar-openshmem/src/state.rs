@@ -197,17 +197,17 @@ fn init_inner(requested: c_int) -> c_int {
             std::env::set_var("LAMELLAR_BACKEND", b);
         }
     }
-    // The shmem-opt lamellae can make the program's data segment remotely accessible by turning it into shared memory
-    // (see the runtime's shmem_opt_lamellae/external.rs). That is invasive, so the runtime keeps it off by default;
+    // The shmem lamellae can make the program's data segment remotely accessible by turning it into shared memory
+    // (see the runtime's shmem_lamellae/external.rs). That is invasive, so the runtime keeps it off by default;
     // the shim exists to give C programs working globals, so it asks for it unless the user said otherwise.
-    // The original `shmem` lamellae register external memory through the same code (it needs the shmem-opt feature compiled
+    // The `shmem-dist-emu` lamellae register external memory through the same code (it needs the shmem lamellae compiled
     // in), but only when SHMEM_SYMMETRIC_VA asks for the canonical heap: that heap is registered as external memory, and
     // with the switch on a program's globals become remote targets as well.
     let backend = std::env::var("LAMELLAR_BACKEND").unwrap_or_default();
-    if (backend == "shmem-opt" || (backend == "shmem" && canonical_heap_address().is_some()))
-        && std::env::var_os("LAMELLAR_SHMEM_OPT_EXTERNAL").is_none()
+    if (backend == "shmem" || (backend == "shmem-dist-emu" && canonical_heap_address().is_some()))
+        && std::env::var_os("LAMELLAR_SHMEM_EXTERNAL").is_none()
     {
-        std::env::set_var("LAMELLAR_SHMEM_OPT_EXTERNAL", "1");
+        std::env::set_var("LAMELLAR_SHMEM_EXTERNAL", "1");
     }
     let user_len = env_bytes("SHMEM_SYMMETRIC_SIZE", DEFAULT_SYMMETRIC_SIZE);
     // The symmetric region is carved from Lamellar's RDMAable pool, so the pool
@@ -391,7 +391,7 @@ pub unsafe extern "C" fn shmem_info_get_name(name: *mut c_char) {
 fn ucx_switch(var: &str, want: &str, cell: &'static std::sync::OnceLock<bool>) -> bool {
     *cell.get_or_init(|| {
         let on = std::env::var(var).map(|v| v == want).unwrap_or(false);
-        let ucx = std::env::var("LAMELLAR_BACKEND").map(|b| b == "ucx").unwrap_or(false);
+        let ucx = std::env::var("LAMELLAR_BACKEND").map(|b| b == "ucx-basic").unwrap_or(false);
         if on && !ucx {
             eprintln!("shmem: {var}={want} is only supported on the ucx backend; ignored");
         }

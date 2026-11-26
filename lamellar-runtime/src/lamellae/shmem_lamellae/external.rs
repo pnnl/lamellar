@@ -1,6 +1,6 @@
-//! Caller-owned memory (for example a program's `.data`/`.bss`) made reachable by the other PEs of a shmem-opt job.
+//! Caller-owned memory (for example a program's `.data`/`.bss`) made reachable by the other PEs of a shmem job.
 //!
-//! shmem-opt reaches a peer's memory by arithmetic over a shared window (see `heap.rs`), and a program's data
+//! shmem reaches a peer's memory by arithmetic over a shared window (see `heap.rs`), and a program's data
 //! segment is not in that window. To make it reachable the range is turned into shared memory in place:
 //!
 //! 1. every PE creates a shared file (`/lamellar_{job}_ext{id}_{pe}`) as large as the range and copies the range's
@@ -179,7 +179,7 @@ pub(crate) fn register_with(
 ) -> AllocResult<ShmemExternAlloc> {
     if !enabled() {
         return Err(AllocError::Unsupported(
-            "shmem-opt external registration is off (set LAMELLAR_SHMEM_EXTERNAL=1: it turns the range into shared memory)",
+            "shmem external registration is off (set LAMELLAR_SHMEM_EXTERNAL=1: it turns the range into shared memory)",
         ));
     }
     let page = page_size();
@@ -206,7 +206,7 @@ pub(crate) fn register_with(
     // failure on one PE would leave the others waiting at a barrier, so failures abort.
     let fatal = |what: &str| -> ! {
         eprintln!(
-            "lamellar shmem-opt: register_external: {what}: {}",
+            "lamellar shmem: register_external: {what}: {}",
             std::io::Error::last_os_error()
         );
         std::process::abort()

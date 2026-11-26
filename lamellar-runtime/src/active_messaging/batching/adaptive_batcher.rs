@@ -7,7 +7,7 @@
 // comes purely from sends taking time.
 //
 // Stream mode (`LAMELLAR_BATCHER=stream`) first tries to encode each point-to-point
-// record straight into the lamellae's per-pair byte ring (shmem-opt only), with no
+// record straight into the lamellae's per-pair byte ring (shmem only), with no
 // staging lock, frame copy, flush task or mailbox slot. A full ring, an oversized record
 // or a backend without streams falls through to the staging path above, which doubles
 // as the spill list.
@@ -29,8 +29,8 @@ use super::wire;
 /// Staged bytes beyond which a producer sends the buffer itself instead of waiting on
 /// the in-flight flusher (`LAMELLAR_ADAPTIVE_HIGH_WATER`). This also sets the typical
 /// frame size under load. Network sends pay a large per-message cost, so they want big
-/// frames: 4M is 1.2-3x 256K at 4K-64K AMs on libfabric/ucx. Plain shmem copies each
-/// frame twice and is best at 256K. shmem-opt is best at 1M.
+/// frames: 4M is 1.2-3x 256K at 4K-64K AMs on libfabric/ucx. shmem-dist-emu copies each
+/// frame twice and is best at 256K. shmem is best at 1M.
 fn high_water(backend: crate::lamellae::Backend) -> usize {
     use crate::lamellae::Backend;
     if let Some(hw) = std::env::var("LAMELLAR_ADAPTIVE_HIGH_WATER")

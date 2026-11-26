@@ -1,4 +1,4 @@
-//! Zero-copy mailbox AM transport for shmem-opt (replaces the CommandQueue).
+//! Zero-copy mailbox AM transport for shmem (replaces the CommandQueue).
 //!
 //! One collective symmetric segment holds, in every PE's portion (the receiving side):
 //! ```text
@@ -364,7 +364,7 @@ impl Mailbox {
         #[allow(unreachable_patterns)]
         let shmem: &ShmemComm = match &*comm {
             Comm::Shmem(c) => c,
-            _ => unreachable!("mailbox requires the shmem-opt comm"),
+            _ => unreachable!("mailbox requires the shmem comm"),
         };
         let my_pe = shmem.my_pe();
         let num_pes = shmem.num_pes();

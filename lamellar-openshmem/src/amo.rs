@@ -61,10 +61,10 @@ fn local_amo_via_net() -> bool {
         Ok("net") => true,
         Ok("cpu") => false,
         _ => match std::env::var("LAMELLAR_BACKEND").ok().as_deref().map(str::to_ascii_lowercase).as_deref() {
-            Some("ucx") | Some("ucx-opt") | Some("ucx_opt") => true,
+            Some("ucx") | Some("ucx-basic") => true,
             Some(_) => false,
             // backend chosen by the build: a UCX-only build runs UCX
-            None => (cfg!(feature = "ucx") || cfg!(feature = "ucx-opt")) && !cfg!(feature = "libfabric"),
+            None => (cfg!(feature = "ucx") || cfg!(feature = "ucx-basic")) && !cfg!(feature = "libfabric-safe-basic"),
         },
     })
 }

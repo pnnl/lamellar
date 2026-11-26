@@ -1,4 +1,4 @@
-//! Symmetric heap at a universal virtual address (shmem-opt M1).
+//! Symmetric heap at a universal virtual address (shmem M1).
 //!
 //! Every PE maps every other PE's backing file at the *same* virtual address, so a
 //! shared byte has one address in every process:
@@ -180,7 +180,7 @@ fn xpmem_requested() -> bool {
             "xpmem" => true,
             "" | "tmpfs" => false,
             other => {
-                eprintln!("lamellar shmem-opt: unknown LAMELLAR_SHMEM_BACKING={other:?}; using tmpfs");
+                eprintln!("lamellar shmem: unknown LAMELLAR_SHMEM_BACKING={other:?}; using tmpfs");
                 false
             }
         },
@@ -277,13 +277,13 @@ impl ShmemHeap {
             backing_xpmem = unsafe { heap.xpmem_init(&mut my_reason) };
             if !backing_xpmem && my_pe == 0 {
                 eprintln!(
-                    "lamellar shmem-opt: LAMELLAR_SHMEM_BACKING=xpmem failed ({}); falling back to tmpfs for all PEs",
+                    "lamellar shmem: LAMELLAR_SHMEM_BACKING=xpmem failed ({}); falling back to tmpfs for all PEs",
                     if my_reason.is_empty() { "an xpmem attach at the exact address failed on some PE" } else { &my_reason }
                 );
             }
         } else if n_want > 0 && my_pe == 0 {
             eprintln!(
-                "lamellar shmem-opt: LAMELLAR_SHMEM_BACKING=xpmem requested on {n_want}/{num_pes} PEs, \
+                "lamellar shmem: LAMELLAR_SHMEM_BACKING=xpmem requested on {n_want}/{num_pes} PEs, \
                  unusable on {n_unusable} ({}); falling back to tmpfs for all PEs",
                 if my_reason.is_empty() { "see other PEs" } else { &my_reason }
             );
@@ -312,7 +312,7 @@ impl ShmemHeap {
         }
         if verbose && my_pe == 0 {
             eprintln!(
-                "lamellar shmem-opt: heap backing = {} (requested {}), {} PEs, region {:#x}, window {:#x}",
+                "lamellar shmem: heap backing = {} (requested {}), {} PEs, region {:#x}, window {:#x}",
                 if backing_xpmem { "xpmem" } else { "tmpfs" },
                 if n_want > 0 { "xpmem" } else { "tmpfs" },
                 num_pes,
@@ -320,7 +320,7 @@ impl ShmemHeap {
                 heap.base
             );
         }
-        debug!(target: "shmem", "shmem-opt heap ready: {:?}", heap);
+        debug!(target: "shmem", "shmem heap ready: {:?}", heap);
         heap
     }
 
@@ -516,7 +516,7 @@ impl ShmemHeap {
     fn barrier_or_panic(&self, what: &str) {
         assert!(
             self.barrier_timeout(INIT_TIMEOUT),
-            "shmem-opt: timed out in barrier ({what}) waiting for the other PEs"
+            "shmem: timed out in barrier ({what}) waiting for the other PEs"
         );
     }
 
@@ -606,12 +606,12 @@ impl ShmemHeap {
             assert_eq!(
                 hdr.num_pes.load(Ordering::Relaxed),
                 num_pes,
-                "shmem-opt: PE count mismatch with PE0"
+                "shmem: PE count mismatch with PE0"
             );
             assert_eq!(
                 hdr.region_shift.load(Ordering::Relaxed),
                 region_shift as usize,
-                "shmem-opt: LAMELLAR_SHMEM_REGION must be identical on all PEs"
+                "shmem: LAMELLAR_SHMEM_REGION must be identical on all PEs"
             );
         }
         ctl
@@ -672,7 +672,7 @@ impl ShmemHeap {
             }
         }
         panic!(
-            "shmem-opt: could not find a {:#x}-byte VA window free in all {} PEs after {} attempts; \
+            "shmem: could not find a {:#x}-byte VA window free in all {} PEs after {} attempts; \
              lower LAMELLAR_SHMEM_REGION",
             self.window_len, self.num_pes, MAX_MAP_ATTEMPTS
         );
@@ -879,7 +879,7 @@ impl ShmemHeap {
         if my_idx == 0 {
             let off = self.lock().alloc(len, align).unwrap_or_else(|| {
                 panic!(
-                    "shmem-opt: symmetric heap exhausted allocating {len:#x} bytes \
+                    "shmem: symmetric heap exhausted allocating {len:#x} bytes \
                      (region {:#x}); increase LAMELLAR_SHMEM_REGION",
                     self.region_len()
                 )
@@ -903,7 +903,7 @@ impl ShmemHeap {
             slot.ack.store(seq, Ordering::Release);
             assert_eq!(
                 leader_len, len,
-                "shmem-opt: collective alloc size mismatch with leader pe {leader}"
+                "shmem: collective alloc size mismatch with leader pe {leader}"
             );
             off
         }
@@ -977,7 +977,7 @@ impl Drop for ShmemHeap {
                     }
                 } else {
                     eprintln!(
-                        "lamellar shmem-opt: PE {} timed out waiting for peers to detach xpmem regions; leaving cleanup to process exit",
+                        "lamellar shmem: PE {} timed out waiting for peers to detach xpmem regions; leaving cleanup to process exit",
                         self.my_pe
                     );
                 }

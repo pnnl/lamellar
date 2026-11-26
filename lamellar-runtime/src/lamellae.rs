@@ -417,7 +417,7 @@ impl Lamellae {
 }
 
 impl Lamellae {
-    /// Appends one wire record to this PE's stream to `dst` (see shmem-opt mailbox.rs);
+    /// Appends one wire record to this PE's stream to `dst` (see shmem mailbox.rs);
     /// `fill` encodes it in place. Hands `fill` back if the backend has no stream or no
     /// room for it right now.
     #[inline(always)]

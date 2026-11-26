@@ -32,7 +32,7 @@
 /// Run (example, one node with 4 PEs):
 ///   cargo build --release --example onnode_atomic_stress \
 ///       --features with-salloc,enable-ucx,enable-libfabric,enable-on-node-shmem
-///   LAMELLAR_BACKEND=ucx-opt STRESS_MODE=mixed ./target/release/examples/onnode_atomic_stress -- \
+///   LAMELLAR_BACKEND=ucx STRESS_MODE=mixed ./target/release/examples/onnode_atomic_stress -- \
 ///       --nodes 1 --pes 4 --pes-per-node 4 --threads-per-pe 1
 /// --------------------------------------------------------------------
 use lamellar::array::prelude::*;

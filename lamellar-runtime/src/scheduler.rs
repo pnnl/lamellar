@@ -161,7 +161,7 @@ impl<T> Future for LamellarTask<T> {
 #[derive(Debug)]
 pub(crate) enum LamellarTaskInner<T> {
     /// Already-complete result; no executor task behind it.
-    // only `Scheduler::ready_task` (shmem-opt) creates this, but every task operation matches on it
+    // only `Scheduler::ready_task` (shmem) creates this, but every task operation matches on it
     Finished(Option<T>),
     LamellarTask(Option<async_task::Task<T, usize>>),
     SmolTask(Option<async_executor::Task<T>>),
@@ -267,7 +267,7 @@ pub(crate) trait LamellarExecutor {
     }
 
     /// Install a progress hook (executors without a spin-wait loop ignore it)
-    // only the shmem-opt backend installs a hook, but the work-stealing executor's spin-wait loop always has the cell
+    // only the shmem backend installs a hook, but the work-stealing executor's spin-wait loop always has the cell
     fn set_progress_hook(&self, _hook: ProgressHook) {}
 
     fn block_in_place<F, R>(&self, f: F) -> R
@@ -764,7 +764,7 @@ impl Scheduler {
             ExecutorType::SingleThread => SingleThread::new(my_pe).into(),
         });
 
-        // auto: the stream ring only exists on shmem-opt, everything else gets adaptive
+        // auto: the stream ring only exists on shmem, everything else gets adaptive
         let batcher_name = match config().batcher.as_str() {
             "auto" if matches!(backend, crate::lamellae::Backend::Shmem) => "stream",
             "auto" => "adaptive",

@@ -3,14 +3,15 @@
 //!
 //! - `LAMELLAR_BACKEND` - the backend used during execution. Note that if a backend is explicitly set in the world builder, this variable is ignored.
 //!     - possible values
-//!         - `local` -- default (if none of `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric`, `enable-libfabric-safe-basic`, or `enable-ucx-basic` features are active)
-//!         - `shmem`
-//!         - `libfabric-sys-opt` -- only available with the `enable-libfabric` feature; default if active, checked first
+//!         - `local` -- default (if none of `enable-rofi-c`, `enable-libfabric`, `enable-libfabric-basic`, `enable-libfabric-safe-basic`, `enable-ucx` or `enable-ucx-basic` features are active)
+//!         - `shmem` -- single node, multi process; zero-copy mailbox over a universal-address shared heap. Always compiled in, never the default
+//!         - `shmem-dist-emu` -- single node, multi process; the command-queue active message path of the network backends, for emulating a distributed run on one node. Always compiled in, never the default
+//!         - `libfabric` -- only available with the `enable-libfabric` feature; default if active, checked first
 //!         - `rofi_c`  -- only available with the `enable-rofi-c` feature; default if active and `enable-libfabric` is not
-//!         - `libfabric-sys` -- only available with the `enable-libfabric-basic` feature; default if active and neither `enable-libfabric` nor `enable-rofi-c` are
-//!         - `libfabric` -- only available with the `enable-libfabric-safe-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic` are
-//!         - `ucx` -- only available with the `enable-ucx-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic` are
-//!         - `ucx-opt` -- only available with the `enable-ucx` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic`, `enable-ucx-basic` are
+//!         - `libfabric-basic` -- only available with the `enable-libfabric-basic` feature; default if active and neither `enable-libfabric` nor `enable-rofi-c` are
+//!         - `libfabric-safe-basic` -- only available with the `enable-libfabric-safe-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic` are
+//!         - `ucx` -- only available with the `enable-ucx` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic` are
+//!         - `ucx-basic` -- only available with the `enable-ucx-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic`, `enable-ucx` are
 //! - `LAMELLAR_EXECUTOR` - the executor used during execution. Note that if a executor is explicitly set in the world builder, this variable is ignored.
 //!     - possible values
 //!         - `lamellar` -- default, work stealing backend
@@ -18,12 +19,12 @@
 //!         - `tokio` -- only available with the `tokio-executor` feature in which case it is the default executor
 //! - `LAMELLAR_BATCHER` - selects how small active messages are batched for remote operations
 //!     - possible values
-//!         - `auto` -- default, `stream` on the shmem-opt backend, `adaptive` everywhere else
+//!         - `auto` -- default, `stream` on the shmem backend, `adaptive` everywhere else
 //!         - `simple` -- active messages are only batched based on the PE they are sent to
 //!         - `direct` -- stages batched messages into a local Vec before copying into transport buffers at flush time
 //!         - `team_am` -- active messages are batched hierarchically based on the remote PE, team sending the message, and AM id
 //!         - `adaptive` -- per-PE staging buffer, sent inline when the PE has no send in flight, otherwise coalesced until it completes
-//!         - `stream` -- `adaptive`, but small records go straight into a per-PE-pair byte ring (shmem-opt only, falls back to staging elsewhere)
+//!         - `stream` -- `adaptive`, but small records go straight into a per-PE-pair byte ring (shmem only, falls back to staging elsewhere)
 //! - `LAMELLAR_THREADS` - The number of worker threads used within a lamellar PE, defaults to [std::thread::available_parallelism] if available or else 4
 //! - `LAMELLAR_HEAP_SIZE` - Specify the initial size of the Runtime "RDMAable" memory pool. Defaults to 4GB
 //!     - Internally, Lamellar utilizes memory pools of RDMAable memory for Runtime data structures (e.g. [Darcs][crate::Darc],
@@ -36,16 +37,16 @@
 //!           This can be a fairly expensive operation (as the operation is synchronous across all PEs) so the runtime
 //!           will print a message at the end of execution with how many additional pools were allocated.
 //!              - if you find you are dynamically allocating new memory pools, try setting `LAMELLAR_HEAP_SIZE` to a larger value
-//! - `LAMELLAR_RDMA_STAGING` - (libfabric, libfabric-sys, libfabric-sys-opt, ucx and ucx-opt backends)
+//! - `LAMELLAR_RDMA_STAGING` - (libfabric, libfabric-basic, libfabric-safe-basic, ucx and ucx-basic backends)
 //!   stage heap-backed RDMA local buffers through pre-registered memory so the provider never registers them on the
 //!   fly. Default: true. Setting it to false restores the provider's on-the-fly registration (slow for UCX, and subject
 //!   to MR-cache staleness with reused heap memory for libfabric).
 //!     - `LAMELLAR_RDMA_STAGING_MIN` / `LAMELLAR_RDMA_STAGING_MAX` - the range of buffer sizes in bytes that are staged
-//!       through the shared pool. Defaults: ucx and ucx-opt 512 B and 1 MiB (smaller buffers are copied by UCX itself;
+//!       through the shared pool. Defaults: ucx and ucx-basic 512 B and 1 MiB (smaller buffers are copied by UCX itself;
 //!       larger ones are registered by UCX for the transfer because the extra copy costs more than the registration);
 //!       libfabric backends 1 B and 16 MiB (larger buffers are staged in an exact-size block of the runtime heap).
 //!     - `LAMELLAR_RDMA_STAGING_POOL` - the most registered memory in bytes the staging pool may hold. Default: ucx and
-//!       ucx-opt 256 MiB; libfabric backends half of `LAMELLAR_HEAP_SIZE`
+//!       ucx-basic 256 MiB; libfabric backends half of `LAMELLAR_HEAP_SIZE`
 //! - `LAMELLAR_DEADLOCK_WARNING_TIMEOUT` - the timeout in seconds before a deadlock warning is printed. Defaults to 600, set to 0 to disable. Note this does not cause your application to terminate
 //! - `LAMELLAR_AM_GROUP_BATCH_SIZE` - The maximum number of sub messages that will be sent in a single AMGroup Active Message, default: 10000
 //! - `LAMELLAR_BLOCKING_CALL_WARNING` - flag used to print warnings when users call barriers on worker threads. Default: true
@@ -78,7 +79,7 @@
 //!   own, in memfd memory, and the others attach it); `shared` puts the data of every PE of an allocation in one segment, which
 //!   is slower to first-touch (the page allocation of one shared file serializes). With `perpe`, `LAMELLAR_ON_NODE_SHM_BACKING=xpmem`
 //!   uses xpmem regions instead of memfd segments
-//! - `LAMELLAR_SHMEM_BACKING` - the backing of the `shmem-opt` backend's symmetric heap: `tmpfs` (default) or `xpmem`
+//! - `LAMELLAR_SHMEM_BACKING` - the backing of the `shmem` backend's symmetric heap: `tmpfs` (default) or `xpmem`
 //!   (anonymous memory exported with xpmem; measured slower than tmpfs for bulk remote reads)
 //! - `LAMELLAR_CMD_QUEUE` - selects the command queue protocol variant
 //!     - possible values
@@ -163,7 +164,7 @@ pub fn compiled_default_backend() -> String {
 }
 
 /// The lamellae backends available in this build, based on which backend features were
-/// enabled at compile time. `local` and `shmem` are always available.
+/// enabled at compile time. `local`, `shmem` and `shmem-dist-emu` are always available.
 pub fn available_backends() -> Vec<&'static str> {
     let mut backends = Vec::new();
     if cfg!(feature = "enable-rofi-c") {
@@ -184,8 +185,8 @@ pub fn available_backends() -> Vec<&'static str> {
     if cfg!(feature = "enable-ucx") {
         backends.push("ucx");
     }
-    backends.push("shmem-dist-emu");
     backends.push("shmem");
+    backends.push("shmem-dist-emu");
     backends.push("local");
     backends
 }
@@ -388,7 +389,7 @@ pub struct Config {
     #[serde(default = "default_executor")]
     pub executor: String, //lamellar,tokio,smol
 
-    /// The batcher to use, default: 'auto' (stream on shmem-opt, adaptive otherwise)
+    /// The batcher to use, default: 'auto' (stream on shmem, adaptive otherwise)
     #[serde(default = "default_batcher")]
     pub batcher: String,
     #[serde(default = "default_threads")]
@@ -431,16 +432,16 @@ pub struct Config {
     pub rdma_staging: Option<bool>,
     /// The smallest RDMA local buffer, in bytes, that is staged through registered memory when `LAMELLAR_RDMA_STAGING`
     /// is on. For UCX, below it UCX copies through its own internal buffers, which is cheap. Default: 512 (ucx,
-    /// ucx-opt), 1 (libfabric backends)
+    /// ucx-basic), 1 (libfabric backends)
     #[serde(default)]
     pub rdma_staging_min: Option<usize>,
     /// The largest RDMA local buffer, in bytes, that is staged through the pool. For UCX, above it the extra copy costs
-    /// more than letting UCX register the buffer once for the transfer. Default: 1 MiB (ucx, ucx-opt), 16 MiB
+    /// more than letting UCX register the buffer once for the transfer. Default: 1 MiB (ucx, ucx-basic), 16 MiB
     /// (libfabric backends; larger buffers get an exact-size block of the runtime heap)
     #[serde(default)]
     pub rdma_staging_max: Option<usize>,
     /// The most registered memory, in bytes, the staging pool may hold. When it is exhausted the operation falls back to
-    /// the caller's own (unregistered) buffer. Default: 256 MiB (ucx, ucx-opt), half of the heap size (libfabric
+    /// the caller's own (unregistered) buffer. Default: 256 MiB (ucx, ucx-basic), half of the heap size (libfabric
     /// backends)
     #[serde(default)]
     pub rdma_staging_pool: Option<usize>,

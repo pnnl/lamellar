@@ -233,7 +233,7 @@ unsafe fn reduce<T: Copy + lamellar::Remote>(
 }
 
 /// Route whole-team `*_to_all` reductions through the runtime's allreduce instead of the pull-based fold below, on
-/// every backend. Measured on libfabric-sys-opt (4-9x faster) and ucx-opt (5-21x), with every reduction op checked
+/// every backend. Measured on libfabric (4-9x faster) and ucx (5-21x), with every reduction op checked
 /// against a local result at 4/16/64 PEs. `SHMEM_RUNTIME_REDUCE=0` forces the fold.
 fn runtime_reduce_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

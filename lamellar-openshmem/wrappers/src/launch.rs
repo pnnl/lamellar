@@ -7,7 +7,7 @@
 //! `N = M * P` when both `--nodes` and `--pes-per-node` are given; an inconsistent combination is rejected.
 //!
 //! Where the PEs start:
-//! * **Inside a Slurm allocation** (`SLURM_JOB_ID` set): `srun` for the single-node backends (`shmem`, `shmem-opt`,
+//! * **Inside a Slurm allocation** (`SLURM_JOB_ID` set): `srun` for the single-node backends (`shmem`, `shmem-dist-emu`,
 //!   `local`), and `srun --mpi=pmix` or PRRTE's `prterun` for the others.
 //! * **Outside one:** the single-node backends are started directly as N local processes; other backends use `prterun`.
 //!   That is the PRRTE bundled at `<prefix>/prrte` (next to `<prefix>/bin/oshrun`) when the library was installed with

@@ -1,4 +1,4 @@
-//! UCC collectives for the `ucx-opt` lamellae: the shared implementation in `lamellae/ucc.rs`, bootstrapped over this
+//! UCC collectives for the `ucx` lamellae: the shared implementation in `lamellae/ucc.rs`, bootstrapped over this
 //! lamellae's own allocation.
 use super::fabric::UcxAlloc;
 pub(crate) use crate::lamellae::ucc::*;

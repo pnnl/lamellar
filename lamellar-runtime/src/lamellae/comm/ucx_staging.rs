@@ -1,4 +1,4 @@
-//! The UCX side of the shared staging pool (`super::staging`), used by the `ucx` and `ucx-opt` backends.
+//! The UCX side of the shared staging pool (`super::staging`), used by the `ucx-basic` and `ucx` backends.
 //!
 //! The pool hands out blocks carved from slabs of registered memory. Each slab is one `ucp_mem_map` allocation, so
 //! its `ucp_mem_h` covers every block inside it; that handle is carried in the block's token and passed in the
