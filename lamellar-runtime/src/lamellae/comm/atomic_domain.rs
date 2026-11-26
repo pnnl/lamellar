@@ -48,7 +48,7 @@ unsafe fn load<F: Copy>(lib: *mut c_void, name: &CStr) -> Option<F> {
     if sym.is_null() {
         None
     } else {
-        debug_assert_eq!(std::mem::size_of::<F>(), std::mem::size_of::<*mut c_void>());
+        const { assert!(std::mem::size_of::<F>() == std::mem::size_of::<*mut c_void>()) };
         // SAFETY: the caller guarantees `F` is the symbol's function-pointer type, which has the size of a data pointer.
         Some(unsafe { std::mem::transmute_copy::<*mut c_void, F>(&sym) })
     }

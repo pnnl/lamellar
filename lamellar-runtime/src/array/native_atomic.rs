@@ -2075,7 +2075,7 @@ mod layout_tests {
     #[test]
     fn same_alignment_different_size_is_rejected() {
         // Same alignment as `u64` but twice the size: the old alignment-only check accepted this.
-        assert_eq!(std::mem::align_of::<(u64, u64)>(), std::mem::align_of::<u64>());
+        const { assert!(std::mem::align_of::<(u64, u64)>() == std::mem::align_of::<u64>()) };
         assert!(!layout_matches::<(u64, u64), u64>());
         assert!(!layout_matches::<[u32; 2], u64>());
     }
