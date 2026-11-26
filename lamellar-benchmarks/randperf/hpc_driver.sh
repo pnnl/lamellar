@@ -905,16 +905,16 @@ run_op_and_array_hpc() {
     if [[ -d "$BIN_DIR/runtime/ompi" ]]; then envv+=(OPAL_PREFIX="$BIN_DIR/runtime/ompi"); fwd+=(OPAL_PREFIX); fi
   fi
   if [[ "$rt" == "lamellar" ]]; then
-    envv+=(LAMELLAR_BACKEND="$(runtime_backend "$fabric")" LAMELLAR_EXECUTOR="${RANDPERF_EXECUTOR:-single_thread}" LAMELLAR_HEAP_SIZE="${RANDPERF_HEAP_SIZE:-1073741824}" LAMELLAR_HEAP_MODE=static)
-    # RANDPERF_EXECUTOR=lamellar runs the work-stealing executor with --threads-per-pe workers per PE (the default is one thread, single_thread).
-    [[ "${RANDPERF_EXECUTOR:-single_thread}" != single_thread ]] && envv+=(LAMELLAR_THREADS="$threads_per_pe")
+    envv+=(LAMELLAR_BACKEND="$(runtime_backend "$fabric")" LAMELLAR_EXECUTOR="${LAMELLAR_EXECUTOR:-single_thread}" LAMELLAR_HEAP_SIZE="${LAMELLAR_HEAP_SIZE:-1073741824}" LAMELLAR_HEAP_MODE=static)
+    # LAMELLAR_EXECUTOR=lamellar runs the work-stealing executor with --threads-per-pe workers per PE (the default is one thread, single_thread).
+    [[ "${LAMELLAR_EXECUTOR:-single_thread}" != single_thread ]] && envv+=(LAMELLAR_THREADS="$threads_per_pe")
     # libfabric and rofi_c rows with UCX also compiled in: keep the libfabric MR cache enabled.
     if [[ "$fabric" == libfabric* || "$fabric" == rofi_c ]]; then envv+=(UCX_MEM_EVENTS=no); fwd+=(UCX_MEM_EVENTS); fi
   elif [[ "$osh" == "lamellar-openshmem" ]]; then
-    # lamellar-openshmem: backend picked at run time; symmetric size must be plain bytes.
-    envv+=(LAMELLAR_BACKEND="$(runtime_backend "$fabric")" SHMEM_SYMMETRIC_SIZE="${RANDPERF_SYMMETRIC_SIZE:-536870912}" LAMELLAR_HEAP_SIZE="${RANDPERF_HEAP_SIZE:-1073741824}")
-    # Same executor switch as the Lamellar leg; the shim's default executor is single_thread. The launcher then gives each PE one core per thread.
-    [[ -n "${RANDPERF_EXECUTOR:-}" && "$RANDPERF_EXECUTOR" != single_thread ]] && envv+=(LAMELLAR_EXECUTOR="$RANDPERF_EXECUTOR" LAMELLAR_THREADS="$threads_per_pe")
+    # lamellar-openshmem: backend picked at run time; symmetric size in bytes (K/M/G suffixes also work).
+    envv+=(LAMELLAR_BACKEND="$(runtime_backend "$fabric")" SHMEM_SYMMETRIC_SIZE="${SHMEM_SYMMETRIC_SIZE:-536870912}" LAMELLAR_HEAP_SIZE="${LAMELLAR_HEAP_SIZE:-1073741824}")
+    # Same executor switch as the Lamellar leg; the shim's default executor is single_thread.
+    [[ -n "${LAMELLAR_EXECUTOR:-}" && "$LAMELLAR_EXECUTOR" != single_thread ]] && envv+=(LAMELLAR_EXECUTOR="$LAMELLAR_EXECUTOR" LAMELLAR_THREADS="$threads_per_pe")
     if [[ "$fabric" == libfabric* || "$fabric" == rofi_c ]]; then envv+=(UCX_MEM_EVENTS=no); fwd+=(UCX_MEM_EVENTS); fi
   fi
   local v
