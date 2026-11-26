@@ -1119,6 +1119,10 @@ name = "local_reduce_bench"
 path = "examples/kernels/local_reduce_bench.rs"
 
 [[example]]
+name = "put_unmanaged_wait_all_check"
+path = "examples/array_examples/put_unmanaged_wait_all_check.rs"
+
+[[example]]
 name = "parallel_array_gemm"
 path = "examples/kernels/parallel_array_gemm.rs"
 
