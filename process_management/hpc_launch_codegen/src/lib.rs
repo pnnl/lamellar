@@ -156,6 +156,7 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
     let threads_env = cfg.env("THREADS");
     let log_env = cfg.env("LOG");
     let time_env = cfg.env("MAIN_TIME");
+    let nic_near_env = cfg.env("NIC_NEAR");
 
     let msg_mkdir = format!("{tool}: failed to create output directory");
     let msg_inconsistent = format!(
@@ -254,8 +255,10 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                         }
                         _ => false,
                     };
+                    // {PREFIX}_NIC_NEAR=1: leave the PEs unbound so the runtime can place them on the cores nearest the network adapter
+                    let nic_near = matches!(std::env::var(#nic_near_env).as_deref(), Ok("1") | Ok("true") | Ok("on") | Ok("yes"));
                     prterun_args.push("--map-by".to_string());
-                    if spans_multiple_domains {
+                    if spans_multiple_domains || nic_near {
                         prterun_args.push("node".to_string());
                         if !has_flag(&prterun_args, &["--bind-to"]) {
                             prterun_args.push("--bind-to".to_string());
