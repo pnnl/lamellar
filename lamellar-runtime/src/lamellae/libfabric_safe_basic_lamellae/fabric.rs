@@ -1893,7 +1893,7 @@ impl Ofi {
     /// LibfabricSafeBasicComm::drop on its own (known-good) thread rather than left
     /// to fire implicitly whenever the last Arc<Ofi> clone happens to drop.
     /// PMI barrier calls are not safe from an arbitrary OS thread; see
-    /// libfabric_sys_opt_lamellae for the confirmed hang this caused there.
+    /// libfabric_lamellae for the confirmed hang this caused there.
     /// Drop::drop below calls this too as a fallback.
     pub(crate) fn final_teardown(&self) {
         if self.teardown_done.swap(true, Ordering::SeqCst) {

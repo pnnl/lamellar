@@ -70,7 +70,7 @@ impl Drop for RawMcGroup {
 enum BarrierImpl {
     Uninit,
     Collective(Arc<RawMcGroup>),
-    Manual(LibfabricSysOptAlloc, AtomicUsize),
+    Manual(LibfabricAlloc, AtomicUsize),
     Pmi(Arc<dyn Pmi>),
 }
 
@@ -649,39 +649,39 @@ pub(crate) struct ExternalMem {
 }
 
 #[derive(Clone)]
-pub(crate) enum LibfabricSysOptMem {
+pub(crate) enum LibfabricMem {
     Mmap(Arc<memmap2::MmapMut>),
     #[cfg(feature = "enable-on-node-shmem")]
     Shmem(Arc<ShmemSegment>),
     External(Arc<ExternalMem>),
 }
 
-impl LibfabricSysOptMem {
+impl LibfabricMem {
     /// Address of the allocation ref count: `idx` 0 is the fabric count, 1 the runtime count.
     /// Owned memory keeps them `offset` bytes into the allocation; external memory keeps them
     /// beside it so nothing is written outside the registered range.
     fn ref_cnt_ptr(&self, offset: usize, idx: usize) -> *const AtomicUsize {
         match self {
-            LibfabricSysOptMem::External(ext) => &raw const ext.ref_cnts[idx],
+            LibfabricMem::External(ext) => &raw const ext.ref_cnts[idx],
             _ => unsafe { self.as_ptr().add(offset) as *const AtomicUsize },
         }
     }
 
     fn as_ptr(&self) -> *mut u8 {
         match self {
-            LibfabricSysOptMem::External(ext) => ext.ptr as *mut u8,
-            LibfabricSysOptMem::Mmap(mem) => mem.as_ptr().cast_mut(),
+            LibfabricMem::External(ext) => ext.ptr as *mut u8,
+            LibfabricMem::Mmap(mem) => mem.as_ptr().cast_mut(),
             #[cfg(feature = "enable-on-node-shmem")]
-            LibfabricSysOptMem::Shmem(segment) => segment.base_ptr(),
+            LibfabricMem::Shmem(segment) => segment.base_ptr(),
         }
     }
 
     fn len(&self) -> usize {
         match self {
-            LibfabricSysOptMem::External(ext) => ext.len,
-            LibfabricSysOptMem::Mmap(mem) => mem.len(),
+            LibfabricMem::External(ext) => ext.len,
+            LibfabricMem::Mmap(mem) => mem.len(),
             #[cfg(feature = "enable-on-node-shmem")]
-            LibfabricSysOptMem::Shmem(segment) => segment.len(),
+            LibfabricMem::Shmem(segment) => segment.len(),
         }
     }
 
@@ -701,7 +701,7 @@ use std::sync::OnceLock;
 
 /// A registered scratch buffer of some bytes for one RDMA operation; the block returns to the staging pool when this is
 /// dropped (see `comm::staging_rt`).
-pub(crate) type Staging = RtStaging<LibfabricSysOptAlloc>;
+pub(crate) type Staging = RtStaging<LibfabricAlloc>;
 
 /// See `OptOfi::staging_parked`.
 struct ParkedStaging {
@@ -724,18 +724,18 @@ pub(crate) struct OptOfi {
     _my_pmi: Arc<dyn Pmi>,
     alloc_manager: Arc<AllocInfoManager>,
     comm_group: CommGroup,
-    /// Runtime (rt_alloc) sub-allocation pool, shared by any `LibfabricSysOptAlloc`
+    /// Runtime (rt_alloc) sub-allocation pool, shared by any `LibfabricAlloc`
     /// reachable via its `ofi: Arc<OptOfi>` field. Lives here (rather than on
-    /// LibfabricSysOptComm) so that `LibfabricSysOptAlloc`/`OneSidedLibfabricSysOptAlloc` --
-    /// which have no other path back to LibfabricSysOptComm -- can still reach an
+    /// LibfabricComm) so that `LibfabricAlloc`/`OneSidedLibfabricAlloc` --
+    /// which have no other path back to LibfabricComm -- can still reach an
     /// already-registered scratch pool (e.g. from inside `get_buffer`).
     ///
-    /// NOTE: each `LibfabricSysOptAlloc` stored here holds its own `Arc<OptOfi>`
+    /// NOTE: each `LibfabricAlloc` stored here holds its own `Arc<OptOfi>`
     /// clone pointing back at this very `OptOfi`, i.e. this field creates a
     /// genuine Arc reference cycle (mirrors the existing `alloc_manager` cycle
     /// broken via `clear_allocs()`). It MUST be `.clear()`-ed during teardown
-    /// (see `Drop for LibfabricSysOptComm`) or `OptOfi` would never be freed.
-    pub(crate) runtime_allocs: RwLock<Vec<(LibfabricSysOptAlloc, BTreeAlloc)>>,
+    /// (see `Drop for LibfabricComm`) or `OptOfi` would never be freed.
+    pub(crate) runtime_allocs: RwLock<Vec<(LibfabricAlloc, BTreeAlloc)>>,
     /// Whether the provider supports `FI_ALLGATHER` (probed once at startup via
     /// `fi_query_collective`). When true, `exchange_mr_info` uses the OFI collective
     /// path (`collective_exchange_mr_info`); otherwise it falls back to PMI
@@ -751,12 +751,12 @@ pub(crate) struct OptOfi {
     mr_exchange_groups: Mutex<HashMap<Vec<usize>, Arc<RawMcGroup>>>,
     /// Registered scratch memory for RDMA ops whose local buffer is plain heap/stack memory, so rxm never registers
     /// such a buffer on the fly (see `comm::staging_rt`). Created on first use; released in `staging_teardown`.
-    staging: OnceLock<RtStagingPool<LibfabricSysOptAlloc>>,
+    staging: OnceLock<RtStagingPool<LibfabricAlloc>>,
     /// Staging blocks of unmanaged operations whose transfer may still be in flight, with the copy-out of an
     /// unmanaged get. Released (and the copy-outs run) by `wait_all` once every issued operation has completed.
     staging_parked: Mutex<Vec<ParkedStaging>>,
     /// Guards `final_teardown` so it runs exactly once no matter who calls it:
-    /// LibfabricSysOptComm::drop calls it explicitly (on a known-good thread),
+    /// LibfabricComm::drop calls it explicitly (on a known-good thread),
     /// and Drop::drop below calls it too as a fallback for any other path that
     /// drops the last Arc<OptOfi> without going through comm.rs first.
     teardown_done: AtomicBool,
@@ -1858,7 +1858,7 @@ impl OptOfi {
         size: usize,
         alloc: AllocationType,
         align: usize,
-    ) -> AllocResult<LibfabricSysOptAlloc> {
+    ) -> AllocResult<LibfabricAlloc> {
         match alloc {
             AllocationType::Sub(pes) => self.sub_alloc(&pes, size, align),
             AllocationType::Global => self.full_alloc(size, align),
@@ -1876,7 +1876,7 @@ impl OptOfi {
         self: &Arc<OptOfi>,
         size: usize,
         align: usize,
-    ) -> AllocResult<LibfabricSysOptAlloc> {
+    ) -> AllocResult<LibfabricAlloc> {
         // add space for ref count
         let (padding, size, align) = calc_alloc_padding_size_align(size, align);
 
@@ -1919,7 +1919,7 @@ impl OptOfi {
     ) -> Option<Staging> {
         let pool = self.staging.get_or_init(|| {
             let ofi = Arc::downgrade(self);
-            RtStagingPool::new("libfabric_sys_opt", move |len, align| {
+            RtStagingPool::new("libfabric", move |len, align| {
                 let alloc = ofi.upgrade()?.rt_alloc(len, align).ok()?;
                 Some((alloc.start(), alloc))
             })
@@ -2050,7 +2050,7 @@ impl OptOfi {
         self: &Arc<OptOfi>,
         ptr: *mut u8,
         len: usize,
-    ) -> AllocResult<LibfabricSysOptAlloc> {
+    ) -> AllocResult<LibfabricAlloc> {
         let mem_slice = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
         let mr_key = self.alloc_manager.next_key() as u64;
         let mr = unsafe {
@@ -2084,12 +2084,12 @@ impl OptOfi {
             mr_key,
             0,
         );
-        let mem = LibfabricSysOptMem::External(Arc::new(ExternalMem {
+        let mem = LibfabricMem::External(Arc::new(ExternalMem {
             ptr: ptr as usize,
             len,
             ref_cnts: [AtomicUsize::new(0), AtomicUsize::new(0)],
         }));
-        let alloc = LibfabricSysOptAlloc::new(
+        let alloc = LibfabricAlloc::new(
             self.clone(),
             mem,
             #[cfg(feature = "enable-on-node-shmem")]
@@ -2112,7 +2112,7 @@ impl OptOfi {
         self: &Arc<OptOfi>,
         data_size: usize,
         align: usize,
-    ) -> AllocResult<LibfabricSysOptAlloc> {
+    ) -> AllocResult<LibfabricAlloc> {
         //add space for ref count and padding to align it
         let (padding, size, _align) = calc_alloc_padding_size_align(data_size, align);
 
@@ -2132,7 +2132,7 @@ impl OptOfi {
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
             // anonymous mmap pages are already zero-filled by the kernel
             let mem_base_ptr = mmap.as_ptr() as *mut u8;
-            (LibfabricSysOptMem::Mmap(Arc::new(mmap)), mem_base_ptr)
+            (LibfabricMem::Mmap(Arc::new(mmap)), mem_base_ptr)
         };
 
         #[cfg(feature = "enable-on-node-shmem")]
@@ -2145,7 +2145,7 @@ impl OptOfi {
             // anonymous mmap pages are already zero-filled by the kernel
             let mem_base_ptr = mmap.as_ptr().cast_mut();
             (
-                LibfabricSysOptMem::Mmap(Arc::new(mmap)),
+                LibfabricMem::Mmap(Arc::new(mmap)),
                 mem_base_ptr,
                 vec![None; self.num_pes],
                 vec![None; self.num_pes],
@@ -2162,7 +2162,7 @@ impl OptOfi {
             same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
             same_node_segments[self.my_pe] = Some(local_segment.clone());
             (
-                LibfabricSysOptMem::Shmem(local_segment),
+                LibfabricMem::Shmem(local_segment),
                 mem_base_ptr,
                 same_node_bases,
                 same_node_segments,
@@ -2195,7 +2195,7 @@ impl OptOfi {
             same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
             same_node_segments[self.my_pe] = Some(local_segment.clone());
             (
-                LibfabricSysOptMem::Shmem(local_segment),
+                LibfabricMem::Shmem(local_segment),
                 mem_base_ptr,
                 same_node_bases,
                 same_node_segments,
@@ -2249,7 +2249,7 @@ impl OptOfi {
 
         let mcast_group = self.cached_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
 
-        let alloc = LibfabricSysOptAlloc::new(
+        let alloc = LibfabricAlloc::new(
             self.clone(),
             mem,
             #[cfg(feature = "enable-on-node-shmem")]
@@ -2273,7 +2273,7 @@ impl OptOfi {
         pes: &[usize],
         data_size: usize,
         align: usize,
-    ) -> AllocResult<LibfabricSysOptAlloc> {
+    ) -> AllocResult<LibfabricAlloc> {
         //add space for ref count and padding to align it
         let (padding, size, _align) = calc_alloc_padding_size_align(data_size, align);
         // Align to page boundaries
@@ -2293,7 +2293,7 @@ impl OptOfi {
                 .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
             // anonymous mmap pages are already zero-filled by the kernel
             let mem_base_ptr = mmap.as_ptr() as *mut u8;
-            (LibfabricSysOptMem::Mmap(Arc::new(mmap)), mem_base_ptr)
+            (LibfabricMem::Mmap(Arc::new(mmap)), mem_base_ptr)
         };
         #[cfg(feature = "enable-on-node-shmem")]
         // A sub-allocation is collective over `pes` only, so PEs outside the group do not advance the
@@ -2308,7 +2308,7 @@ impl OptOfi {
             // anonymous mmap pages are already zero-filled by the kernel
             let mem_base_ptr = mmap.as_ptr().cast_mut();
             (
-                LibfabricSysOptMem::Mmap(Arc::new(mmap)),
+                LibfabricMem::Mmap(Arc::new(mmap)),
                 mem_base_ptr,
                 vec![None; self.num_pes],
                 vec![None; self.num_pes],
@@ -2346,7 +2346,7 @@ impl OptOfi {
 
         let mcast_group = self.cached_mc_group(pes);
 
-        let alloc = LibfabricSysOptAlloc::new(
+        let alloc = LibfabricAlloc::new(
             self.clone(),
             mem,
             #[cfg(feature = "enable-on-node-shmem")]
@@ -2368,7 +2368,7 @@ impl OptOfi {
     pub(crate) fn get_alloc_from_start_addr(
         &self,
         addr: CommAllocAddr,
-    ) -> AllocResult<LibfabricSysOptAlloc> {
+    ) -> AllocResult<LibfabricAlloc> {
         self.alloc_manager.get_alloc_from_start_addr(addr)
     }
 
@@ -2520,7 +2520,7 @@ impl OptOfi {
 
     /// Raw PMIx_Fence teardown sync + fid closes. Runs exactly once regardless
     /// of caller (guarded by `teardown_done`). Called explicitly from
-    /// LibfabricSysOptComm::drop once it has confirmed it holds the last
+    /// LibfabricComm::drop once it has confirmed it holds the last
     /// Arc<OptOfi> reference -- that guarantees this runs on the same thread as
     /// comm's own drop (empirically always the process main thread) rather than
     /// leaving it to whichever thread happens to release the final Arc clone.
@@ -2537,7 +2537,7 @@ impl OptOfi {
         self.comm_group.wait_all();
 
         // Any collective barrier group must be closed while the endpoint and AV
-        // are still alive. Normally LibfabricSysOptComm::drop has already cleared it.
+        // are still alive. Normally LibfabricComm::drop has already cleared it.
         *self.comm_group.barrier_impl.write() = BarrierImpl::Uninit;
 
         // Final cross-rank sync point, required here (not optional): the fid closes
@@ -2546,7 +2546,7 @@ impl OptOfi {
         // hang inside its own fi_close(ep) waiting on a disconnect handshake against a
         // QP/domain we've already destroyed. Confirmed live: one rank reached "all
         // fids closed" while its peer hung forever on the very first fi_close(ep)
-        // call. The mutual hardware barrier in LibfabricSysOptComm::drop happens
+        // call. The mutual hardware barrier in LibfabricComm::drop happens
         // *before* this and does not cover this window -- clear_barrier/clear_allocs
         // and the Arc<OptOfi> refcount drop to 0 in between are both local-only and
         // can run at very different speeds per rank, so ranks arrive here far apart
@@ -2557,9 +2557,9 @@ impl OptOfi {
         // runs this fence) is not the process main thread, vs 0% when it is. A stray
         // extra Arc<OptOfi> clone (source not fully identified, but confirmed real --
         // strong_count sometimes reads 2 rather than 1 right before
-        // LibfabricSysOptComm's own drop releases its clone) can let a background
+        // LibfabricComm's own drop releases its clone) can let a background
         // thread be the one to actually trigger this drop instead of main. The fix
-        // is upstream in LibfabricSysOptComm::drop (comm.rs): it busy-waits for
+        // is upstream in LibfabricComm::drop (comm.rs): it busy-waits for
         // strong_count==1 before its own clone drops, guaranteeing whichever thread
         // runs comm's drop is also the one that drives this fence to 0 refs.
         self._my_pmi
@@ -2653,7 +2653,7 @@ fn rust_type_to_fi_type<T: 'static>() -> Option<u32> {
 }
 
 pub(crate) struct AllocInfoManager {
-    pub(crate) mr_info_table: Arc<RwLock<Vec<LibfabricSysOptAlloc>>>,
+    pub(crate) mr_info_table: Arc<RwLock<Vec<LibfabricAlloc>>>,
     mr_next_key: AtomicUsize,
     page_size: usize,
 }
@@ -2667,7 +2667,7 @@ impl AllocInfoManager {
         }
     }
 
-    pub(crate) fn insert(&self, alloc: LibfabricSysOptAlloc) {
+    pub(crate) fn insert(&self, alloc: LibfabricAlloc) {
         self.mr_info_table.write().push(alloc);
     }
 
@@ -2680,7 +2680,7 @@ impl AllocInfoManager {
         }
     }
 
-    pub(crate) fn remove_from_alloc(&self, mem_addr: &LibfabricSysOptAlloc) {
+    pub(crate) fn remove_from_alloc(&self, mem_addr: &LibfabricAlloc) {
         let mut table = self.mr_info_table.write();
         if !table.is_empty() {
             let idx = table
@@ -2694,7 +2694,7 @@ impl AllocInfoManager {
     pub(crate) fn get_alloc_from_start_addr(
         &self,
         mem_addr: CommAllocAddr,
-    ) -> AllocResult<LibfabricSysOptAlloc> {
+    ) -> AllocResult<LibfabricAlloc> {
         let table = self.mr_info_table.read();
         table
             .iter()
@@ -2737,7 +2737,7 @@ impl AllocInfoManager {
         let alloc = alloc_info
             .sub_alloc(remote_offset, num_bytes)
             .expect("Failed to create one-sided allocation from remote PE and address");
-        OneSidedLibfabricSysOptAlloc { alloc, remote_pe }.into()
+        OneSidedLibfabricAlloc { alloc, remote_pe }.into()
     }
 
     pub(crate) fn local_alloc_and_offset_from_remote_pe_and_addr(
@@ -2876,9 +2876,9 @@ impl RemoteMemAddressInfo {
     }
 }
 
-pub(crate) struct LibfabricSysOptAlloc {
+pub(crate) struct LibfabricAlloc {
     pub(crate) ofi: Arc<OptOfi>,
-    mem: LibfabricSysOptMem,
+    mem: LibfabricMem,
     #[cfg(feature = "enable-on-node-shmem")]
     same_node_bases: Arc<Vec<Option<usize>>>,
     #[cfg(feature = "enable-on-node-shmem")]
@@ -2895,17 +2895,17 @@ pub(crate) struct LibfabricSysOptAlloc {
     pub(crate) print: bool,
 }
 
-unsafe impl Send for LibfabricSysOptAlloc {}
-unsafe impl Sync for LibfabricSysOptAlloc {}
+unsafe impl Send for LibfabricAlloc {}
+unsafe impl Sync for LibfabricAlloc {}
 
-impl std::fmt::Debug for LibfabricSysOptAlloc {
+impl std::fmt::Debug for LibfabricAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
             AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .load(Ordering::SeqCst)
         };
 
-        let mut temp = f.debug_struct("LibfabricSysOptAlloc");
+        let mut temp = f.debug_struct("LibfabricAlloc");
         temp.field("id", &self.id);
         temp.field(
             "addr",
@@ -2951,7 +2951,7 @@ impl std::fmt::Debug for LibfabricSysOptAlloc {
     }
 }
 
-impl Clone for LibfabricSysOptAlloc {
+impl Clone for LibfabricAlloc {
     fn clone(&self) -> Self {
         self.increment_fabric_ref_count();
         if let AllocTable::Runtime(_, _, _) = &self.alloc_table {
@@ -2960,7 +2960,7 @@ impl Clone for LibfabricSysOptAlloc {
         get_ref_count(unsafe {
             AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
         });
-        trace!(target: "libfabric-sys", "Cloned LibfabricSysOptAlloc: {:?}", self);
+        trace!(target: "libfabric-sys", "Cloned LibfabricAlloc: {:?}", self);
         Self {
             ofi: self.ofi.clone(),
             mem: self.mem.clone(),
@@ -2982,10 +2982,10 @@ impl Clone for LibfabricSysOptAlloc {
     }
 }
 
-impl From<LibfabricSysOptAlloc> for CommAlloc {
-    fn from(alloc: LibfabricSysOptAlloc) -> Self {
+impl From<LibfabricAlloc> for CommAlloc {
+    fn from(alloc: LibfabricAlloc) -> Self {
         CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::LibfabricSysOptAlloc(alloc)),
+            inner_alloc: Arc::new(CommAllocInner::LibfabricAlloc(alloc)),
         }
     }
 }
@@ -3020,7 +3020,7 @@ fn build_same_node_segments(
     (bases, segments)
 }
 
-impl LibfabricSysOptAlloc {
+impl LibfabricAlloc {
     /// # Safety
     /// `value` must be valid for reads and writes of `size_of::<OFI>()` bytes.
     unsafe fn negate_atomic_value<OFI>(value: *mut OFI) {
@@ -3059,7 +3059,7 @@ impl LibfabricSysOptAlloc {
 
     fn new(
         ofi: Arc<OptOfi>,
-        mem: LibfabricSysOptMem,
+        mem: LibfabricMem,
         #[cfg(feature = "enable-on-node-shmem")] same_node_bases: Arc<Vec<Option<usize>>>,
         #[cfg(feature = "enable-on-node-shmem")] same_node_segments: Arc<
             Vec<Option<Arc<ShmemSegment>>>,
@@ -3101,7 +3101,7 @@ impl LibfabricSysOptAlloc {
             AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
-        debug!(target: "libfabric-sys", "Created LibfabricSysOpt allocation: {:?}", alloc);
+        debug!(target: "libfabric-sys", "Created Libfabric allocation: {:?}", alloc);
 
         Ok(alloc)
     }
@@ -3179,7 +3179,7 @@ impl LibfabricSysOptAlloc {
                 .store(encoded, Ordering::SeqCst);
         }
 
-        debug!(target: "libfabric-sys", "Created LibfabricSysOpt rt-allocation: {:?}", alloc);
+        debug!(target: "libfabric-sys", "Created Libfabric rt-allocation: {:?}", alloc);
         Ok(alloc)
     }
 
@@ -3221,7 +3221,7 @@ impl LibfabricSysOptAlloc {
         get_ref_count(unsafe {
             AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
         });
-        debug!(target: "libfabric-sys", "Converted LibfabricSysOpt alloc to rt-alloc: {:?}", alloc);
+        debug!(target: "libfabric-sys", "Converted Libfabric alloc to rt-alloc: {:?}", alloc);
         Ok(alloc)
     }
 
@@ -3259,7 +3259,7 @@ impl LibfabricSysOptAlloc {
             mcast_group: self.mcast_group.clone(),
             print: self.print,
         };
-        debug!(target: "libfabric-sys", "Created LibfabricSysOpt sub-allocation: {:?}", alloc);
+        debug!(target: "libfabric-sys", "Created Libfabric sub-allocation: {:?}", alloc);
         Ok(alloc)
     }
 
@@ -4650,24 +4650,24 @@ impl LibfabricSysOptAlloc {
     }
 }
 
-impl Drop for LibfabricSysOptAlloc {
+impl Drop for LibfabricAlloc {
     fn drop(&mut self) {
         let fabric_ref_count = self.decrement_fabric_ref_count();
         // if self.print {
         //     println!(
-        //         "[{:?}] Dropping LibfabricSysOptAlloc: {:x} - {:x} ref_cnt(before drop) {}",
+        //         "[{:?}] Dropping LibfabricAlloc: {:x} - {:x} ref_cnt(before drop) {}",
         //         std::thread::current().id(),
         //         self.range.start,
         //         self.range.end,
         //         fabric_ref_count
         //     );
         // }
-        debug!(target: "libfabric-sys", "Dropping LibfabricSysOptAlloc: {:x} - {:x} ref_cnt(before drop) {}", self.range.start,self.range.end, fabric_ref_count);
+        debug!(target: "libfabric-sys", "Dropping LibfabricAlloc: {:x} - {:x} ref_cnt(before drop) {}", self.range.start,self.range.end, fabric_ref_count);
 
         match &self.alloc_table {
             AllocTable::Fabric(alloc_table) => {
                 if fabric_ref_count == 2 {
-                    debug!(target: "libfabric-sys", "Dropping fabric LibfabricSysOptAlloc: {:?}", self);
+                    debug!(target: "libfabric-sys", "Dropping fabric LibfabricAlloc: {:?}", self);
                     alloc_table.remove_from_alloc(self);
                 }
             }
@@ -4675,14 +4675,14 @@ impl Drop for LibfabricSysOptAlloc {
                 let rt_ref_count = self.decrement_rt_ref_count();
                 // if self.print {
                 //     println!(
-                //         "[{:?}, {:?}] Freeing runtime LibfabricSysOptAlloc: {:?}",
+                //         "[{:?}, {:?}] Freeing runtime LibfabricAlloc: {:?}",
                 //         std::time::Instant::now(),
                 //         std::thread::current().id(),
                 //         self
                 //     );
                 // }
                 if rt_ref_count == 1 {
-                    debug!(target: "libfabric-sys", "Freeing runtime LibfabricSysOptAlloc: {:?}",  self);
+                    debug!(target: "libfabric-sys", "Freeing runtime LibfabricAlloc: {:?}",  self);
 
                     rt_alloc_table.free(*addr).expect(&format!(
                         "[{:?}] Error removing from runtime alloc table {:x}",
@@ -4691,7 +4691,7 @@ impl Drop for LibfabricSysOptAlloc {
                     ));
                 }
                 if fabric_ref_count == 2 {
-                    debug!(target: "libfabric-sys", "Dropping fabric LibfabricSysOptAlloc from rt LibfabricSysOptAlloc: {:?}", self);
+                    debug!(target: "libfabric-sys", "Dropping fabric LibfabricAlloc from rt LibfabricAlloc: {:?}", self);
                     fabric_alloc_table.remove_from_alloc(self);
                 }
             }
@@ -4716,15 +4716,15 @@ impl Drop for LibfabricSysOptAlloc {
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct OneSidedLibfabricSysOptAlloc {
+pub(crate) struct OneSidedLibfabricAlloc {
     pub(crate) remote_pe: usize,
-    pub(crate) alloc: LibfabricSysOptAlloc,
+    pub(crate) alloc: LibfabricAlloc,
 }
 
-unsafe impl Send for OneSidedLibfabricSysOptAlloc {}
-unsafe impl Sync for OneSidedLibfabricSysOptAlloc {}
+unsafe impl Send for OneSidedLibfabricAlloc {}
+unsafe impl Sync for OneSidedLibfabricAlloc {}
 
-impl OneSidedLibfabricSysOptAlloc {
+impl OneSidedLibfabricAlloc {
     pub(crate) fn num_bytes(&self) -> usize {
         self.alloc.num_bytes()
     }
@@ -4733,24 +4733,24 @@ impl OneSidedLibfabricSysOptAlloc {
     }
     pub(crate) fn sub_alloc(&self, offset: usize, len: usize) -> AllocResult<Self> {
         let sub_alloc = self.alloc.sub_alloc(offset, len)?;
-        Ok(OneSidedLibfabricSysOptAlloc {
+        Ok(OneSidedLibfabricAlloc {
             remote_pe: self.remote_pe,
             alloc: sub_alloc,
         })
     }
 }
 
-impl From<OneSidedLibfabricSysOptAlloc> for CommAlloc {
-    fn from(alloc: OneSidedLibfabricSysOptAlloc) -> Self {
+impl From<OneSidedLibfabricAlloc> for CommAlloc {
+    fn from(alloc: OneSidedLibfabricAlloc) -> Self {
         CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::OneSidedLibfabricSysOptAlloc(alloc)),
+            inner_alloc: Arc::new(CommAllocInner::OneSidedLibfabricAlloc(alloc)),
         }
     }
 }
 
 // Identical impl also exists in libfabric_basic_lamellae/fabric.rs -- gated out
 // here when that backend is also enabled to avoid an E0119 conflicting-impl
-// error when both `enable-libfabric-basic` and `enable-libfabric-sys-opt` are
+// error when both `enable-libfabric-basic` and `enable-libfabric` are
 // compiled in together (both wrap the same `libfabric_sys::fi_op` type).
 #[cfg(not(feature = "enable-libfabric-basic"))]
 impl From<&ReduceOp> for libfabric_sys::fi_op {

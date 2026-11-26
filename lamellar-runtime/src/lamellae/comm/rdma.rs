@@ -8,10 +8,10 @@ use crate::lamellae::libfabric_basic_lamellae::rdma::{
     LibfabricBasicGetBufferFuture, LibfabricBasicGetFuture, LibfabricBasicGetIntoBufferFuture,
     LibfabricBasicPutFuture,
 };
-#[cfg(feature = "enable-libfabric-sys-opt")]
-use crate::lamellae::libfabric_sys_opt_lamellae::rdma::{
-    LibfabricSysOptGetBufferFuture, LibfabricSysOptGetFuture, LibfabricSysOptGetIntoBufferFuture,
-    LibfabricSysOptPutFuture,
+#[cfg(feature = "enable-libfabric")]
+use crate::lamellae::libfabric_lamellae::rdma::{
+    LibfabricGetBufferFuture, LibfabricGetFuture, LibfabricGetIntoBufferFuture,
+    LibfabricPutFuture,
 };
 #[cfg(feature = "enable-rofi-c")]
 use crate::lamellae::rofi_c_lamellae::rdma::{
@@ -77,8 +77,8 @@ pub struct RdmaHandle<T: Remote> {
 pub(crate) enum RdmaPutFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicPutFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptPutFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricPutFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicPutFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -99,8 +99,8 @@ impl<T: Remote> RdmaHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaPutFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaPutFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaPutFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaPutFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -124,8 +124,8 @@ impl<T: Remote> RdmaHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaPutFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaPutFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaPutFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaPutFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -149,8 +149,8 @@ impl<T: Remote> Future for RdmaHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaPutFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaPutFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaPutFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaPutFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -181,8 +181,8 @@ pub struct RdmaGetHandle<T: Remote> {
 pub(crate) enum RdmaGetFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicGetFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptGetFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricGetFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicGetFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -202,8 +202,8 @@ impl<T: Remote> RdmaGetHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaGetFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaGetFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaGetFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -227,8 +227,8 @@ impl<T: Remote> RdmaGetHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaGetFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaGetFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaGetFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -252,8 +252,8 @@ impl<T: Remote> Future for RdmaGetHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaGetFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaGetFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaGetFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -284,8 +284,8 @@ pub struct RdmaGetBufferHandle<T: Remote> {
 pub(crate) enum RdmaGetBufferFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicGetBufferFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptGetBufferFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricGetBufferFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicGetBufferFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -305,8 +305,8 @@ impl<T: Remote> RdmaGetBufferHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetBufferFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaGetBufferFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaGetBufferFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaGetBufferFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -330,8 +330,8 @@ impl<T: Remote> RdmaGetBufferHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetBufferFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaGetBufferFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaGetBufferFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaGetBufferFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -355,8 +355,8 @@ impl<T: Remote> Future for RdmaGetBufferHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetBufFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaGetBufFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaGetBufFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaGetBufFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -387,8 +387,8 @@ pub struct RdmaGetIntoBufferHandle<T: Remote, B: AsLamellarBuffer<T>> {
 pub(crate) enum RdmaGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicGetIntoBufferFuture<T, B>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptGetIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricGetIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicGetIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
@@ -409,8 +409,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RdmaGetIntoBufferHandle<T, B> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetIntoBufferFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaGetIntoBufferFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaGetIntoBufferFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaGetIntoBufferFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -434,8 +434,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RdmaGetIntoBufferHandle<T, B> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetIntoBufferFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaGetIntoBufferFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaGetIntoBufferFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaGetIntoBufferFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -459,8 +459,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for RdmaGetIntoBufferHandle<T, B>
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetIntoBufferFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            RdmaGetIntoBufferFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            RdmaGetIntoBufferFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             RdmaGetIntoBufferFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]

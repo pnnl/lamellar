@@ -107,7 +107,7 @@ fn explicit_backend(func: &ItemFn) -> Option<&'static str> {
             return match variant.as_str() {
                 "LibfabricSafeBasic" => Some("libfabric-safe-basic"),
                 "LibfabricBasic" => Some("libfabric-basic"),
-                "LibfabricSysOpt" => Some("libfabric-sys-opt"),
+                "Libfabric" => Some("libfabric"),
                 "Rofi" | "RofiC" => Some("rofi_c"),
                 "Ucx" => Some("ucx"),
                 "UcxOpt" => Some("ucx-opt"),
@@ -221,7 +221,7 @@ mod tests {
         for (variant, expected) in [
             ("LibfabricSafeBasic", "libfabric-safe-basic"),
             ("LibfabricBasic", "libfabric-basic"),
-            ("LibfabricSysOpt", "libfabric-sys-opt"),
+            ("Libfabric", "libfabric"),
             ("RofiC", "rofi_c"),
             ("Ucx", "ucx"),
             ("Local", "local"),

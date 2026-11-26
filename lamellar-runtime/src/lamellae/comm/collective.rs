@@ -24,17 +24,17 @@ use crate::lamellae::libfabric_basic_lamellae::collective::{
     LibfabricBasicCollectiveReduceScatterIntoBufferFuture, LibfabricBasicCollectiveScatterFuture,
     LibfabricBasicCollectiveScatterIntoBufferFuture,
 };
-#[cfg(feature = "enable-libfabric-sys-opt")]
-use crate::lamellae::libfabric_sys_opt_lamellae::collective::{
-    LibfabricSysOptCollectiveAllGatherFuture, LibfabricSysOptCollectiveAllGatherIntoBufferFuture,
-    LibfabricSysOptCollectiveAllReduceFuture, LibfabricSysOptCollectiveAllReduceInPlaceFuture,
-    LibfabricSysOptCollectiveAllReduceIntoBufferFuture, LibfabricSysOptCollectiveAllToAllFuture,
-    LibfabricSysOptCollectiveAllToAllIntoBufferFuture, LibfabricSysOptCollectiveBroadcastFuture,
-    LibfabricSysOptCollectiveBroadcastIntoBufferFuture, LibfabricSysOptCollectiveGatherFuture,
-    LibfabricSysOptCollectiveGatherIntoBufferFuture, LibfabricSysOptCollectiveReduceFuture,
-    LibfabricSysOptCollectiveReduceIntoBufferFuture, LibfabricSysOptCollectiveReduceScatterFuture,
-    LibfabricSysOptCollectiveReduceScatterIntoBufferFuture, LibfabricSysOptCollectiveScatterFuture,
-    LibfabricSysOptCollectiveScatterIntoBufferFuture,
+#[cfg(feature = "enable-libfabric")]
+use crate::lamellae::libfabric_lamellae::collective::{
+    LibfabricCollectiveAllGatherFuture, LibfabricCollectiveAllGatherIntoBufferFuture,
+    LibfabricCollectiveAllReduceFuture, LibfabricCollectiveAllReduceInPlaceFuture,
+    LibfabricCollectiveAllReduceIntoBufferFuture, LibfabricCollectiveAllToAllFuture,
+    LibfabricCollectiveAllToAllIntoBufferFuture, LibfabricCollectiveBroadcastFuture,
+    LibfabricCollectiveBroadcastIntoBufferFuture, LibfabricCollectiveGatherFuture,
+    LibfabricCollectiveGatherIntoBufferFuture, LibfabricCollectiveReduceFuture,
+    LibfabricCollectiveReduceIntoBufferFuture, LibfabricCollectiveReduceScatterFuture,
+    LibfabricCollectiveReduceScatterIntoBufferFuture, LibfabricCollectiveScatterFuture,
+    LibfabricCollectiveScatterIntoBufferFuture,
 };
 use crate::{
     active_messaging::AMCounters, scheduler::Scheduler, AsLamellarBuffer, LamellarBuffer,
@@ -162,8 +162,8 @@ pub struct CollectiveAllReduceOpHandle<T: Remote> {
 pub(crate) enum CollectiveAllReduceOpFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveAllReduceFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllReduceFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveAllReduceFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveAllReduceFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -185,8 +185,8 @@ impl<T: Remote> CollectiveAllReduceOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllReduceOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllReduceOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllReduceOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -212,8 +212,8 @@ impl<T: Remote> CollectiveAllReduceOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllReduceOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllReduceOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllReduceOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -239,8 +239,8 @@ impl<T: Remote> Future for CollectiveAllReduceOpHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllReduceOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllReduceOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllReduceOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -269,8 +269,8 @@ pub struct CollectiveAllReduceIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<
 pub(crate) enum CollectiveAllReduceIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveAllReduceIntoBufferFuture<T, B>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllReduceIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveAllReduceIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveAllReduceIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
@@ -292,8 +292,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceIntoBufferOpHandle<T,
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllReduceIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllReduceIntoBufferOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllReduceIntoBufferOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -319,8 +319,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceIntoBufferOpHandle<T,
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllReduceIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllReduceIntoBufferOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllReduceIntoBufferOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -346,8 +346,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllReduceIntoBuffer
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllReduceIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllReduceIntoBufferOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllReduceIntoBufferOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -376,8 +376,8 @@ pub struct CollectiveAllReduceInPlaceOpHandle<T: Remote, B: AsLamellarBuffer<T>>
 pub(crate) enum CollectiveAllReduceInPlaceOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveAllReduceInPlaceFuture<T, B>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllReduceInPlaceFuture<T, B>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveAllReduceInPlaceFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveAllReduceInPlaceFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
@@ -399,8 +399,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceInPlaceOpHandle<T, B>
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceInPlaceOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllReduceInPlaceOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllReduceInPlaceOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllReduceInPlaceOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -426,8 +426,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceInPlaceOpHandle<T, B>
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceInPlaceOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllReduceInPlaceOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllReduceInPlaceOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllReduceInPlaceOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -453,8 +453,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllReduceInPlaceOpH
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceInPlaceOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllReduceInPlaceOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllReduceInPlaceOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllReduceInPlaceOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -483,8 +483,8 @@ pub struct CollectiveReduceOpHandle<T: Remote> {
 pub(crate) enum CollectiveReduceOpFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveReduceFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveReduceFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveReduceFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveReduceFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -506,8 +506,8 @@ impl<T: Remote> CollectiveReduceOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -533,8 +533,8 @@ impl<T: Remote> CollectiveReduceOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -560,8 +560,8 @@ impl<T: Remote> Future for CollectiveReduceOpHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -590,8 +590,8 @@ pub struct CollectiveReduceIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<T>>
 pub(crate) enum CollectiveReduceIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveReduceIntoBufferFuture<T, B>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveReduceIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveReduceIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveReduceIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
@@ -613,8 +613,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceIntoBufferOpHandle<T, B>
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceIntoBufferOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceIntoBufferOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -640,8 +640,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceIntoBufferOpHandle<T, B>
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceIntoBufferOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceIntoBufferOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -667,8 +667,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveReduceIntoBufferOpH
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceIntoBufferOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceIntoBufferOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -697,8 +697,8 @@ pub struct CollectiveAllGatherOpHandle<T: Remote> {
 pub(crate) enum CollectiveAllGatherOpFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveAllGatherFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllGatherFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveAllGatherFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveAllGatherFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -720,8 +720,8 @@ impl<T: Remote> CollectiveAllGatherOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllGatherOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllGatherOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllGatherOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllGatherOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -747,8 +747,8 @@ impl<T: Remote> CollectiveAllGatherOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllGatherOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllGatherOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllGatherOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllGatherOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -774,8 +774,8 @@ impl<T: Remote> Future for CollectiveAllGatherOpHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllGatherOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllGatherOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllGatherOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllGatherOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -804,8 +804,8 @@ pub struct CollectiveAllGatherIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<
 pub(crate) enum CollectiveAllGatherIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveAllGatherIntoBufferFuture<T, B>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllGatherIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveAllGatherIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveAllGatherIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
@@ -827,8 +827,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllGatherIntoBufferOpHandle<T,
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllGatherIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllGatherIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllGatherIntoBufferOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllGatherIntoBufferOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -854,8 +854,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllGatherIntoBufferOpHandle<T,
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllGatherIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllGatherIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllGatherIntoBufferOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllGatherIntoBufferOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -881,8 +881,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllGatherIntoBuffer
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllGatherIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllGatherIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllGatherIntoBufferOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllGatherIntoBufferOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -911,8 +911,8 @@ pub struct CollectiveGatherOpHandle<T: Remote> {
 pub(crate) enum CollectiveGatherOpFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveGatherFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveGatherFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveGatherFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveGatherFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -934,8 +934,8 @@ impl<T: Remote> CollectiveGatherOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveGatherOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveGatherOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveGatherOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveGatherOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -961,8 +961,8 @@ impl<T: Remote> CollectiveGatherOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveGatherOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveGatherOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveGatherOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveGatherOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -988,8 +988,8 @@ impl<T: Remote> Future for CollectiveGatherOpHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveGatherOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveGatherOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveGatherOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveGatherOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -1018,8 +1018,8 @@ pub struct CollectiveGatherIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<T>>
 pub(crate) enum CollectiveGatherIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveGatherIntoBufferFuture<T, B>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveGatherIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveGatherIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveGatherIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
@@ -1041,8 +1041,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveGatherIntoBufferOpHandle<T, B>
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveGatherIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveGatherIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveGatherIntoBufferOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveGatherIntoBufferOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -1068,8 +1068,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveGatherIntoBufferOpHandle<T, B>
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveGatherIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveGatherIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveGatherIntoBufferOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveGatherIntoBufferOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -1095,8 +1095,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveGatherIntoBufferOpH
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveGatherIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveGatherIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveGatherIntoBufferOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveGatherIntoBufferOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -1125,8 +1125,8 @@ pub struct CollectiveAllToAllOpHandle<T: Remote> {
 pub(crate) enum CollectiveAllToAllOpFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveAllToAllFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllToAllFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveAllToAllFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveAllToAllFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -1148,8 +1148,8 @@ impl<T: Remote> CollectiveAllToAllOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllToAllOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllToAllOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllToAllOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllToAllOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -1175,8 +1175,8 @@ impl<T: Remote> CollectiveAllToAllOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllToAllOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllToAllOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllToAllOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllToAllOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -1202,8 +1202,8 @@ impl<T: Remote> Future for CollectiveAllToAllOpHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllToAllOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllToAllOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllToAllOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllToAllOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -1232,8 +1232,8 @@ pub struct CollectiveAllToAllIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<T
 pub(crate) enum CollectiveAllToAllIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveAllToAllIntoBufferFuture<T, B>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveAllToAllIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveAllToAllIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveAllToAllIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
@@ -1255,8 +1255,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllToAllIntoBufferOpHandle<T, 
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllToAllIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllToAllIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllToAllIntoBufferOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllToAllIntoBufferOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -1282,8 +1282,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllToAllIntoBufferOpHandle<T, 
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllToAllIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllToAllIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllToAllIntoBufferOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllToAllIntoBufferOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -1309,8 +1309,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllToAllIntoBufferO
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllToAllIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveAllToAllIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveAllToAllIntoBufferOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveAllToAllIntoBufferOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -1339,8 +1339,8 @@ pub struct CollectiveBroadcastOpHandle<T: Remote> {
 pub(crate) enum CollectiveBroadcastOpFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveBroadcastFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveBroadcastFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveBroadcastFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveBroadcastFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -1362,8 +1362,8 @@ impl<T: Remote> CollectiveBroadcastOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveBroadcastOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveBroadcastOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveBroadcastOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveBroadcastOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -1389,8 +1389,8 @@ impl<T: Remote> CollectiveBroadcastOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveBroadcastOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveBroadcastOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveBroadcastOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveBroadcastOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -1416,8 +1416,8 @@ impl<T: Remote> Future for CollectiveBroadcastOpHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveBroadcastOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveBroadcastOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveBroadcastOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveBroadcastOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -1446,8 +1446,8 @@ pub struct CollectiveBroadcastIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<
 pub(crate) enum CollectiveBroadcastIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveBroadcastIntoBufferFuture<T, B>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveBroadcastIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveBroadcastIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveBroadcastIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
@@ -1469,8 +1469,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveBroadcastIntoBufferOpHandle<T,
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveBroadcastIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveBroadcastIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveBroadcastIntoBufferOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveBroadcastIntoBufferOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -1496,8 +1496,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveBroadcastIntoBufferOpHandle<T,
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveBroadcastIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveBroadcastIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveBroadcastIntoBufferOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveBroadcastIntoBufferOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -1523,8 +1523,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveBroadcastIntoBuffer
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveBroadcastIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveBroadcastIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveBroadcastIntoBufferOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveBroadcastIntoBufferOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -1553,8 +1553,8 @@ pub struct CollectiveScatterOpHandle<T: Remote> {
 pub(crate) enum CollectiveScatterOpFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveScatterFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveScatterFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveScatterFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveScatterFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -1576,8 +1576,8 @@ impl<T: Remote> CollectiveScatterOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveScatterOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveScatterOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveScatterOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveScatterOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -1603,8 +1603,8 @@ impl<T: Remote> CollectiveScatterOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveScatterOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveScatterOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveScatterOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveScatterOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -1630,8 +1630,8 @@ impl<T: Remote> Future for CollectiveScatterOpHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveScatterOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveScatterOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveScatterOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveScatterOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -1660,8 +1660,8 @@ pub struct CollectiveScatterIntoBufferOpHandle<T: Remote, B: AsLamellarBuffer<T>
 pub(crate) enum CollectiveScatterIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveScatterIntoBufferFuture<T, B>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveScatterIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveScatterIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveScatterIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
@@ -1683,8 +1683,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveScatterIntoBufferOpHandle<T, B
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveScatterIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveScatterIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveScatterIntoBufferOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveScatterIntoBufferOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -1710,8 +1710,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveScatterIntoBufferOpHandle<T, B
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveScatterIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveScatterIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveScatterIntoBufferOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveScatterIntoBufferOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -1737,8 +1737,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveScatterIntoBufferOp
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveScatterIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveScatterIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveScatterIntoBufferOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveScatterIntoBufferOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -1767,8 +1767,8 @@ pub struct CollectiveReduceScatterOpHandle<T: Remote> {
 pub(crate) enum CollectiveReduceScatterOpFuture<T: Remote> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveReduceScatterFuture<T>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveReduceScatterFuture<T>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveReduceScatterFuture<T>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveReduceScatterFuture<T>),
     #[cfg(feature = "enable-ucx")]
@@ -1790,8 +1790,8 @@ impl<T: Remote> CollectiveReduceScatterOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceScatterOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceScatterOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceScatterOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceScatterOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -1817,8 +1817,8 @@ impl<T: Remote> CollectiveReduceScatterOpHandle<T> {
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceScatterOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceScatterOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceScatterOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceScatterOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -1844,8 +1844,8 @@ impl<T: Remote> Future for CollectiveReduceScatterOpHandle<T> {
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceScatterOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceScatterOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceScatterOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceScatterOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -1874,8 +1874,8 @@ pub struct CollectiveReduceScatterIntoBufferOpHandle<T: Remote, B: AsLamellarBuf
 pub(crate) enum CollectiveReduceScatterIntoBufferOpFuture<T: Remote, B: AsLamellarBuffer<T>> {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(#[pin] LibfabricBasicCollectiveReduceScatterIntoBufferFuture<T, B>),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(#[pin] LibfabricSysOptCollectiveReduceScatterIntoBufferFuture<T, B>),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(#[pin] LibfabricCollectiveReduceScatterIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(#[pin] LibfabricSafeBasicCollectiveReduceScatterIntoBufferFuture<T, B>),
     #[cfg(feature = "enable-ucx")]
@@ -1897,8 +1897,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceScatterIntoBufferOpHandl
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceScatterIntoBufferOpFuture::LibfabricBasic(f) => f.block(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceScatterIntoBufferOpFuture::LibfabricSysOpt(f) => f.block(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceScatterIntoBufferOpFuture::Libfabric(f) => f.block(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceScatterIntoBufferOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
@@ -1924,8 +1924,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceScatterIntoBufferOpHandl
         match self.future {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceScatterIntoBufferOpFuture::LibfabricBasic(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceScatterIntoBufferOpFuture::LibfabricSysOpt(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceScatterIntoBufferOpFuture::Libfabric(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceScatterIntoBufferOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
@@ -1951,8 +1951,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveReduceScatterIntoBu
         match this.future.project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceScatterIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            CollectiveReduceScatterIntoBufferOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric")]
+            CollectiveReduceScatterIntoBufferOpFutureProj::Libfabric(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CollectiveReduceScatterIntoBufferOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
@@ -2006,7 +2006,7 @@ pub(crate) fn reduce_scatter_dst<T>(result: &mut [T], len: usize, num_pes: usize
     test,
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt"
+    feature = "enable-libfabric"
 ))]
 pub(crate) fn broadcast_padded<T, R>(
     buf: &mut [T],
@@ -2506,7 +2506,7 @@ pub(crate) trait CommAllocCollectiveGather {
 /// receives `len * num_pes` elements (every PE's contribution, in PE order).
 ///   * `ucx_opt`: `alltoall_inner` calls `ucc_team.allgather(src, result)`.
 ///   * `shmem_opt`: `ShmemOptCollectiveAllToAllFuture::exec_op` calls `gather(...)` with the result sized `len * num_pes`.
-///   * `libfabric_sys_opt`: `alltoall_inner` calls `fi_alltoall` with the source length as the count; whether that is a
+///   * `libfabric`: `alltoall_inner` calls `fi_alltoall` with the source length as the count; whether that is a
 ///     true all-to-all was not verified, so the lamellae may not agree with each other.
 /// The region wrapper is `SharedMemoryRegion::broadcast_all`, whose doc describes a root broadcast, which matches neither.
 /// Do not rely on this for a personalized exchange. The OpenSHMEM shim therefore leaves `shmem_alltoall*` /

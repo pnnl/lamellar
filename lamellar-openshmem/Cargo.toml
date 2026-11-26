@@ -49,7 +49,7 @@ ucx-opt = ["lamellar/enable-ucx-opt", "lamellar/with-pmix", "lamellar/vendored-p
 shmem-opt = ["lamellar/with-pmix", "lamellar/vendored-pmi"]
 # The runtime's optimized libfabric lamellae (raw libfabric-sys calls). Select it at run time with
 # LAMELLAR_BACKEND=libfabric-sys-opt. The -shared form builds libfabric as libfabric.so, which the libshmem.so cdylib needs.
-libfabric-sys-opt = ["lamellar/enable-libfabric-sys-opt", "lamellar/with-pmix", "lamellar/vendored-pmi"]
+libfabric-sys-opt = ["lamellar/enable-libfabric", "lamellar/with-pmix", "lamellar/vendored-pmi"]
 libfabric-sys-opt-shared = ["libfabric-sys-opt", "dep:ofi-sys-shared"]
 # ROFI (the C library, built from rofi-sys) on libfabric/verbs. Select it at run time with LAMELLAR_BACKEND=rofi_c.
 # ROFI is told to use PMIx (enable-rofi-c-pmix) so that it bootstraps under prterun/oshrun like the other backends;

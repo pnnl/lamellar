@@ -80,7 +80,7 @@ fn configure_with(
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt",
+    feature = "enable-libfabric",
     feature = "enable-rofi-c"
 ))]
 fn node_total_memory_bytes() -> Option<u64> {
@@ -100,7 +100,7 @@ fn node_total_memory_bytes() -> Option<u64> {
 #[cfg(not(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt",
+    feature = "enable-libfabric",
     feature = "enable-rofi-c"
 )))]
 fn node_total_memory_bytes() -> Option<u64> {
@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn libfabric_defaults_are_child_only() {
-        for backend in ["libfabric-safe-basic", "libfabric-basic", "libfabric-sys-opt"] {
+        for backend in ["libfabric-safe-basic", "libfabric-basic", "libfabric"] {
             let command = configured(backend, true, &[]);
             assert_eq!(
                 value(&command, "FI_MR_CACHE_MAX_SIZE"),

@@ -3,14 +3,14 @@
 //!
 //! - `LAMELLAR_BACKEND` - the backend used during execution. Note that if a backend is explicitly set in the world builder, this variable is ignored.
 //!     - possible values
-//!         - `local` -- default (if none of `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-sys-opt`, `enable-libfabric-safe-basic`, or `enable-ucx` features are active)
+//!         - `local` -- default (if none of `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric`, `enable-libfabric-safe-basic`, or `enable-ucx` features are active)
 //!         - `shmem`
-//!         - `libfabric-sys-opt` -- only available with the `enable-libfabric-sys-opt` feature; default if active, checked first
-//!         - `rofi_c`  -- only available with the `enable-rofi-c` feature; default if active and `enable-libfabric-sys-opt` is not
-//!         - `libfabric-sys` -- only available with the `enable-libfabric-basic` feature; default if active and neither `enable-libfabric-sys-opt` nor `enable-rofi-c` are
-//!         - `libfabric` -- only available with the `enable-libfabric-safe-basic` feature; default if active and none of `enable-libfabric-sys-opt`, `enable-rofi-c`, `enable-libfabric-basic` are
-//!         - `ucx` -- only available with the `enable-ucx` feature; default if active and none of `enable-libfabric-sys-opt`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic` are
-//!         - `ucx-opt` -- only available with the `enable-ucx-opt` feature; default if active and none of `enable-libfabric-sys-opt`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic`, `enable-ucx` are
+//!         - `libfabric-sys-opt` -- only available with the `enable-libfabric` feature; default if active, checked first
+//!         - `rofi_c`  -- only available with the `enable-rofi-c` feature; default if active and `enable-libfabric` is not
+//!         - `libfabric-sys` -- only available with the `enable-libfabric-basic` feature; default if active and neither `enable-libfabric` nor `enable-rofi-c` are
+//!         - `libfabric` -- only available with the `enable-libfabric-safe-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic` are
+//!         - `ucx` -- only available with the `enable-ucx` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic` are
+//!         - `ucx-opt` -- only available with the `enable-ucx-opt` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic`, `enable-ucx` are
 //! - `LAMELLAR_EXECUTOR` - the executor used during execution. Note that if a executor is explicitly set in the world builder, this variable is ignored.
 //!     - possible values
 //!         - `lamellar` -- default, work stealing backend
@@ -139,8 +139,8 @@ fn default_ucx_shard_bulk_bytes() -> usize {
 
 fn default_backend() -> String {
     // Several backends can be compiled in at once; this is the order in which the default is picked.
-    if cfg!(feature = "enable-libfabric-sys-opt") {
-        return "libfabric-sys-opt".to_owned();
+    if cfg!(feature = "enable-libfabric") {
+        return "libfabric".to_owned();
     } else if cfg!(feature = "enable-rofi-c") {
         return "rofi_c".to_owned();
     } else if cfg!(feature = "enable-libfabric-basic") {
@@ -172,8 +172,8 @@ pub fn available_backends() -> Vec<&'static str> {
     if cfg!(feature = "enable-libfabric-basic") {
         backends.push("libfabric-basic");
     }
-    if cfg!(feature = "enable-libfabric-sys-opt") {
-        backends.push("libfabric-sys-opt");
+    if cfg!(feature = "enable-libfabric") {
+        backends.push("libfabric");
     }
     if cfg!(feature = "enable-libfabric-safe-basic") {
         backends.push("libfabric-safe-basic");

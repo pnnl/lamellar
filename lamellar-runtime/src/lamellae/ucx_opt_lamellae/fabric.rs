@@ -1196,7 +1196,7 @@ impl UcxOptWorld {
     /// on its own (known-good) thread rather than left to fire implicitly
     /// whenever the last Arc<UcxOptWorld> clone happens to drop. PMI barrier
     /// calls are not safe from an arbitrary OS thread; see
-    /// libfabric_sys_opt_lamellae for the confirmed hang this caused there.
+    /// libfabric_lamellae for the confirmed hang this caused there.
     /// Drop::drop below calls this too as a fallback.
     ///
     /// Takes `&mut self`: the `ucc_*`/`exchange_buffer`/`barrier` fields are

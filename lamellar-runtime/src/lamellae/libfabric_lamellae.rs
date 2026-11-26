@@ -12,7 +12,7 @@ use super::{
     SerializedData, SERIALIZE_HEADER_LEN,
 };
 use crate::{
-    config, env_var::HeapMode, lamellae::libfabric_sys_opt_lamellae::comm::LibfabricSysOptComm,
+    config, env_var::HeapMode, lamellae::libfabric_lamellae::comm::LibfabricComm,
     lamellar_arch::LamellarArchRT, scheduler::Scheduler,
 };
 
@@ -23,14 +23,14 @@ use std::sync::Arc;
 use tracing::trace;
 use zerocopy::IntoBytes;
 
-pub(crate) struct LibfabricSysOptBuilder {
+pub(crate) struct LibfabricBuilder {
     my_pe: usize,
     num_pes: usize,
     libfabric_basic_comm: Arc<Comm>,
 }
 
-impl LibfabricSysOptBuilder {
-    pub(crate) fn new(provider: &str, domain: &str) -> LibfabricSysOptBuilder {
+impl LibfabricBuilder {
+    pub(crate) fn new(provider: &str, domain: &str) -> LibfabricBuilder {
         let provider = if !provider.is_empty() {
             Some(provider)
         } else {
@@ -42,8 +42,8 @@ impl LibfabricSysOptBuilder {
             None
         };
         let libfabric_basic_comm: Arc<Comm> =
-            Arc::new(LibfabricSysOptComm::new(provider, domain).into());
-        LibfabricSysOptBuilder {
+            Arc::new(LibfabricComm::new(provider, domain).into());
+        LibfabricBuilder {
             my_pe: libfabric_basic_comm.my_pe(),
             num_pes: libfabric_basic_comm.num_pes(),
             libfabric_basic_comm: libfabric_basic_comm,
@@ -51,14 +51,14 @@ impl LibfabricSysOptBuilder {
     }
 }
 
-impl LamellaeInit for LibfabricSysOptBuilder {
+impl LamellaeInit for LibfabricBuilder {
     fn init_fabric(&mut self) -> (usize, usize) {
         (self.my_pe, self.num_pes)
     }
     fn init_lamellae(&mut self, scheduler: Arc<Scheduler>) -> Arc<Lamellae> {
         // blocking collective waits keep serving incoming messages when the PE has a single thread (see lamellae/comm.rs)
         crate::lamellae::comm::install_blocking_progress(&scheduler);
-        let libfabric_sys = LibfabricSysOpt::new(
+        let libfabric_sys = Libfabric::new(
             self.my_pe,
             self.num_pes,
             self.libfabric_basic_comm.clone(),
@@ -67,7 +67,7 @@ impl LamellaeInit for LibfabricSysOptBuilder {
         trace!("created new libfabric_sys instance");
         let cq = libfabric_sys.cq();
         trace!("created command queue for libfabric_sys");
-        let libfabric_sys = Arc::new(Lamellae::LibfabricSysOpt(libfabric_sys));
+        let libfabric_sys = Arc::new(Lamellae::Libfabric(libfabric_sys));
         let libfabric_basic_clone = libfabric_sys.clone();
         let cq_clone = cq.clone();
         scheduler.submit_task(async move {
@@ -86,7 +86,7 @@ impl LamellaeInit for LibfabricSysOptBuilder {
     }
 }
 
-pub(crate) struct LibfabricSysOpt {
+pub(crate) struct Libfabric {
     my_pe: usize,
     num_pes: usize,
     libfabric_basic_comm: Arc<Comm>,
@@ -94,26 +94,26 @@ pub(crate) struct LibfabricSysOpt {
     cq: Arc<CommandQueue>,
 }
 
-impl std::fmt::Debug for LibfabricSysOpt {
+impl std::fmt::Debug for Libfabric {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "LibfabricSysOpt {{ my_pe: {}, num_pes: {},  active: {:?} }}",
+            "Libfabric {{ my_pe: {}, num_pes: {},  active: {:?} }}",
             self.my_pe, self.num_pes, self.active,
         )
     }
 }
 
-impl LibfabricSysOpt {
+impl Libfabric {
     fn new(
         my_pe: usize,
         num_pes: usize,
         libfabric_basic_comm: Arc<Comm>,
         scheduler: Arc<Scheduler>,
-    ) -> LibfabricSysOpt {
+    ) -> Libfabric {
         // println!("my_pe {:?} num_pes {:?}",my_pe,num_pes);
         let active = Arc::new(AtomicU8::new(CmdQStatus::Active as u8));
-        LibfabricSysOpt {
+        Libfabric {
             my_pe: my_pe,
             num_pes: num_pes,
             libfabric_basic_comm: libfabric_basic_comm.clone(),
@@ -138,7 +138,7 @@ impl LibfabricSysOpt {
     }
 }
 
-impl LamellaeShutdown for LibfabricSysOpt {
+impl LamellaeShutdown for Libfabric {
     fn shutdown(&self) {
         // println!("libfabric Lamellae shuting down");
         let _ = self.active.compare_exchange(
@@ -167,7 +167,7 @@ impl LamellaeShutdown for LibfabricSysOpt {
     }
 }
 
-impl LamellaeUtil for LibfabricSysOpt {
+impl LamellaeUtil for Libfabric {
     async fn send_to_pes_async(
         &self,
         pe: Option<usize>,
@@ -203,7 +203,7 @@ impl LamellaeUtil for LibfabricSysOpt {
     }
 }
 
-impl Ser for LibfabricSysOpt {
+impl Ser for Libfabric {
     fn serialize_header(
         &self,
         header: SerializeHeader,

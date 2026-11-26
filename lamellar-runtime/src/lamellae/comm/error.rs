@@ -10,14 +10,14 @@ pub(crate) enum AllocError {
     #[cfg(any(
         feature = "enable-libfabric-safe-basic",
         feature = "enable-libfabric-basic",
-        feature = "enable-libfabric-sys-opt",
+        feature = "enable-libfabric",
         feature = "enable-rofi-c"
     ))]
     UnexpectedAllocationType(crate::lamellae::AllocationType),
     #[cfg(any(
         feature = "enable-libfabric-safe-basic",
         feature = "enable-libfabric-basic",
-        feature = "enable-libfabric-sys-opt",
+        feature = "enable-libfabric",
         feature = "enable-rofi-c"
     ))]
     FabricAllocationError(i32),
@@ -55,7 +55,7 @@ impl std::fmt::Display for AllocError {
             #[cfg(any(
                 feature = "enable-libfabric-safe-basic",
                 feature = "enable-libfabric-basic",
-                feature = "enable-libfabric-sys-opt",
+                feature = "enable-libfabric",
                 feature = "enable-rofi-c"
             ))]
             AllocError::UnexpectedAllocationType(alloc_type) => {
@@ -64,7 +64,7 @@ impl std::fmt::Display for AllocError {
             #[cfg(any(
                 feature = "enable-libfabric-safe-basic",
                 feature = "enable-libfabric-basic",
-                feature = "enable-libfabric-sys-opt",
+                feature = "enable-libfabric",
                 feature = "enable-rofi-c"
             ))]
             AllocError::FabricAllocationError(err_no) => {
@@ -90,7 +90,7 @@ pub(crate) type AllocResult<T> = Result<T, AllocError>;
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt",
+    feature = "enable-libfabric",
     feature = "enable-rofi-c",
     feature = "enable-ucx",
     feature = "enable-ucx-opt"
@@ -100,7 +100,7 @@ pub(crate) enum FabricError {
     InitError(u32),
     #[cfg(any(
         feature = "enable-libfabric-basic",
-        feature = "enable-libfabric-sys-opt"
+        feature = "enable-libfabric"
     ))]
     BarrierError(u32),
     // FabricError(u32),
@@ -109,7 +109,7 @@ pub(crate) enum FabricError {
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt",
+    feature = "enable-libfabric",
     feature = "enable-rofi-c",
     feature = "enable-ucx",
     feature = "enable-ucx-opt"
@@ -122,7 +122,7 @@ impl std::fmt::Display for FabricError {
             }
             #[cfg(any(
                 feature = "enable-libfabric-basic",
-                feature = "enable-libfabric-sys-opt"
+                feature = "enable-libfabric"
             ))]
             FabricError::BarrierError(err_no) => {
                 write!(f, "Barrier error: {}", err_no)
@@ -136,7 +136,7 @@ impl std::fmt::Display for FabricError {
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt",
+    feature = "enable-libfabric",
     feature = "enable-rofi-c",
     feature = "enable-ucx",
     feature = "enable-ucx-opt"
@@ -146,7 +146,7 @@ impl std::error::Error for FabricError {}
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt",
+    feature = "enable-libfabric",
     feature = "enable-rofi-c"
 ))]
 pub(crate) type FabricResult<T> = Result<T, FabricError>;

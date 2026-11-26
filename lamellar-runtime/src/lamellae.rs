@@ -16,8 +16,8 @@ pub(crate) mod shmem_utils;
 
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::LibfabricBasic;
-#[cfg(feature = "enable-libfabric-sys-opt")]
-use crate::lamellae::libfabric_sys_opt_lamellae::LibfabricSysOpt;
+#[cfg(feature = "enable-libfabric")]
+use crate::lamellae::libfabric_lamellae::Libfabric;
 use crate::{active_messaging::Msg, config, lamellar_arch::LamellarArchRT, scheduler::Scheduler};
 pub(crate) use comm::*;
 
@@ -37,8 +37,8 @@ pub(crate) mod libfabric_safe_basic_lamellae;
 
 #[cfg(feature = "enable-libfabric-basic")]
 pub(crate) mod libfabric_basic_lamellae;
-#[cfg(feature = "enable-libfabric-sys-opt")]
-pub(crate) mod libfabric_sys_opt_lamellae;
+#[cfg(feature = "enable-libfabric")]
+pub(crate) mod libfabric_lamellae;
 #[cfg(any(feature = "enable-ucx", feature = "enable-ucx-opt"))]
 pub(crate) mod ucc;
 #[cfg(feature = "enable-ucx")]
@@ -48,8 +48,8 @@ pub(crate) mod ucx_opt_lamellae;
 
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::LibfabricBasicBuilder;
-#[cfg(feature = "enable-libfabric-sys-opt")]
-use crate::lamellae::libfabric_sys_opt_lamellae::LibfabricSysOptBuilder;
+#[cfg(feature = "enable-libfabric")]
+use crate::lamellae::libfabric_lamellae::LibfabricBuilder;
 #[cfg(feature = "enable-libfabric-safe-basic")]
 use libfabric_safe_basic_lamellae::{LibfabricSafeBasic, LibfabricSafeBasicBuilder};
 #[cfg(feature = "enable-ucx")]
@@ -76,10 +76,10 @@ pub enum Backend {
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric-basic")))]
     /// The LibfabricBasic backend for communication
     LibfabricBasic,
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric-sys-opt")))]
-    /// The optimized, verbs-only LibfabricSysOpt backend for communication
-    LibfabricSysOpt,
+    #[cfg(feature = "enable-libfabric")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric")))]
+    /// The optimized, verbs-only Libfabric backend for communication
+    Libfabric,
     #[cfg(feature = "enable-libfabric-safe-basic")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric-safe-basic")))]
     /// The LibfabricSafeBasic backend for communication
@@ -123,11 +123,11 @@ impl Default for Backend {
                 #[cfg(not(feature = "enable-libfabric-basic"))]
                 panic!("unable to set libfabric-basic backend, recompile with 'enable-libfabric-basic' feature")
             }
-            "libfabric-sys-opt" => {
-                #[cfg(feature = "enable-libfabric-sys-opt")]
-                return Backend::LibfabricSysOpt;
-                #[cfg(not(feature = "enable-libfabric-sys-opt"))]
-                panic!("unable to set libfabric-sys-opt backend, recompile with 'enable-libfabric-sys-opt' feature")
+            "libfabric" => {
+                #[cfg(feature = "enable-libfabric")]
+                return Backend::Libfabric;
+                #[cfg(not(feature = "enable-libfabric"))]
+                panic!("unable to set libfabric backend, recompile with 'enable-libfabric' feature")
             }
             "libfabric-safe-basic" => {
                 #[cfg(feature = "enable-libfabric-safe-basic")]
@@ -317,8 +317,8 @@ pub(crate) enum LamellaeBuilder {
     RofiCBuilder,
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasicBuilder,
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOptBuilder,
+    #[cfg(feature = "enable-libfabric")]
+    LibfabricBuilder,
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasicBuilder,
     #[cfg(feature = "enable-ucx")]
@@ -360,8 +360,8 @@ pub(crate) enum Lamellae {
     RofiC,
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic,
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt,
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric,
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic,
     #[cfg(feature = "enable-ucx")]
@@ -381,8 +381,8 @@ impl Lamellae {
             Lamellae::RofiC(rofi_c) => rofi_c.comm(),
             #[cfg(feature = "enable-libfabric-basic")]
             Lamellae::LibfabricBasic(libfabric_sys) => libfabric_sys.comm(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            Lamellae::LibfabricSysOpt(libfabric_sys_opt) => libfabric_sys_opt.comm(),
+            #[cfg(feature = "enable-libfabric")]
+            Lamellae::Libfabric(libfabric) => libfabric.comm(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(libfabric) => libfabric.comm(),
             #[cfg(feature = "enable-ucx")]
@@ -401,8 +401,8 @@ impl Lamellae {
             Lamellae::RofiC(rofi_c) => rofi_c.wait_all_print(),
             #[cfg(feature = "enable-libfabric-basic")]
             Lamellae::LibfabricBasic(libfabric_sys) => libfabric_sys.wait_all_print(),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            Lamellae::LibfabricSysOpt(libfabric_sys_opt) => libfabric_sys_opt.wait_all_print(),
+            #[cfg(feature = "enable-libfabric")]
+            Lamellae::Libfabric(libfabric) => libfabric.wait_all_print(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(libfabric) => libfabric.wait_all_print(),
             #[cfg(feature = "enable-ucx")]
@@ -468,8 +468,8 @@ impl LamellaeUtil for Lamellae {
             Lamellae::RofiC(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             #[cfg(feature = "enable-libfabric-basic")]
             Lamellae::LibfabricBasic(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            Lamellae::LibfabricSysOpt(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            #[cfg(feature = "enable-libfabric")]
+            Lamellae::Libfabric(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             #[cfg(feature = "enable-ucx")]
@@ -488,8 +488,8 @@ impl LamellaeUtil for Lamellae {
             Lamellae::RofiC(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             #[cfg(feature = "enable-libfabric-basic")]
             Lamellae::LibfabricBasic(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            Lamellae::LibfabricSysOpt(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            #[cfg(feature = "enable-libfabric")]
+            Lamellae::Libfabric(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             #[cfg(feature = "enable-ucx")]
@@ -508,8 +508,8 @@ impl LamellaeUtil for Lamellae {
             Lamellae::RofiC(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             #[cfg(feature = "enable-libfabric-basic")]
             Lamellae::LibfabricBasic(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            Lamellae::LibfabricSysOpt(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            #[cfg(feature = "enable-libfabric")]
+            Lamellae::Libfabric(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             #[cfg(feature = "enable-ucx")]
@@ -528,8 +528,8 @@ impl LamellaeUtil for Lamellae {
             Lamellae::RofiC(l) => LamellaeUtil::available_to_send(l, pe),
             #[cfg(feature = "enable-libfabric-basic")]
             Lamellae::LibfabricBasic(l) => LamellaeUtil::available_to_send(l, pe),
-            #[cfg(feature = "enable-libfabric-sys-opt")]
-            Lamellae::LibfabricSysOpt(l) => LamellaeUtil::available_to_send(l, pe),
+            #[cfg(feature = "enable-libfabric")]
+            Lamellae::Libfabric(l) => LamellaeUtil::available_to_send(l, pe),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(l) => LamellaeUtil::available_to_send(l, pe),
             #[cfg(feature = "enable-ucx")]
@@ -576,11 +576,11 @@ pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> Lamellae
             let domain = config().rofi_domain.clone();
             LamellaeBuilder::LibfabricBasicBuilder(LibfabricBasicBuilder::new(&provider, &domain))
         }
-        #[cfg(feature = "enable-libfabric-sys-opt")]
-        Backend::LibfabricSysOpt => {
+        #[cfg(feature = "enable-libfabric")]
+        Backend::Libfabric => {
             let provider = config().rofi_provider.clone();
             let domain = config().rofi_domain.clone();
-            LamellaeBuilder::LibfabricSysOptBuilder(LibfabricSysOptBuilder::new(&provider, &domain))
+            LamellaeBuilder::LibfabricBuilder(LibfabricBuilder::new(&provider, &domain))
         }
         #[cfg(feature = "enable-libfabric-safe-basic")]
         Backend::LibfabricSafeBasic => {

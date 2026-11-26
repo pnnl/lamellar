@@ -567,7 +567,7 @@ pub(crate) struct Ofi {
     /// that drops the last Arc<Ofi> without going through comm.rs first.
     /// PMI barrier calls are not safe from an arbitrary OS thread, and Rust's
     /// implicit Arc-drop can run on any thread, so this can't be left to fire
-    /// implicitly (see libfabric_sys_opt_lamellae for the confirmed hang this
+    /// implicitly (see libfabric_lamellae for the confirmed hang this
     /// caused there).
     teardown_done: AtomicBool,
 }
@@ -1553,7 +1553,7 @@ impl Ofi {
     /// every call. Since `mr_key_id` is never reused, that KVS only grows across
     /// the run -- with `collect_data=true` this path's cost would scale with the
     /// total number of allocations ever made, not just this one (see the same fix
-    /// in `libfabric_sys_opt_lamellae`, where this was the confirmed root cause of
+    /// in `libfabric_lamellae`, where this was the confirmed root cause of
     /// an iteration-to-iteration slowdown). `barrier(false)` only synchronizes;
     /// each PE still lazily fetches exactly the keys it needs via `get()` below.
     fn manual_exchange_mr_info(
@@ -2281,7 +2281,7 @@ impl Ofi {
     /// to fire implicitly whenever the last Arc<Ofi> clone happens to drop.
     /// PMI barrier calls are not safe from an arbitrary OS thread (Rust's
     /// Drop runs on whichever thread performs the decrementing drop, which is
-    /// not deterministic); see libfabric_sys_opt_lamellae for the confirmed
+    /// not deterministic); see libfabric_lamellae for the confirmed
     /// hang this caused there. Drop::drop below calls this too as a fallback.
     pub(crate) fn final_teardown(&self) {
         if self.teardown_done.swap(true, Ordering::SeqCst) {

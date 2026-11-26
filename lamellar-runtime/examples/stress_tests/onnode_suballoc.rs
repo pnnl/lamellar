@@ -23,14 +23,14 @@
 /// everywhere.
 ///
 /// Expected results: the bug existed in the three libfabric backends (`libfabric`, `libfabric_sys`,
-/// `libfabric_sys_opt`) and is fixed by allocating sub-allocations from anonymous memory. Measured: hung before the
-/// fix and passes after it on `libfabric_sys_opt`; the same change was applied to `libfabric` and `libfabric_sys`
+/// `libfabric`) and is fixed by allocating sub-allocations from anonymous memory. Measured: hung before the
+/// fix and passes after it on `libfabric`; the same change was applied to `libfabric` and `libfabric_sys`
 /// and compile-checked only. From reading the code, `ucx`, `ucx_opt` and the shared-memory backends do not allocate
 /// shared memory in `sub_alloc`, so they are not expected to hang; not measured with this program.
 ///
 /// Run (example, one node with 4 PEs):
 ///   cargo build --release --example onnode_suballoc \
-///       --features with-salloc,enable-libfabric-sys-opt,enable-on-node-shmem
+///       --features with-salloc,enable-libfabric,enable-on-node-shmem
 ///   LAMELLAR_BACKEND=libfabric-sys-opt timeout 120 ./target/release/examples/onnode_suballoc -- \
 ///       --nodes 1 --pes 4 --pes-per-node 4 --threads-per-pe 1
 /// --------------------------------------------------------------------

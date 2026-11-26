@@ -16,11 +16,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 #[derive(Debug)]
-pub(crate) struct LibfabricSysOptComm {
+pub(crate) struct LibfabricComm {
     pub(crate) ofi: Arc<OptOfi>,
     // runtime_allocs now lives on OptOfi itself (see OptOfi::runtime_allocs) --
-    // LibfabricSysOptAlloc/OneSidedLibfabricSysOptAlloc have no path back to
-    // LibfabricSysOptComm, only to OptOfi, so the pool moved there.
+    // LibfabricAlloc/OneSidedLibfabricAlloc have no path back to
+    // LibfabricComm, only to OptOfi, so the pool moved there.
     // pub(crate) fabric_allocs: RwLock<HashMap<usize, CommAlloc>>,
     _init: AtomicBool,
     pub(crate) num_pes: usize,
@@ -33,9 +33,9 @@ pub(crate) struct LibfabricSysOptComm {
 
 pub(crate) static HEAP_SIZE: AtomicUsize = AtomicUsize::new(4 * 1024 * 1024 * 1024);
 const RT_MEM: usize = 100 * 1024 * 1024;
-impl LibfabricSysOptComm {
+impl LibfabricComm {
     #[tracing::instrument(skip_all, level = "debug")]
-    pub(crate) fn new(provider: Option<&str>, domain: Option<&str>) -> LibfabricSysOptComm {
+    pub(crate) fn new(provider: Option<&str>, domain: Option<&str>) -> LibfabricComm {
         if let Some(size) = config().heap_size {
             HEAP_SIZE.store(size, Ordering::SeqCst);
         }
@@ -66,7 +66,7 @@ impl LibfabricSysOptComm {
         initial_pool.init(alloc_info.start(), total_mem);
         ofi.runtime_allocs.write().push((alloc_info.clone(), initial_pool));
 
-        let lib_fabric_comm = LibfabricSysOptComm {
+        let lib_fabric_comm = LibfabricComm {
             ofi: ofi.clone(),
             // fabric_allocs: RwLock::new(HashMap::new()),
             _init: AtomicBool::new(true),
@@ -86,11 +86,11 @@ impl LibfabricSysOptComm {
     // }
 }
 
-impl CommShutdown for LibfabricSysOptComm {
+impl CommShutdown for LibfabricComm {
     fn force_shutdown(&self) {}
 }
 
-impl CommProgress for LibfabricSysOptComm {
+impl CommProgress for LibfabricComm {
     fn flush_all(&self) {
         self.ofi.progress_all();
     }
@@ -118,7 +118,7 @@ impl CommProgress for LibfabricSysOptComm {
     }
 }
 
-impl CommInfo for LibfabricSysOptComm {
+impl CommInfo for LibfabricComm {
     fn my_pe(&self) -> usize {
         self.my_pe
     }
@@ -126,7 +126,7 @@ impl CommInfo for LibfabricSysOptComm {
         self.num_pes
     }
     fn backend(&self) -> Backend {
-        Backend::LibfabricSysOpt
+        Backend::Libfabric
     }
     fn atomic_avail<T: 'static>(&self) -> bool {
         self.ofi.atomic_avail::<T>()
@@ -146,7 +146,7 @@ impl CommInfo for LibfabricSysOptComm {
     }
 }
 
-impl Drop for LibfabricSysOptComm {
+impl Drop for LibfabricComm {
     #[tracing::instrument(skip_all, level = "debug")]
     fn drop(&mut self) {
         trace!("dropping libfabric-sys comm");
@@ -171,7 +171,7 @@ impl Drop for LibfabricSysOptComm {
                 self.my_pe, fallbacks
             );
         }
-        // Breaks the OptOfi <-> LibfabricSysOptAlloc reference cycle created by
+        // Breaks the OptOfi <-> LibfabricAlloc reference cycle created by
         // storing rt-pool allocs on OptOfi itself (mirrors clear_allocs() below
         // for the analogous alloc_manager cycle) -- without this, OptOfi would
         // never be freed.

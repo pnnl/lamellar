@@ -224,7 +224,7 @@ enable-rofi-c-shared-cxi-pmix = ["enable-rofi-c-shared-pmix", "rofi-cxi"]
 enable-rofi-rust = []
 enable-libfabric-safe-basic = ["libfabric", "pmi", "dep:memmap2", "dep:page_size"]
 enable-libfabric-basic = ["libfabric-sys", "pmi", "dep:memmap2", "dep:page_size"]
-enable-libfabric-sys-opt = ["libfabric-sys", "pmi", "dep:memmap2", "dep:page_size"]
+enable-libfabric = ["libfabric-sys", "pmi", "dep:memmap2", "dep:page_size"]
 enable-xpmem = ["enable-on-node-shmem", "dep:lamellar-xpmem-sys"]
 enable-ucx = [
     "dep:lamellar-ucx-sys",

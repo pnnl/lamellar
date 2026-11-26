@@ -5,7 +5,7 @@
 ///
 /// `STRESS_MODE` selects how each PE issues its adds:
 ///   single (default): single-element adds, which go through the backend's own atomics (NIC atomics on `ucx_opt`;
-///                     message-based atomics executed by the target CPU on `libfabric_sys_opt`; CPU atomics on the
+///                     message-based atomics executed by the target CPU on `libfabric`; CPU atomics on the
 ///                     shared-memory backends and for same-node targets with `enable-on-node-shmem`);
 ///   batch:            `batch_add`, executed on the owner PE by an active message using CPU atomics;
 ///   mixed:            even PEs use single adds, odd PEs use batch adds, so the backend's atomics and owner-side CPU
@@ -26,12 +26,12 @@
 ///   * `ucx_opt` (device atomics, `UCX_ATOMIC_MODE=guess` selects them when an RC or DC transport is active):
 ///     single and batch pass; mixed LOSES updates, because the NIC's atomics are not coherent with CPU atomics.
 ///     That is the known hazard recorded in ATOMIC_ARRAY_DESIGN.md, not a new failure.
-///   * `libfabric_sys_opt` (`verbs;ofi_rxm`): all three modes pass; its atomics are executed by the target CPU.
+///   * `libfabric` (`verbs;ofi_rxm`): all three modes pass; its atomics are executed by the target CPU.
 ///   * other backends: not measured with this program.
 ///
 /// Run (example, one node with 4 PEs):
 ///   cargo build --release --example onnode_atomic_stress \
-///       --features with-salloc,enable-ucx-opt,enable-libfabric-sys-opt,enable-on-node-shmem
+///       --features with-salloc,enable-ucx-opt,enable-libfabric,enable-on-node-shmem
 ///   LAMELLAR_BACKEND=ucx-opt STRESS_MODE=mixed ./target/release/examples/onnode_atomic_stress -- \
 ///       --nodes 1 --pes 4 --pes-per-node 4 --threads-per-pe 1
 /// --------------------------------------------------------------------

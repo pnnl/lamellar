@@ -3,7 +3,7 @@ pub(crate) mod atomic;
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt",
+    feature = "enable-libfabric",
     feature = "enable-ucx",
     feature = "enable-ucx-opt"
 ))]
@@ -13,18 +13,18 @@ pub(crate) mod error;
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt",
+    feature = "enable-libfabric",
     feature = "enable-rofi-c"
 ))]
 pub(crate) mod ofi_mr_cache;
 pub(crate) mod rdma;
 pub(crate) mod slice;
-#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric-sys-opt", feature = "enable-ucx", feature = "enable-ucx-opt"))]
+#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric", feature = "enable-ucx", feature = "enable-ucx-opt"))]
 pub(crate) mod staging;
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt"
+    feature = "enable-libfabric"
 ))]
 pub(crate) mod staging_rt;
 #[cfg(any(feature = "enable-ucx", feature = "enable-ucx-opt"))]
@@ -42,8 +42,8 @@ pub use rdma::Remote;
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::comm::LibfabricBasicComm;
 
-#[cfg(feature = "enable-libfabric-sys-opt")]
-use crate::lamellae::libfabric_sys_opt_lamellae::comm::LibfabricSysOptComm;
+#[cfg(feature = "enable-libfabric")]
+use crate::lamellae::libfabric_lamellae::comm::LibfabricComm;
 
 #[cfg(feature = "enable-libfabric-safe-basic")]
 use crate::lamellae::libfabric_safe_basic_lamellae::comm::LibfabricSafeBasicComm;
@@ -96,8 +96,8 @@ pub(crate) enum CollectiveOpKind {
 pub(crate) enum Comm {
     #[cfg(feature = "enable-libfabric-basic")]
     LibfabricBasic(LibfabricBasicComm),
-    #[cfg(feature = "enable-libfabric-sys-opt")]
-    LibfabricSysOpt(LibfabricSysOptComm),
+    #[cfg(feature = "enable-libfabric")]
+    Libfabric(LibfabricComm),
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic(LibfabricSafeBasicComm),
     #[cfg(feature = "enable-ucx")]
@@ -189,13 +189,13 @@ pub(crate) trait CommMem {
 /// Ticketed operations (completed by a callback or a CQ entry) currently in flight on the active backend. A
 /// backend that overrides `CommProgress::background_flush` with [`background_progress_due`] increments this when
 /// it issues such an operation and decrements it when it completes.
-#[cfg(any(feature = "enable-libfabric-sys-opt", feature = "enable-ucx-opt"))]
+#[cfg(any(feature = "enable-libfabric", feature = "enable-ucx-opt"))]
 pub(crate) static TRACKED_INFLIGHT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 
 /// Whether the receive loop's background progress call should run now: always while a tracked operation is in
 /// flight (futures waiting on it rely on this loop), otherwise at most once per millisecond, which keeps wireup
 /// and target-side work going without contending with issuing threads for the progress lock.
-#[cfg(any(feature = "enable-libfabric-sys-opt", feature = "enable-ucx-opt"))]
+#[cfg(any(feature = "enable-libfabric", feature = "enable-ucx-opt"))]
 pub(crate) fn background_progress_due() -> bool {
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::OnceLock;
@@ -291,7 +291,7 @@ pub(crate) enum AtomicDomain {
         not(any(
             feature = "enable-libfabric-safe-basic",
             feature = "enable-libfabric-basic",
-            feature = "enable-libfabric-sys-opt",
+            feature = "enable-libfabric",
             feature = "enable-ucx",
             feature = "enable-ucx-opt"
         )),
@@ -304,7 +304,7 @@ pub(crate) enum AtomicDomain {
         not(any(
             feature = "enable-libfabric-safe-basic",
             feature = "enable-libfabric-basic",
-            feature = "enable-libfabric-sys-opt",
+            feature = "enable-libfabric",
             feature = "enable-ucx",
             feature = "enable-ucx-opt",
             feature = "enable-rofi-c"
@@ -325,7 +325,7 @@ pub(crate) use atomic_domain::ucx_atomic_domain;
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",
-    feature = "enable-libfabric-sys-opt"
+    feature = "enable-libfabric"
 ))]
 pub(crate) use atomic_domain::{libfabric_atomic_domain, record_libfabric_provider};
 
