@@ -23,57 +23,44 @@ use crate::{
 
 use super::{
     fabric::{
-        AllocFlushState, GetWait, OneSidedUcxOptAlloc, StagedGet, UcxOptAlloc, UcxOptRequest,
-        UcxStagingWait,
+        AllocFlushState, GetWait, OneSidedUcxBasicAlloc, StagedGet, UcxBasicAlloc, UcxBasicRequest, UcxStagingWait,
     },
     Scheduler,
 };
 
 #[derive(Clone)]
 pub(super) enum AllocOp<T: Remote> {
-    // Scalar sources are boxed: a ticketed put reads the source at DMA-completion
-    // time, which happens after `exec_op` returns and the future has potentially
-    // been moved (into `spawn_task`) while the op is in flight -- an inline `T`
-    // would leave the NIC reading a stale, already-popped stack frame.
-    Put(usize, Box<T>),
+    Put(usize, T),
     PutBuf(usize, MemregionRdmaInputInner<T>),
-    PutAll(Vec<usize>, Box<T>),
+    PutAll(Vec<usize>, T),
     PutAllBuf(Vec<usize>, MemregionRdmaInputInner<T>),
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct UcxOptPutFuture<T: Remote> {
-    alloc: UcxOptAlloc,
+pub(crate) struct UcxBasicPutFuture<T: Remote> {
+    alloc: UcxBasicAlloc,
     offset: usize,
     op: AllocOp<T>,
     local_op: bool,
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
-    // One entry per issued RDMA op. `PutAll`/`PutAllBuf` issue one op per destination
-    // PE, and every op's completion must be tracked -- a single `Option` slot here
-    // previously dropped (and thus never awaited) every PE's request but the last.
-    requests: Vec<UcxOptRequest>,
+    request: Option<UcxBasicRequest>,
     flush_state: AllocFlushState,
 }
 
-impl<T: Remote> UcxOptPutFuture<T> {
-    // `src` is a raw pointer into the `Box<T>` owned by `self.op`, which lives as
-    // long as this future does -- never a by-value copy that could be popped off
-    // some other stack frame before the (possibly deferred) local completion.
-    fn inner_put(&mut self, pe: usize, src: *const T) {
-        if let Some(request) = unsafe {
-            UcxOptAlloc::put_inner(
+impl<T: Remote> UcxBasicPutFuture<T> {
+    fn inner_put(&mut self, pe: usize, src: T) {
+        self.request = unsafe {
+            UcxBasicAlloc::put_inner(
                 &self.alloc,
                 pe,
                 self.offset,
-                std::slice::from_raw_parts(src, 1),
+                std::slice::from_ref(&src),
                 false,
                 true,
             )
-        } {
-            self.requests.push(request);
-        }
+        };
     }
     fn inner_put_buf(&mut self, pe: usize, src: &MemregionRdmaInputInner<T>) {
         trace!(
@@ -83,15 +70,13 @@ impl<T: Remote> UcxOptPutFuture<T> {
             src.len(),
             src.len() * std::mem::size_of::<T>()
         );
-        if let Some(request) =
-            unsafe { UcxOptAlloc::put_inner(&self.alloc, pe, self.offset, src.as_slice(), false, true) }
-        {
-            self.requests.push(request);
-        }
+        self.request = unsafe {
+            UcxBasicAlloc::put_inner(&self.alloc, pe, self.offset, src.as_slice(), false, true)
+        };
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
-    fn inner_put_all(&mut self, pes: &[usize], src: *const T) {
+    fn inner_put_all(&mut self, pes: &Vec<usize>, src: T) {
         for pe in pes {
             self.inner_put(*pe, src);
         }
@@ -105,35 +90,25 @@ impl<T: Remote> UcxOptPutFuture<T> {
     }
 
     fn exec_op(&mut self) {
-        match &self.op {
+        match self.op.clone() {
             AllocOp::Put(pe, src) => {
-                let pe = *pe;
-                let ptr: *const T = &raw const **src;
-                self.inner_put(pe, ptr);
-            }
-            AllocOp::PutAll(pes, src) => {
-                let pes = pes.clone();
-                let ptr: *const T = &raw const **src;
-                self.inner_put_all(&pes, ptr);
+                self.inner_put(pe, src);
             }
             AllocOp::PutBuf(pe, src) => {
-                let pe = *pe;
-                let src = src.clone();
                 self.inner_put_buf(pe, &src);
             }
+            AllocOp::PutAll(pes, src) => {
+                self.inner_put_all(&pes, src);
+            }
             AllocOp::PutAllBuf(pes, src) => {
-                let pes = pes.clone();
-                let src = src.clone();
                 self.inner_put_all_buf(&pes, &src);
             }
         }
     }
     pub(crate) fn block(mut self) {
         self.exec_op();
-        if !self.requests.is_empty() {
-            for request in self.requests.drain(..) {
-                request.wait().expect("ucx put failed");
-            }
+        if let Some(request) = self.request.take() {
+            request.wait().expect("ucx put failed");
         } else if !self.local_op {
             self.alloc.wait_rma();
         }
@@ -141,14 +116,13 @@ impl<T: Remote> UcxOptPutFuture<T> {
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         self.exec_op();
-        self.spawned = true;
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
 }
 
 #[pinned_drop]
-impl<T: Remote> PinnedDrop for UcxOptPutFuture<T> {
+impl<T: Remote> PinnedDrop for UcxBasicPutFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -156,15 +130,15 @@ impl<T: Remote> PinnedDrop for UcxOptPutFuture<T> {
     }
 }
 
-impl<T: Remote> From<UcxOptPutFuture<T>> for RdmaHandle<T> {
-    fn from(f: UcxOptPutFuture<T>) -> RdmaHandle<T> {
+impl<T: Remote> From<UcxBasicPutFuture<T>> for RdmaHandle<T> {
+    fn from(f: UcxBasicPutFuture<T>) -> RdmaHandle<T> {
         RdmaHandle {
-            future: RdmaPutFuture::UcxOpt(f),
+            future: RdmaPutFuture::UcxBasic(f),
         }
     }
 }
 
-impl<T: Remote> Future for UcxOptPutFuture<T> {
+impl<T: Remote> Future for UcxBasicPutFuture<T> {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -172,21 +146,14 @@ impl<T: Remote> Future for UcxOptPutFuture<T> {
         }
         let this = self.project();
         *this.spawned = true;
-        if !this.requests.is_empty() {
-            let mut pending = false;
-            this.requests.retain_mut(|request| match request.poll_wait(cx) {
+        if let Some(request) = this.request.as_mut() {
+            match request.poll_wait() {
                 Poll::Pending => {
-                    pending = true;
-                    true
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
                 }
-                Poll::Ready(Ok(())) => false,
+                Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx put failed: {:?}", e),
-            });
-            if pending {
-                // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
-                // lock, and otherwise trusts the ticket's registered waker -- don't hammer the
-                // executor with an unconditional rewake on top of that here.
-                return Poll::Pending;
             }
         } else if !*this.local_op {
             match this.alloc.poll_wait_rma(this.flush_state) {
@@ -203,8 +170,8 @@ impl<T: Remote> Future for UcxOptPutFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct UcxOptGetFuture<T> {
-    alloc: UcxOptAlloc,
+pub(crate) struct UcxBasicGetFuture<T> {
+    alloc: UcxBasicAlloc,
     pe: usize,
     offset: usize,
     local_op: bool,
@@ -212,11 +179,11 @@ pub(crate) struct UcxOptGetFuture<T> {
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
     result: Box<T>,
-    request: Option<UcxOptRequest>,
+    request: Option<UcxBasicRequest>,
     flush_state: AllocFlushState,
 }
 
-impl<T: Remote> UcxOptGetFuture<T> {
+impl<T: Remote> UcxBasicGetFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
         unsafe {
@@ -247,7 +214,7 @@ impl<T: Remote> UcxOptGetFuture<T> {
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for UcxOptGetFuture<T> {
+impl<T> PinnedDrop for UcxBasicGetFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -255,15 +222,15 @@ impl<T> PinnedDrop for UcxOptGetFuture<T> {
     }
 }
 
-impl<T: Remote> From<UcxOptGetFuture<T>> for RdmaGetHandle<T> {
-    fn from(f: UcxOptGetFuture<T>) -> RdmaGetHandle<T> {
+impl<T: Remote> From<UcxBasicGetFuture<T>> for RdmaGetHandle<T> {
+    fn from(f: UcxBasicGetFuture<T>) -> RdmaGetHandle<T> {
         RdmaGetHandle {
-            future: RdmaGetFuture::UcxOpt(f),
+            future: RdmaGetFuture::UcxBasic(f),
         }
     }
 }
 
-impl<T: Remote> Future for UcxOptGetFuture<T> {
+impl<T: Remote> Future for UcxBasicGetFuture<T> {
     type Output = T;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -271,10 +238,11 @@ impl<T: Remote> Future for UcxOptGetFuture<T> {
         }
         let this = self.project();
         if let Some(request) = this.request.as_mut() {
-            match request.poll_wait(cx) {
-                // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
-                // lock, and otherwise trusts the ticket's registered waker.
-                Poll::Pending => return Poll::Pending,
+            match request.poll_wait() {
+                Poll::Pending => {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx get failed: {:?}", e),
             }
@@ -294,8 +262,8 @@ impl<T: Remote> Future for UcxOptGetFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct UcxOptGetBufferFuture<T> {
-    alloc: UcxOptAlloc,
+pub(crate) struct UcxBasicGetBufferFuture<T> {
+    alloc: UcxBasicAlloc,
     pe: usize,
     offset: usize,
     len: usize,
@@ -304,7 +272,7 @@ pub(crate) struct UcxOptGetBufferFuture<T> {
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
     result: Vec<T>,
-    request: Option<UcxOptRequest>,
+    request: Option<UcxBasicRequest>,
     /// The get is landing in a staging block; `result` is filled from it when the get completes.
     staged: Option<StagedGet<T>>,
     /// The get has been issued (it is deferred while the staging pool is empty).
@@ -314,7 +282,7 @@ pub(crate) struct UcxOptGetBufferFuture<T> {
     flush_state: AllocFlushState,
 }
 
-impl<T: Remote> UcxOptGetBufferFuture<T> {
+impl<T: Remote> UcxBasicGetBufferFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     /// Issue the get; `false` if it could not be issued yet (the staging pool was empty and `wait` said not to fall back).
     fn issue(&mut self, wait: GetWait<'_, '_>) -> bool {
@@ -350,14 +318,13 @@ impl<T: Remote> UcxOptGetBufferFuture<T> {
     pub(crate) fn spawn(mut self) -> LamellarTask<Vec<T>> {
         // If the staging pool is empty the get is issued from `poll`, which can wait for a block.
         self.issue(GetWait::TryOnly);
-        self.spawned = true;
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for UcxOptGetBufferFuture<T> {
+impl<T> PinnedDrop for UcxBasicGetBufferFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -365,15 +332,15 @@ impl<T> PinnedDrop for UcxOptGetBufferFuture<T> {
     }
 }
 
-impl<T: Remote> From<UcxOptGetBufferFuture<T>> for RdmaGetBufferHandle<T> {
-    fn from(f: UcxOptGetBufferFuture<T>) -> RdmaGetBufferHandle<T> {
+impl<T: Remote> From<UcxBasicGetBufferFuture<T>> for RdmaGetBufferHandle<T> {
+    fn from(f: UcxBasicGetBufferFuture<T>) -> RdmaGetBufferHandle<T> {
         RdmaGetBufferHandle {
-            future: RdmaGetBufferFuture::UcxOpt(f),
+            future: RdmaGetBufferFuture::UcxBasic(f),
         }
     }
 }
 
-impl<T: Remote> Future for UcxOptGetBufferFuture<T> {
+impl<T: Remote> Future for UcxBasicGetBufferFuture<T> {
     type Output = Vec<T>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.issued {
@@ -387,10 +354,11 @@ impl<T: Remote> Future for UcxOptGetBufferFuture<T> {
         let this = self.project();
         *this.spawned = true;
         if let Some(request) = this.request.as_mut() {
-            match request.poll_wait(cx) {
-                // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
-                // lock, and otherwise trusts the ticket's registered waker.
-                Poll::Pending => return Poll::Pending,
+            match request.poll_wait() {
+                Poll::Pending => {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx get buffer failed: {:?}", e),
             }
@@ -413,8 +381,8 @@ impl<T: Remote> Future for UcxOptGetBufferFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct UcxOptGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
-    alloc: UcxOptAlloc,
+pub(crate) struct UcxBasicGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+    alloc: UcxBasicAlloc,
     pe: usize,
     offset: usize,
     local_op: bool,
@@ -422,7 +390,7 @@ pub(crate) struct UcxOptGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
-    request: Option<UcxOptRequest>,
+    request: Option<UcxBasicRequest>,
     /// The get is landing in a staging block (`dst` is not registered); `dst` is filled from it when the get completes.
     staged: Option<StagedGet<T>>,
     /// The get has been issued (it is deferred while the staging pool is empty).
@@ -432,12 +400,12 @@ pub(crate) struct UcxOptGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     flush_state: AllocFlushState,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> UcxOptGetIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> UcxBasicGetIntoBufferFuture<T, B> {
     /// Issue the get; `false` if it could not be issued yet (the staging pool was empty and `wait` said not to fall back).
     fn issue(&mut self, wait: GetWait<'_, '_>) -> bool {
         let registered = self.dst.is_registered();
         let issued = unsafe {
-            UcxOptAlloc::inner_get_staged(
+            UcxBasicAlloc::inner_get_staged(
                 &self.alloc,
                 self.pe,
                 self.offset,
@@ -472,14 +440,13 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxOptGetIntoBufferFuture<T, B> {
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         // If the staging pool is empty the get is issued from `poll`, which can wait for a block.
         self.issue(GetWait::TryOnly);
-        self.spawned = true;
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
 }
 
 #[pinned_drop]
-impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxOptGetIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxBasicGetIntoBufferFuture<T, B> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -487,17 +454,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxOptGetIntoBufferFuture
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<UcxOptGetIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<UcxBasicGetIntoBufferFuture<T, B>>
     for RdmaGetIntoBufferHandle<T, B>
 {
-    fn from(f: UcxOptGetIntoBufferFuture<T, B>) -> RdmaGetIntoBufferHandle<T, B> {
+    fn from(f: UcxBasicGetIntoBufferFuture<T, B>) -> RdmaGetIntoBufferHandle<T, B> {
         RdmaGetIntoBufferHandle {
-            future: RdmaGetIntoBufferFuture::UcxOpt(f),
+            future: RdmaGetIntoBufferFuture::UcxBasic(f),
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxOptGetIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxBasicGetIntoBufferFuture<T, B> {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.issued {
@@ -511,10 +478,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxOptGetIntoBufferFuture<T, 
         let this = self.project();
         *this.spawned = true;
         if let Some(request) = this.request.as_mut() {
-            match request.poll_wait(cx) {
-                // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
-                // lock, and otherwise trusts the ticket's registered waker.
-                Poll::Pending => return Poll::Pending,
+            match request.poll_wait() {
+                Poll::Pending => {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx get into buffer failed: {:?}", e),
             }
@@ -536,7 +504,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxOptGetIntoBufferFuture<T, 
     }
 }
 
-impl CommAllocRdma for UcxOptAlloc {
+impl CommAllocRdma for UcxBasicAlloc {
     fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -554,16 +522,16 @@ impl CommAllocRdma for UcxOptAlloc {
             self.start() + offset,
             std::mem::size_of::<T>()
         );
-        let local_op = self.direct_op(pe);
-        UcxOptPutFuture {
+        let local_op = pe == self.my_pe;
+        UcxBasicPutFuture {
             alloc: self.clone(),
             offset,
-            op: AllocOp::Put(pe, Box::new(src)),
+            op: AllocOp::Put(pe, src.into()),
             local_op,
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            requests: Vec::new(),
+            request: None,
             flush_state: AllocFlushState::default(),
         }
         .into()
@@ -576,7 +544,7 @@ impl CommAllocRdma for UcxOptAlloc {
         offset: usize,
     ) {
         let _ = unsafe {
-            UcxOptAlloc::put_inner(&self, pe, offset, std::slice::from_ref(&src), true, true)
+            UcxBasicAlloc::put_inner(&self, pe, offset, std::slice::from_ref(&src), true, true)
         };
     }
     fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
@@ -590,7 +558,7 @@ impl CommAllocRdma for UcxOptAlloc {
         // for ucx put operation waiting on the request simply ensures the input buffer is free to reuse
         // not that the operation has completed on the remote side
         let _ = unsafe {
-            UcxOptAlloc::put_inner(&self, pe, offset, std::slice::from_ref(&src), false, false)
+            UcxBasicAlloc::put_inner(&self, pe, offset, std::slice::from_ref(&src), false, false)
         };
     }
     fn put_buffer<T: Remote>(
@@ -603,8 +571,8 @@ impl CommAllocRdma for UcxOptAlloc {
     ) -> RdmaHandle<T> {
         //  self.put_amt
         //     .fetch_add(src.len() * std::mem::size_of::<T>(), Ordering::SeqCst);
-        let local_op = self.direct_op(pe);
-        UcxOptPutFuture {
+        let local_op = pe == self.my_pe;
+        UcxBasicPutFuture {
             alloc: self.clone(),
             offset,
             op: AllocOp::PutBuf(pe, src.into()),
@@ -612,7 +580,7 @@ impl CommAllocRdma for UcxOptAlloc {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            requests: Vec::new(),
+            request: None,
             flush_state: AllocFlushState::default(),
         }
         .into()
@@ -631,10 +599,9 @@ impl CommAllocRdma for UcxOptAlloc {
             src.len(),
             src.len() * std::mem::size_of::<T>()
         );
-        // Waiting on the request only ensures the input buffer is free to reuse, not that the put has
-        // completed on the remote side. Registered sources of at least UNMANAGED_NOWAIT_MIN_BYTES are not
-        // even waited on: they must stay valid until the next `wait_all`, which drains the put.
-        let _ = unsafe { UcxOptAlloc::put_inner_unmanaged(&self, pe, offset, src.as_slice(), src.is_registered()) };
+        // for ucx put operation waiting on the request simply ensures the input buffer is free to reuse
+        // not that the operation has completed on the remote side
+        let _ = unsafe { UcxBasicAlloc::put_inner(&self, pe, offset, src.as_slice(), false, false) };
     }
     fn put_all<T: Remote>(
         &self,
@@ -644,15 +611,15 @@ impl CommAllocRdma for UcxOptAlloc {
         offset: usize,
     ) -> RdmaHandle<T> {
         let pes = self.all_pes();
-        UcxOptPutFuture {
+        UcxBasicPutFuture {
             alloc: self.clone(),
             offset,
-            op: AllocOp::PutAll(pes, Box::new(src)),
+            op: AllocOp::PutAll(pes, src),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
             local_op: false,
-            requests: Vec::new(),
+            request: None,
             flush_state: AllocFlushState::default(),
         }
         .into()
@@ -663,7 +630,7 @@ impl CommAllocRdma for UcxOptAlloc {
             // for ucx put operation waiting on the request simply ensures the input buffer is free to reuse
             // not that the operation has completed on the remote side
             let _ = unsafe {
-                UcxOptAlloc::put_inner(&self, pe, offset, std::slice::from_ref(&src), false, false)
+                UcxBasicAlloc::put_inner(&self, pe, offset, std::slice::from_ref(&src), false, false)
             };
         }
     }
@@ -675,7 +642,7 @@ impl CommAllocRdma for UcxOptAlloc {
         offset: usize,
     ) -> RdmaHandle<T> {
         let pes = self.all_pes();
-        UcxOptPutFuture {
+        UcxBasicPutFuture {
             alloc: self.clone(),
             offset,
             op: AllocOp::PutAllBuf(pes, src.into()),
@@ -683,7 +650,7 @@ impl CommAllocRdma for UcxOptAlloc {
             scheduler: scheduler.clone(),
             counters,
             local_op: false,
-            requests: Vec::new(),
+            request: None,
             flush_state: AllocFlushState::default(),
         }
         .into()
@@ -703,10 +670,9 @@ impl CommAllocRdma for UcxOptAlloc {
                 src.len(),
                 src.len() * std::mem::size_of::<T>()
             );
-            // Waiting on the request only ensures the input buffer is free to reuse, not that the put has
-            // completed on the remote side. Registered sources of at least UNMANAGED_NOWAIT_MIN_BYTES are not
-            // even waited on: they must stay valid until the next `wait_all`, which drains the put.
-            let _ = unsafe { UcxOptAlloc::put_inner_unmanaged(&self, pe, offset, src.as_slice(), src.is_registered()) };
+            // for ucx put operation waiting on the request simply ensures the input buffer is free to reuse
+            // not that the operation has completed on the remote side
+            let _ = unsafe { UcxBasicAlloc::put_inner(&self, pe, offset, src.as_slice(), false, false) };
         }
     }
 
@@ -717,8 +683,8 @@ impl CommAllocRdma for UcxOptAlloc {
         pe: usize,
         offset: usize,
     ) -> RdmaGetHandle<T> {
-        let local_op = self.direct_op(pe);
-        UcxOptGetFuture {
+        let local_op = pe == self.my_pe;
+        UcxBasicGetFuture {
             alloc: self.clone(),
             pe,
             offset,
@@ -755,8 +721,8 @@ impl CommAllocRdma for UcxOptAlloc {
             len,
             self
         );
-        let local_op = self.direct_op(pe);
-        UcxOptGetBufferFuture {
+        let local_op = pe == self.my_pe;
+        UcxBasicGetBufferFuture {
             alloc: self.clone(),
             pe,
             offset,
@@ -795,8 +761,8 @@ impl CommAllocRdma for UcxOptAlloc {
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) -> RdmaGetIntoBufferHandle<T, B> {
-        let local_op = self.direct_op(pe);
-        UcxOptGetIntoBufferFuture {
+        let local_op = pe == self.my_pe;
+        UcxBasicGetIntoBufferFuture {
             alloc: self.clone(),
             pe,
             offset,
@@ -829,11 +795,11 @@ impl CommAllocRdma for UcxOptAlloc {
         offset: usize,
         mut dst: LamellarBuffer<T, B>,
     ) {
-        unsafe { UcxOptAlloc::inner_get_unmanaged(&self, pe, offset, dst.as_mut_slice()) };
+        let _ = unsafe { UcxBasicAlloc::inner_get(&self, pe, offset, false, dst.as_mut_slice()) };
     }
 }
 
-impl CommAllocRdma for OneSidedUcxOptAlloc {
+impl CommAllocRdma for OneSidedUcxBasicAlloc {
     fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -844,19 +810,19 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     ) -> RdmaHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "put called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "put called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
 
-        UcxOptPutFuture {
+        UcxBasicPutFuture {
             alloc: self.alloc.clone(),
             offset,
-            op: AllocOp::Put(pe, Box::new(src)),
+            op: AllocOp::Put(pe, src.into()),
             local_op: false,
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            requests: Vec::new(),
+            request: None,
             flush_state: AllocFlushState::default(),
         }
         .into()
@@ -870,11 +836,11 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "put_blocking called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "put_blocking called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let _ = unsafe {
-            UcxOptAlloc::put_inner(
+            UcxBasicAlloc::put_inner(
                 &self.alloc,
                 pe,
                 offset,
@@ -887,13 +853,13 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         assert_eq!(
             pe, self.remote_pe,
-            "put_unmanaged called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "put_unmanaged called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         // for ucx put operation waiting on the request simply ensures the input buffer is free to reuse
         // not that the operation has completed on the remote side
         let _ = unsafe {
-            UcxOptAlloc::put_inner(
+            UcxBasicAlloc::put_inner(
                 &self.alloc,
                 pe,
                 offset,
@@ -913,11 +879,11 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     ) -> RdmaHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "put_buffer called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "put_buffer called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
 
-        UcxOptPutFuture {
+        UcxBasicPutFuture {
             alloc: self.alloc.clone(),
             offset,
             op: AllocOp::PutBuf(pe, src.into()),
@@ -925,7 +891,7 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            requests: Vec::new(),
+            request: None,
             flush_state: AllocFlushState::default(),
         }
         .into()
@@ -938,16 +904,14 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "put_buffer_unmanaged called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "put_buffer_unmanaged called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let src = src.into();
-        // Waiting on the request only ensures the input buffer is free to reuse, not that the put has
-        // completed on the remote side. Registered sources of at least UNMANAGED_NOWAIT_MIN_BYTES are not
-        // even waited on: they must stay valid until the next `wait_all`, which drains the put.
-        let _ = unsafe {
-            UcxOptAlloc::put_inner_unmanaged(&self.alloc, pe, offset, src.as_slice(), src.is_registered())
-        };
+        // for ucx put operation waiting on the request simply ensures the input buffer is free to reuse
+        // not that the operation has completed on the remote side
+        let _ =
+            unsafe { UcxBasicAlloc::put_inner(&self.alloc, pe, offset, src.as_slice(), false, false) };
     }
     fn put_all<T: Remote>(
         &self,
@@ -987,10 +951,10 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     ) -> RdmaGetHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "get called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "get called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        UcxOptGetFuture {
+        UcxBasicGetFuture {
             alloc: self.alloc.clone(),
             pe,
             offset,
@@ -1008,7 +972,7 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking_get called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "blocking_get called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let mut val: T = unsafe { std::mem::zeroed() };
@@ -1026,10 +990,10 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     ) -> RdmaGetBufferHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "get_buffer called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "get_buffer called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        UcxOptGetBufferFuture {
+        UcxBasicGetBufferFuture {
             alloc: self.alloc.clone(),
             pe,
             offset,
@@ -1057,7 +1021,7 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     ) -> Vec<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking_get_buffer called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "blocking_get_buffer called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
@@ -1075,10 +1039,10 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     ) -> RdmaGetIntoBufferHandle<T, B> {
         assert_eq!(
             pe, self.remote_pe,
-            "get_into_buffer called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "get_into_buffer called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        UcxOptGetIntoBufferFuture {
+        UcxBasicGetIntoBufferFuture {
             alloc: self.alloc.clone(),
             pe,
             offset,
@@ -1104,13 +1068,11 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking_get_into_buffer called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "blocking_get_into_buffer called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let registered = dst.is_registered();
-        let _ = unsafe {
-            UcxOptAlloc::inner_get_staged(&self.alloc, pe, offset, true, dst.as_mut_slice(), registered, GetWait::Fallback)
-        };
+        let _ = unsafe { UcxBasicAlloc::inner_get_staged(&self.alloc, pe, offset, true, dst.as_mut_slice(), registered, GetWait::Fallback) };
     }
     fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
@@ -1120,9 +1082,9 @@ impl CommAllocRdma for OneSidedUcxOptAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "get_into_buffer_unmanaged called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "get_into_buffer_unmanaged called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        unsafe { UcxOptAlloc::inner_get_unmanaged(&self.alloc, pe, offset, dst.as_mut_slice()) };
+        let _ = unsafe { UcxBasicAlloc::inner_get(&self.alloc, pe, offset, false, dst.as_mut_slice()) };
     }
 }

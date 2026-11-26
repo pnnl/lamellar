@@ -9,7 +9,7 @@ use crate::{
 };
 
 use super::{
-    fabric::{AllocFlushState, OneSidedUcxOptAlloc, UcxOptAlloc, UcxOptRequest},
+    fabric::{AllocFlushState, OneSidedUcxBasicAlloc, UcxBasicAlloc, UcxBasicRequest},
     Scheduler,
 };
 
@@ -32,19 +32,19 @@ fn compare_exchange_result<T: PartialEq>(old: T, current: T) -> Result<T, T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct UcxOptAtomicFuture<T> {
-    pub(crate) alloc: UcxOptAlloc,
+pub(crate) struct UcxBasicAtomicFuture<T> {
+    pub(crate) alloc: UcxBasicAlloc,
     pub(super) remote_pes: Vec<usize>,
     pub(crate) offset: usize,
     pub(super) op: AtomicOp<T>,
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
-    pub(crate) request: Option<UcxOptRequest>,
+    pub(crate) request: Option<UcxBasicRequest>,
     pub(crate) flush_state: AllocFlushState,
 }
 
-impl<T: Remote + Send + 'static> UcxOptAtomicFuture<T> {
+impl<T: Remote + Send + 'static> UcxBasicAtomicFuture<T> {
     fn exec_op(&mut self) {
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
@@ -53,13 +53,13 @@ impl<T: Remote + Send + 'static> UcxOptAtomicFuture<T> {
         );
         for pe in &self.remote_pes {
             self.request =
-                UcxOptAlloc::inner_atomic_op(&self.alloc, *pe, self.offset, false, &mut self.op, true);
+                UcxBasicAlloc::inner_atomic_op(&self.alloc, *pe, self.offset, false, &mut self.op, true);
         }
     }
     pub(crate) fn block(mut self) {
         self.exec_op();
         if let Some(request) = self.request.take() {
-            request.wait().expect("Failed to wait for UcxOptRequest");
+            request.wait().expect("Failed to wait for UcxBasicRequest");
         } else {
             self.alloc.wait_rma();
         }
@@ -72,7 +72,7 @@ impl<T: Remote + Send + 'static> UcxOptAtomicFuture<T> {
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for UcxOptAtomicFuture<T> {
+impl<T> PinnedDrop for UcxBasicAtomicFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -80,15 +80,15 @@ impl<T> PinnedDrop for UcxOptAtomicFuture<T> {
     }
 }
 
-impl<T> From<UcxOptAtomicFuture<T>> for AtomicOpHandle<T> {
-    fn from(f: UcxOptAtomicFuture<T>) -> AtomicOpHandle<T> {
+impl<T> From<UcxBasicAtomicFuture<T>> for AtomicOpHandle<T> {
+    fn from(f: UcxBasicAtomicFuture<T>) -> AtomicOpHandle<T> {
         AtomicOpHandle {
-            future: AtomicOpFuture::UcxOpt(f),
+            future: AtomicOpFuture::UcxBasic(f),
         }
     }
 }
 
-impl<T: Remote + Send + 'static> Future for UcxOptAtomicFuture<T> {
+impl<T: Remote + Send + 'static> Future for UcxBasicAtomicFuture<T> {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -97,10 +97,11 @@ impl<T: Remote + Send + 'static> Future for UcxOptAtomicFuture<T> {
         }
         let this = self.project();
         if let Some(request) = this.request.as_mut() {
-            match request.poll_wait(cx) {
-                // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
-                // lock, and otherwise trusts the ticket's registered waker.
-                Poll::Pending => return Poll::Pending,
+            match request.poll_wait() {
+                Poll::Pending => {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic op failed: {:?}", e),
             }
@@ -119,8 +120,8 @@ impl<T: Remote + Send + 'static> Future for UcxOptAtomicFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct UcxOptAtomicFetchFuture<T> {
-    pub(crate) alloc: UcxOptAlloc,
+pub(crate) struct UcxBasicAtomicFetchFuture<T> {
+    pub(crate) alloc: UcxBasicAlloc,
     pub(super) remote_pe: usize,
     pub(crate) offset: usize,
     pub(super) op: AtomicOp<T>,
@@ -128,18 +129,18 @@ pub(crate) struct UcxOptAtomicFetchFuture<T> {
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
-    pub(crate) request: Option<UcxOptRequest>,
+    pub(crate) request: Option<UcxBasicRequest>,
     pub(crate) flush_state: AllocFlushState,
 }
 
-impl<T: Remote + Send + 'static> UcxOptAtomicFetchFuture<T> {
+impl<T: Remote + Send + 'static> UcxBasicAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
             self.op,
             self.offset
         );
-        self.request = UcxOptAlloc::inner_atomic_fetch_op(
+        self.request = UcxBasicAlloc::inner_atomic_fetch_op(
             &self.alloc,
             self.remote_pe,
             self.offset,
@@ -152,7 +153,7 @@ impl<T: Remote + Send + 'static> UcxOptAtomicFetchFuture<T> {
     pub(crate) fn block(mut self) -> T {
         self.exec_op();
         if let Some(request) = self.request.take() {
-            request.wait().expect("Failed to wait for UcxOptRequest");
+            request.wait().expect("Failed to wait for UcxBasicRequest");
         } else {
             self.alloc.wait_rma();
         }
@@ -166,7 +167,7 @@ impl<T: Remote + Send + 'static> UcxOptAtomicFetchFuture<T> {
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for UcxOptAtomicFetchFuture<T> {
+impl<T> PinnedDrop for UcxBasicAtomicFetchFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -174,15 +175,15 @@ impl<T> PinnedDrop for UcxOptAtomicFetchFuture<T> {
     }
 }
 
-impl<T> From<UcxOptAtomicFetchFuture<T>> for AtomicFetchOpHandle<T> {
-    fn from(f: UcxOptAtomicFetchFuture<T>) -> AtomicFetchOpHandle<T> {
+impl<T> From<UcxBasicAtomicFetchFuture<T>> for AtomicFetchOpHandle<T> {
+    fn from(f: UcxBasicAtomicFetchFuture<T>) -> AtomicFetchOpHandle<T> {
         AtomicFetchOpHandle {
-            future: AtomicFetchOpFuture::UcxOpt(f),
+            future: AtomicFetchOpFuture::UcxBasic(f),
         }
     }
 }
 
-impl<T: Remote + Send + 'static> Future for UcxOptAtomicFetchFuture<T> {
+impl<T: Remote + Send + 'static> Future for UcxBasicAtomicFetchFuture<T> {
     type Output = T;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -190,10 +191,11 @@ impl<T: Remote + Send + 'static> Future for UcxOptAtomicFetchFuture<T> {
         }
         let this = self.project();
         if let Some(request) = this.request.as_mut() {
-            match request.poll_wait(cx) {
-                // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
-                // lock, and otherwise trusts the ticket's registered waker.
-                Poll::Pending => return Poll::Pending,
+            match request.poll_wait() {
+                Poll::Pending => {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic fetch op failed: {:?}", e),
             }
@@ -212,8 +214,8 @@ impl<T: Remote + Send + 'static> Future for UcxOptAtomicFetchFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct UcxOptAtomicCompareExchangeFuture<T> {
-    pub(crate) alloc: UcxOptAlloc,
+pub(crate) struct UcxBasicAtomicCompareExchangeFuture<T> {
+    pub(crate) alloc: UcxBasicAlloc,
     pub(super) remote_pe: usize,
     pub(crate) offset: usize,
     pub(super) current: Pin<Box<T>>,
@@ -222,15 +224,15 @@ pub(crate) struct UcxOptAtomicCompareExchangeFuture<T> {
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
-    pub(crate) request: Option<UcxOptRequest>,
+    pub(crate) request: Option<UcxBasicRequest>,
     pub(crate) flush_state: AllocFlushState,
 }
 
-impl<T: Remote + Send + PartialEq + 'static> UcxOptAtomicCompareExchangeFuture<T> {
+impl<T: Remote + Send + PartialEq + 'static> UcxBasicAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
         // Pre-initialize result with `new` (UCX CSWAP uses reply_buf as both Z input and result output)
         *self.result = self.new;
-        self.request = UcxOptAlloc::inner_atomic_compare_exchange_op(
+        self.request = UcxBasicAlloc::inner_atomic_compare_exchange_op(
             &self.alloc,
             self.remote_pe,
             self.offset,
@@ -244,7 +246,7 @@ impl<T: Remote + Send + PartialEq + 'static> UcxOptAtomicCompareExchangeFuture<T
     pub(crate) fn block(mut self) -> Result<T, T> {
         self.exec_op();
         if let Some(request) = self.request.take() {
-            request.wait().expect("Failed to wait for UcxOptRequest");
+            request.wait().expect("Failed to wait for UcxBasicRequest");
         } else {
             self.alloc.wait_rma();
         }
@@ -258,7 +260,7 @@ impl<T: Remote + Send + PartialEq + 'static> UcxOptAtomicCompareExchangeFuture<T
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for UcxOptAtomicCompareExchangeFuture<T> {
+impl<T> PinnedDrop for UcxBasicAtomicCompareExchangeFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -266,15 +268,15 @@ impl<T> PinnedDrop for UcxOptAtomicCompareExchangeFuture<T> {
     }
 }
 
-impl<T> From<UcxOptAtomicCompareExchangeFuture<T>> for AtomicCompareExchangeOpHandle<T> {
-    fn from(f: UcxOptAtomicCompareExchangeFuture<T>) -> AtomicCompareExchangeOpHandle<T> {
+impl<T> From<UcxBasicAtomicCompareExchangeFuture<T>> for AtomicCompareExchangeOpHandle<T> {
+    fn from(f: UcxBasicAtomicCompareExchangeFuture<T>) -> AtomicCompareExchangeOpHandle<T> {
         AtomicCompareExchangeOpHandle {
-            future: AtomicCompareExchangeFuture::UcxOpt(f),
+            future: AtomicCompareExchangeFuture::UcxBasic(f),
         }
     }
 }
 
-impl<T: Remote + Send + PartialEq + 'static> Future for UcxOptAtomicCompareExchangeFuture<T> {
+impl<T: Remote + Send + PartialEq + 'static> Future for UcxBasicAtomicCompareExchangeFuture<T> {
     type Output = Result<T, T>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -282,10 +284,11 @@ impl<T: Remote + Send + PartialEq + 'static> Future for UcxOptAtomicCompareExcha
         }
         let this = self.project();
         if let Some(request) = this.request.as_mut() {
-            match request.poll_wait(cx) {
-                // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
-                // lock, and otherwise trusts the ticket's registered waker.
-                Poll::Pending => return Poll::Pending,
+            match request.poll_wait() {
+                Poll::Pending => {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic compare exchange failed: {:?}", e),
             }
@@ -303,7 +306,7 @@ impl<T: Remote + Send + PartialEq + 'static> Future for UcxOptAtomicCompareExcha
     }
 }
 
-impl CommAllocAtomic for UcxOptAlloc {
+impl CommAllocAtomic for UcxBasicAlloc {
     fn atomic_op<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -312,7 +315,7 @@ impl CommAllocAtomic for UcxOptAlloc {
         pe: usize,
         offset: usize,
     ) -> AtomicOpHandle<T> {
-        UcxOptAtomicFuture {
+        UcxBasicAtomicFuture {
             alloc: self.clone(),
             remote_pes: vec![pe],
             offset,
@@ -332,7 +335,7 @@ impl CommAllocAtomic for UcxOptAlloc {
         pe: usize,
         offset: usize,
     ) {
-        UcxOptAlloc::inner_atomic_op(self, pe, offset, true, &mut op, true);
+        UcxBasicAlloc::inner_atomic_op(self, pe, offset, true, &mut op, true);
     }
     fn atomic_op_unmanaged<T: Remote + 'static>(
         &self,
@@ -340,7 +343,7 @@ impl CommAllocAtomic for UcxOptAlloc {
         pe: usize,
         offset: usize,
     ) {
-        UcxOptAlloc::inner_atomic_op(self, pe, offset, false, &mut op, false);
+        UcxBasicAlloc::inner_atomic_op(self, pe, offset, false, &mut op, false);
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -350,7 +353,7 @@ impl CommAllocAtomic for UcxOptAlloc {
         offset: usize,
     ) -> AtomicOpHandle<T> {
         let pes = self.all_pes();
-        UcxOptAtomicFuture {
+        UcxBasicAtomicFuture {
             alloc: self.clone(),
             remote_pes: pes,
             offset,
@@ -365,7 +368,7 @@ impl CommAllocAtomic for UcxOptAlloc {
     }
     fn atomic_op_all_unmanaged<T: Remote + 'static>(&self, mut op: AtomicOp<T>, offset: usize) {
         for pe in self.all_pes() {
-            UcxOptAlloc::inner_atomic_op(self, pe, offset, false, &mut op, false);
+            UcxBasicAlloc::inner_atomic_op(self, pe, offset, false, &mut op, false);
         }
     }
 
@@ -377,7 +380,7 @@ impl CommAllocAtomic for UcxOptAlloc {
         pe: usize,
         offset: usize,
     ) -> AtomicFetchOpHandle<T> {
-        UcxOptAtomicFetchFuture {
+        UcxBasicAtomicFetchFuture {
             alloc: self.clone(),
             remote_pe: pe,
             offset,
@@ -400,7 +403,7 @@ impl CommAllocAtomic for UcxOptAlloc {
         offset: usize,
     ) -> T {
         let mut result: T = unsafe { std::mem::zeroed() };
-        UcxOptAlloc::inner_atomic_fetch_op(
+        UcxBasicAlloc::inner_atomic_fetch_op(
             self,
             pe,
             offset,
@@ -420,7 +423,7 @@ impl CommAllocAtomic for UcxOptAlloc {
         pe: usize,
         offset: usize,
     ) -> AtomicCompareExchangeOpHandle<T> {
-        UcxOptAtomicCompareExchangeFuture {
+        UcxBasicAtomicCompareExchangeFuture {
             alloc: self.clone(),
             remote_pe: pe,
             offset,
@@ -445,7 +448,7 @@ impl CommAllocAtomic for UcxOptAlloc {
         offset: usize,
     ) -> Result<T, T> {
         let mut result = new;
-        UcxOptAlloc::inner_atomic_compare_exchange_op(
+        UcxBasicAlloc::inner_atomic_compare_exchange_op(
             self,
             pe,
             offset,
@@ -457,7 +460,7 @@ impl CommAllocAtomic for UcxOptAlloc {
     }
 }
 
-impl CommAllocAtomic for OneSidedUcxOptAlloc {
+impl CommAllocAtomic for OneSidedUcxBasicAlloc {
     fn atomic_op<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -468,10 +471,10 @@ impl CommAllocAtomic for OneSidedUcxOptAlloc {
     ) -> AtomicOpHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic op called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "atomic op called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        UcxOptAtomicFuture {
+        UcxBasicAtomicFuture {
             alloc: self.alloc.clone(),
             remote_pes: vec![pe],
             offset,
@@ -493,10 +496,10 @@ impl CommAllocAtomic for OneSidedUcxOptAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic op called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "atomic op called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        UcxOptAlloc::inner_atomic_op(&self.alloc, pe, offset, true, &mut op, true);
+        UcxBasicAlloc::inner_atomic_op(&self.alloc, pe, offset, true, &mut op, true);
     }
     fn atomic_op_unmanaged<T: Remote + 'static>(
         &self,
@@ -506,10 +509,10 @@ impl CommAllocAtomic for OneSidedUcxOptAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic op called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "atomic op called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        UcxOptAlloc::inner_atomic_op(&self.alloc, pe, offset, false, &mut op, false);
+        UcxBasicAlloc::inner_atomic_op(&self.alloc, pe, offset, false, &mut op, false);
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -534,10 +537,10 @@ impl CommAllocAtomic for OneSidedUcxOptAlloc {
     ) -> AtomicFetchOpHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic fetch op called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "atomic fetch op called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        UcxOptAtomicFetchFuture {
+        UcxBasicAtomicFetchFuture {
             alloc: self.alloc.clone(),
             remote_pe: pe,
             offset,
@@ -561,11 +564,11 @@ impl CommAllocAtomic for OneSidedUcxOptAlloc {
     ) -> T {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic fetch op called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "atomic fetch op called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let mut result: T = unsafe { std::mem::zeroed() };
-        UcxOptAlloc::inner_atomic_fetch_op(
+        UcxBasicAlloc::inner_atomic_fetch_op(
             &self.alloc,
             pe,
             offset,
@@ -587,10 +590,10 @@ impl CommAllocAtomic for OneSidedUcxOptAlloc {
     ) -> AtomicCompareExchangeOpHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic compare exchange called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "atomic compare exchange called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        UcxOptAtomicCompareExchangeFuture {
+        UcxBasicAtomicCompareExchangeFuture {
             alloc: self.alloc.clone(),
             remote_pe: pe,
             offset,
@@ -616,11 +619,11 @@ impl CommAllocAtomic for OneSidedUcxOptAlloc {
     ) -> Result<T, T> {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking atomic compare exchange called on OneSidedUcxOptAlloc with incorrect pe: {} expected pe: {}",
+            "blocking atomic compare exchange called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let mut result = new;
-        UcxOptAlloc::inner_atomic_compare_exchange_op(
+        UcxBasicAlloc::inner_atomic_compare_exchange_op(
             &self.alloc,
             pe,
             offset,

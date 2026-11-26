@@ -92,8 +92,8 @@ pub(crate) type AllocResult<T> = Result<T, AllocError>;
     feature = "enable-libfabric-basic",
     feature = "enable-libfabric",
     feature = "enable-rofi-c",
-    feature = "enable-ucx",
-    feature = "enable-ucx-opt"
+    feature = "enable-ucx-basic",
+    feature = "enable-ucx"
 ))]
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum FabricError {
@@ -111,8 +111,8 @@ pub(crate) enum FabricError {
     feature = "enable-libfabric-basic",
     feature = "enable-libfabric",
     feature = "enable-rofi-c",
-    feature = "enable-ucx",
-    feature = "enable-ucx-opt"
+    feature = "enable-ucx-basic",
+    feature = "enable-ucx"
 ))]
 impl std::fmt::Display for FabricError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -138,8 +138,8 @@ impl std::fmt::Display for FabricError {
     feature = "enable-libfabric-basic",
     feature = "enable-libfabric",
     feature = "enable-rofi-c",
-    feature = "enable-ucx",
-    feature = "enable-ucx-opt"
+    feature = "enable-ucx-basic",
+    feature = "enable-ucx"
 ))]
 impl std::error::Error for FabricError {}
 

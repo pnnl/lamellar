@@ -663,8 +663,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
         feature = "enable-libfabric-safe-basic",
         feature = "enable-libfabric-basic",
         feature = "enable-libfabric",
-        feature = "enable-ucx",
-        feature = "enable-ucx-opt"
+        feature = "enable-ucx-basic",
+        feature = "enable-ucx"
     ))]
     pub(crate) fn is_registered(&self) -> bool {
         // SAFETY: `self.data` points to a live BufferInner kept alive by this handle's share of the reference count.

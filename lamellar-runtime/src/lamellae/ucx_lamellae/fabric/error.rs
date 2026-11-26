@@ -3,7 +3,7 @@ use lamellar_ucx_sys::*;
 
 #[allow(missing_docs)]
 #[repr(i8)]
-#[derive(thiserror::Error, Debug, PartialEq, Eq)]
+#[derive(thiserror::Error, Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Error {
     #[error("Operation in progress")]
     Inprogress,

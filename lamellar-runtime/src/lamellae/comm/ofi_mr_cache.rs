@@ -3,7 +3,7 @@
 //! The libfabric providers register memory for the NIC on demand and cache the registrations, keyed by address
 //! range. A cached entry is only valid while the pages behind it are unchanged, so the cache relies on a "memory
 //! monitor" to learn about `munmap` / `mmap`. libfabric's default monitor (memhooks) works by patching the libc entry
-//! points. When UCX is linked into the same program (any build with `enable-ucx` or `enable-ucx-opt`) its `ucm`
+//! points. When UCX is linked into the same program (any build with `enable-ucx-basic` or `enable-ucx`) its `ucm`
 //! library installs its own hooks on the same functions when the program starts, even if the UCX backend is not the
 //! one in use, and with both in place memhooks no longer sees the unmaps: a large buffer that is freed and allocated
 //! again at the same address then hits the old entry and the NIC reads or writes the old physical pages.
@@ -44,7 +44,7 @@ pub(crate) fn configure_mr_cache_monitor(my_pe: usize) {
     let hook_mode = env::var("UCX_MEM_MMAP_HOOK_MODE").ok();
     assert!(
         !configuration_conflicts(
-            cfg!(any(feature = "enable-ucx", feature = "enable-ucx-opt")),
+            cfg!(any(feature = "enable-ucx-basic", feature = "enable-ucx")),
             env::var_os("FI_MR_CACHE_MONITOR").is_some() || env::var_os("FI_MR_CACHE_MAX_COUNT").is_some(),
             events.as_deref(),
             hook_mode.as_deref(),

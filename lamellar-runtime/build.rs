@@ -43,7 +43,7 @@ fn main() {
     // libsharp_coll's directory, when the vendored UCC was built with SHARP.
     #[allow(unused_mut)]
     let mut sharp_libdir: Option<String> = None;
-    #[cfg(feature = "enable-ucx")]
+    #[cfg(feature = "enable-ucx-basic")]
     {
         if let Ok(lamellar_ucx_lib_dir) = env::var("DEP_UCX_ROOT") {
             let lib_path = PathBuf::from(lamellar_ucx_lib_dir).join("lib");
@@ -52,7 +52,7 @@ fn main() {
             lib_paths.push(lib_path.display().to_string());
         } else {
             panic!(
-                "unable to set lamellar-ucx backend, recompile with 'enable-ucx' feature {:?}",
+                "unable to set lamellar-ucx backend, recompile with 'enable-ucx-basic' feature {:?}",
                 env::vars()
             )
         }

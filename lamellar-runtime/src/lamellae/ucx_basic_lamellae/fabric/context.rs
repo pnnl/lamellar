@@ -5,13 +5,14 @@ use std::{
 
 use lamellar_ucx_sys::*;
 
-use crate::lamellae::comm::staging::StagingPool;
-
 use pmi::pmi::Pmi;
 use tracing::{debug, trace};
 
 use super::{error::Error, worker::Worker};
-use crate::lamellae::comm::ucx_staging::{UcxSlabBacking, UcxStagingPool};
+use crate::lamellae::comm::{
+    staging::StagingPool,
+    ucx_staging::{UcxSlabBacking, UcxStagingPool},
+};
 
 /// The configuration for UCP application context.
 #[derive(Debug)]
@@ -21,24 +22,14 @@ pub(crate) struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        // UCX_TLS is left to the user or to UCX's own selection.
-
         let mut handle = MaybeUninit::uninit();
         let status =
             unsafe { ucp_config_read(std::ptr::null(), std::ptr::null(), handle.as_mut_ptr()) };
         Error::from_status(status).unwrap();
-        let handle = unsafe { handle.assume_init() };
 
-        // Small puts are fenced (see `Endpoint::put`); UCX's default fence mode under protocol v2 is a whole-worker
-        // flush, so use the interface-wide `weak` fence unless the user chose a mode.
-        if crate::config().ucx_fence_put_max > 0 && std::env::var_os("UCX_FENCE_MODE").is_none() {
-            let status = unsafe { ucp_config_modify(handle, c"FENCE_MODE".as_ptr(), c"weak".as_ptr()) };
-            if let Err(e) = Error::from_status(status) {
-                debug!("could not set UCX FENCE_MODE=weak: {:?}", e);
-            }
+        Config {
+            handle: unsafe { handle.assume_init() },
         }
-
-        Config { handle }
     }
 }
 
@@ -135,7 +126,7 @@ impl Context {
             let cfg = crate::config();
             let pool_bytes = cfg.rdma_staging_pool.unwrap_or(256 << 20);
             StagingPool::new(
-                "ucx_opt",
+                "ucx",
                 UcxSlabBacking::new(self.handle, pool_bytes),
                 cfg.rdma_staging.unwrap_or(true),
                 cfg.rdma_staging_min.unwrap_or(512),

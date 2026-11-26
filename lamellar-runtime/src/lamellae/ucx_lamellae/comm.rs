@@ -1,7 +1,7 @@
 use crate::{
     config,
     lamellae::{
-        comm::{AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown},
+        comm::{background_progress_due, AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown},
         AllocationType, CollectiveOpKind,
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
@@ -52,7 +52,7 @@ impl UcxComm {
         );
         // println!("rt alloc info: {:?}", alloc_info);
 
-        let ucx_comm = UcxComm {
+        let ucx_basic_comm = UcxComm {
             ucx: ucx.clone(),
             runtime_allocs: RwLock::new(vec![(
                 alloc_info.clone(),
@@ -67,10 +67,10 @@ impl UcxComm {
             get_amt: Arc::new(AtomicUsize::new(0)),
             // get_cnt: Arc::new(AtomicUsize::new(0)),
         };
-        ucx_comm.runtime_allocs.write()[0]
+        ucx_basic_comm.runtime_allocs.write()[0]
             .1
             .init(alloc_info.start().into(), total_mem);
-        ucx_comm
+        ucx_basic_comm
     }
 }
 
@@ -81,6 +81,12 @@ impl CommShutdown for UcxComm {
 impl CommProgress for UcxComm {
     fn flush_all(&self) {
         self.ucx.progress();
+    }
+    /// See [`background_progress_due`].
+    fn background_flush(&self) {
+        if background_progress_due() {
+            self.thread_flush();
+        }
     }
     fn wait_all(&self) {
         self.ucx.wait_all();

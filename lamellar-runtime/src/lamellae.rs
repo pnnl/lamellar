@@ -39,12 +39,12 @@ pub(crate) mod libfabric_safe_basic_lamellae;
 pub(crate) mod libfabric_basic_lamellae;
 #[cfg(feature = "enable-libfabric")]
 pub(crate) mod libfabric_lamellae;
-#[cfg(any(feature = "enable-ucx", feature = "enable-ucx-opt"))]
+#[cfg(any(feature = "enable-ucx-basic", feature = "enable-ucx"))]
 pub(crate) mod ucc;
+#[cfg(feature = "enable-ucx-basic")]
+pub(crate) mod ucx_basic_lamellae;
 #[cfg(feature = "enable-ucx")]
 pub(crate) mod ucx_lamellae;
-#[cfg(feature = "enable-ucx-opt")]
-pub(crate) mod ucx_opt_lamellae;
 
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::LibfabricBasicBuilder;
@@ -52,10 +52,10 @@ use crate::lamellae::libfabric_basic_lamellae::LibfabricBasicBuilder;
 use crate::lamellae::libfabric_lamellae::LibfabricBuilder;
 #[cfg(feature = "enable-libfabric-safe-basic")]
 use libfabric_safe_basic_lamellae::{LibfabricSafeBasic, LibfabricSafeBasicBuilder};
+#[cfg(feature = "enable-ucx-basic")]
+use ucx_basic_lamellae::{UcxBasic, UcxBasicBuilder};
 #[cfg(feature = "enable-ucx")]
 use ucx_lamellae::{Ucx, UcxBuilder};
-#[cfg(feature = "enable-ucx-opt")]
-use ucx_opt_lamellae::{UcxOpt, UcxOptBuilder};
 
 use enum_dispatch::enum_dispatch;
 use std::sync::Arc;
@@ -84,14 +84,14 @@ pub enum Backend {
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric-safe-basic")))]
     /// The LibfabricSafeBasic backend for communication
     LibfabricSafeBasic,
+    #[cfg(feature = "enable-ucx-basic")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "enable-ucx-basic")))]
+    /// The UCX backend for communication
+    UcxBasic,
     #[cfg(feature = "enable-ucx")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-ucx")))]
-    /// The UCX backend for communication
-    Ucx,
-    #[cfg(feature = "enable-ucx-opt")]
-    #[cfg_attr(docsrs, doc(cfg(feature = "enable-ucx-opt")))]
     /// The optimized UCX backend for communication
-    UcxOpt,
+    Ucx,
     /// The Local backend -- intended for single process environments
     Local,
     /// The Shmem backend -- intended for multi process environments single node environments
@@ -136,17 +136,17 @@ impl Default for Backend {
                 panic!("unable to set libfabric-safe-basic backend, recompile with 'enable-libfabric-safe-basic' feature")
             }
 
+            "ucx-basic" => {
+                #[cfg(feature = "enable-ucx-basic")]
+                return Backend::UcxBasic;
+                #[cfg(not(feature = "enable-ucx-basic"))]
+                panic!("unable to set ucx-basic backend, recompile with 'enable-ucx-basic' feature")
+            }
             "ucx" => {
                 #[cfg(feature = "enable-ucx")]
                 return Backend::Ucx;
                 #[cfg(not(feature = "enable-ucx"))]
                 panic!("unable to set ucx backend, recompile with 'enable-ucx' feature")
-            }
-            "ucx-opt" => {
-                #[cfg(feature = "enable-ucx-opt")]
-                return Backend::UcxOpt;
-                #[cfg(not(feature = "enable-ucx-opt"))]
-                panic!("unable to set ucx-opt backend, recompile with 'enable-ucx-opt' feature")
             }
             "shmem" => {
                 return Backend::Shmem;
@@ -321,10 +321,10 @@ pub(crate) enum LamellaeBuilder {
     LibfabricBuilder,
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasicBuilder,
+    #[cfg(feature = "enable-ucx-basic")]
+    UcxBasicBuilder,
     #[cfg(feature = "enable-ucx")]
     UcxBuilder,
-    #[cfg(feature = "enable-ucx-opt")]
-    UcxOptBuilder,
     ShmemBuilder,
     ShmemOptBuilder,
     LocalBuilder,
@@ -364,10 +364,10 @@ pub(crate) enum Lamellae {
     Libfabric,
     #[cfg(feature = "enable-libfabric-safe-basic")]
     LibfabricSafeBasic,
+    #[cfg(feature = "enable-ucx-basic")]
+    UcxBasic,
     #[cfg(feature = "enable-ucx")]
     Ucx,
-    #[cfg(feature = "enable-ucx-opt")]
-    UcxOpt,
     Shmem,
     ShmemOpt,
     Local,
@@ -385,10 +385,10 @@ impl Lamellae {
             Lamellae::Libfabric(libfabric) => libfabric.comm(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(libfabric) => libfabric.comm(),
+            #[cfg(feature = "enable-ucx-basic")]
+            Lamellae::UcxBasic(ucx) => ucx.comm(),
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(ucx) => ucx.comm(),
-            #[cfg(feature = "enable-ucx-opt")]
-            Lamellae::UcxOpt(ucx_opt) => ucx_opt.comm(),
             Lamellae::Shmem(shmem) => shmem.comm(),
             Lamellae::ShmemOpt(shmem_opt) => shmem_opt.comm(),
             Lamellae::Local(local) => local.comm(),
@@ -405,10 +405,10 @@ impl Lamellae {
             Lamellae::Libfabric(libfabric) => libfabric.wait_all_print(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(libfabric) => libfabric.wait_all_print(),
+            #[cfg(feature = "enable-ucx-basic")]
+            Lamellae::UcxBasic(ucx) => ucx.wait_all_print(),
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(ucx) => ucx.wait_all_print(),
-            #[cfg(feature = "enable-ucx-opt")]
-            Lamellae::UcxOpt(ucx_opt) => ucx_opt.wait_all_print(),
             Lamellae::Shmem(shmem) => shmem.wait_all_print(),
             Lamellae::ShmemOpt(shmem_opt) => shmem_opt.wait_all_print(),
             Lamellae::Local(local) => local.wait_all_print(),
@@ -472,10 +472,10 @@ impl LamellaeUtil for Lamellae {
             Lamellae::Libfabric(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
+            #[cfg(feature = "enable-ucx-basic")]
+            Lamellae::UcxBasic(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
-            #[cfg(feature = "enable-ucx-opt")]
-            Lamellae::UcxOpt(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             Lamellae::Shmem(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             Lamellae::ShmemOpt(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
             Lamellae::Local(l) => LamellaeUtil::send_to_pes_async(l, pe, team, data).await,
@@ -492,10 +492,10 @@ impl LamellaeUtil for Lamellae {
             Lamellae::Libfabric(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
+            #[cfg(feature = "enable-ucx-basic")]
+            Lamellae::UcxBasic(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
-            #[cfg(feature = "enable-ucx-opt")]
-            Lamellae::UcxOpt(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             Lamellae::Shmem(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             Lamellae::ShmemOpt(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
             Lamellae::Local(l) => LamellaeUtil::send_vec_to_pe_async(l, pe, data).await,
@@ -512,10 +512,10 @@ impl LamellaeUtil for Lamellae {
             Lamellae::Libfabric(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
+            #[cfg(feature = "enable-ucx-basic")]
+            Lamellae::UcxBasic(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
-            #[cfg(feature = "enable-ucx-opt")]
-            Lamellae::UcxOpt(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             Lamellae::Shmem(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             Lamellae::ShmemOpt(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
             Lamellae::Local(l) => LamellaeUtil::request_new_alloc(l, min_size).await,
@@ -532,10 +532,10 @@ impl LamellaeUtil for Lamellae {
             Lamellae::Libfabric(l) => LamellaeUtil::available_to_send(l, pe),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             Lamellae::LibfabricSafeBasic(l) => LamellaeUtil::available_to_send(l, pe),
+            #[cfg(feature = "enable-ucx-basic")]
+            Lamellae::UcxBasic(l) => LamellaeUtil::available_to_send(l, pe),
             #[cfg(feature = "enable-ucx")]
             Lamellae::Ucx(l) => LamellaeUtil::available_to_send(l, pe),
-            #[cfg(feature = "enable-ucx-opt")]
-            Lamellae::UcxOpt(l) => LamellaeUtil::available_to_send(l, pe),
             Lamellae::Shmem(l) => LamellaeUtil::available_to_send(l, pe),
             Lamellae::ShmemOpt(l) => LamellaeUtil::available_to_send(l, pe),
             Lamellae::Local(l) => LamellaeUtil::available_to_send(l, pe),
@@ -588,10 +588,10 @@ pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> Lamellae
             let domain = config().rofi_domain.clone();
             LamellaeBuilder::LibfabricSafeBasicBuilder(LibfabricSafeBasicBuilder::new(&provider, &domain))
         }
+        #[cfg(feature = "enable-ucx-basic")]
+        Backend::UcxBasic => LamellaeBuilder::UcxBasicBuilder(UcxBasicBuilder::new()),
         #[cfg(feature = "enable-ucx")]
         Backend::Ucx => LamellaeBuilder::UcxBuilder(UcxBuilder::new()),
-        #[cfg(feature = "enable-ucx-opt")]
-        Backend::UcxOpt => LamellaeBuilder::UcxOptBuilder(UcxOptBuilder::new()),
         Backend::Shmem => LamellaeBuilder::ShmemBuilder(ShmemBuilder::new()),
         Backend::ShmemOpt => LamellaeBuilder::ShmemOptBuilder(ShmemOptBuilder::new()),
         Backend::Local => LamellaeBuilder::LocalBuilder(LocalBuilder::new()),

@@ -25,16 +25,16 @@ use zerocopy::IntoBytes;
 pub(crate) struct UcxBuilder {
     my_pe: usize,
     num_pes: usize,
-    ucx_comm: Arc<Comm>,
+    ucx_basic_comm: Arc<Comm>,
 }
 
 impl UcxBuilder {
     pub(crate) fn new() -> UcxBuilder {
-        let ucx_comm: Arc<Comm> = Arc::new(UcxComm::new().into());
+        let ucx_basic_comm: Arc<Comm> = Arc::new(UcxComm::new().into());
         UcxBuilder {
-            my_pe: ucx_comm.my_pe(),
-            num_pes: ucx_comm.num_pes(),
-            ucx_comm: ucx_comm,
+            my_pe: ucx_basic_comm.my_pe(),
+            num_pes: ucx_basic_comm.num_pes(),
+            ucx_basic_comm: ucx_basic_comm,
         }
     }
 }
@@ -49,7 +49,7 @@ impl LamellaeInit for UcxBuilder {
         let ucx = Ucx::new(
             self.my_pe,
             self.num_pes,
-            self.ucx_comm.clone(),
+            self.ucx_basic_comm.clone(),
             scheduler.clone(),
         );
         trace!("created new ucx instance");
@@ -57,12 +57,12 @@ impl LamellaeInit for UcxBuilder {
         trace!("created command queue for ucx");
         let ucx = Arc::new(Lamellae::Ucx(ucx));
         trace!(target: "lamellae_debug", "created Arc<Lamellae::Ucx> instance lamellae cnt: {:?}", Arc::strong_count(&ucx));
-        let ucx_clone = ucx.clone();
+        let ucx_basic_clone = ucx.clone();
         let cq_clone = cq.clone();
         scheduler.submit_long_task(async move {
-            trace!(target: "lamellae_debug", "starting recv_data task for ucx lamellae cnt: {:?}", Arc::strong_count(&ucx_clone));
-            cq_clone.recv_data(ucx_clone.clone()).await;
-            trace!(target: "lamellae_debug", "finished recv_data task for ucx lamellae cnt: {:?}", Arc::strong_count(&ucx_clone));
+            trace!(target: "lamellae_debug", "starting recv_data task for ucx lamellae cnt: {:?}", Arc::strong_count(&ucx_basic_clone));
+            cq_clone.recv_data(ucx_basic_clone.clone()).await;
+            trace!(target: "lamellae_debug", "finished recv_data task for ucx lamellae cnt: {:?}", Arc::strong_count(&ucx_basic_clone));
         });
 
         let cq_clone = cq.clone();
@@ -81,7 +81,7 @@ impl LamellaeInit for UcxBuilder {
 pub(crate) struct Ucx {
     my_pe: usize,
     num_pes: usize,
-    ucx_comm: Arc<Comm>,
+    ucx_basic_comm: Arc<Comm>,
     active: Arc<AtomicU8>,
     cq: Arc<CommandQueue>,
 }
@@ -97,16 +97,16 @@ impl std::fmt::Debug for Ucx {
 }
 
 impl Ucx {
-    fn new(my_pe: usize, num_pes: usize, ucx_comm: Arc<Comm>, scheduler: Arc<Scheduler>) -> Ucx {
+    fn new(my_pe: usize, num_pes: usize, ucx_basic_comm: Arc<Comm>, scheduler: Arc<Scheduler>) -> Ucx {
         // println!("my_pe {:?} num_pes {:?}",my_pe,num_pes);
         let active = Arc::new(AtomicU8::new(CmdQStatus::Active as u8));
         Ucx {
             my_pe: my_pe,
             num_pes: num_pes,
-            ucx_comm: ucx_comm.clone(),
+            ucx_basic_comm: ucx_basic_comm.clone(),
             active: active.clone(),
             cq: Arc::new(CommandQueue::new(
-                ucx_comm, scheduler, my_pe, num_pes, active,
+                ucx_basic_comm, scheduler, my_pe, num_pes, active,
             )),
         }
     }
@@ -117,7 +117,7 @@ impl Ucx {
         self.cq.wait_all_print();
     }
     pub(crate) fn comm(&self) -> &Comm {
-        &self.ucx_comm
+        &self.ucx_basic_comm
     }
 }
 
@@ -146,7 +146,7 @@ impl LamellaeShutdown for Ucx {
             .store(CmdQStatus::Panic as u8, Ordering::Relaxed);
     }
     fn force_deinit(&self) {
-        self.ucx_comm.force_shutdown();
+        self.ucx_basic_comm.force_shutdown();
     }
 }
 
@@ -194,7 +194,7 @@ impl Ser for Ucx {
     ) -> Result<SerializedData, anyhow::Error> {
         let header_size = SERIALIZE_HEADER_LEN;
         let mut ser_data =
-            SerializedData::new(self.ucx_comm.clone(), header_size + serialized_size)?;
+            SerializedData::new(self.ucx_basic_comm.clone(), header_size + serialized_size)?;
         ser_data
             .header_as_bytes_mut()
             .copy_from_slice(header.as_bytes()); //fixed-size zerocopy header

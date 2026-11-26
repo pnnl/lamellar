@@ -162,7 +162,7 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
         feature = "enable-libfabric-safe-basic",
         feature = "enable-libfabric-basic",
         feature = "enable-libfabric",
-        feature = "enable-ucx-opt"
+        feature = "enable-ucx"
     ))]
     pub(crate) fn is_registered(&self) -> bool {
         match self {

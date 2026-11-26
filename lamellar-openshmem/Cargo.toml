@@ -35,13 +35,13 @@ libfabric = ["lamellar/enable-libfabric-safe-basic", "lamellar/with-pmix", "lame
 # libfabric as libfabric.so: required to build the libshmem.so cdylib (the static vendored objects
 # carry versioned symbols that cannot be linked into a shared library).
 libfabric-shared = ["libfabric", "dep:ofi-shared"]
-ucx = ["lamellar/enable-ucx", "lamellar/with-pmix", "lamellar/vendored-pmi"]
+ucx = ["lamellar/enable-ucx-basic", "lamellar/with-pmix", "lamellar/vendored-pmi"]
 # UCX as shared libraries: the libucp.so family can then be shared with other UCX clients in the same process tree
 # (for example to run Open MPI's OSHMEM on the very same UCX build) and copied next to libshmem.so.
 ucx-shared = ["ucx", "dep:ucx-sys-shared"]
 # The runtime's optimized UCX lamellae (ticketed completion, per-endpoint epoch flush, worker sharding). Select it at
 # run time with LAMELLAR_BACKEND=ucx-opt. Can be combined with ucx-shared.
-ucx-opt = ["lamellar/enable-ucx-opt", "lamellar/with-pmix", "lamellar/vendored-pmi"]
+ucx-opt = ["lamellar/enable-ucx", "lamellar/with-pmix", "lamellar/vendored-pmi"]
 # The runtime's optimized shared-memory lamellae (single node). Select it at run time with LAMELLAR_BACKEND=shmem-opt;
 # the shim turns on the runtime's external-memory registration for it (globals as remote targets).
 # with-pmix/vendored-pmi give the single-node lamellae a PMIx client, so under prterun they get their rank, size and job id

@@ -15,7 +15,7 @@ pub fn configure_libfabric_launch_env(command: &mut Command, backend: &str) {
     configure_with(
         command,
         backend,
-        cfg!(any(feature = "enable-ucx", feature = "enable-ucx-opt")),
+        cfg!(any(feature = "enable-ucx-basic", feature = "enable-ucx")),
         |name| std::env::var_os(name),
         node_total_memory_bytes,
     );
@@ -152,7 +152,7 @@ mod tests {
             assert_eq!(value(&command, "FI_UNIVERSE"), None);
             assert_eq!(value(&command, "FI_UNIVERSE_SIZE"), None);
         }
-        assert_eq!(configured("ucx", true, &[]).get_envs().count(), 0);
+        assert_eq!(configured("ucx-basic", true, &[]).get_envs().count(), 0);
     }
 
     #[test]

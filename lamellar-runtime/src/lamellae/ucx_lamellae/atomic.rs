@@ -97,11 +97,10 @@ impl<T: Remote + Send + 'static> Future for UcxAtomicFuture<T> {
         }
         let this = self.project();
         if let Some(request) = this.request.as_mut() {
-            match request.poll_wait() {
-                Poll::Pending => {
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
-                }
+            match request.poll_wait(cx) {
+                // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
+                // lock, and otherwise trusts the ticket's registered waker.
+                Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic op failed: {:?}", e),
             }
@@ -191,11 +190,10 @@ impl<T: Remote + Send + 'static> Future for UcxAtomicFetchFuture<T> {
         }
         let this = self.project();
         if let Some(request) = this.request.as_mut() {
-            match request.poll_wait() {
-                Poll::Pending => {
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
-                }
+            match request.poll_wait(cx) {
+                // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
+                // lock, and otherwise trusts the ticket's registered waker.
+                Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic fetch op failed: {:?}", e),
             }
@@ -284,11 +282,10 @@ impl<T: Remote + Send + PartialEq + 'static> Future for UcxAtomicCompareExchange
         }
         let this = self.project();
         if let Some(request) = this.request.as_mut() {
-            match request.poll_wait() {
-                Poll::Pending => {
-                    cx.waker().wake_by_ref();
-                    return Poll::Pending;
-                }
+            match request.poll_wait(cx) {
+                // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
+                // lock, and otherwise trusts the ticket's registered waker.
+                Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic compare exchange failed: {:?}", e),
             }

@@ -17,9 +17,9 @@ use crate::{
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
 
-use super::comm::{UcxOptComm, HEAP_SIZE};
+use super::comm::{UcxBasicComm, HEAP_SIZE};
 
-impl CommMem for UcxOptComm {
+impl CommMem for UcxBasicComm {
     //#[tracing::instrument(skip(self), level = "debug")]
     fn alloc(
         &self,
@@ -34,7 +34,7 @@ impl CommMem for UcxOptComm {
         // }
         trace!("new fabric alloc: {:?}", inner_alloc);
         let comm_alloc = CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::UcxOptAlloc(inner_alloc)),
+            inner_alloc: Arc::new(CommAllocInner::UcxBasicAlloc(inner_alloc)),
             // alloc_type: CommAllocType::Fabric,
         };
 
@@ -45,7 +45,7 @@ impl CommMem for UcxOptComm {
     fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<CommAlloc> {
         let inner_alloc = self.ucx.register_external(ptr, len)?;
         Ok(CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::UcxOptAlloc(inner_alloc)),
+            inner_alloc: Arc::new(CommAllocInner::UcxBasicAlloc(inner_alloc)),
         })
     }
 
@@ -77,7 +77,7 @@ impl CommMem for UcxOptComm {
                 // }
 
                 return Ok(CommAlloc {
-                    inner_alloc: Arc::new(CommAllocInner::UcxOptAlloc(alloc_new)),
+                    inner_alloc: Arc::new(CommAllocInner::UcxBasicAlloc(alloc_new)),
                     // alloc_type: CommAllocType::RtHeap,
                 });
             }
@@ -121,7 +121,7 @@ impl CommMem for UcxOptComm {
         if let Ok(alloc) = self.alloc(size, AllocationType::Global, 0) {
             // println!("addr: {:x} - {:x}",addr, addr+size);
 
-            if let CommAllocInner::UcxOptAlloc(inner_alloc) = alloc.inner_alloc.as_ref() {
+            if let CommAllocInner::UcxBasicAlloc(inner_alloc) = alloc.inner_alloc.as_ref() {
                 let mut new_alloc = BTreeAlloc::new("ucx_c_mem".to_string());
                 new_alloc.init(inner_alloc.start(), size);
                 self.runtime_allocs
@@ -181,7 +181,7 @@ impl CommMem for UcxOptComm {
         for (inner_alloc, alloc) in self.runtime_allocs.read().iter() {
             if let Some(size) = alloc.find(addr) {
                 let comm_alloc = CommAlloc {
-                    inner_alloc: Arc::new(CommAllocInner::UcxOptAlloc(
+                    inner_alloc: Arc::new(CommAllocInner::UcxBasicAlloc(
                         inner_alloc
                             .sub_alloc(addr - inner_alloc.start(), size)?
                             .as_rt_alloc(alloc.clone())?,
@@ -207,7 +207,7 @@ impl CommMem for UcxOptComm {
         trace!("get_alloc: {:?}", addr);
         if let Ok(inner_alloc) = self.ucx.get_alloc_from_start_addr(addr) {
             return Ok(CommAlloc {
-                inner_alloc: Arc::new(CommAllocInner::UcxOptAlloc(inner_alloc)),
+                inner_alloc: Arc::new(CommAllocInner::UcxBasicAlloc(inner_alloc)),
                 // alloc_type: CommAllocType::Fabric,
             });
         }
@@ -216,7 +216,7 @@ impl CommMem for UcxOptComm {
         for (inner_alloc, alloc) in allocs.iter() {
             if let Some(size) = alloc.find(addr.0) {
                 return Ok(CommAlloc {
-                    inner_alloc: Arc::new(CommAllocInner::UcxOptAlloc(
+                    inner_alloc: Arc::new(CommAllocInner::UcxBasicAlloc(
                         inner_alloc.sub_alloc(addr.0, size)?,
                     )),
                     // alloc_type: CommAllocType::RtHeap,

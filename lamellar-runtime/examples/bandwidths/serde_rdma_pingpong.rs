@@ -284,7 +284,7 @@ fn send(
 /// that many payload bytes (local-only reads, no RDMA op, no AM). Uses
 /// `read_volatile` per byte (same idiom as this codebase's own magic-value
 /// polling in `command_queues_*_eager.rs` and the UCX barrier in
-/// `ucx_lamellae/fabric.rs`) -- a plain slice read here would let the
+/// `ucx_basic_lamellae/fabric.rs`) -- a plain slice read here would let the
 /// optimizer treat the memory as loop-invariant (nothing in this thread
 /// writes it) and hoist the load, so the poll would never observe the remote
 /// RDMA write.

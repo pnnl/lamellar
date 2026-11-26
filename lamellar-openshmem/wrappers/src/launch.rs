@@ -395,7 +395,7 @@ mod tests {
         for b in ["shmem", "shmem-opt", "local"] {
             assert!(is_single_node(b), "{b}");
         }
-        for b in ["", "ucx", "ucx-opt", "libfabric-safe-basic", "libfabric", "rofi"] {
+        for b in ["", "ucx-basic", "ucx", "libfabric-safe-basic", "libfabric", "rofi"] {
             assert!(!is_single_node(b), "{b}");
         }
     }

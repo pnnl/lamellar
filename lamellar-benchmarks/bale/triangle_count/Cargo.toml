@@ -21,5 +21,5 @@ benchmark_record = { path = "../benchmark_record" }
 [features]
 benchmark-record = ["benchmark_record/benchmark-record"]
 ofi = ["lamellar/enable-libfabric-safe-basic"]
-ucx = ["lamellar/enable-ucx"]
+ucx = ["lamellar/enable-ucx-basic"]
 rofi-c = ["lamellar/enable-rofi-c"]

@@ -13,7 +13,7 @@ use super::{
     SerializedData, SERIALIZE_HEADER_LEN,
 };
 use crate::{config, env_var::HeapMode, lamellar_arch::LamellarArchRT, scheduler::Scheduler};
-use comm::UcxOptComm;
+use comm::UcxBasicComm;
 
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
@@ -22,47 +22,47 @@ use std::sync::Arc;
 use tracing::trace;
 use zerocopy::IntoBytes;
 
-pub(crate) struct UcxOptBuilder {
+pub(crate) struct UcxBasicBuilder {
     my_pe: usize,
     num_pes: usize,
-    ucx_comm: Arc<Comm>,
+    ucx_basic_comm: Arc<Comm>,
 }
 
-impl UcxOptBuilder {
-    pub(crate) fn new() -> UcxOptBuilder {
-        let ucx_comm: Arc<Comm> = Arc::new(UcxOptComm::new().into());
-        UcxOptBuilder {
-            my_pe: ucx_comm.my_pe(),
-            num_pes: ucx_comm.num_pes(),
-            ucx_comm: ucx_comm,
+impl UcxBasicBuilder {
+    pub(crate) fn new() -> UcxBasicBuilder {
+        let ucx_basic_comm: Arc<Comm> = Arc::new(UcxBasicComm::new().into());
+        UcxBasicBuilder {
+            my_pe: ucx_basic_comm.my_pe(),
+            num_pes: ucx_basic_comm.num_pes(),
+            ucx_basic_comm: ucx_basic_comm,
         }
     }
 }
 
-impl LamellaeInit for UcxOptBuilder {
+impl LamellaeInit for UcxBasicBuilder {
     fn init_fabric(&mut self) -> (usize, usize) {
         (self.my_pe, self.num_pes)
     }
     fn init_lamellae(&mut self, scheduler: Arc<Scheduler>) -> Arc<Lamellae> {
         // blocking collective waits keep serving incoming messages when the PE has a single thread (see lamellae/comm.rs)
         crate::lamellae::comm::install_blocking_progress(&scheduler);
-        let ucx = UcxOpt::new(
+        let ucx = UcxBasic::new(
             self.my_pe,
             self.num_pes,
-            self.ucx_comm.clone(),
+            self.ucx_basic_comm.clone(),
             scheduler.clone(),
         );
         trace!("created new ucx instance");
         let cq = ucx.cq();
         trace!("created command queue for ucx");
-        let ucx = Arc::new(Lamellae::UcxOpt(ucx));
-        trace!(target: "lamellae_debug", "created Arc<Lamellae::UcxOpt> instance lamellae cnt: {:?}", Arc::strong_count(&ucx));
-        let ucx_clone = ucx.clone();
+        let ucx = Arc::new(Lamellae::UcxBasic(ucx));
+        trace!(target: "lamellae_debug", "created Arc<Lamellae::UcxBasic> instance lamellae cnt: {:?}", Arc::strong_count(&ucx));
+        let ucx_basic_clone = ucx.clone();
         let cq_clone = cq.clone();
         scheduler.submit_long_task(async move {
-            trace!(target: "lamellae_debug", "starting recv_data task for ucx lamellae cnt: {:?}", Arc::strong_count(&ucx_clone));
-            cq_clone.recv_data(ucx_clone.clone()).await;
-            trace!(target: "lamellae_debug", "finished recv_data task for ucx lamellae cnt: {:?}", Arc::strong_count(&ucx_clone));
+            trace!(target: "lamellae_debug", "starting recv_data task for ucx lamellae cnt: {:?}", Arc::strong_count(&ucx_basic_clone));
+            cq_clone.recv_data(ucx_basic_clone.clone()).await;
+            trace!(target: "lamellae_debug", "finished recv_data task for ucx lamellae cnt: {:?}", Arc::strong_count(&ucx_basic_clone));
         });
 
         let cq_clone = cq.clone();
@@ -78,35 +78,35 @@ impl LamellaeInit for UcxOptBuilder {
     }
 }
 
-pub(crate) struct UcxOpt {
+pub(crate) struct UcxBasic {
     my_pe: usize,
     num_pes: usize,
-    ucx_comm: Arc<Comm>,
+    ucx_basic_comm: Arc<Comm>,
     active: Arc<AtomicU8>,
     cq: Arc<CommandQueue>,
 }
 
-impl std::fmt::Debug for UcxOpt {
+impl std::fmt::Debug for UcxBasic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "UcxOpt {{ my_pe: {}, num_pes: {},  active: {:?} }}",
+            "UcxBasic {{ my_pe: {}, num_pes: {},  active: {:?} }}",
             self.my_pe, self.num_pes, self.active,
         )
     }
 }
 
-impl UcxOpt {
-    fn new(my_pe: usize, num_pes: usize, ucx_comm: Arc<Comm>, scheduler: Arc<Scheduler>) -> UcxOpt {
+impl UcxBasic {
+    fn new(my_pe: usize, num_pes: usize, ucx_basic_comm: Arc<Comm>, scheduler: Arc<Scheduler>) -> UcxBasic {
         // println!("my_pe {:?} num_pes {:?}",my_pe,num_pes);
         let active = Arc::new(AtomicU8::new(CmdQStatus::Active as u8));
-        UcxOpt {
+        UcxBasic {
             my_pe: my_pe,
             num_pes: num_pes,
-            ucx_comm: ucx_comm.clone(),
+            ucx_basic_comm: ucx_basic_comm.clone(),
             active: active.clone(),
             cq: Arc::new(CommandQueue::new(
-                ucx_comm, scheduler, my_pe, num_pes, active,
+                ucx_basic_comm, scheduler, my_pe, num_pes, active,
             )),
         }
     }
@@ -117,11 +117,11 @@ impl UcxOpt {
         self.cq.wait_all_print();
     }
     pub(crate) fn comm(&self) -> &Comm {
-        &self.ucx_comm
+        &self.ucx_basic_comm
     }
 }
 
-impl LamellaeShutdown for UcxOpt {
+impl LamellaeShutdown for UcxBasic {
     fn shutdown(&self) {
         // println!("ucx Lamellae shuting down");
         let _ = self.active.compare_exchange(
@@ -146,11 +146,11 @@ impl LamellaeShutdown for UcxOpt {
             .store(CmdQStatus::Panic as u8, Ordering::Relaxed);
     }
     fn force_deinit(&self) {
-        self.ucx_comm.force_shutdown();
+        self.ucx_basic_comm.force_shutdown();
     }
 }
 
-impl LamellaeUtil for UcxOpt {
+impl LamellaeUtil for UcxBasic {
     async fn send_to_pes_async(
         &self,
         pe: Option<usize>,
@@ -186,7 +186,7 @@ impl LamellaeUtil for UcxOpt {
     }
 }
 
-impl Ser for UcxOpt {
+impl Ser for UcxBasic {
     fn serialize_header(
         &self,
         header: SerializeHeader,
@@ -194,7 +194,7 @@ impl Ser for UcxOpt {
     ) -> Result<SerializedData, anyhow::Error> {
         let header_size = SERIALIZE_HEADER_LEN;
         let mut ser_data =
-            SerializedData::new(self.ucx_comm.clone(), header_size + serialized_size)?;
+            SerializedData::new(self.ucx_basic_comm.clone(), header_size + serialized_size)?;
         ser_data
             .header_as_bytes_mut()
             .copy_from_slice(header.as_bytes()); //fixed-size zerocopy header

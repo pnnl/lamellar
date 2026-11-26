@@ -31,8 +31,8 @@ rust-version = "1.100"
 
 [workspace.dependencies]
 lamellar = { version = "0.8.0", features = [
+    "enable-ucx-basic",
     "enable-ucx",
-    "enable-ucx-opt",
     "enable-libfabric-safe-basic",
     "enable-rofi-c-pmix",
     "enable-libfabric-basic",

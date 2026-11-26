@@ -9,18 +9,18 @@ use crate::config;
 use crate::lamellae::CollectiveOpKind;
 use context::Context;
 use endpoint::Endpoint;
-pub(crate) use endpoint::UcxOptRequest;
-pub(crate) use crate::lamellae::comm::ucx_staging::{GetWait, StagedGet, UcxSlabBacking, UcxStagingWait};
+pub(crate) use endpoint::UcxBasicRequest;
 use crate::lamellae::comm::staging::Try as StagingTry;
-use memory_region::{MemoryHandle, MemoryHandleInner, RKey, RemoteAddressInfo, SLOT_TOKEN_BYTES};
-pub(crate) use worker::Worker;
-use worker::FlushState;
+pub(crate) use crate::lamellae::comm::ucx_staging::{GetWait, StagedGet, UcxSlabBacking, UcxStagingWait};
+use endpoint::ATOMIC_PUT_TMP;
+use memory_region::{MemoryHandle, MemoryHandleInner, RemoteAddressInfo, SLOT_TOKEN_BYTES};
+use worker::{FlushState, Worker};
 
 use crate::{
     lamellae::{
         collective::{AllReduceOp, RootOrSliceMut, RootSrcOrSliceMut, RootSrcSliceOrNone},
         comm::alloc::*,
-        ucx_opt_lamellae::ucc::{self, Error, UccContext, UccRequest, UccTeam},
+        ucx_basic_lamellae::ucc::{self, Error, UccContext, UccRequest, UccTeam},
         AllocError, AllocResult, AllocationType, AtomicOp, CommAlloc, CommAllocAddr,
         CommAllocInner, FabricError,
     },
@@ -39,6 +39,7 @@ use std::ffi::c_void;
 use lamellar_ucx_sys::ucp_atomic_op_t;
 
 use std::{
+    collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         Arc, Mutex,
@@ -47,42 +48,18 @@ use std::{
 };
 use tracing::{debug, trace};
 
-/// Worker index for a target PE. A plain `pe % shards` degenerates when PE ids have structure
-/// (e.g. round-robin placement puts every remote PE at an odd id, so an even shard count would
-/// leave half the workers idle); a multiplicative hash spreads them regardless of layout.
-#[inline]
-fn pe_shard(pe: usize, shards: usize) -> usize {
-    (((pe as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 33) as usize) % shards
-}
-
-/// Upper bound on `LAMELLAR_UCX_WORKERS`; keeps `AllocFlushState` a small `Copy` type.
-pub(crate) const MAX_SHARDS: usize = 16;
-
-/// Workers per PE when `LAMELLAR_UCX_WORKERS` is unset: one per executor thread, at most this many.
-/// More workers than this lost bandwidth on large puts and remote-atomic rate in the scaling sweeps
-/// (every worker connects to every PE), except for one PE per node with many threads, which can set
-/// `LAMELLAR_UCX_WORKERS` explicitly.
-const DEFAULT_MAX_WORKERS: usize = 4;
-
-/// One UCX worker plus its endpoints to every PE's matching worker (`endpoints[pe]`).
-#[derive(Clone)]
-pub(crate) struct Shard {
-    pub(crate) worker: Arc<Worker>,
-    pub(crate) endpoints: Vec<Arc<Endpoint>>,
-}
-
-pub(crate) struct UcxOptBarrier {
+pub(crate) struct UcxBasicBarrier {
     counter: AtomicUsize,
     sub_counter: AtomicU32,
     num_pes: usize,
     my_pe: usize,
-    buffer: UcxOptAlloc,
-    sub_buffer: UcxOptAlloc,
+    buffer: UcxBasicAlloc,
+    sub_buffer: UcxBasicAlloc,
     sub_last_seen: Mutex<Vec<u32>>,
 }
 
-impl UcxOptBarrier {
-    fn new(num_pes: usize, my_pe: usize, buffer: UcxOptAlloc) -> Self {
+impl UcxBasicBarrier {
+    fn new(num_pes: usize, my_pe: usize, buffer: UcxBasicAlloc) -> Self {
         trace!(target: "ucx", "PE {} creating barrier with num_pes: {}", my_pe, num_pes);
         let sub_buffer_size = std::mem::size_of::<u32>() * num_pes * 2;
 
@@ -94,7 +71,7 @@ impl UcxOptBarrier {
         let sub_buffer = buffer
             .sub_alloc(full_buffer_size, sub_buffer_size)
             .expect("Failed to create sub buffer for barrier");
-        UcxOptBarrier {
+        UcxBasicBarrier {
             counter: AtomicUsize::new(1),
             sub_counter: AtomicU32::new(1),
             num_pes,
@@ -153,7 +130,7 @@ impl UcxOptBarrier {
                     break;
                 }
 
-                barrier_alloc.progress_all();
+                barrier_alloc.worker.progress();
                 std::thread::yield_now();
             }
         }
@@ -203,7 +180,7 @@ impl UcxOptBarrier {
                 let barrier_vec = unsafe { barrier_alloc.as_mut_slice::<usize>() };
 
                 while my_barrier > barrier_vec[round * n + i - 1] {
-                    barrier_alloc.progress_all();
+                    barrier_alloc.worker.progress();
                     std::thread::yield_now();
                 }
             }
@@ -215,7 +192,7 @@ impl UcxOptBarrier {
     }
 }
 
-pub(crate) struct UcxOptWorld {
+pub(crate) struct UcxBasicWorld {
     pmi: Arc<dyn Pmi>,
     pub(crate) my_pe: usize,
     pub(crate) num_pes: usize,
@@ -228,17 +205,15 @@ pub(crate) struct UcxOptWorld {
     context: Arc<Context>,
     worker: Arc<Worker>,
     endpoints: Vec<Arc<Endpoint>>,
-    /// Shards 1..K (empty with one worker); shard 0 is `worker`/`endpoints` above.
-    extra_shards: Arc<Vec<Shard>>,
-    mem_handles: Arc<Mutex<Vec<UcxOptAlloc>>>,
-    remote_keys: Arc<Mutex<Vec<(UcxOptAlloc, Vec<Option<RemoteAddressInfo>>)>>>,
+    mem_handles: Arc<Mutex<Vec<UcxBasicAlloc>>>,
+    remote_keys: Arc<Mutex<Vec<(UcxBasicAlloc, HashMap<usize, RemoteAddressInfo>)>>>,
     ucc_context: Option<Arc<UccContext>>,
     ucc_world_team: Option<Arc<UccTeam>>,
-    exchange_buffer: Option<UcxOptAlloc>,
-    barrier: Option<Arc<Mutex<UcxOptBarrier>>>,
-    ucc_world_buffer: Option<Arc<UcxOptAlloc>>,
+    exchange_buffer: Option<UcxBasicAlloc>,
+    barrier: Option<Arc<Mutex<UcxBasicBarrier>>>,
+    ucc_world_buffer: Option<Arc<UcxBasicAlloc>>,
     /// Guards `final_teardown` so it runs exactly once no matter who calls
-    /// it: UcxOptComm::drop calls it explicitly (on a known-good thread), and
+    /// it: UcxBasicComm::drop calls it explicitly (on a known-good thread), and
     /// Drop::drop below calls it too as a fallback. PMI barrier calls are
     /// not safe from an arbitrary OS thread, and Rust's implicit Arc-drop
     /// can run on any thread.
@@ -248,9 +223,9 @@ pub(crate) struct UcxOptWorld {
 #[cfg(feature = "enable-on-node-shmem")]
 static UCX_SHMEM_ALLOC_ID: AtomicUsize = AtomicUsize::new(0);
 
-impl std::fmt::Debug for UcxOptWorld {
+impl std::fmt::Debug for UcxBasicWorld {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        f.debug_struct("UcxOptWorld")
+        f.debug_struct("UcxBasicWorld")
             .field("my_pe", &self.my_pe)
             .field("num_pes", &self.num_pes)
             .finish()
@@ -258,7 +233,7 @@ impl std::fmt::Debug for UcxOptWorld {
 }
 
 #[lamellar_prof::prof]
-impl UcxOptWorld {
+impl UcxBasicWorld {
     pub(crate) fn new() -> Self {
         let my_pmi = Arc::new(
             PmiBuilder::init()
@@ -269,31 +244,14 @@ impl UcxOptWorld {
                 .unwrap(),
         );
         let context = Context::new(my_pmi.clone()).unwrap();
-        let num_workers = config()
-            .ucx_workers
-            .unwrap_or_else(|| config().threads.clamp(1, DEFAULT_MAX_WORKERS))
-            .clamp(1, MAX_SHARDS);
-        let workers = (0..num_workers)
-            .map(|_| context.create_worker().unwrap())
-            .collect::<Vec<_>>();
-        let worker = workers[0].clone();
+        let worker = context.create_worker().unwrap();
 
-        let all_addresses = Worker::exchange_addresses(&workers, my_pmi.clone()).unwrap();
-        let mut shards = workers
+        let addresses = worker.exchange_address(my_pmi.clone()).unwrap();
+
+        let endpoints = addresses
             .iter()
-            .zip(all_addresses.iter())
-            .map(|(w, addrs)| Shard {
-                worker: w.clone(),
-                endpoints: addrs
-                    .iter()
-                    .map(|a| Endpoint::new(w.clone(), a).unwrap())
-                    .collect::<Vec<_>>(),
-            })
+            .map(|a| Endpoint::new(worker.clone(), a).unwrap())
             .collect::<Vec<_>>();
-        drop(workers);
-        let shard0 = shards.remove(0);
-        let endpoints = shard0.endpoints;
-        let extra_shards = Arc::new(shards);
 
         let my_pe = my_pmi.rank();
         let num_pes = my_pmi.ranks().len();
@@ -324,7 +282,6 @@ impl UcxOptWorld {
             true,
             &context,
             &endpoints,
-            &extra_shards,
             &worker,
             my_pmi.clone(),
             num_pes,
@@ -340,14 +297,12 @@ impl UcxOptWorld {
         )
         .unwrap();
 
-        Self::warmup_peer_puts(&worker, &extra_shards, &exchange_buffer, my_pe, num_pes);
-        Self::warmup_peer_atomics(&worker, &extra_shards, &exchange_buffer, my_pe, num_pes);
+        Self::warmup_peer_puts(&worker, &exchange_buffer, my_pe, num_pes);
 
         let barrier_buffer = Self::initial_alloc(
             false,
             &context,
             &endpoints,
-            &extra_shards,
             &worker,
             my_pmi.clone(),
             num_pes,
@@ -365,7 +320,7 @@ impl UcxOptWorld {
 
         // Self::warmup_peer_puts( &worker, &barrier_buffer, my_pe, num_pes);
 
-        let mut world = UcxOptWorld {
+        let mut world = UcxBasicWorld {
             pmi: my_pmi.clone(),
             my_pe,
             num_pes,
@@ -378,13 +333,12 @@ impl UcxOptWorld {
             context,
             worker,
             endpoints,
-            extra_shards,
             mem_handles,
             remote_keys,
             ucc_context: None,
             ucc_world_team: None,
             exchange_buffer: Some(exchange_buffer),
-            barrier: Some(Arc::new(Mutex::new(UcxOptBarrier::new(
+            barrier: Some(Arc::new(Mutex::new(UcxBasicBarrier::new(
                 num_pes,
                 my_pe,
                 barrier_buffer,
@@ -396,15 +350,11 @@ impl UcxOptWorld {
             .barrier(false)
             .expect("Failed to perform barrier after initial allocations");
 
-        let mut ucc_alloc = world.alloc(
+        let alloc = Arc::new(world.alloc(
             config().ucc_oob_init_buffer_size * world.num_pes,
             8,
             AllocationType::Global,
-        );
-        // UCC's OOB allgather puts data then a flag to the same peer and relies on their order,
-        // so it must stay on a single endpoint.
-        ucc_alloc.pinned = true;
-        let alloc = Arc::new(ucc_alloc);
+        ));
         world.ucc_world_buffer = Some(alloc.clone());
 
         unsafe { alloc.as_mut_slice().iter_mut().for_each(|x| *x = u8::MAX) };
@@ -433,78 +383,19 @@ impl UcxOptWorld {
     // Found this was necessary in the offchance that the first call to a intranode PE
     // happened simultaneously (in a MT environment) with other operations like progress or flush
     // if this becomes a bottleneck it may be sufficient to just do a put to each node instead of each PE, but for now we will do it to each PE to be safe
-    // With K workers every shard is warmed separately (each has its own endpoints and lanes).
-    fn warmup_flush_all(worker: &Arc<Worker>, extra: &Arc<Vec<Shard>>, shard: usize) {
-        // Flush the shard being warmed while progressing EVERY shard: a peer that is still
-        // warming shard j needs this PE to keep progressing shard j even after this PE has
-        // moved on to a later shard.
-        let target = if shard == 0 { worker } else { &extra[shard - 1].worker };
-        let mut state = FlushState::default();
-        loop {
-            worker.try_progress(32);
-            for s in extra.iter() {
-                s.worker.try_progress(32);
+    fn warmup_peer_puts(worker: &Arc<Worker>, buffer: &UcxBasicAlloc, my_pe: usize, num_pes: usize) {
+        for pe in 0..num_pes {
+            if pe == my_pe {
+                continue;
             }
-            match target.poll_wait_all(&mut state) {
-                Poll::Ready(res) => {
-                    res.expect("Failed final worker flush after UCX warm-up");
-                    break;
-                }
-                Poll::Pending => std::thread::yield_now(),
+            unsafe {
+                buffer.put_inner(pe, 0, std::slice::from_ref(&my_pe), false, false);
             }
         }
-    }
 
-    fn warmup_peer_puts(
-        worker: &Arc<Worker>,
-        extra: &Arc<Vec<Shard>>,
-        buffer: &UcxOptAlloc,
-        my_pe: usize,
-        num_pes: usize,
-    ) {
-        // The point of this warm-up is to make UCX wire up the put lane to every peer before any concurrent progress / flush
-        // can race with a lazy wire-up.  `put_inner_on` takes the same-node shortcut (a plain memory copy) when the buffer has
-        // same-node bases, which would leave the lanes to same-node peers unwired; use a view of the buffer without them.
-        #[cfg(feature = "enable-on-node-shmem")]
-        let network_view = buffer.without_same_node();
-        #[cfg(feature = "enable-on-node-shmem")]
-        let buffer = &network_view;
-        for shard in 0..=extra.len() {
-            for pe in 0..num_pes {
-                if pe == my_pe {
-                    continue;
-                }
-                unsafe {
-                    buffer.put_inner_on(shard, pe, 0, std::slice::from_ref(&my_pe), false, false, false);
-                }
-            }
-            Self::warmup_flush_all(worker, extra, shard);
-        }
-    }
-
-    // Mirrors warmup_peer_puts above, but for the AMO path: UCX wires up a lane the first
-    // time it's actually used, independent of whether other lanes on the same endpoint are
-    // already wired up. warmup_peer_puts only ever forces PUT (RMA) wireup, so the first real
-    // atomic op on an endpoint -- e.g. AtomicArray's "Write" path firing a batch of concurrent
-    // atomic_swap calls from many worker threads during wait_all -- was still that same unsafe
-    // "first call raced with concurrent progress/flush" scenario, just for the AMO lane instead.
-    fn warmup_peer_atomics(
-        worker: &Arc<Worker>,
-        extra: &Arc<Vec<Shard>>,
-        buffer: &UcxOptAlloc,
-        my_pe: usize,
-        num_pes: usize,
-    ) {
-        for shard in 0..=extra.len() {
-            for pe in 0..num_pes {
-                if pe == my_pe {
-                    continue;
-                }
-                let mut op = AtomicOp::Write(Box::pin(my_pe));
-                buffer.inner_atomic_op_on::<usize>(shard, pe, 0, false, &mut op, false);
-            }
-            Self::warmup_flush_all(worker, extra, shard);
-        }
+        worker
+            .wait_all()
+            .expect("Failed final worker flush after UCX warm-up puts");
     }
 
     pub(crate) fn atomic_avail<T: 'static>(&self) -> bool {
@@ -626,7 +517,6 @@ impl UcxOptWorld {
         exchange_buffer: bool,
         context: &Arc<Context>,
         endpoints: &Vec<Arc<Endpoint>>,
-        extra_shards: &Arc<Vec<Shard>>,
         worker: &Arc<Worker>,
         pmi: Arc<dyn Pmi>,
         num_pes: usize,
@@ -634,9 +524,9 @@ impl UcxOptWorld {
         #[cfg(feature = "enable-on-node-shmem")] same_node_pes: &Vec<bool>,
         #[cfg(feature = "enable-on-node-shmem")] disable_on_node_shmem: bool,
         #[cfg(feature = "enable-on-node-shmem")] job_id: usize,
-        mem_handles: Arc<Mutex<Vec<UcxOptAlloc>>>,
-        remote_keys: Arc<Mutex<Vec<(UcxOptAlloc, Vec<Option<RemoteAddressInfo>>)>>>,
-    ) -> AllocResult<UcxOptAlloc> {
+        mem_handles: Arc<Mutex<Vec<UcxBasicAlloc>>>,
+        remote_keys: Arc<Mutex<Vec<(UcxBasicAlloc, HashMap<usize, RemoteAddressInfo>)>>>,
+    ) -> AllocResult<UcxBasicAlloc> {
         let data_size = if exchange_buffer {
             let mem_handle = MemoryHandleInner::alloc(context, 1024); //dummy allocation to get the size of the exchange buffer
             let mut data_size = mem_handle.addr.to_ne_bytes().len();
@@ -702,9 +592,7 @@ impl UcxOptWorld {
         };
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let token = 0u64;
-        let (buffer_keys, tokens) = mem_handle
-            .exchange_key_pmi(endpoints, extra_shards, &pmi, token)
-            .unwrap();
+        let (buffer_keys, tokens) = mem_handle.exchange_key_pmi(endpoints, &pmi, token).unwrap();
         #[cfg(feature = "enable-on-node-shmem")]
         if !disable_on_node_shmem && use_xpmem() {
             attach_xpmem_peers(&mut same_node_bases, &mut same_node_segments, same_node_pes, &tokens, size * num_pes, my_pe);
@@ -719,7 +607,7 @@ impl UcxOptWorld {
         };
         mem.as_mut_slice::<u8>().fill(0);
 
-        let alloc = UcxOptAlloc::new(
+        let alloc = UcxBasicAlloc::new(
             mem,
             data_size,
             padding,
@@ -734,8 +622,6 @@ impl UcxOptWorld {
             context.clone(),
             worker.clone(),
             endpoints.clone(),
-            extra_shards.clone(),
-            true, // exchange/barrier buffers are ordering-critical: pinned to shard 0
             buffer_keys.clone(),
             mem_handles.clone(),
             remote_keys.clone(),
@@ -749,76 +635,12 @@ impl UcxOptWorld {
         Ok(alloc)
     }
 
-    /// Collectively register `len` bytes at `ptr` (owned by the caller, never freed here) and
-    /// exchange the per-PE base addresses and rkeys. Every PE must call this in the same order;
-    /// `ptr` may differ between PEs. Offsets into the returned allocation are relative to each PE's
-    /// own `ptr`.
-    ///
-    /// The packed rkey of an external range must fit the slot size of the key-exchange buffer, which
-    /// was sized at startup from the key of a `ucp_mem_map`-allocated region. Every PE computes the
-    /// same key size for the same kind of memory, so all PEs take the error path together.
-    pub(crate) fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<UcxOptAlloc> {
-        let mem_handle =
-            MemoryHandleInner::register_external(&self.context, ptr.cast::<std::ffi::c_void>(), len);
-        let exchange_buffer = self.exchange_buffer.as_ref().unwrap();
-        let needed = (std::mem::size_of::<usize>() + mem_handle.pack().as_ref().len() + SLOT_TOKEN_BYTES) * self.num_pes;
-        if needed > exchange_buffer.num_bytes() {
-            return Err(AllocError::Unsupported(
-                "packed rkey of external memory is larger than the key-exchange buffer",
-            ));
-        }
-        let buffer_keys = mem_handle
-            .exchange_key_alloc(
-                &self.endpoints,
-                &self.extra_shards,
-                &self.barrier.as_ref().unwrap().lock().unwrap(),
-                exchange_buffer,
-                0, // external memory is not exported to same-node peers
-            )
-            .map_err(|_| AllocError::Unsupported("rkey exchange for external memory failed"))?
-            .0;
-
-        let mem = MemoryHandle {
-            addr: ptr as usize,
-            size: len,
-            inner: mem_handle.clone(),
-        };
-        let alloc = UcxOptAlloc::new(
-            mem,
-            len,
-            0, // no padding: the ref count is not stored in this memory
-            self.my_pe,
-            self.num_pes,
-            #[cfg(feature = "enable-on-node-shmem")]
-            Arc::new(self.same_node_pes.clone()),
-            #[cfg(feature = "enable-on-node-shmem")]
-            Arc::new(vec![None; self.num_pes]),
-            #[cfg(feature = "enable-on-node-shmem")]
-            Arc::new(vec![None; self.num_pes]),
-            self.context.clone(),
-            self.worker.clone(),
-            self.endpoints.clone(),
-            self.extra_shards.clone(),
-            false,
-            buffer_keys.clone(),
-            self.mem_handles.clone(),
-            self.remote_keys.clone(),
-            None, // no UCC team: external ranges are only targets of RMA/atomics
-        )?;
-        self.mem_handles.lock().unwrap().push(alloc.clone());
-        self.remote_keys
-            .lock()
-            .unwrap()
-            .push((alloc.clone(), buffer_keys));
-        Ok(alloc)
-    }
-
     pub(crate) fn alloc(
         &self,
         data_size: usize,
         align: usize,
         alloc_type: AllocationType,
-    ) -> UcxOptAlloc {
+    ) -> UcxBasicAlloc {
         match alloc_type {
             AllocationType::Sub(pes) => self.sub_alloc(&pes, data_size, align),
             AllocationType::Global => self.full_alloc(data_size, align),
@@ -826,7 +648,7 @@ impl UcxOptWorld {
         }
     }
 
-    pub(crate) fn full_alloc(&self, data_size: usize, align: usize) -> UcxOptAlloc {
+    pub(crate) fn full_alloc(&self, data_size: usize, align: usize) -> UcxBasicAlloc {
         //add space for ref count and padding to align it
         let (padding, size, _align) = calc_alloc_padding_size_align(data_size, align);
         #[cfg(not(feature = "enable-on-node-shmem"))]
@@ -841,7 +663,7 @@ impl UcxOptWorld {
                 0u64,
             )
         } else if use_xpmem() {
-            // owner: ordinary anonymous memory exported with xpmem_make BEFORE the exchange; peers attach after it
+            // owner: anonymous memory exported with xpmem_make BEFORE the exchange; peers attach after it
             let (local_segment, token) = create_xpmem_segment(size);
             let mem_handle = MemoryHandleInner::map_existing(
                 &self.context,
@@ -881,7 +703,6 @@ impl UcxOptWorld {
         let (buffer_keys, tokens) = mem_handle
             .exchange_key_alloc(
                 &self.endpoints,
-                &self.extra_shards,
                 // &self.pmi,
                 &self.barrier.as_ref().unwrap().lock().unwrap(),
                 &self.exchange_buffer.as_ref().unwrap(),
@@ -901,7 +722,7 @@ impl UcxOptWorld {
             inner: mem_handle.clone(),
         };
 
-        let alloc = UcxOptAlloc::new(
+        let alloc = UcxBasicAlloc::new(
             mem,
             data_size,
             padding,
@@ -916,14 +737,12 @@ impl UcxOptWorld {
             self.context.clone(),
             self.worker.clone(),
             self.endpoints.clone(),
-            self.extra_shards.clone(),
-            false,
             buffer_keys.clone(),
             self.mem_handles.clone(),
             self.remote_keys.clone(),
             self.ucc_world_team.clone(),
         )
-        .expect("UcxOptAlloc::new failed");
+        .expect("UcxBasicAlloc::new failed");
         self.mem_handles.lock().unwrap().push(alloc.clone());
         self.remote_keys
             .lock()
@@ -932,14 +751,73 @@ impl UcxOptWorld {
         alloc
     }
 
-    pub(crate) fn sub_alloc(&self, pes: &[usize], data_size: usize, align: usize) -> UcxOptAlloc {
+    /// Collectively register `len` bytes at `ptr` (owned by the caller, never freed here) and
+    /// exchange the per-PE base addresses and rkeys. Every PE must call this in the same order;
+    /// `ptr` may differ between PEs. Offsets into the returned allocation are relative to each PE's
+    /// own `ptr`.
+    ///
+    /// The packed rkey of an external range must fit the slot size of the key-exchange buffer, which
+    /// was sized at startup from the key of a `ucp_mem_map`-allocated region. Every PE computes the
+    /// same key size for the same kind of memory, so all PEs take the error path together.
+    pub(crate) fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<UcxBasicAlloc> {
+        let mem_handle = MemoryHandleInner::register_external(&self.context, ptr.cast::<std::ffi::c_void>(), len);
+        let exchange_buffer = self.exchange_buffer.as_ref().unwrap();
+        let needed = (std::mem::size_of::<usize>() + mem_handle.pack().as_ref().len() + SLOT_TOKEN_BYTES) * self.num_pes;
+        if needed > exchange_buffer.num_bytes() {
+            return Err(AllocError::Unsupported(
+                "packed rkey of external memory is larger than the key-exchange buffer",
+            ));
+        }
+        let buffer_keys = mem_handle
+            .exchange_key_alloc(
+                &self.endpoints,
+                &self.barrier.as_ref().unwrap().lock().unwrap(),
+                exchange_buffer,
+                0, // external memory is not exported to same-node peers
+            )
+            .map_err(|_| AllocError::Unsupported("rkey exchange for external memory failed"))?
+            .0;
+
+        let mem = MemoryHandle {
+            addr: ptr as usize,
+            size: len,
+            inner: mem_handle.clone(),
+        };
+        let alloc = UcxBasicAlloc::new(
+            mem,
+            len,
+            0, // no padding: the ref count is not stored in this memory
+            self.my_pe,
+            self.num_pes,
+            #[cfg(feature = "enable-on-node-shmem")]
+            Arc::new(self.same_node_pes.clone()),
+            #[cfg(feature = "enable-on-node-shmem")]
+            Arc::new(vec![None; self.num_pes]),
+            #[cfg(feature = "enable-on-node-shmem")]
+            Arc::new(vec![None; self.num_pes]),
+            self.context.clone(),
+            self.worker.clone(),
+            self.endpoints.clone(),
+            buffer_keys.clone(),
+            self.mem_handles.clone(),
+            self.remote_keys.clone(),
+            None, // no UCC team: external ranges are only targets of RMA/atomics
+        )?;
+        self.mem_handles.lock().unwrap().push(alloc.clone());
+        self.remote_keys
+            .lock()
+            .unwrap()
+            .push((alloc.clone(), buffer_keys));
+        Ok(alloc)
+    }
+
+    pub(crate) fn sub_alloc(&self, pes: &[usize], data_size: usize, align: usize) -> UcxBasicAlloc {
         //add space for ref count and padding to align it
         let (padding, size, _align) = calc_alloc_padding_size_align(data_size, align);
         let mem_handle = MemoryHandleInner::alloc(&self.context, size);
         let buffer_keys_map = mem_handle
             .exchange_key_sub_alloc(
                 &self.endpoints,
-                &self.extra_shards,
                 pes,
                 &self.barrier.as_ref().unwrap().lock().unwrap(),
                 &self.exchange_buffer.as_ref().unwrap(),
@@ -969,7 +847,7 @@ impl UcxOptWorld {
                 })
                 .ok()
         });
-        let alloc = UcxOptAlloc::new(
+        let alloc = UcxBasicAlloc::new(
             mem,
             data_size,
             padding,
@@ -984,14 +862,12 @@ impl UcxOptWorld {
             self.context.clone(),
             self.worker.clone(),
             self.endpoints.clone(),
-            self.extra_shards.clone(),
-            false,
             buffer_keys_map.clone(),
             self.mem_handles.clone(),
             self.remote_keys.clone(),
             ucc_team.map(Arc::new),
         )
-        .expect("UcxOptAlloc::new failed");
+        .expect("UcxBasicAlloc::new failed");
         self.mem_handles.lock().unwrap().push(alloc.clone());
         self.remote_keys
             .lock()
@@ -1003,36 +879,17 @@ impl UcxOptWorld {
     pub(crate) fn wait_all(&self) {
         self.worker
             .wait_all()
-            .expect("UcxOptWorld::wait_all failed waiting on UCX requests");
-        for shard in self.extra_shards.iter() {
-            shard
-                .worker
-                .wait_all()
-                .expect("UcxOptWorld::wait_all failed waiting on UCX requests");
-        }
+            .expect("UcxBasicWorld::wait_all failed waiting on UCX requests");
     }
 
     pub(crate) fn progress(&self) {
-        // D5: single-shot, no retry loop needed since this caller doesn't block.
-        self.worker.try_progress(32);
-        for shard in self.extra_shards.iter() {
-            shard.worker.try_progress(32);
-        }
+        self.worker.progress();
 
-        // Only progress the UCC context when a collective is actually in
-        // flight (D7/U8): otherwise every progress() call pays a UCC
-        // progress cost for nothing. Safe because req_pending/req_completed
-        // are only ever equal when there is truly no outstanding request,
-        // matching the same check used by wait_ucc_all/wait_ucc above.
         if let Some(ucc_team) = &self.ucc_world_team {
-            let pending = ucc_team.req_pending.load(Ordering::SeqCst);
-            let completed = ucc_team.req_completed.load(Ordering::SeqCst);
-            if pending != completed {
-                ucc_team
-                    .context
-                    .progress()
-                    .expect("Failed to progress UCC context");
-            }
+            ucc_team
+                .context
+                .progress()
+                .expect("Failed to progress UCC context");
         }
     }
 
@@ -1047,7 +904,7 @@ impl UcxOptWorld {
     pub(crate) fn local_addr(&self, remote_pe: usize, remote_addr: usize) -> Option<usize> {
         let allocs = self.remote_keys.lock().unwrap();
         for (alloc, remote_addrs) in allocs.iter() {
-            if let Some(remote_info) = remote_addrs.get(remote_pe).and_then(|o| o.as_ref()) {
+            if let Some(remote_info) = remote_addrs.get(&remote_pe) {
                 let remote_pe_addr = remote_info.addr;
                 if remote_pe_addr <= remote_addr
                     && remote_addr < remote_pe_addr + alloc.data_num_bytes
@@ -1068,13 +925,13 @@ impl UcxOptWorld {
     ) -> CommAlloc {
         let allocs = self.remote_keys.lock().unwrap();
         for (alloc, remote_addrs) in allocs.iter() {
-            if let Some(remote_info) = remote_addrs.get(remote_pe).and_then(|o| o.as_ref()) {
+            if let Some(remote_info) = remote_addrs.get(&remote_pe) {
                 let remote_pe_addr = remote_info.addr;
                 if remote_pe_addr <= remote_addr
                     && remote_addr + num_bytes <= remote_pe_addr + alloc.data_num_bytes
                 {
                     let offset = remote_addr - remote_pe_addr;
-                    return OneSidedUcxOptAlloc {
+                    return OneSidedUcxBasicAlloc {
                         alloc: alloc
                             .sub_alloc(offset, num_bytes)
                             .expect("one_sided_alloc_from_remote_pe_and_addr failed"),
@@ -1097,7 +954,7 @@ impl UcxOptWorld {
     ) -> Option<(CommAlloc, usize)> {
         let allocs = self.remote_keys.lock().unwrap();
         for (alloc, remote_addrs) in allocs.iter() {
-            if let Some(remote_info) = remote_addrs.get(remote_pe).and_then(|o| o.as_ref()) {
+            if let Some(remote_info) = remote_addrs.get(&remote_pe) {
                 let remote_pe_addr = remote_info.addr;
                 if remote_pe_addr <= remote_addr
                     && remote_addr < remote_pe_addr + alloc.data_num_bytes
@@ -1117,7 +974,7 @@ impl UcxOptWorld {
                 && local_addr < alloc.mem.inner.addr + alloc.data_num_bytes
             {
                 let offset = local_addr - alloc.mem.inner.addr;
-                if let Some(remote_info) = remote_addrs.get(pe).and_then(|o| o.as_ref()) {
+                if let Some(remote_info) = remote_addrs.get(&pe) {
                     let remote_pe_addr = remote_info.addr;
                     return Some(remote_pe_addr + offset);
                 }
@@ -1129,7 +986,7 @@ impl UcxOptWorld {
     pub(crate) fn get_alloc_from_start_addr(
         &self,
         addr: CommAllocAddr,
-    ) -> Result<UcxOptAlloc, String> {
+    ) -> Result<UcxBasicAlloc, String> {
         let allocs = self.mem_handles.lock().unwrap();
         for alloc in allocs.iter() {
             if alloc.mem.inner.addr == *addr {
@@ -1147,8 +1004,8 @@ impl UcxOptWorld {
         let temp_keys = remote_keys.drain(..).collect::<Vec<_>>();
         drop(remote_keys);
         for (_alloc, rkeys) in temp_keys.into_iter() {
-            for remote_info in rkeys.iter().flatten() {
-                let ref_cnt = Arc::strong_count(&remote_info.rkeys);
+            for remote_info in rkeys.values() {
+                let ref_cnt = Arc::strong_count(&remote_info.rkey);
                 debug!(
                     "Clearing rkey for addr {:x}, ref count: {}",
                     remote_info.addr, ref_cnt
@@ -1191,10 +1048,10 @@ fn build_same_node_segments(
     (bases, segments)
 }
 
-impl UcxOptWorld {
-    /// Explicit, idempotent teardown -- called directly from UcxOptComm::drop
+impl UcxBasicWorld {
+    /// Explicit, idempotent teardown -- called directly from UcxBasicComm::drop
     /// on its own (known-good) thread rather than left to fire implicitly
-    /// whenever the last Arc<UcxOptWorld> clone happens to drop. PMI barrier
+    /// whenever the last Arc<UcxBasicWorld> clone happens to drop. PMI barrier
     /// calls are not safe from an arbitrary OS thread; see
     /// libfabric_lamellae for the confirmed hang this caused there.
     /// Drop::drop below calls this too as a fallback.
@@ -1203,21 +1060,14 @@ impl UcxOptWorld {
     /// plain `Option<T>` (no interior mutability), so the caller must obtain
     /// exclusive access via `Arc::get_mut` (comm.rs spin-waits for
     /// `strong_count == 1` before calling this, same as `Drop::drop` itself
-    /// naturally gets once the last `Arc<UcxOptWorld>` clone is gone).
+    /// naturally gets once the last `Arc<UcxBasicWorld>` clone is gone).
     pub(crate) fn final_teardown(&mut self) {
         if self.teardown_done.swap(true, Ordering::SeqCst) {
             return;
         }
-        trace!(target: "drop", "begin drop UcxOptWorld");
+        trace!(target: "drop", "begin drop UcxBasicWorld");
         debug!("dropping ucx world");
         self.pmi_barrier();
-
-        // xpmem teardown, two phases.  xpmem_remove (the owner's drop) is synchronous in the kernel: it clears the PTEs of
-        // EVERY attachment of the segment, taking each attached process' mmap lock and unpinning every faulted page, and
-        // process exit does the same (xpmem_teardown).  Detach all peer attachments first, on every PE, and only then let
-        // any owner remove/unmap, so the removes find nothing attached.  The barrier is taken whenever the build has xpmem
-        // (compile time + global config), whatever each node's backing turned out to be, so all PEs agree on it.
-        // (It runs after the UCC/exchange/barrier teardown below, which still do same-node stores into the peers.)
 
         // Tear down UCC objects first so they release any UCX-side resources
         // before we clear allocations and drop UCX context state.
@@ -1227,13 +1077,6 @@ impl UcxOptWorld {
 
         self.exchange_buffer.take();
         self.barrier.take();
-        #[cfg(feature = "enable-xpmem")]
-        if !self.disable_on_node_shmem {
-            for alloc in self.mem_handles.lock().unwrap().iter() {
-                alloc.release_xpmem_peers();
-            }
-            self.pmi_barrier();
-        }
         self.clear_allocs();
         let mem_handles_cnt = Arc::strong_count(&self.mem_handles);
         let remote_keys_cnt = Arc::strong_count(&self.remote_keys);
@@ -1245,11 +1088,11 @@ impl UcxOptWorld {
         // self.mem_handles.lock().unwrap().clear();
         self.pmi_barrier();
         debug!("dropped ucx world");
-        trace!(target: "drop", "end drop UcxOptWorld");
+        trace!(target: "drop", "end drop UcxBasicWorld");
     }
 }
 
-impl Drop for UcxOptWorld {
+impl Drop for UcxBasicWorld {
     fn drop(&mut self) {
         self.final_teardown();
     }
@@ -1258,26 +1101,23 @@ impl Drop for UcxOptWorld {
 #[derive(Clone)]
 enum AllocTable {
     Fabric(
-        Arc<Mutex<Vec<UcxOptAlloc>>>,
-        Arc<Mutex<Vec<(UcxOptAlloc, Vec<Option<RemoteAddressInfo>>)>>>,
+        Arc<Mutex<Vec<UcxBasicAlloc>>>,
+        Arc<Mutex<Vec<(UcxBasicAlloc, HashMap<usize, RemoteAddressInfo>)>>>,
     ),
     Runtime(
         BTreeAlloc,
         usize,
-        Arc<Mutex<Vec<UcxOptAlloc>>>,
-        Arc<Mutex<Vec<(UcxOptAlloc, Vec<Option<RemoteAddressInfo>>)>>>,
+        Arc<Mutex<Vec<UcxBasicAlloc>>>,
+        Arc<Mutex<Vec<(UcxBasicAlloc, HashMap<usize, RemoteAddressInfo>)>>>,
     ), //the usize is the offset of the rt_alloc so that we can free it properly if a sub_alloc is the last reference
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct AllocFlushState {
     worker: FlushState,
-    /// Flush state for shards 1..K. Starts empty (no allocation) and is sized on first use, so a
-    /// single-worker run pays nothing per future for the sharding support.
-    extra: Vec<FlushState>,
 }
 
-pub(crate) struct UcxOptAlloc {
+pub(crate) struct UcxBasicAlloc {
     mem: MemoryHandle,
     data_num_bytes: usize,
     pub(crate) my_pe: usize,
@@ -1293,27 +1133,13 @@ pub(crate) struct UcxOptAlloc {
     context: Arc<Context>,
     worker: Arc<Worker>,
     endpoints: Arc<Vec<Arc<Endpoint>>>,
-    /// Shards 1..K (empty with one worker). Data-path ops choose a shard per thread.
-    extra_shards: Arc<Vec<Shard>>,
-    /// Ordering-critical allocs (barrier, key exchange, UCC OOB) always use shard 0.
-    pub(crate) pinned: bool,
-    // Flat table indexed by (global) PE id instead of a HashMap: PE ids are dense
-    // 0..num_pes, so this avoids a hash per RDMA/atomic op on the hot path (D6/U5).
-    remote_keys: Arc<Vec<Option<RemoteAddressInfo>>>,
-    /// Added to every `remote_keys[pe].addr`.  A sub-allocation shares its parent's key table and records its offset into the
-    /// parent here, instead of copying the table with every address shifted.  That copy (a `Vec` of `num_pes` entries, one
-    /// reference count cloned per peer, all freed again on drop) was made for EVERY runtime allocation, that is on every message,
-    /// so it was a cost per message that grew with the number of PEs.
-    key_offset: usize,
-    /// The same for `same_node_bases`.
-    #[cfg(feature = "enable-on-node-shmem")]
-    node_base_offset: usize,
+    remote_keys: Arc<HashMap<usize, RemoteAddressInfo>>,
     alloc_table: AllocTable,
     ucc_team: Option<Arc<UccTeam>>,
 }
 
 #[lamellar_prof::prof]
-impl Clone for UcxOptAlloc {
+impl Clone for UcxBasicAlloc {
     fn clone(&self) -> Self {
         self.increment_fabric_ref_count();
         if let AllocTable::Runtime(_, _, _, _) = &self.alloc_table {
@@ -1335,35 +1161,30 @@ impl Clone for UcxOptAlloc {
             context: self.context.clone(),
             worker: self.worker.clone(),
             endpoints: self.endpoints.clone(),
-            extra_shards: self.extra_shards.clone(),
-            pinned: self.pinned,
             remote_keys: self.remote_keys.clone(),
-            key_offset: self.key_offset,
-            #[cfg(feature = "enable-on-node-shmem")]
-            node_base_offset: self.node_base_offset,
             alloc_table: self.alloc_table.clone(),
             ucc_team: self.ucc_team.clone(),
         }
     }
 }
 
-impl From<UcxOptAlloc> for CommAlloc {
-    fn from(alloc: UcxOptAlloc) -> Self {
+impl From<UcxBasicAlloc> for CommAlloc {
+    fn from(alloc: UcxBasicAlloc) -> Self {
         CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::UcxOptAlloc(alloc)),
+            inner_alloc: Arc::new(CommAllocInner::UcxBasicAlloc(alloc)),
             // alloc_type: CommAllocType::Fabric,
         }
     }
 }
 
-impl std::fmt::Debug for UcxOptAlloc {
+impl std::fmt::Debug for UcxBasicAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
             AtomicUsize::from_ptr(self.mem.inner.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .load(Ordering::SeqCst)
         };
 
-        let mut temp = f.debug_struct("UcxOptAlloc");
+        let mut temp = f.debug_struct("UcxBasicAlloc");
         temp.field(
             "addr",
             &format_args!(
@@ -1412,7 +1233,7 @@ impl std::fmt::Debug for UcxOptAlloc {
 }
 
 #[lamellar_prof::prof]
-impl UcxOptAlloc {
+impl UcxBasicAlloc {
     unsafe fn negate_atomic_value<T>(value: *mut T) {
         let num_bytes = std::mem::size_of::<T>();
         let mut bytes = vec![0u8; num_bytes];
@@ -1487,11 +1308,9 @@ impl UcxOptAlloc {
         context: Arc<Context>,
         worker: Arc<Worker>,
         endpoints: Vec<Arc<Endpoint>>,
-        extra_shards: Arc<Vec<Shard>>,
-        pinned: bool,
-        my_remote_keys: Vec<Option<RemoteAddressInfo>>,
-        mem_handles: Arc<Mutex<Vec<UcxOptAlloc>>>,
-        remote_keys: Arc<Mutex<Vec<(UcxOptAlloc, Vec<Option<RemoteAddressInfo>>)>>>,
+        my_remote_keys: HashMap<usize, RemoteAddressInfo>,
+        mem_handles: Arc<Mutex<Vec<UcxBasicAlloc>>>,
+        remote_keys: Arc<Mutex<Vec<(UcxBasicAlloc, HashMap<usize, RemoteAddressInfo>)>>>,
         ucc_team: Option<Arc<UccTeam>>,
     ) -> AllocResult<Self> {
         let ref_cnt_offset = data_num_bytes + padding;
@@ -1513,12 +1332,7 @@ impl UcxOptAlloc {
             context,
             worker,
             endpoints: Arc::new(endpoints),
-            extra_shards,
-            pinned,
             remote_keys: Arc::new(my_remote_keys),
-            key_offset: 0,
-            #[cfg(feature = "enable-on-node-shmem")]
-            node_base_offset: 0,
             alloc_table: AllocTable::Fabric(mem_handles.clone(), remote_keys.clone()),
             ucc_team,
         };
@@ -1538,61 +1352,55 @@ impl UcxOptAlloc {
     pub(crate) fn team_pe(&self) -> usize {
         self.ucc_team.as_ref().map_or(self.my_pe, |team| team.team_pe())
     }
-    /// The world PEs the allocation spans, in order: those with a remote key (a sub-team's allocation only has its own
-    /// members') and the local PE, which is handled without one.
+    /// The world PEs the allocation spans, in order: the remote keys cover the other members (a sub-team's allocation only has
+    /// its own members' keys) and the local PE is handled without one.
     pub(crate) fn all_pes(&self) -> Vec<usize> {
-        (0..self.remote_keys.len().max(self.my_pe + 1))
-            .filter(|&pe| pe == self.my_pe || self.remote_keys.get(pe).is_some_and(|k| k.is_some()))
-            .collect()
+        let mut pes: Vec<usize> = self.remote_keys.keys().copied().collect();
+        pes.push(self.my_pe);
+        pes.sort_unstable();
+        pes.dedup();
+        pes
     }
     pub(crate) fn num_bytes(&self) -> usize {
         self.data_num_bytes
-    }
-    /// Detach and release this PE's xpmem attachments to the other PEs' segments of this allocation (teardown phase one).
-    #[cfg(feature = "enable-xpmem")]
-    pub(crate) fn release_xpmem_peers(&self) {
-        for (pe, seg) in self.same_node_segments.iter().enumerate() {
-            if pe != self.my_pe {
-                if let Some(seg) = seg {
-                    seg.release_peer();
-                }
-            }
-        }
-    }
-    /// True when an operation on `pe` completes synchronously, with no UCX request: the local PE, or (with the same-node fast path)
-    /// a peer whose segment is attached, where puts and gets are plain memory copies.  The futures for such operations must not wait
-    /// with a worker flush: that is a flush of EVERY endpoint of the worker, issued once per operation.
-    #[inline]
-    pub(crate) fn direct_op(&self, pe: usize) -> bool {
-        #[cfg(feature = "enable-on-node-shmem")]
-        if self.same_node_bases.get(pe).map_or(false, |b| b.is_some()) {
-            return true;
-        }
-        pe == self.my_pe
-    }
-
-    /// A handle to the same allocation that has no same-node shortcut: every operation on it goes through UCX.
-    #[cfg(feature = "enable-on-node-shmem")]
-    fn without_same_node(&self) -> Self {
-        let mut view = self.clone();
-        view.same_node_bases = Arc::new(vec![None; self.num_pes]);
-        view
     }
     #[cfg(feature = "enable-on-node-shmem")]
     pub(crate) fn same_node_addr(&self, pe: usize, offset_bytes: usize) -> Option<CommAllocAddr> {
         self.same_node_bases
             .get(pe)
-            .and_then(|base| base.map(|addr| CommAllocAddr(addr + self.node_base_offset + offset_bytes)))
+            .and_then(|base| base.map(|addr| CommAllocAddr(addr + offset_bytes)))
+    }
+    #[cfg(feature = "enable-on-node-shmem")]
+    fn shifted_same_node_bases(&self, offset: usize) -> Arc<Vec<Option<usize>>> {
+        Arc::new(
+            self.same_node_bases
+                .iter()
+                .map(|base| base.map(|addr| addr + offset))
+                .collect(),
+        )
     }
     pub(crate) fn sub_alloc(&self, offset: usize, size: usize) -> AllocResult<Self> {
         if offset + size > self.num_bytes() {
             return Err(AllocError::InvalidSubAlloc(offset, size));
         }
+        let remote_keys = self
+            .remote_keys
+            .iter()
+            .map(|(pe, remote)| {
+                (
+                    *pe,
+                    RemoteAddressInfo {
+                        addr: remote.addr + offset,
+                        rkey: remote.rkey.clone(),
+                    },
+                )
+            })
+            .collect::<HashMap<usize, RemoteAddressInfo>>();
         self.increment_fabric_ref_count();
         if let AllocTable::Runtime(_, _, _, _) = &self.alloc_table {
             self.increment_rt_ref_count();
         }
-        let alloc = UcxOptAlloc {
+        let alloc = UcxBasicAlloc {
             mem: self.mem.sub_alloc(offset, size),
             data_num_bytes: size,
             my_pe: self.my_pe,
@@ -1600,7 +1408,7 @@ impl UcxOptAlloc {
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_pes: self.same_node_pes.clone(),
             #[cfg(feature = "enable-on-node-shmem")]
-            same_node_bases: self.same_node_bases.clone(),
+            same_node_bases: self.shifted_same_node_bases(offset),
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
             fabric_ref_cnt_offset: self.fabric_ref_cnt_offset,
@@ -1608,12 +1416,7 @@ impl UcxOptAlloc {
             context: self.context.clone(),
             worker: self.worker.clone(),
             endpoints: self.endpoints.clone(),
-            extra_shards: self.extra_shards.clone(),
-            pinned: self.pinned,
-            remote_keys: self.remote_keys.clone(),
-            key_offset: self.key_offset + offset,
-            #[cfg(feature = "enable-on-node-shmem")]
-            node_base_offset: self.node_base_offset + offset,
+            remote_keys: Arc::new(remote_keys),
             alloc_table: self.alloc_table.clone(),
             ucc_team: self.ucc_team.clone(),
         };
@@ -1634,6 +1437,20 @@ impl UcxOptAlloc {
             return Err(AllocError::InvalidSubAlloc(offset, size));
         }
         let data_bytes = size - padding - std::mem::size_of::<AtomicUsize>();
+        let my_remote_keys = self
+            .remote_keys
+            .iter()
+            .map(|(pe, remote)| {
+                (
+                    *pe,
+                    RemoteAddressInfo {
+                        addr: remote.addr + offset,
+                        rkey: remote.rkey.clone(),
+                    },
+                )
+            })
+            .collect::<HashMap<usize, RemoteAddressInfo>>();
+
         self.increment_fabric_ref_count();
         let ref_cnt_offset = offset + data_bytes + padding;
         let encoded = encode_ref_count_and_padding(1, padding);
@@ -1650,7 +1467,7 @@ impl UcxOptAlloc {
         let mem = self.mem.sub_alloc(offset, size);
         let addr = mem.addr;
 
-        let alloc = UcxOptAlloc {
+        let alloc = UcxBasicAlloc {
             mem,
             data_num_bytes: data_bytes,
             my_pe: self.my_pe,
@@ -1658,7 +1475,7 @@ impl UcxOptAlloc {
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_pes: self.same_node_pes.clone(),
             #[cfg(feature = "enable-on-node-shmem")]
-            same_node_bases: self.same_node_bases.clone(),
+            same_node_bases: self.shifted_same_node_bases(offset),
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
             fabric_ref_cnt_offset: self.fabric_ref_cnt_offset,
@@ -1666,12 +1483,7 @@ impl UcxOptAlloc {
             context: self.context.clone(),
             worker: self.worker.clone(),
             endpoints: self.endpoints.clone(),
-            extra_shards: self.extra_shards.clone(),
-            pinned: self.pinned,
-            remote_keys: self.remote_keys.clone(),
-            key_offset: self.key_offset + offset,
-            #[cfg(feature = "enable-on-node-shmem")]
-            node_base_offset: self.node_base_offset + offset,
+            remote_keys: Arc::new(my_remote_keys),
             alloc_table: AllocTable::Runtime(
                 alloc_table,
                 addr,
@@ -1728,12 +1540,7 @@ impl UcxOptAlloc {
             context: self.context.clone(),
             worker: self.worker.clone(),
             endpoints: self.endpoints.clone(),
-            extra_shards: self.extra_shards.clone(),
-            pinned: self.pinned,
             remote_keys: self.remote_keys.clone(),
-            key_offset: self.key_offset,
-            #[cfg(feature = "enable-on-node-shmem")]
-            node_base_offset: self.node_base_offset,
             alloc_table: AllocTable::Runtime(
                 alloc_table,
                 self.mem.addr,
@@ -1786,69 +1593,6 @@ impl UcxOptAlloc {
         decrement_ref_count(ref_count)
     }
 
-    /// Shard used for data-path ops to `pe`.
-    ///
-    /// Chosen by TARGET PE, not by issuing thread: the runtime's protocols (the command
-    /// queue's per-peer header/ack slots, flag-after-data patterns) repeatedly write the
-    /// same remote address from arbitrary threads and rely on those writes arriving in
-    /// order. One endpoint per peer gives exactly that (RC delivery order), identical to a
-    /// single worker, while traffic to different peers still spreads across workers.
-    #[inline]
-    fn shard_idx(&self, pe: usize) -> usize {
-        let n = self.extra_shards.len();
-        if n == 0 || self.pinned {
-            0
-        } else {
-            pe_shard(pe, n + 1)
-        }
-    }
-
-    /// Like `shard_idx`, but in the thread-sharded modes ("bulk" = gets and puts, "bulkget",
-    /// "bulkput") transfers of at least `ucx_shard_bulk_bytes` are sharded by issuing thread
-    /// instead of target PE. Large transfers are where one peer's traffic can usefully spread
-    /// over several workers; the small writes that runtime protocols order (headers, acks,
-    /// flags) stay on the per-peer endpoint.
-    #[inline]
-    fn shard_idx_sized(&self, pe: usize, bytes: usize, is_get: bool) -> usize {
-        let n = self.extra_shards.len();
-        if n == 0 || self.pinned {
-            return 0;
-        }
-        // (shard gets by thread, shard puts by thread, size threshold)
-        static CFG: std::sync::OnceLock<(bool, bool, usize)> = std::sync::OnceLock::new();
-        let (gets, puts, thresh) = *CFG.get_or_init(|| {
-            let mode = config().ucx_shard_mode.as_str();
-            (
-                mode == "bulk" || mode == "bulkget",
-                mode == "bulk" || mode == "bulkput",
-                config().ucx_shard_bulk_bytes,
-            )
-        });
-        if bytes >= thresh && ((is_get && gets) || (!is_get && puts)) {
-            crate::LAMELLAR_THREAD_ID.with(|id| *id) % (n + 1)
-        } else {
-            pe_shard(pe, n + 1)
-        }
-    }
-
-    #[inline]
-    fn ep(&self, shard: usize, pe: usize) -> &Arc<Endpoint> {
-        if shard == 0 {
-            &self.endpoints[pe]
-        } else {
-            &self.extra_shards[shard - 1].endpoints[pe]
-        }
-    }
-
-    /// Progress every shard's worker (raw, unguarded), for spin loops that must keep all
-    /// of this PE's workers serviceable for peers.
-    pub(crate) fn progress_all(&self) {
-        self.worker.progress();
-        for s in self.extra_shards.iter() {
-            s.worker.progress();
-        }
-    }
-
     pub(crate) unsafe fn put_inner<T: Copy>(
         &self,
         pe: usize,
@@ -1856,53 +1600,7 @@ impl UcxOptAlloc {
         src_addr: &[T],
         blocking: bool,
         managed: bool,
-    ) -> Option<UcxOptRequest> {
-        // SAFETY: put_inner_on's contract (src_addr valid until the put completes) is inherited from put_inner's own contract; src_addr is passed through unchanged.
-        unsafe { self.put_inner_on(
-            self.shard_idx_sized(pe, src_addr.len() * std::mem::size_of::<T>(), false),
-            pe,
-            offset,
-            src_addr,
-            blocking,
-            managed,
-            false,
-        ) }
-    }
-
-    /// Unmanaged put whose source may be registered memory. A put of at least
-    /// [`endpoint::UNMANAGED_NOWAIT_MIN_BYTES`] from a registered source returns without waiting for local
-    /// completion: the source must then stay valid until the next `wait_all`, which drains the put.
-    pub(crate) unsafe fn put_inner_unmanaged<T: Copy>(
-        &self,
-        pe: usize,
-        offset: usize,
-        src_addr: &[T],
-        registered: bool,
-    ) -> Option<UcxOptRequest> {
-        let bytes = std::mem::size_of_val(src_addr);
-        let nowait = registered && bytes >= endpoint::UNMANAGED_NOWAIT_MIN_BYTES;
-        // SAFETY: put_inner_on's contract (src_addr valid until the put completes) is inherited from this fn's contract; src_addr is passed through unchanged.
-        unsafe { self.put_inner_on(
-            self.shard_idx_sized(pe, bytes, false),
-            pe,
-            offset,
-            src_addr,
-            false,
-            false,
-            nowait,
-        ) }
-    }
-
-    pub(crate) unsafe fn put_inner_on<T: Copy>(
-        &self,
-        shard: usize,
-        pe: usize,
-        offset: usize, //with respect to T
-        src_addr: &[T],
-        blocking: bool,
-        managed: bool,
-        nowait: bool,
-    ) -> Option<UcxOptRequest> {
+    ) -> Option<UcxBasicRequest> {
         let offset = offset * std::mem::size_of::<T>();
         trace!(target: "ucx",
             "put_inner my_pe {} pe {} offset {} src_addr len {} * size_of T {} total bytes {}, alloc local size {}",
@@ -1917,7 +1615,7 @@ impl UcxOptAlloc {
         assert!(offset + src_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
         trace!(target: "ucx", "put_inner pe {} offset {} src_addr {:p} local addr {:p}", pe, offset, src_addr.as_ptr(), (self.start() + offset) as *mut u8);
         if pe == self.my_pe {
-            // SAFETY: local put: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the destination lies in this PE's allocation; src_addr is a live slice.
+            // SAFETY: local put: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the destination lies in this PE's allocation; src_addr is a live slice (ptr::copy tolerates overlap).
             unsafe { std::ptr::copy(
                 src_addr.as_ptr().cast::<u8>(),
                 (self.start() + offset) as *mut u8,
@@ -1937,9 +1635,9 @@ impl UcxOptAlloc {
             trace!(target: "ucx", "Completed same-node put to pe {} at offset {}", pe, offset);
             return None;
         }
-        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-            trace!(target: "ucx", "Found remote key for pe {}: addr {:x} rkey {:?}", pe, remote_info.addr, remote_info.rkeys[0]);
-            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
+        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(&pe) {
+            trace!(target: "ucx", "Found remote key for pe {}: addr {:x} rkey {:?}", pe, remote_info.addr, remote_info.rkey);
+            (remote_info.addr, &remote_info.rkey)
         } else {
             trace!(target: "ucx", "Missing remote key for pe {}", pe);
             panic!("put_inner missing remote key for pe {}", pe);
@@ -1952,16 +1650,7 @@ impl UcxOptAlloc {
             remote_addr + offset,
             rkey
         );
-        if nowait {
-            self.ep(shard, pe).put_nowait(
-                src_addr.as_ptr().cast(),
-                src_addr.len() * std::mem::size_of::<T>(),
-                remote_addr + offset,
-                rkey,
-            );
-            return None;
-        }
-        let req = self.ep(shard, pe).put(
+        let req = self.endpoints[pe].put(
             src_addr.as_ptr().cast(),
             src_addr.len() * std::mem::size_of::<T>(),
             remote_addr + offset,
@@ -1978,16 +1667,13 @@ impl UcxOptAlloc {
         }
     }
 
-    /// The part of a get that doesn't depend on how its completion is tracked: picks the shard,
-    /// bounds-checks, satisfies local and same-node targets with a copy, and otherwise returns the
-    /// shard, remote address and rkey for the remote get. `None` means the get is already done.
-    unsafe fn prepare_get<T: Copy>(
+    pub(crate) unsafe fn inner_get<T: Copy>(
         &self,
         pe: usize,
         offset: usize,
+        blocking: bool,
         dst_addr: &mut [T],
-    ) -> Option<(usize, usize, &RKey)> {
-        let shard = self.shard_idx_sized(pe, dst_addr.len() * std::mem::size_of::<T>(), true);
+    ) -> Option<UcxBasicRequest> {
         let offset = offset * std::mem::size_of::<T>();
         trace!(target: "ucx",
             "get_inner pe {} offset {} dst_addr len {} * size_of T {} total bytes {}, alloc local size {}",
@@ -2018,27 +1704,15 @@ impl UcxOptAlloc {
             ); }
             return None;
         }
-        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
+        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(&pe) {
+            (remote_info.addr, &remote_info.rkey)
         } else {
             panic!("inner_get missing remote key for pe {}", pe);
         };
-        Some((shard, remote_addr + offset, rkey))
-    }
-
-    pub(crate) unsafe fn inner_get<T: Copy>(
-        &self,
-        pe: usize,
-        offset: usize,
-        blocking: bool,
-        dst_addr: &mut [T],
-    ) -> Option<UcxOptRequest> {
-        // SAFETY: prepare_get's contract is inherited from inner_get's own contract (pe/offset/dst_addr describe a transfer within the allocation); arguments are passed through unchanged.
-        let (shard, remote_addr, rkey) = unsafe { self.prepare_get(pe, offset, dst_addr) }?;
-        let req = self.ep(shard, pe).get(
+        let req = self.endpoints[pe].get(
             dst_addr.as_mut_ptr() as _,
             dst_addr.len() * std::mem::size_of::<T>(),
-            remote_addr,
+            remote_addr + offset,
             rkey,
         );
         if blocking {
@@ -2066,18 +1740,23 @@ impl UcxOptAlloc {
         dst_addr: &mut [T],
         dst_registered: bool,
         wait: GetWait<'_, '_>,
-    ) -> Option<(Option<UcxOptRequest>, Option<StagedGet<T>>)> {
+    ) -> Option<(Option<UcxBasicRequest>, Option<StagedGet<T>>)> {
         let bytes = dst_addr.len() * std::mem::size_of::<T>();
         let pool = self.context.staging();
-        if dst_registered || !pool.wants(bytes) {
-            // SAFETY: inner_get's contract (dst_addr valid until the get completes) is inherited from this fn's contract; arguments are passed through unchanged.
+        // A local or same-node get is a plain copy and needs no staging; `inner_get` does those.
+        let remote = pe != self.my_pe;
+        #[cfg(feature = "enable-on-node-shmem")]
+        let remote = remote && self.same_node_addr(pe, offset * std::mem::size_of::<T>()).is_none();
+        if dst_registered || !remote || !pool.wants(bytes) {
+            // SAFETY: inner_get's contract (dst_addr valid until the get completes) is inherited from this fn's own contract; dst_addr is passed through unchanged.
             return Some((unsafe { self.inner_get(pe, offset, blocking, dst_addr) }, None));
         }
-        // A local or same-node get is a plain copy and needs no staging.
-        // SAFETY: prepare_get's contract is inherited from this fn's contract; arguments are passed through unchanged.
-        let prepared = unsafe { self.prepare_get(pe, offset, dst_addr) };
-        let Some((shard, remote_addr, rkey)) = prepared else {
-            return Some((None, None));
+        let offset = offset * std::mem::size_of::<T>();
+        assert!(offset + bytes <= self.num_bytes());
+        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(&pe) {
+            (remote_info.addr, &remote_info.rkey)
+        } else {
+            panic!("inner_get_staged missing remote key for pe {}", pe);
         };
         let acquired = match wait {
             GetWait::Fallback => pool.acquire(bytes),
@@ -2094,9 +1773,7 @@ impl UcxOptAlloc {
         match acquired {
             Some(staging) => {
                 let memh = UcxSlabBacking::memh(staging.token());
-                let req = self
-                    .ep(shard, pe)
-                    .get_with_memh(staging.ptr(), bytes, remote_addr, rkey, memh);
+                let req = self.endpoints[pe].get_with_memh(staging.ptr(), bytes, remote_addr + offset, rkey, memh);
                 let staged = StagedGet::new(staging, dst_addr.as_mut_ptr(), dst_addr.len());
                 if blocking {
                     req.wait().expect("blocking_get failed");
@@ -2106,33 +1783,9 @@ impl UcxOptAlloc {
                     Some((Some(req), Some(staged)))
                 }
             }
-            // No staging block (not applicable, or the pool could not provide one): the caller's buffer, as `inner_get` does.
-            None => {
-                let req = self
-                    .ep(shard, pe)
-                    .get(dst_addr.as_mut_ptr() as _, bytes, remote_addr, rkey);
-                if blocking {
-                    req.wait().expect("blocking_get failed");
-                    Some((None, None))
-                } else {
-                    Some((Some(req), None))
-                }
-            }
-        }
-    }
-
-    /// Fire-and-forget get for the unmanaged API: completion is observed only through `wait_all`.
-    pub(crate) unsafe fn inner_get_unmanaged<T: Copy>(&self, pe: usize, offset: usize, dst_addr: &mut [T]) {
-        // SAFETY: prepare_get's contract is inherited from this fn's contract; arguments are passed through unchanged.
-        if let Some((shard, remote_addr, rkey)) = unsafe { self.prepare_get(pe, offset, dst_addr) } {
-            self.ep(shard, pe)
-                .get_untracked(
-                    dst_addr.as_mut_ptr() as _,
-                    dst_addr.len() * std::mem::size_of::<T>(),
-                    remote_addr,
-                    rkey,
-                )
-                .expect("get_into_buffer_unmanaged failed");
+            // No staging block (the pool could not provide one): the caller's buffer, as `inner_get` does.
+            // SAFETY: same as the inner_get call above: dst_addr is passed through unchanged under this fn's contract.
+            None => Some((unsafe { self.inner_get(pe, offset / std::mem::size_of::<T>(), blocking, dst_addr) }, None)),
         }
     }
 
@@ -2143,29 +1796,18 @@ impl UcxOptAlloc {
         blocking: bool,
         op: &mut AtomicOp<T>,
         managed: bool,
-    ) -> Option<UcxOptRequest> {
-        self.inner_atomic_op_on(self.shard_idx(pe), pe, offset, blocking, op, managed)
-    }
-
-    pub(crate) fn inner_atomic_op_on<T: Copy + 'static>(
-        &self,
-        shard: usize,
-        pe: usize,
-        offset: usize,
-        blocking: bool,
-        op: &mut AtomicOp<T>,
-        managed: bool,
-    ) -> Option<UcxOptRequest> {
+    ) -> Option<UcxBasicRequest> {
         let offset = offset * std::mem::size_of::<T>();
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
-        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
+        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(&pe) {
+            (remote_info.addr, &remote_info.rkey)
         } else {
             panic!("inner_atomic_op missing remote key for pe {}", pe);
         };
         let req = match op {
-            AtomicOp::Write(val) => self.ep(shard, pe).atomic_swap(
+            AtomicOp::Write(val) => self.endpoints[pe].atomic_swap(
                 val.as_ref().get_ref(),
+                &raw const ATOMIC_PUT_TMP as *mut T,
                 remote_addr + offset,
                 rkey,
                 managed,
@@ -2176,7 +1818,7 @@ impl UcxOptAlloc {
             | AtomicOp::BitOr(_)
             | AtomicOp::BitXor(_) => {
                 let (ucx_op, val) = Self::ucx_atomic_update(op);
-                self.ep(shard, pe).atomic_op(ucx_op, val, remote_addr + offset, rkey, managed)
+                self.endpoints[pe].atomic_op(ucx_op, val, remote_addr + offset, rkey, managed)
             }
             AtomicOp::FetchMin(_)
             | AtomicOp::FetchMax(_)
@@ -2194,8 +1836,8 @@ impl UcxOptAlloc {
             _ => panic!("Unsupported atomic operation"),
         };
         if blocking {
-            req.expect("blocking atomic_op always managed")
-                .wait()
+            self.endpoints[pe]
+                .ep_wait_all()
                 .expect("blocking_atomic_op failed");
             None
         } else {
@@ -2210,21 +1852,20 @@ impl UcxOptAlloc {
         blocking: bool,
         op: &mut AtomicOp<T>,
         result: &mut [T],
-    ) -> Option<UcxOptRequest> {
-        let shard = self.shard_idx(pe);
+    ) -> Option<UcxBasicRequest> {
         let offset = offset * std::mem::size_of::<T>();
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let req = match op {
             AtomicOp::Read(zero) => {
-                let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-                    (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
+                let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(&pe) {
+                    (remote_info.addr, &remote_info.rkey)
                 } else {
                     panic!(
                         "inner_atomic_fetch_op missing remote key for pe {} (read)",
                         pe
                     );
                 };
-                self.ep(shard, pe).atomic_get(
+                self.endpoints[pe].atomic_get(
                     &raw const **zero,
                     result.as_mut_ptr(),
                     remote_addr + offset,
@@ -2238,12 +1879,12 @@ impl UcxOptAlloc {
             | AtomicOp::FetchBitOr(_)
             | AtomicOp::FetchBitXor(_) => {
                 let (ucx_op, val) = Self::ucx_atomic_update(op);
-                let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-                    (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
+                let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(&pe) {
+                    (remote_info.addr, &remote_info.rkey)
                 } else {
                     panic!("inner_atomic_fetch_op missing remote key for pe {}", pe);
                 };
-                self.ep(shard, pe).atomic_fetch_op(
+                self.endpoints[pe].atomic_fetch_op(
                     ucx_op,
                     val,
                     result.as_mut_ptr(),
@@ -2281,12 +1922,11 @@ impl UcxOptAlloc {
         blocking: bool,
         compare: *const T,
         result: &mut [T],
-    ) -> Option<UcxOptRequest> {
-        let shard = self.shard_idx(pe);
+    ) -> Option<UcxBasicRequest> {
         let offset = offset * std::mem::size_of::<T>();
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
-        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(pe).and_then(|o| o.as_ref()) {
-            (remote_info.addr + self.key_offset, remote_info.rkey_for(shard))
+        let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(&pe) {
+            (remote_info.addr, &remote_info.rkey)
         } else {
             panic!(
                 "inner_atomic_compare_exchange_op missing remote key for pe {}",
@@ -2295,7 +1935,7 @@ impl UcxOptAlloc {
         };
         // result[0] must be pre-initialized to `new` (Z) before calling;
         // after completion it holds the original remote value (old Y).
-        let req = self.ep(shard, pe).atomic_compare_swap(
+        let req = self.endpoints[pe].atomic_compare_swap(
             compare,
             result.as_mut_ptr(),
             remote_addr + offset,
@@ -2592,41 +2232,20 @@ impl UcxOptAlloc {
         &self,
         state: &mut AllocFlushState,
     ) -> Poll<Result<(), error::Error>> {
-        let mut pending = false;
-        if state.extra.len() != self.extra_shards.len() {
-            state.extra.resize(self.extra_shards.len(), FlushState::default());
-        }
         match self.worker.poll_wait_all(&mut state.worker) {
-            Poll::Pending => pending = true,
+            Poll::Pending => return Poll::Pending,
             Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
             Poll::Ready(Ok(())) => {}
-        }
-        // Keep polling every shard even when an earlier one is pending, so all K flushes
-        // make progress together instead of one after another.
-        for (i, s) in self.extra_shards.iter().enumerate() {
-            match s.worker.poll_wait_all(&mut state.extra[i]) {
-                Poll::Pending => pending = true,
-                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                Poll::Ready(Ok(())) => {}
-            }
-        }
-        if pending {
-            return Poll::Pending;
         }
         Poll::Ready(Ok(()))
     }
 
-    /// Wait until this PE's outstanding one-sided operations (puts, gets, atomics) on every worker have completed.  This does
-    /// NOT wait for collectives: a UCX worker flush cannot tell puts from gets, so it covers both.
+    /// Wait until this PE's outstanding one-sided operations (puts, gets, atomics) have completed.  This does NOT wait for
+    /// collectives: a UCX worker flush cannot tell puts from gets, so it covers both.
     pub(crate) fn wait_rma(&self) {
         self.worker
             .wait_all()
-            .expect("UcxOptAlloc::wait_rma failed waiting on UCX requests");
-        for s in self.extra_shards.iter() {
-            s.worker
-                .wait_all()
-                .expect("UcxOptAlloc::wait_rma failed waiting on UCX requests");
-        }
+            .expect("UcxBasicAlloc::wait_rma failed waiting on UCX requests");
     }
 
     /// Wait until every UCC collective request issued so far has completed.  Note that this includes a collective the caller
@@ -2643,9 +2262,9 @@ impl UcxOptAlloc {
 }
 
 #[lamellar_prof::prof]
-impl Drop for UcxOptAlloc {
+impl Drop for UcxBasicAlloc {
     fn drop(&mut self) {
-        trace!(target: "ucx", "drop UcxOptAlloc mem: {:x} - ({:x}) {:x} {:?}",
+        trace!(target: "ucx", "drop UcxBasicAlloc mem: {:x} - ({:x}) {:x} {:?}",
                 self.mem.addr,
                 self.mem.addr + self.data_num_bytes,
                 self.mem.addr + self.mem.size,
@@ -2705,17 +2324,17 @@ impl Drop for UcxOptAlloc {
                 // }
             }
         }
-        trace!(target: "drop", "end drop UcxOptAlloc");
+        trace!(target: "drop", "end drop UcxBasicAlloc");
     }
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct OneSidedUcxOptAlloc {
+pub(crate) struct OneSidedUcxBasicAlloc {
     pub(crate) remote_pe: usize,
-    pub(crate) alloc: UcxOptAlloc,
+    pub(crate) alloc: UcxBasicAlloc,
 }
 
-impl OneSidedUcxOptAlloc {
+impl OneSidedUcxBasicAlloc {
     pub(crate) fn num_bytes(&self) -> usize {
         self.alloc.num_bytes()
     }
@@ -2723,17 +2342,17 @@ impl OneSidedUcxOptAlloc {
         self.alloc.start()
     }
     pub(crate) fn sub_alloc(&self, offset: usize, size: usize) -> AllocResult<Self> {
-        Ok(OneSidedUcxOptAlloc {
+        Ok(OneSidedUcxBasicAlloc {
             remote_pe: self.remote_pe,
             alloc: self.alloc.sub_alloc(offset, size)?,
         })
     }
 }
 
-impl From<OneSidedUcxOptAlloc> for CommAlloc {
-    fn from(alloc: OneSidedUcxOptAlloc) -> Self {
+impl From<OneSidedUcxBasicAlloc> for CommAlloc {
+    fn from(alloc: OneSidedUcxBasicAlloc) -> Self {
         CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::OneSidedUcxOptAlloc(alloc)),
+            inner_alloc: Arc::new(CommAllocInner::OneSidedUcxBasicAlloc(alloc)),
             // alloc_type: CommAllocType::Remote,
         }
     }

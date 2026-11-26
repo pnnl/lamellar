@@ -100,7 +100,7 @@ impl Drop for Backing {
         match self {
             Backing::XpmemOwner { map, map_len, segid } => {
                 // stop exporting, then free the pages (the UCX registration of this range was already dropped: `mem`
-                // is declared before the segments in UcxOptAlloc)
+                // is declared before the segments in UcxAlloc)
                 unsafe {
                     if *segid != -1 {
                         lamellar_xpmem_sys::xpmem_remove(*segid);

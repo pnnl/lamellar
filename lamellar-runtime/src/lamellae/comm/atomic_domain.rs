@@ -121,7 +121,7 @@ fn domain_of_devices(devices: &Option<Vec<(String, IbAtomicCap)>>) -> AtomicDoma
 }
 
 /// Whether a `UCX_TLS` value can select an InfiniBand/RoCE transport (an unset or empty value can: UCX then picks).
-#[cfg(any(feature = "enable-ucx", feature = "enable-ucx-opt"))]
+#[cfg(any(feature = "enable-ucx-basic", feature = "enable-ucx"))]
 fn ucx_tls_allows_ib(tls: Option<&str>) -> bool {
     match tls.map(str::trim) {
         None | Some("") => true,
@@ -133,7 +133,7 @@ fn ucx_tls_allows_ib(tls: Option<&str>) -> bool {
 }
 
 /// The domain a UCX backend's atomics live in, from `UCX_ATOMIC_MODE`, `UCX_TLS` and the node's devices.
-#[cfg(any(feature = "enable-ucx", feature = "enable-ucx-opt"))]
+#[cfg(any(feature = "enable-ucx-basic", feature = "enable-ucx"))]
 fn ucx_domain_from(mode: Option<&str>, tls: Option<&str>, devices: &Option<Vec<(String, IbAtomicCap)>>) -> AtomicDomain {
     let mode = mode.map(|m| m.trim().to_ascii_lowercase());
     if mode.as_deref() == Some("cpu") {
@@ -153,7 +153,7 @@ fn ucx_domain_from(mode: Option<&str>, tls: Option<&str>, devices: &Option<Vec<(
 
 /// The atomic domain of the UCX backends. UCX uses device (NIC) atomics when an InfiniBand transport is active and
 /// `UCX_ATOMIC_MODE` is not `cpu`; they are coherent with the CPU only if the device says so (`IBV_ATOMIC_GLOB`).
-#[cfg(any(feature = "enable-ucx", feature = "enable-ucx-opt"))]
+#[cfg(any(feature = "enable-ucx-basic", feature = "enable-ucx"))]
 pub(crate) fn ucx_atomic_domain() -> AtomicDomain {
     static DOMAIN: OnceLock<AtomicDomain> = OnceLock::new();
     *DOMAIN.get_or_init(|| {
@@ -207,7 +207,7 @@ pub(crate) fn libfabric_atomic_domain() -> AtomicDomain {
     LIBFABRIC_DOMAIN.get().copied().unwrap_or(AtomicDomain::Cpu)
 }
 
-#[cfg(all(test, any(feature = "enable-ucx", feature = "enable-ucx-opt"), any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric")))]
+#[cfg(all(test, any(feature = "enable-ucx-basic", feature = "enable-ucx"), any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-basic", feature = "enable-libfabric")))]
 mod tests {
     use super::*;
 

@@ -181,7 +181,7 @@ with-pmi2 = ["pmi/with-pmi2"]
 with-pmix = ["pmi/with-pmix"]
 with-pmix-vendored = ["pmi/with-pmix-vendored"]
 # Vendors pmix-sys as pulled in through the `pmi` abstraction crate (used by
-# enable-libfabric-safe-basic/enable-ucx) — a separate instance from the one governed by
+# enable-libfabric-safe-basic/enable-ucx-basic) — a separate instance from the one governed by
 # vendored-pmix/vendored-libevent above, which only cover pmix-sys as pulled in
 # directly by lamellar-runtime/rofisys/prrte-sys. Only takes effect once a pmi
 # backend is selected (with-pmix/with-pmi1/with-pmi2).
@@ -226,13 +226,13 @@ enable-libfabric-safe-basic = ["libfabric", "pmi", "dep:memmap2", "dep:page_size
 enable-libfabric-basic = ["libfabric-sys", "pmi", "dep:memmap2", "dep:page_size"]
 enable-libfabric = ["libfabric-sys", "pmi", "dep:memmap2", "dep:page_size"]
 enable-xpmem = ["enable-on-node-shmem", "dep:lamellar-xpmem-sys"]
-enable-ucx = [
+enable-ucx-basic = [
     "dep:lamellar-ucx-sys",
     "dep:lamellar-ucc-sys",
     "pmi",
     "dep:thiserror",
 ]
-enable-ucx-opt = [
+enable-ucx = [
     "dep:lamellar-ucx-sys",
     "dep:lamellar-ucc-sys",
     "pmi",

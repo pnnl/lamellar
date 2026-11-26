@@ -1,8 +1,6 @@
 use lamellar_ucx_sys::*;
 use std::{mem::MaybeUninit, sync::Arc, task::Poll};
 
-use parking_lot::Mutex;
-
 use super::{context::Context, error::Error};
 
 use pmi::pmi::Pmi;
@@ -13,13 +11,6 @@ use tracing::*;
 pub(crate) struct Worker {
     _context: Arc<Context>,
     pub(crate) handle: ucp_worker_h,
-    /// D5: our own uncontended try-lock around `ucp_worker_progress`, separate from UCX's
-    /// internal `UCS_THREAD_MODE_MULTI` lock. Without this, every pending future on every
-    /// thread calls `ucp_worker_progress` on every poll and all of them serialize inside UCX's
-    /// lock even though only one caller's call is doing anything useful at a time (U4). A
-    /// caller that fails to take this lock knows someone else is already progressing the
-    /// worker right now, so it can skip calling progress itself and just wait to be woken.
-    progress_lock: Mutex<()>,
 }
 
 unsafe impl Sync for Worker {}
@@ -75,7 +66,7 @@ impl Worker {
         Ok(Arc::new(Worker {
             _context: context,
             handle: h,
-            progress_lock: Mutex::new(()),
+            // progress_lock: Arc::new(Mutex::new(std::time::Instant::now())),
         }))
     }
 
@@ -83,48 +74,9 @@ impl Worker {
     //     self.context.query().unwrap().request_size as usize
     // }
 
-    #[inline]
     pub(crate) fn progress(&self) -> u32 {
         let res = unsafe { ucp_worker_progress(self.handle) };
         res
-    }
-
-    /// D5: try to take this worker's progress lock; if acquired, drain
-    /// `ucp_worker_progress` until it returns 0 or `cap` iterations run, then release.
-    /// Returns whether the lock was acquired -- callers use this to decide whether to
-    /// hedge with a self-rewake/spin, since failing to acquire means someone else is
-    /// already progressing this worker right now.
-    #[inline]
-    pub(crate) fn try_progress(&self, cap: u32) -> bool {
-        let Some(_guard) = self.progress_lock.try_lock() else {
-            return false;
-        };
-        for _ in 0..cap {
-            if unsafe { ucp_worker_progress(self.handle) } == 0 {
-                break;
-            }
-        }
-        true
-    }
-
-    /// Blocking twin of `try_progress`, for use only by genuinely blocking (non-async) wait
-    /// loops. Unlike `try_progress`'s `try_lock`, this takes a real blocking `lock()`, which
-    /// relies on `parking_lot::Mutex`'s built-in anti-starvation handoff for fairness. That
-    /// fairness guarantee is what a pure try_lock-and-spin loop lacks: under heavy contention
-    /// (many threads spinning `try_progress` with no queuing), a given thread can go
-    /// essentially indefinitely without ever winning the race, which showed up as a full
-    /// livelock (every thread pegged at 100% CPU, zero forward progress) in a real np=4
-    /// correctness run. Async paths (`poll_local`/`poll_wait`) must keep using `try_progress`
-    /// since they can't block inside `poll()`; only synchronous blocking callers should call
-    /// this.
-    #[inline]
-    pub(crate) fn progress_blocking(&self, cap: u32) {
-        let _guard = self.progress_lock.lock();
-        for _ in 0..cap {
-            if unsafe { ucp_worker_progress(self.handle) } == 0 {
-                break;
-            }
-        }
     }
 
     fn flush_params() -> ucp_request_param_t {
@@ -141,15 +93,13 @@ impl Worker {
             Ok(())
         } else if UCS_PTR_IS_PTR(request) {
             loop {
-                // Blocking wait: use the fair blocking lock, not try_progress -- a pure
-                // try-lock-and-spin loop has no anti-starvation guarantee under heavy
-                // contention (see `progress_blocking`'s doc comment).
-                self.progress_blocking(32);
-                if unsafe { ucp_request_check_status(request.cast()) }
-                    != ucs_status_t::UCS_INPROGRESS
-                {
-                    break;
-                }
+                let _res = self.progress();
+                if UCS_PTR_IS_PTR(request)
+                    && unsafe { ucp_request_check_status(request.cast()) }
+                        != ucs_status_t::UCS_INPROGRESS
+                    {
+                        break;
+                    }
             }
             unsafe { ucp_request_free(request.cast()) };
             Ok(())
@@ -180,7 +130,7 @@ impl Worker {
                 }
                 FlushState::Pending(request) => {
                     let request = *request;
-                    let _ = self.try_progress(32);
+                    let _ = self.progress();
                     if unsafe { ucp_request_check_status(request.cast()) }
                         == ucs_status_t::UCS_INPROGRESS
                     {
@@ -213,34 +163,18 @@ impl Worker {
         })
     }
 
-    /// Exchange the addresses of all `workers` (shards) in one PMI round. Returns
-    /// `result[shard][pe]`. Every PE must have created the same number of workers.
-    pub(crate) fn exchange_addresses(
-        workers: &[Arc<Worker>],
-        pmi: Arc<dyn Pmi>,
-    ) -> Result<Vec<Vec<Vec<u8>>>, Error> {
-        let n = workers.len();
-        for (i, w) in workers.iter().enumerate() {
-            let addr = w.address().unwrap();
-            pmi.put(&format!("worker_address_{i}"), addr.as_ref()).unwrap();
-        }
-        pmi.put("ucx_num_workers", &(n as u64).to_ne_bytes()).unwrap();
+    pub(crate) fn exchange_address(&self, pmi: Arc<dyn Pmi>) -> Result<Vec<Vec<u8>>, Error> {
+        let my_address = self.address().unwrap();
+        let addr_key = format!("worker_address");
+        pmi.put(&addr_key, my_address.as_ref()).unwrap();
         pmi.exchange().unwrap();
-        let num_pes = pmi.ranks().len();
-        let mut all = vec![Vec::with_capacity(num_pes); n];
-        for pe in 0..num_pes {
-            let peer_n = u64::from_ne_bytes(
-                pmi.get("ucx_num_workers", &pe).unwrap()[..8].try_into().unwrap(),
-            ) as usize;
-            assert_eq!(
-                peer_n, n,
-                "LAMELLAR_UCX_WORKERS mismatch: PE {pe} has {peer_n} workers but this PE has {n}"
-            );
-            for i in 0..n {
-                all[i].push(pmi.get(&format!("worker_address_{i}"), &pe).unwrap());
-            }
+        let mut all_addresses = Vec::new();
+        for pe in 0..pmi.ranks().len() {
+            let res = pmi.get(&addr_key, &pe).unwrap();
+            all_addresses.push(res);
         }
-        Ok(all)
+
+        Ok(all_addresses)
     }
 }
 

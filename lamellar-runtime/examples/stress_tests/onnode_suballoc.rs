@@ -25,7 +25,7 @@
 /// Expected results: the bug existed in the three libfabric backends (`libfabric`, `libfabric_sys`,
 /// `libfabric`) and is fixed by allocating sub-allocations from anonymous memory. Measured: hung before the
 /// fix and passes after it on `libfabric`; the same change was applied to `libfabric` and `libfabric_sys`
-/// and compile-checked only. From reading the code, `ucx`, `ucx_opt` and the shared-memory backends do not allocate
+/// and compile-checked only. From reading the code, `ucx`, `ucx` and the shared-memory backends do not allocate
 /// shared memory in `sub_alloc`, so they are not expected to hang; not measured with this program.
 ///
 /// Run (example, one node with 4 PEs):

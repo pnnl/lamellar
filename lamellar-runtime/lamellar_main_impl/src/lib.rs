@@ -109,8 +109,8 @@ fn explicit_backend(func: &ItemFn) -> Option<&'static str> {
                 "LibfabricBasic" => Some("libfabric-basic"),
                 "Libfabric" => Some("libfabric"),
                 "Rofi" | "RofiC" => Some("rofi_c"),
+                "UcxBasic" => Some("ucx-basic"),
                 "Ucx" => Some("ucx"),
-                "UcxOpt" => Some("ucx-opt"),
                 "Local" => Some("local"),
                 "Shmem" => Some("shmem"),
                 "ShmemOpt" => Some("shmem-opt"),
@@ -223,7 +223,7 @@ mod tests {
             ("LibfabricBasic", "libfabric-basic"),
             ("Libfabric", "libfabric"),
             ("RofiC", "rofi_c"),
-            ("Ucx", "ucx"),
+            ("UcxBasic", "ucx-basic"),
             ("Local", "local"),
         ] {
             let func: ItemFn = syn::parse_str(&format!(
