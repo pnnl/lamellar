@@ -383,7 +383,7 @@ pub unsafe extern "C" fn shmem_info_get_name(name: *mut c_char) {
 
 // --- ordering / completion ---------------------------------------------------
 
-/// Experimental switches, both ucx-only and off by default (the other backends' runtime calls do not have the
+/// Experimental switches, both ucx-basic-only (the baseline ucx lamellae) and off by default (the other backends' runtime calls do not have the
 /// semantics they rely on). `SHMEM_PUT_LOCAL_COMPLETE=1`: a blocking put returns after local completion (source
 /// reusable) instead of after a worker-wide flush; remote completion is left to `quiet`, as SHMEM allows.
 /// `SHMEM_QUIET=region`: `quiet` waits on the symmetric region (worker flush) instead of the whole team, which
@@ -393,7 +393,7 @@ fn ucx_switch(var: &str, want: &str, cell: &'static std::sync::OnceLock<bool>) -
         let on = std::env::var(var).map(|v| v == want).unwrap_or(false);
         let ucx = std::env::var("LAMELLAR_BACKEND").map(|b| b == "ucx-basic").unwrap_or(false);
         if on && !ucx {
-            eprintln!("shmem: {var}={want} is only supported on the ucx backend; ignored");
+            eprintln!("shmem: {var}={want} is only supported on the ucx-basic backend; ignored");
         }
         on && ucx
     })
