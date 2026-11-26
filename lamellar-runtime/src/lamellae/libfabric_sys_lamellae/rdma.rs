@@ -889,7 +889,7 @@ impl CommAllocRdma for OneSidedLibfabricSysAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "put_blocking called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "put_blocking called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         unsafe {
@@ -1000,7 +1000,7 @@ impl CommAllocRdma for OneSidedLibfabricSysAlloc {
     fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking_get called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "blocking_get called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let mut val: T = unsafe { std::mem::zeroed() };
@@ -1073,7 +1073,7 @@ impl CommAllocRdma for OneSidedLibfabricSysAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking_get_into_buffer called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "blocking_get_into_buffer called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         if dst.is_registered() {

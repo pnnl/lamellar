@@ -8,14 +8,14 @@ pub(crate) enum AllocError {
     LocalNotFound(CommAllocAddr),
     // RemoteNotFound(CommAllocAddr),
     #[cfg(any(
-        feature = "enable-libfabric",
+        feature = "enable-libfabric-safe-basic",
         feature = "enable-libfabric-sys",
         feature = "enable-libfabric-sys-opt",
         feature = "enable-rofi-c"
     ))]
     UnexpectedAllocationType(crate::lamellae::AllocationType),
     #[cfg(any(
-        feature = "enable-libfabric",
+        feature = "enable-libfabric-safe-basic",
         feature = "enable-libfabric-sys",
         feature = "enable-libfabric-sys-opt",
         feature = "enable-rofi-c"
@@ -53,7 +53,7 @@ impl std::fmt::Display for AllocError {
             //     )
             // }
             #[cfg(any(
-                feature = "enable-libfabric",
+                feature = "enable-libfabric-safe-basic",
                 feature = "enable-libfabric-sys",
                 feature = "enable-libfabric-sys-opt",
                 feature = "enable-rofi-c"
@@ -62,7 +62,7 @@ impl std::fmt::Display for AllocError {
                 write!(f, "Unexpected allocation type {:?}", alloc_type)
             }
             #[cfg(any(
-                feature = "enable-libfabric",
+                feature = "enable-libfabric-safe-basic",
                 feature = "enable-libfabric-sys",
                 feature = "enable-libfabric-sys-opt",
                 feature = "enable-rofi-c"
@@ -88,7 +88,7 @@ impl std::error::Error for AllocError {}
 pub(crate) type AllocResult<T> = Result<T, AllocError>;
 
 #[cfg(any(
-    feature = "enable-libfabric",
+    feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-sys",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c",
@@ -107,7 +107,7 @@ pub(crate) enum FabricError {
 }
 
 #[cfg(any(
-    feature = "enable-libfabric",
+    feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-sys",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c",
@@ -134,7 +134,7 @@ impl std::fmt::Display for FabricError {
 }
 
 #[cfg(any(
-    feature = "enable-libfabric",
+    feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-sys",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c",
@@ -144,7 +144,7 @@ impl std::fmt::Display for FabricError {
 impl std::error::Error for FabricError {}
 
 #[cfg(any(
-    feature = "enable-libfabric",
+    feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-sys",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c"

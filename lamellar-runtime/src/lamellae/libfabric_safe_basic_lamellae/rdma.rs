@@ -23,7 +23,7 @@ use crate::{
 
 
 use super::{
-    fabric::{LibfabricAlloc, LibfabricStaging, OneSidedLibfabricAlloc},
+    fabric::{LibfabricSafeBasicAlloc, LibfabricSafeBasicStaging, OneSidedLibfabricSafeBasicAlloc},
     Scheduler,
 };
 
@@ -35,9 +35,9 @@ pub(super) enum AllocOp<T: Remote> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricPutFuture<T: Remote> {
+pub(crate) struct LibfabricSafeBasicPutFuture<T: Remote> {
     my_pe: usize,
-    alloc: LibfabricAlloc,
+    alloc: LibfabricSafeBasicAlloc,
     offset: usize,
     op: AllocOp<T>,
     scheduler: Arc<Scheduler>,
@@ -46,12 +46,12 @@ pub(crate) struct LibfabricPutFuture<T: Remote> {
     /// Registered copy of an unregistered source that is too large for the
     /// inject path (see `Ofi::staging_alloc`); must outlive the DMA, so it is
     /// held until the future completes.
-    staging: Option<LibfabricStaging>,
+    staging: Option<LibfabricSafeBasicStaging>,
     local_op: bool,
     wait_cnt: Option<usize>,
 }
 
-impl<T: Remote> LibfabricPutFuture<T> {
+impl<T: Remote> LibfabricSafeBasicPutFuture<T> {
     fn inner_put(&self, pe: usize, src: &[T]) {
         trace!(
             "putting src: {:x} dst: {:x} len: {} num bytes {}",
@@ -61,7 +61,7 @@ impl<T: Remote> LibfabricPutFuture<T> {
             std::mem::size_of_val(src)
         );
         unsafe {
-            LibfabricAlloc::inner_put(&self.alloc, pe, self.offset, src, false)
+            LibfabricSafeBasicAlloc::inner_put(&self.alloc, pe, self.offset, src, false)
                 .expect("error in put")
         };
     }
@@ -116,7 +116,7 @@ impl<T: Remote> LibfabricPutFuture<T> {
 }
 
 #[pinned_drop]
-impl<T: Remote> PinnedDrop for LibfabricPutFuture<T> {
+impl<T: Remote> PinnedDrop for LibfabricSafeBasicPutFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -124,15 +124,15 @@ impl<T: Remote> PinnedDrop for LibfabricPutFuture<T> {
     }
 }
 
-impl<T: Remote> From<LibfabricPutFuture<T>> for RdmaHandle<T> {
-    fn from(f: LibfabricPutFuture<T>) -> RdmaHandle<T> {
+impl<T: Remote> From<LibfabricSafeBasicPutFuture<T>> for RdmaHandle<T> {
+    fn from(f: LibfabricSafeBasicPutFuture<T>) -> RdmaHandle<T> {
         RdmaHandle {
-            future: RdmaPutFuture::Libfabric(f),
+            future: RdmaPutFuture::LibfabricSafeBasic(f),
         }
     }
 }
 
-impl<T: Remote> Future for LibfabricPutFuture<T> {
+impl<T: Remote> Future for LibfabricSafeBasicPutFuture<T> {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -153,22 +153,22 @@ impl<T: Remote> Future for LibfabricPutFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricGetFuture<T> {
-    alloc: LibfabricAlloc,
+pub(crate) struct LibfabricSafeBasicGetFuture<T> {
+    alloc: LibfabricSafeBasicAlloc,
     pe: usize,
     offset: usize,
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
     result: Box<T>,
-    staging: Option<LibfabricStaging>,
+    staging: Option<LibfabricSafeBasicStaging>,
     local_op: bool,
     wait_cnt: Option<usize>,
 }
 
-impl<T: Remote> LibfabricGetFuture<T> {
+impl<T: Remote> LibfabricSafeBasicGetFuture<T> {
     fn new(
-        alloc: LibfabricAlloc,
+        alloc: LibfabricSafeBasicAlloc,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
@@ -178,7 +178,7 @@ impl<T: Remote> LibfabricGetFuture<T> {
             .ofi
             .staging_alloc(std::mem::size_of::<T>(), std::mem::align_of::<T>());
         let local_op = pe == alloc.ofi.my_pe;
-        LibfabricGetFuture {
+        LibfabricSafeBasicGetFuture {
             alloc,
             pe,
             offset,
@@ -232,7 +232,7 @@ impl<T: Remote> LibfabricGetFuture<T> {
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for LibfabricGetFuture<T> {
+impl<T> PinnedDrop for LibfabricSafeBasicGetFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -240,15 +240,15 @@ impl<T> PinnedDrop for LibfabricGetFuture<T> {
     }
 }
 
-impl<T: Remote> From<LibfabricGetFuture<T>> for RdmaGetHandle<T> {
-    fn from(f: LibfabricGetFuture<T>) -> RdmaGetHandle<T> {
+impl<T: Remote> From<LibfabricSafeBasicGetFuture<T>> for RdmaGetHandle<T> {
+    fn from(f: LibfabricSafeBasicGetFuture<T>) -> RdmaGetHandle<T> {
         RdmaGetHandle {
-            future: RdmaGetFuture::Libfabric(f),
+            future: RdmaGetFuture::LibfabricSafeBasic(f),
         }
     }
 }
 
-impl<T: Remote> Future for LibfabricGetFuture<T> {
+impl<T: Remote> Future for LibfabricSafeBasicGetFuture<T> {
     type Output = T;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -270,8 +270,8 @@ impl<T: Remote> Future for LibfabricGetFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricGetBufferFuture<T> {
-    alloc: LibfabricAlloc,
+pub(crate) struct LibfabricSafeBasicGetBufferFuture<T> {
+    alloc: LibfabricSafeBasicAlloc,
     pe: usize,
     offset: usize,
     len: usize,
@@ -283,14 +283,14 @@ pub(crate) struct LibfabricGetBufferFuture<T> {
     result: Vec<T>,
     /// Registered scratch destination (see `Ofi::staging_alloc`). None =>
     /// GET straight into `result`.
-    staging: Option<LibfabricStaging>,
+    staging: Option<LibfabricSafeBasicStaging>,
     local_op: bool,
     wait_cnt: Option<usize>,
 }
 
-impl<T: Remote> LibfabricGetBufferFuture<T> {
+impl<T: Remote> LibfabricSafeBasicGetBufferFuture<T> {
     fn new(
-        alloc: LibfabricAlloc,
+        alloc: LibfabricSafeBasicAlloc,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
@@ -308,7 +308,7 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
             (0..len).map(|_| unsafe { std::mem::zeroed() }).collect()
         };
         let local_op = pe == alloc.ofi.my_pe;
-        LibfabricGetBufferFuture {
+        LibfabricSafeBasicGetBufferFuture {
             alloc,
             pe,
             offset,
@@ -368,7 +368,7 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
 }
 
 #[pinned_drop]
-impl<T> PinnedDrop for LibfabricGetBufferFuture<T> {
+impl<T> PinnedDrop for LibfabricSafeBasicGetBufferFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -376,15 +376,15 @@ impl<T> PinnedDrop for LibfabricGetBufferFuture<T> {
     }
 }
 
-impl<T: Remote> From<LibfabricGetBufferFuture<T>> for RdmaGetBufferHandle<T> {
-    fn from(f: LibfabricGetBufferFuture<T>) -> RdmaGetBufferHandle<T> {
+impl<T: Remote> From<LibfabricSafeBasicGetBufferFuture<T>> for RdmaGetBufferHandle<T> {
+    fn from(f: LibfabricSafeBasicGetBufferFuture<T>) -> RdmaGetBufferHandle<T> {
         RdmaGetBufferHandle {
-            future: RdmaGetBufferFuture::Libfabric(f),
+            future: RdmaGetBufferFuture::LibfabricSafeBasic(f),
         }
     }
 }
 
-impl<T: Remote> Future for LibfabricGetBufferFuture<T> {
+impl<T: Remote> Future for LibfabricSafeBasicGetBufferFuture<T> {
     type Output = Vec<T>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -405,9 +405,9 @@ impl<T: Remote> Future for LibfabricGetBufferFuture<T> {
 }
 
 #[pin_project(PinnedDrop)]
-pub(crate) struct LibfabricGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
+pub(crate) struct LibfabricSafeBasicGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     my_pe: usize,
-    alloc: LibfabricAlloc,
+    alloc: LibfabricSafeBasicAlloc,
     pe: usize,
     offset: usize,
     dst: LamellarBuffer<T, B>,
@@ -416,14 +416,14 @@ pub(crate) struct LibfabricGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>
     spawned: bool,
     /// Registered scratch destination, only when `dst`'s backing store is
     /// not itself registered memory (see `Ofi::staging_alloc`).
-    staging: Option<LibfabricStaging>,
+    staging: Option<LibfabricSafeBasicStaging>,
     local_op: bool,
     wait_cnt: Option<usize>,
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSafeBasicGetIntoBufferFuture<T, B> {
     fn new(
-        alloc: LibfabricAlloc,
+        alloc: LibfabricSafeBasicAlloc,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
@@ -439,7 +439,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
             )
         };
         let my_pe = alloc.ofi.my_pe;
-        LibfabricGetIntoBufferFuture {
+        LibfabricSafeBasicGetIntoBufferFuture {
             my_pe,
             alloc,
             pe,
@@ -460,7 +460,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
                 Some(staging) => staging.as_mut_slice::<T>(),
                 None => self.dst.as_mut_slice(),
             };
-            LibfabricAlloc::inner_get(&self.alloc, self.pe, self.offset, dst, false)
+            LibfabricSafeBasicAlloc::inner_get(&self.alloc, self.pe, self.offset, dst, false)
                 .expect("error in get_into_buffer");
         };
         self.spawned = true;
@@ -492,7 +492,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
 }
 
 #[pinned_drop]
-impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for LibfabricGetIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for LibfabricSafeBasicGetIntoBufferFuture<T, B> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
@@ -500,17 +500,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for LibfabricGetIntoBufferFut
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> From<LibfabricGetIntoBufferFuture<T, B>>
+impl<T: Remote, B: AsLamellarBuffer<T>> From<LibfabricSafeBasicGetIntoBufferFuture<T, B>>
     for RdmaGetIntoBufferHandle<T, B>
 {
-    fn from(f: LibfabricGetIntoBufferFuture<T, B>) -> RdmaGetIntoBufferHandle<T, B> {
+    fn from(f: LibfabricSafeBasicGetIntoBufferFuture<T, B>) -> RdmaGetIntoBufferHandle<T, B> {
         RdmaGetIntoBufferHandle {
-            future: RdmaGetIntoBufferFuture::Libfabric(f),
+            future: RdmaGetIntoBufferFuture::LibfabricSafeBasic(f),
         }
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricGetIntoBufferFuture<T, B> {
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricSafeBasicGetIntoBufferFuture<T, B> {
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
@@ -540,7 +540,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricGetIntoBufferFuture<
 /// `src` must stay valid until the put completes: registered sources and sources below the inject size are fine as is,
 /// a larger unregistered `src` is staged and completed here; `offset` must lie within `alloc` (checked by `inner_put`).
 unsafe fn put_buffer_unmanaged_impl<T: Remote>(
-    alloc: &LibfabricAlloc,
+    alloc: &LibfabricSafeBasicAlloc,
     pes: impl Iterator<Item = usize>,
     offset: usize,
     src: &MemregionRdmaInputInner<T>,
@@ -551,7 +551,7 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
         for pe in pes {
             // SAFETY: `slice` is `src`'s live slice and is either registered or below the inject size (the provider copies it at post time); the `None` staging fallback keeps the original fire-and-forget behaviour and relies on this fn's contract that `src` outlives the put; `inner_put` bounds-checks `offset` against the allocation.
             unsafe {
-                LibfabricAlloc::inner_put(alloc, pe, offset, slice, false).expect(what);
+                LibfabricSafeBasicAlloc::inner_put(alloc, pe, offset, slice, false).expect(what);
             }
         }
         return;
@@ -570,7 +570,7 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
             for pe in pes {
                 // SAFETY: `staged` is the registered staging block, which stays alive until `wait_all` below completes the puts; `inner_put` bounds-checks `offset` against the allocation.
                 unsafe {
-                    LibfabricAlloc::inner_put(alloc, pe, offset, staged, false).expect(what);
+                    LibfabricSafeBasicAlloc::inner_put(alloc, pe, offset, staged, false).expect(what);
                 }
             }
             alloc.ofi.wait_all().expect(what);
@@ -579,7 +579,7 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
             for pe in pes {
                 // SAFETY: `slice` is `src`'s live slice and is either registered or below the inject size (the provider copies it at post time); the `None` staging fallback keeps the original fire-and-forget behaviour and relies on this fn's contract that `src` outlives the put; `inner_put` bounds-checks `offset` against the allocation.
                 unsafe {
-                    LibfabricAlloc::inner_put(alloc, pe, offset, slice, false).expect(what);
+                    LibfabricSafeBasicAlloc::inner_put(alloc, pe, offset, slice, false).expect(what);
                 }
             }
         }
@@ -593,7 +593,7 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
 /// `dst` must stay valid and exclusively accessible until the get completes (immediately for a blocking get);
 /// `offset` must lie within `alloc` (checked by the inner get).
 unsafe fn blocking_get_staged<T: Remote>(
-    alloc: &LibfabricAlloc,
+    alloc: &LibfabricSafeBasicAlloc,
     pe: usize,
     offset: usize,
     dst: &mut [T],
@@ -611,12 +611,12 @@ unsafe fn blocking_get_staged<T: Remote>(
     let res = if small {
         // SAFETY: `target` is the exclusively borrowed `dst` or the staging block; `blocking` is true so the get completes before this returns, and the inner call bounds-checks `offset` against the allocation.
         unsafe {
-            LibfabricAlloc::inner_get_small(alloc, pe, offset, target, true)
+            LibfabricSafeBasicAlloc::inner_get_small(alloc, pe, offset, target, true)
         }
     } else {
         // SAFETY: `target` is the exclusively borrowed `dst` or the staging block; `blocking` is true so the get completes before this returns, and the inner call bounds-checks `offset` against the allocation.
         unsafe {
-            LibfabricAlloc::inner_get(alloc, pe, offset, target, true)
+            LibfabricSafeBasicAlloc::inner_get(alloc, pe, offset, target, true)
         }
     };
     res.expect(what);
@@ -635,7 +635,7 @@ unsafe fn blocking_get_staged<T: Remote>(
 /// `dst` must stay valid and exclusively accessible until the get completes (immediately for a blocking get);
 /// `offset` must lie within `alloc` (checked by the inner get).
 unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
-    alloc: &LibfabricAlloc,
+    alloc: &LibfabricSafeBasicAlloc,
     pe: usize,
     offset: usize,
     dst: &mut LamellarBuffer<T, B>,
@@ -643,7 +643,7 @@ unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
     if dst.is_registered() {
         // SAFETY: `dst` is a registered backing store; `blocking` is false, so per this fn's contract the caller keeps `dst` alive until the get completes, and `inner_get` bounds-checks `offset` against the allocation.
         unsafe {
-            LibfabricAlloc::inner_get(alloc, pe, offset, dst.as_mut_slice(), false)
+            LibfabricSafeBasicAlloc::inner_get(alloc, pe, offset, dst.as_mut_slice(), false)
                 .expect("error in get_into_buffer_unmanaged");
         }
     } else {
@@ -661,7 +661,7 @@ unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
     }
 }
 
-impl CommAllocRdma for LibfabricAlloc {
+impl CommAllocRdma for LibfabricSafeBasicAlloc {
     fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -670,7 +670,7 @@ impl CommAllocRdma for LibfabricAlloc {
         pe: usize,
         offset: usize,
     ) -> RdmaHandle<T> {
-        LibfabricPutFuture {
+        LibfabricSafeBasicPutFuture {
             my_pe: self.ofi.my_pe,
             alloc: self.clone(),
             offset: offset,
@@ -692,7 +692,7 @@ impl CommAllocRdma for LibfabricAlloc {
         offset: usize,
     ) {
         unsafe {
-            LibfabricAlloc::inner_put(&self, pe, offset, std::slice::from_ref(&src), true)
+            LibfabricSafeBasicAlloc::inner_put(&self, pe, offset, std::slice::from_ref(&src), true)
                 .expect("error in put_blocking")
         };
     }
@@ -702,7 +702,7 @@ impl CommAllocRdma for LibfabricAlloc {
             std::mem::size_of::<T>()
         );
         unsafe {
-            LibfabricAlloc::inner_put(
+            LibfabricSafeBasicAlloc::inner_put(
                 &self,
                 pe,
                 offset,
@@ -720,7 +720,7 @@ impl CommAllocRdma for LibfabricAlloc {
         pe: usize,
         offset: usize,
     ) -> RdmaHandle<T> {
-        LibfabricPutFuture {
+        LibfabricSafeBasicPutFuture {
             my_pe: self.ofi.my_pe,
             alloc: self.clone(),
             offset,
@@ -759,7 +759,7 @@ impl CommAllocRdma for LibfabricAlloc {
         offset: usize,
     ) -> RdmaHandle<T> {
         let pes = self.all_pes();
-        LibfabricPutFuture {
+        LibfabricSafeBasicPutFuture {
             my_pe: self.ofi.my_pe,
             alloc: self.clone(),
             offset,
@@ -776,7 +776,7 @@ impl CommAllocRdma for LibfabricAlloc {
     fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
         for pe in self.all_pes() {
             unsafe {
-                LibfabricAlloc::inner_put(
+                LibfabricSafeBasicAlloc::inner_put(
                     &self,
                     pe,
                     offset,
@@ -795,7 +795,7 @@ impl CommAllocRdma for LibfabricAlloc {
         offset: usize,
     ) -> RdmaHandle<T> {
         let pes = self.all_pes();
-        LibfabricPutFuture {
+        LibfabricSafeBasicPutFuture {
             my_pe: self.ofi.my_pe,
             alloc: self.clone(),
             offset,
@@ -833,7 +833,7 @@ impl CommAllocRdma for LibfabricAlloc {
         pe: usize,
         offset: usize,
     ) -> RdmaGetHandle<T> {
-        LibfabricGetFuture::new(self.clone(), scheduler, counters, pe, offset).into()
+        LibfabricSafeBasicGetFuture::new(self.clone(), scheduler, counters, pe, offset).into()
     }
 
     fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
@@ -858,7 +858,7 @@ impl CommAllocRdma for LibfabricAlloc {
         offset: usize,
         len: usize,
     ) -> RdmaGetBufferHandle<T> {
-        LibfabricGetBufferFuture::new(self.clone(), scheduler, counters, pe, offset, len).into()
+        LibfabricSafeBasicGetBufferFuture::new(self.clone(), scheduler, counters, pe, offset, len).into()
     }
     fn blocking_get_buffer<T: Remote>(
         &self,
@@ -888,7 +888,7 @@ impl CommAllocRdma for LibfabricAlloc {
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) -> RdmaGetIntoBufferHandle<T, B> {
-        LibfabricGetIntoBufferFuture::new(self.clone(), scheduler, counters, pe, offset, dst)
+        LibfabricSafeBasicGetIntoBufferFuture::new(self.clone(), scheduler, counters, pe, offset, dst)
             .into()
     }
     fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
@@ -900,7 +900,7 @@ impl CommAllocRdma for LibfabricAlloc {
     ) {
         if dst.is_registered() {
             unsafe {
-                LibfabricAlloc::inner_get(&self, pe, offset, dst.as_mut_slice(), true)
+                LibfabricSafeBasicAlloc::inner_get(&self, pe, offset, dst.as_mut_slice(), true)
                     .expect("error in blocking_get_into_buffer")
             };
         } else {
@@ -927,7 +927,7 @@ impl CommAllocRdma for LibfabricAlloc {
     }
 }
 
-impl CommAllocRdma for OneSidedLibfabricAlloc {
+impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
     fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -938,11 +938,11 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
     ) -> RdmaHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "put called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "put called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
 
-        LibfabricPutFuture {
+        LibfabricSafeBasicPutFuture {
             my_pe: self.alloc.ofi.my_pe,
             alloc: self.alloc.clone(),
             offset: offset,
@@ -965,22 +965,22 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "put_blocking called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "put_blocking called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         unsafe {
-            LibfabricAlloc::inner_put(&self.alloc, pe, offset, std::slice::from_ref(&src), true)
+            LibfabricSafeBasicAlloc::inner_put(&self.alloc, pe, offset, std::slice::from_ref(&src), true)
                 .expect("error in put_blocking")
         };
     }
     fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         assert_eq!(
             pe, self.remote_pe,
-            "put_unmanaged called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "put_unmanaged called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         unsafe {
-            LibfabricAlloc::inner_put(
+            LibfabricSafeBasicAlloc::inner_put(
                 &self.alloc,
                 pe,
                 offset,
@@ -1000,11 +1000,11 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
     ) -> RdmaHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "put_buffer called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "put_buffer called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
 
-        LibfabricPutFuture {
+        LibfabricSafeBasicPutFuture {
             my_pe: self.alloc.ofi.my_pe,
             alloc: self.alloc.clone(),
             offset,
@@ -1026,7 +1026,7 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "put_buffer_unmanaged called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "put_buffer_unmanaged called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let src = src.into();
@@ -1078,15 +1078,15 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
     ) -> RdmaGetHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "get called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "get called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricGetFuture::new(self.alloc.clone(), scheduler, counters, pe, offset).into()
+        LibfabricSafeBasicGetFuture::new(self.alloc.clone(), scheduler, counters, pe, offset).into()
     }
     fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking_get called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "blocking_get called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let mut val: T = unsafe { std::mem::zeroed() };
@@ -1112,10 +1112,10 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
     ) -> RdmaGetBufferHandle<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "get_buffer called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "get_buffer called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricGetBufferFuture::new(self.alloc.clone(), scheduler, counters, pe, offset, len)
+        LibfabricSafeBasicGetBufferFuture::new(self.alloc.clone(), scheduler, counters, pe, offset, len)
             .into()
     }
     fn blocking_get_buffer<T: Remote>(
@@ -1127,7 +1127,7 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
     ) -> Vec<T> {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking_get_buffer called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "blocking_get_buffer called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
@@ -1153,10 +1153,10 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
     ) -> RdmaGetIntoBufferHandle<T, B> {
         assert_eq!(
             pe, self.remote_pe,
-            "get_into_buffer called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "get_into_buffer called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricGetIntoBufferFuture::new(self.alloc.clone(), scheduler, counters, pe, offset, dst)
+        LibfabricSafeBasicGetIntoBufferFuture::new(self.alloc.clone(), scheduler, counters, pe, offset, dst)
             .into()
     }
     fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
@@ -1168,12 +1168,12 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "blocking_get_into_buffer called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "blocking_get_into_buffer called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         if dst.is_registered() {
             unsafe {
-                LibfabricAlloc::inner_get(&self.alloc, pe, offset, dst.as_mut_slice(), true)
+                LibfabricSafeBasicAlloc::inner_get(&self.alloc, pe, offset, dst.as_mut_slice(), true)
                     .expect("error in blocking_get_into_buffer")
             };
         } else {
@@ -1195,7 +1195,7 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
         offset: usize,
         mut dst: LamellarBuffer<T, B>,
     ) {
-        assert_eq!(pe, self.remote_pe, "get_into_buffer_unmanaged called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}", pe, self.remote_pe);
+        assert_eq!(pe, self.remote_pe, "get_into_buffer_unmanaged called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}", pe, self.remote_pe);
         unsafe { get_into_buffer_unmanaged_impl(&self.alloc, pe, offset, &mut dst) };
     }
 }

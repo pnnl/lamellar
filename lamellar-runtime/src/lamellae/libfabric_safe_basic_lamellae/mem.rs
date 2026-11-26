@@ -15,11 +15,11 @@ use crate::{
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
 
-use super::comm::{LibfabricComm, HEAP_SIZE};
+use super::comm::{LibfabricSafeBasicComm, HEAP_SIZE};
 
 use tracing::{debug, trace};
 
-impl CommMem for LibfabricComm {
+impl CommMem for LibfabricSafeBasicComm {
     //#[tracing::instrument(skip(self), level = "debug")]
     fn alloc(
         &self,
@@ -32,7 +32,7 @@ impl CommMem for LibfabricComm {
         //     inner_alloc.zeroize_bytes();
         // }
         let comm_alloc = CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::LibfabricAlloc(inner_alloc)),
+            inner_alloc: Arc::new(CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc)),
         };
         // self.fabric_allocs.write().insert(addr,comm_alloc.clone());
         Ok(comm_alloc)
@@ -41,7 +41,7 @@ impl CommMem for LibfabricComm {
     fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<CommAlloc> {
         let inner_alloc = self.ofi.register_external(ptr, len)?;
         Ok(CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::LibfabricAlloc(inner_alloc)),
+            inner_alloc: Arc::new(CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc)),
         })
     }
 
@@ -53,12 +53,12 @@ impl CommMem for LibfabricComm {
     //             println!("freeing raw alloc: {:x} should we ever be here?", addr);
     //             self.ofi.free_addr(addr).unwrap();
     //         }
-    //         CommAllocInner::LibfabricAlloc(inner_alloc) => {
+    //         CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
     //             trace!("freeing  inner_alloc: {:?}", inner_alloc);
     //             self.ofi.free_alloc(&inner_alloc).unwrap();
     //         }
     //         _ => {
-    //             panic!("free should only be called with LibfabricAlloc or Raw addr");
+    //             panic!("free should only be called with LibfabricSafeBasicAlloc or Raw addr");
     //         }
     //     }
     // }
@@ -114,7 +114,7 @@ impl CommMem for LibfabricComm {
     //             }
     //             panic!("Error invalid free from addr! {:x}", addr);
     //         }
-    //         CommAllocInner::LibfabricAlloc(inner_alloc) => {
+    //         CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
     //             info!(
     //                 "freeing rt alloc: {:?} cnt: {} {:?}",
     //                 inner_alloc,
@@ -178,9 +178,9 @@ impl CommMem for LibfabricComm {
         if let Ok(alloc) = self.alloc(size, AllocationType::Global, 0) {
             // println!("addr: {:x} - {:x}",addr, addr+size);
 
-            if let CommAllocInner::LibfabricAlloc(inner_alloc) = alloc.inner_alloc.as_ref() {
+            if let CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) = alloc.inner_alloc.as_ref() {
                 println!("Allocated new libfabric alloc pool: {:?}", inner_alloc);
-                let mut new_alloc = BTreeAlloc::new("libfabric_mem".to_string());
+                let mut new_alloc = BTreeAlloc::new("libfabric_safe_basic_mem".to_string());
                 new_alloc.init(inner_alloc.start(), size);
                 self.ofi.runtime_allocs
                     .write()
@@ -239,7 +239,7 @@ impl CommMem for LibfabricComm {
         for (inner_alloc, alloc) in self.ofi.runtime_allocs.read().iter() {
             if let Some(size) = alloc.find(addr) {
                 let comm_alloc = CommAlloc {
-                    inner_alloc: Arc::new(CommAllocInner::LibfabricAlloc(
+                    inner_alloc: Arc::new(CommAllocInner::LibfabricSafeBasicAlloc(
                         inner_alloc
                             .sub_alloc(addr - inner_alloc.start(), size)?
                             .as_rt_alloc(alloc.clone())?,
@@ -261,7 +261,7 @@ impl CommMem for LibfabricComm {
         trace!("get_alloc cloned: {:?}", addr);
         if let Ok(alloc) = self.ofi.get_alloc_from_start_addr(addr) {
             return Ok(CommAlloc {
-                inner_alloc: Arc::new(CommAllocInner::LibfabricAlloc(alloc)),
+                inner_alloc: Arc::new(CommAllocInner::LibfabricSafeBasicAlloc(alloc)),
             });
         }
 
@@ -269,7 +269,7 @@ impl CommMem for LibfabricComm {
         for (inner_alloc, alloc) in allocs.iter() {
             if let Some(size) = alloc.find(addr.0) {
                 return Ok(CommAlloc {
-                    inner_alloc: Arc::new(CommAllocInner::LibfabricAlloc(
+                    inner_alloc: Arc::new(CommAllocInner::LibfabricSafeBasicAlloc(
                         inner_alloc.sub_alloc(addr.0, size)?,
                     )),
                 });

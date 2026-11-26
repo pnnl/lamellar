@@ -71,7 +71,7 @@ type RmaAtomicCollEp =
 enum BarrierImpl {
     Uninit,
     // Collective(MultiCastGroup),
-    // Manual(LibfabricAlloc, AtomicUsize),
+    // Manual(LibfabricSafeBasicAlloc, AtomicUsize),
     Pmi(Arc<dyn Pmi>),
 }
 
@@ -150,39 +150,39 @@ pub(crate) struct ExternalMem {
 }
 
 #[derive(Clone)]
-pub(crate) enum LibfabricMem {
+pub(crate) enum LibfabricSafeBasicMem {
     Mmap(Arc<memmap2::MmapMut>),
     #[cfg(feature = "enable-on-node-shmem")]
     Shmem(Arc<ShmemSegment>),
     External(Arc<ExternalMem>),
 }
 
-impl LibfabricMem {
+impl LibfabricSafeBasicMem {
     /// Address of the allocation ref count: `idx` 0 is the fabric count, 1 the runtime count.
     /// Owned memory keeps them `offset` bytes into the allocation; external memory keeps them
     /// beside it so nothing is written outside the registered range.
     fn ref_cnt_ptr(&self, offset: usize, idx: usize) -> *const AtomicUsize {
         match self {
-            LibfabricMem::External(ext) => &raw const ext.ref_cnts[idx],
+            LibfabricSafeBasicMem::External(ext) => &raw const ext.ref_cnts[idx],
             _ => unsafe { self.as_ptr().add(offset) as *const AtomicUsize },
         }
     }
 
     fn as_ptr(&self) -> *mut u8 {
         match self {
-            LibfabricMem::External(ext) => ext.ptr as *mut u8,
-            LibfabricMem::Mmap(mem) => mem.as_ptr().cast_mut(),
+            LibfabricSafeBasicMem::External(ext) => ext.ptr as *mut u8,
+            LibfabricSafeBasicMem::Mmap(mem) => mem.as_ptr().cast_mut(),
             #[cfg(feature = "enable-on-node-shmem")]
-            LibfabricMem::Shmem(segment) => segment.base_ptr(),
+            LibfabricSafeBasicMem::Shmem(segment) => segment.base_ptr(),
         }
     }
 
     fn len(&self) -> usize {
         match self {
-            LibfabricMem::External(ext) => ext.len,
-            LibfabricMem::Mmap(mem) => mem.len(),
+            LibfabricSafeBasicMem::External(ext) => ext.len,
+            LibfabricSafeBasicMem::Mmap(mem) => mem.len(),
             #[cfg(feature = "enable-on-node-shmem")]
-            LibfabricMem::Shmem(segment) => segment.len(),
+            LibfabricSafeBasicMem::Shmem(segment) => segment.len(),
         }
     }
 
@@ -201,7 +201,7 @@ use crate::lamellae::comm::staging_rt::{RtStaging, RtStagingPool};
 use std::sync::OnceLock;
 
 /// A staging block for one RDMA operation.
-pub(crate) type LibfabricStaging = RtStaging<LibfabricAlloc>;
+pub(crate) type LibfabricSafeBasicStaging = RtStaging<LibfabricSafeBasicAlloc>;
 
 pub(crate) struct Ofi {
     pub(crate) num_pes: usize,
@@ -228,23 +228,23 @@ pub(crate) struct Ofi {
     _my_pmi: Arc<dyn Pmi>,
     alloc_manager: Arc<AllocInfoManager>,
     pub(crate) comm_group: CommGroup,
-    /// Runtime (rt_alloc) sub-allocation pool, shared by any `LibfabricAlloc`
+    /// Runtime (rt_alloc) sub-allocation pool, shared by any `LibfabricSafeBasicAlloc`
     /// reachable via its `ofi: Arc<Ofi>` field. Lives here (rather than on
-    /// LibfabricComm) so that `LibfabricAlloc`/`OneSidedLibfabricAlloc` --
-    /// which have no other path back to LibfabricComm -- can still reach an
+    /// LibfabricSafeBasicComm) so that `LibfabricSafeBasicAlloc`/`OneSidedLibfabricSafeBasicAlloc` --
+    /// which have no other path back to LibfabricSafeBasicComm -- can still reach an
     /// already-registered scratch pool (e.g. from inside `get_buffer`).
     ///
-    /// NOTE: each `LibfabricAlloc` stored here holds its own `Arc<Ofi>`
+    /// NOTE: each `LibfabricSafeBasicAlloc` stored here holds its own `Arc<Ofi>`
     /// clone pointing back at this very `Ofi`, i.e. this field creates a
     /// genuine Arc reference cycle (mirrors the existing `alloc_manager`
     /// cycle broken via `clear_allocs()`). It MUST be `.clear()`-ed during
-    /// teardown (see `Drop for LibfabricComm`) or `Ofi` will never be freed.
-    pub(crate) runtime_allocs: RwLock<Vec<(LibfabricAlloc, BTreeAlloc)>>,
+    /// teardown (see `Drop for LibfabricSafeBasicComm`) or `Ofi` will never be freed.
+    pub(crate) runtime_allocs: RwLock<Vec<(LibfabricSafeBasicAlloc, BTreeAlloc)>>,
     /// Registered scratch memory for RDMA ops whose local buffer is plain heap/stack memory, so the provider never
     /// registers such a buffer on the fly (see `comm::staging_rt`). Created on first use; released in teardown.
-    staging: OnceLock<RtStagingPool<LibfabricAlloc>>,
+    staging: OnceLock<RtStagingPool<LibfabricSafeBasicAlloc>>,
     /// Guards `final_teardown` so it runs exactly once no matter who calls
-    /// it: LibfabricComm::drop calls it explicitly (on a known-good thread),
+    /// it: LibfabricSafeBasicComm::drop calls it explicitly (on a known-good thread),
     /// and Drop::drop below calls it too as a fallback. PMI barrier calls
     /// are not safe from an arbitrary OS thread, and Rust's implicit
     /// Arc-drop can run on any thread.
@@ -1387,7 +1387,7 @@ impl Ofi {
         size: usize,
         alloc: AllocationType,
         align: usize,
-    ) -> AllocResult<LibfabricAlloc> {
+    ) -> AllocResult<LibfabricSafeBasicAlloc> {
         match alloc {
             AllocationType::Sub(pes) => self.sub_alloc(&pes, size, align),
             AllocationType::Global => self.full_alloc(size, align),
@@ -1402,7 +1402,7 @@ impl Ofi {
     /// `Err(AllocError::OutOfMemoryError)` if no pool entry has room --
     /// callers must not treat this as fatal, only as "pool exhausted, fall
     /// back to some other allocation strategy."
-    pub(crate) fn rt_alloc(self: &Arc<Ofi>, size: usize, align: usize) -> AllocResult<LibfabricAlloc> {
+    pub(crate) fn rt_alloc(self: &Arc<Ofi>, size: usize, align: usize) -> AllocResult<LibfabricSafeBasicAlloc> {
         // add space for ref count
         let (padding, size, align) = calc_alloc_padding_size_align(size, align);
 
@@ -1438,7 +1438,7 @@ impl Ofi {
         self: &Arc<Ofi>,
         bytes: usize,
         align: usize,
-    ) -> Option<LibfabricStaging> {
+    ) -> Option<LibfabricSafeBasicStaging> {
         let pool = self.staging.get_or_init(|| {
             let ofi = Arc::downgrade(self);
             RtStagingPool::new("libfabric", move |len, align| {
@@ -1506,18 +1506,18 @@ impl Ofi {
         self: &Arc<Ofi>,
         ptr: *mut u8,
         len: usize,
-    ) -> AllocResult<LibfabricAlloc> {
+    ) -> AllocResult<LibfabricSafeBasicAlloc> {
         let mem_slice = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
         let mr = self.register_mr(mem_slice)?;
         let remote_alloc_infos = self
             .collective_exchange_mr_info(&(0..self.num_pes).collect::<Vec<_>>(), mem_slice, &mr)
             .map_err(|e| AllocError::FabricAllocationError(e.c_err as i32))?;
-        let mem = LibfabricMem::External(Arc::new(ExternalMem {
+        let mem = LibfabricSafeBasicMem::External(Arc::new(ExternalMem {
             ptr: ptr as usize,
             len,
             ref_cnts: [AtomicUsize::new(0), AtomicUsize::new(0)],
         }));
-        let alloc = LibfabricAlloc::new(
+        let alloc = LibfabricSafeBasicAlloc::new(
             self.clone(),
             mem,
             #[cfg(feature = "enable-on-node-shmem")]
@@ -1536,7 +1536,7 @@ impl Ofi {
         Ok(alloc)
     }
 
-    fn full_alloc(self: &Arc<Ofi>, data_size: usize, align: usize) -> AllocResult<LibfabricAlloc> {
+    fn full_alloc(self: &Arc<Ofi>, data_size: usize, align: usize) -> AllocResult<LibfabricSafeBasicAlloc> {
         //add space for ref count and padding to align it
         let (padding, size, _align) = calc_alloc_padding_size_align(data_size, align);
 
@@ -1559,7 +1559,7 @@ impl Ofi {
                 ));
             // anonymous mmap pages are already zero-filled by the kernel
             let mem_base_ptr = mmap.as_ptr() as *mut u8;
-            (LibfabricMem::Mmap(Arc::new(mmap)), mem_base_ptr)
+            (LibfabricSafeBasicMem::Mmap(Arc::new(mmap)), mem_base_ptr)
         };
 
         #[cfg(feature = "enable-on-node-shmem")]
@@ -1575,7 +1575,7 @@ impl Ofi {
             // anonymous mmap pages are already zero-filled by the kernel
             let mem_base_ptr = mmap.as_ptr().cast_mut();
             (
-                LibfabricMem::Mmap(Arc::new(mmap)),
+                LibfabricSafeBasicMem::Mmap(Arc::new(mmap)),
                 mem_base_ptr,
                 vec![None; self.num_pes],
                 vec![None; self.num_pes],
@@ -1592,7 +1592,7 @@ impl Ofi {
             same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
             same_node_segments[self.my_pe] = Some(local_segment.clone());
             (
-                LibfabricMem::Shmem(local_segment),
+                LibfabricSafeBasicMem::Shmem(local_segment),
                 mem_base_ptr,
                 same_node_bases,
                 same_node_segments,
@@ -1600,7 +1600,7 @@ impl Ofi {
             )
         } else {
             let alloc_id = LIBFABRIC_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
-            let shmem_id = format!("libfabric_alloc_{}_pe_{}", alloc_id, self.my_pe);
+            let shmem_id = format!("libfabric_safe_basic_alloc_{}_pe_{}", alloc_id, self.my_pe);
             let local_segment = Arc::new(attach_shmem_segment(
                 self.job_id,
                 aligned_size,
@@ -1625,7 +1625,7 @@ impl Ofi {
             same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
             same_node_segments[self.my_pe] = Some(local_segment.clone());
             (
-                LibfabricMem::Shmem(local_segment),
+                LibfabricSafeBasicMem::Shmem(local_segment),
                 mem_base_ptr,
                 same_node_bases,
                 same_node_segments,
@@ -1658,7 +1658,7 @@ impl Ofi {
         let mcast_group = self
             .cached_mc_group(&(0..self.num_pes).collect::<Vec<_>>())
             .map_err(|e| AllocError::FabricAllocationError(e.c_err as i32))?;
-        let alloc = LibfabricAlloc::new(
+        let alloc = LibfabricSafeBasicAlloc::new(
             self.clone(),
             mem,
             #[cfg(feature = "enable-on-node-shmem")]
@@ -1682,7 +1682,7 @@ impl Ofi {
         pes: &[usize],
         data_size: usize,
         align: usize,
-    ) -> AllocResult<LibfabricAlloc> {
+    ) -> AllocResult<LibfabricSafeBasicAlloc> {
         //add space for ref count and padding to align it
         let (padding, size, _align) = calc_alloc_padding_size_align(data_size, align);
         // Align to page boundaries
@@ -1702,7 +1702,7 @@ impl Ofi {
                 .expect("Error in allocating aligned memory");
             // anonymous mmap pages are already zero-filled by the kernel
             let mem_base_ptr = mmap.as_ptr() as *mut u8;
-            (LibfabricMem::Mmap(Arc::new(mmap)), mem_base_ptr)
+            (LibfabricSafeBasicMem::Mmap(Arc::new(mmap)), mem_base_ptr)
         };
         #[cfg(feature = "enable-on-node-shmem")]
         // A sub-allocation is collective over `pes` only, so PEs outside the group do not advance the
@@ -1717,7 +1717,7 @@ impl Ofi {
             // anonymous mmap pages are already zero-filled by the kernel
             let mem_base_ptr = mmap.as_ptr().cast_mut();
             (
-                LibfabricMem::Mmap(Arc::new(mmap)),
+                LibfabricSafeBasicMem::Mmap(Arc::new(mmap)),
                 mem_base_ptr,
                 vec![None; self.num_pes],
                 vec![None; self.num_pes],
@@ -1761,7 +1761,7 @@ impl Ofi {
             .cached_mc_group(pes)
             .map_err(|e| AllocError::FabricAllocationError(e.c_err as i32))?;
 
-        let alloc = LibfabricAlloc::new(
+        let alloc = LibfabricSafeBasicAlloc::new(
             self.clone(),
             mem,
             #[cfg(feature = "enable-on-node-shmem")]
@@ -1783,7 +1783,7 @@ impl Ofi {
     pub(crate) fn get_alloc_from_start_addr(
         &self,
         addr: CommAllocAddr,
-    ) -> AllocResult<LibfabricAlloc> {
+    ) -> AllocResult<LibfabricSafeBasicAlloc> {
         self.alloc_manager.get_alloc_from_start_addr(addr)
     }
 
@@ -1890,7 +1890,7 @@ impl Ofi {
     }
 
     /// Explicit, idempotent teardown -- called directly from
-    /// LibfabricComm::drop on its own (known-good) thread rather than left
+    /// LibfabricSafeBasicComm::drop on its own (known-good) thread rather than left
     /// to fire implicitly whenever the last Arc<Ofi> clone happens to drop.
     /// PMI barrier calls are not safe from an arbitrary OS thread; see
     /// libfabric_sys_opt_lamellae for the confirmed hang this caused there.
@@ -1916,7 +1916,7 @@ impl Drop for Ofi {
 }
 
 pub(crate) struct AllocInfoManager {
-    pub(crate) mr_info_table: Arc<RwLock<Vec<LibfabricAlloc>>>,
+    pub(crate) mr_info_table: Arc<RwLock<Vec<LibfabricSafeBasicAlloc>>>,
     mr_next_key: AtomicUsize,
     page_size: usize,
 }
@@ -1930,7 +1930,7 @@ impl AllocInfoManager {
         }
     }
 
-    pub(crate) fn insert(&self, alloc: LibfabricAlloc) {
+    pub(crate) fn insert(&self, alloc: LibfabricSafeBasicAlloc) {
         self.mr_info_table.write().push(alloc);
     }
 
@@ -1943,7 +1943,7 @@ impl AllocInfoManager {
         }
     }
 
-    pub(crate) fn remove_from_alloc(&self, mem_addr: &LibfabricAlloc) {
+    pub(crate) fn remove_from_alloc(&self, mem_addr: &LibfabricSafeBasicAlloc) {
         let mut table = self.mr_info_table.write();
         if !table.is_empty() {
             let idx = table
@@ -1957,7 +1957,7 @@ impl AllocInfoManager {
     pub(crate) fn get_alloc_from_start_addr(
         &self,
         mem_addr: CommAllocAddr,
-    ) -> AllocResult<LibfabricAlloc> {
+    ) -> AllocResult<LibfabricSafeBasicAlloc> {
         let table = self.mr_info_table.read();
         table
             .iter()
@@ -2000,7 +2000,7 @@ impl AllocInfoManager {
         let alloc = alloc_info
             .sub_alloc(remote_offset, num_bytes)
             .expect("Failed to create one-sided allocation from remote PE and address");
-        OneSidedLibfabricAlloc { alloc, remote_pe }.into()
+        OneSidedLibfabricSafeBasicAlloc { alloc, remote_pe }.into()
     }
 
     pub(crate) fn local_alloc_and_offset_from_remote_pe_and_addr(
@@ -2052,9 +2052,9 @@ enum AllocTable {
     Runtime(BTreeAlloc, usize, Arc<AllocInfoManager>), //the usize is the offset of the rt_alloc so that we can free it properly if a sub_alloc is the last reference
 }
 
-pub(crate) struct LibfabricAlloc {
+pub(crate) struct LibfabricSafeBasicAlloc {
     pub(crate) ofi: Arc<Ofi>,
-    mem: LibfabricMem,
+    mem: LibfabricSafeBasicMem,
     #[cfg(feature = "enable-on-node-shmem")]
     same_node_bases: Arc<Vec<Option<usize>>>,
     #[cfg(feature = "enable-on-node-shmem")]
@@ -2069,14 +2069,14 @@ pub(crate) struct LibfabricAlloc {
     mcast_group: Option<MultiCastGroup>,
 }
 
-impl std::fmt::Debug for LibfabricAlloc {
+impl std::fmt::Debug for LibfabricSafeBasicAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let fabric_ref_count = unsafe {
             AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .load(Ordering::SeqCst)
         };
 
-        let mut temp = f.debug_struct("LibfabricAlloc");
+        let mut temp = f.debug_struct("LibfabricSafeBasicAlloc");
         temp.field("id", &self.id);
         temp.field(
             "addr",
@@ -2122,7 +2122,7 @@ impl std::fmt::Debug for LibfabricAlloc {
     }
 }
 
-impl Clone for LibfabricAlloc {
+impl Clone for LibfabricSafeBasicAlloc {
     fn clone(&self) -> Self {
         self.increment_fabric_ref_count();
         if let AllocTable::Runtime(_, _, _) = &self.alloc_table {
@@ -2131,7 +2131,7 @@ impl Clone for LibfabricAlloc {
         get_ref_count(unsafe {
             AtomicUsize::from_ptr(self.mem.ref_cnt_ptr(self.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
         });
-        trace!(target: "libfabric", "Cloned LibfabricAlloc: {:?}", self);
+        trace!(target: "libfabric", "Cloned LibfabricSafeBasicAlloc: {:?}", self);
         Self {
             ofi: self.ofi.clone(),
             mem: self.mem.clone(),
@@ -2151,10 +2151,10 @@ impl Clone for LibfabricAlloc {
     }
 }
 
-impl From<LibfabricAlloc> for CommAlloc {
-    fn from(alloc: LibfabricAlloc) -> Self {
+impl From<LibfabricSafeBasicAlloc> for CommAlloc {
+    fn from(alloc: LibfabricSafeBasicAlloc) -> Self {
         CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::LibfabricAlloc(alloc)),
+            inner_alloc: Arc::new(CommAllocInner::LibfabricSafeBasicAlloc(alloc)),
             // alloc_type: CommAllocType::Fabric,
         }
     }
@@ -2184,7 +2184,7 @@ fn build_same_node_segments(
         if *pe == my_pe {
             continue;
         }
-        let shmem_id = format!("libfabric_alloc_{}_pe_{}", alloc_id, pe);
+        let shmem_id = format!("libfabric_safe_basic_alloc_{}_pe_{}", alloc_id, pe);
         let segment = attach_shmem_segment(job_id, size, align, &shmem_id, alloc_id, false);
         bases[*pe] = Some(segment.base_ptr() as usize);
         segments[*pe] = Some(Arc::new(segment));
@@ -2192,7 +2192,7 @@ fn build_same_node_segments(
 
     (bases, segments)
 }
-impl LibfabricAlloc {
+impl LibfabricSafeBasicAlloc {
     /// # Safety
     /// `value` must be valid for reads and writes of `size_of::<OFI>()` bytes.
     unsafe fn negate_atomic_value<OFI>(value: *mut OFI) {
@@ -2235,7 +2235,7 @@ impl LibfabricAlloc {
 
     pub(crate) fn new(
         ofi: Arc<Ofi>,
-        mem: LibfabricMem,
+        mem: LibfabricSafeBasicMem,
         #[cfg(feature = "enable-on-node-shmem")] same_node_bases: Arc<Vec<Option<usize>>>,
         #[cfg(feature = "enable-on-node-shmem")] same_node_segments: Arc<
             Vec<Option<Arc<ShmemSegment>>>,
@@ -2276,7 +2276,7 @@ impl LibfabricAlloc {
             AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
                 .store(encoded, Ordering::SeqCst);
         }
-        debug!(target: "libfabric", "Created Libfabric allocation: {:?}", alloc);
+        debug!(target: "libfabric", "Created LibfabricSafeBasic allocation: {:?}", alloc);
 
         Ok(alloc)
     }
@@ -2332,7 +2332,7 @@ impl LibfabricAlloc {
             alloc_table: self.alloc_table.clone(),
             mcast_group: self.mcast_group.clone(),
         };
-        debug!(target: "libfabric", "Created Libfabric sub-allocation: {:?}", alloc);
+        debug!(target: "libfabric", "Created LibfabricSafeBasic sub-allocation: {:?}", alloc);
         Ok(alloc)
     }
 
@@ -2386,7 +2386,7 @@ impl LibfabricAlloc {
                 .store(encoded, Ordering::SeqCst);
         }
 
-        debug!(target: "libfabric", "Created Libfabric rt-allocation: {:?}", alloc);
+        debug!(target: "libfabric", "Created LibfabricSafeBasic rt-allocation: {:?}", alloc);
         Ok(alloc)
     }
 
@@ -2426,7 +2426,7 @@ impl LibfabricAlloc {
         get_ref_count(unsafe {
             AtomicUsize::from_ptr(alloc.mem.ref_cnt_ptr(alloc.fabric_ref_cnt_offset, 0).cast_mut().cast::<usize>())
         });
-        debug!(target: "libfabric", "Converted Libfabric alloc to rt-alloc: {:?}", alloc);
+        debug!(target: "libfabric", "Converted LibfabricSafeBasic alloc to rt-alloc: {:?}", alloc);
         Ok(alloc)
     }
 
@@ -2436,7 +2436,7 @@ impl LibfabricAlloc {
             AllocTable::Runtime(_, _, _) => {
                 self.increment_fabric_ref_count(); //increment the ref count to account for the leaked instance
                 let _cnt = self.increment_rt_ref_count(); //increment the ref count to account for the leaked instance
-                debug!(target: "libfabric", "Leaking Libfabric rt-allocation: {:?}", self);
+                debug!(target: "libfabric", "Leaking LibfabricSafeBasic rt-allocation: {:?}", self);
                 // println!("Leaking allocation {:x} {:?}", self.start(), cnt);
                 Some(CommAllocAddr(self.start()))
             }
@@ -3776,23 +3776,23 @@ impl LibfabricAlloc {
     }
 }
 
-impl Drop for LibfabricAlloc {
+impl Drop for LibfabricSafeBasicAlloc {
     fn drop(&mut self) {
-        trace!(target: "drop", "begin drop LibfabricAlloc");
+        trace!(target: "drop", "begin drop LibfabricSafeBasicAlloc");
         let fabric_ref_count = self.decrement_fabric_ref_count();
-        debug!(target: "libfabric", "Dropping LibfabricAlloc: {:x} - {:x} ref_cnt(before drop) {}", self.range.start,self.range.end, fabric_ref_count);
+        debug!(target: "libfabric", "Dropping LibfabricSafeBasicAlloc: {:x} - {:x} ref_cnt(before drop) {}", self.range.start,self.range.end, fabric_ref_count);
 
         match &self.alloc_table {
             AllocTable::Fabric(alloc_table) => {
                 if fabric_ref_count == 2 {
-                    debug!(target: "libfabric", "Dropping fabric LibfabricAlloc: {:?}", self);
+                    debug!(target: "libfabric", "Dropping fabric LibfabricSafeBasicAlloc: {:?}", self);
                     alloc_table.remove_from_alloc(self);
                 }
             }
             AllocTable::Runtime(rt_alloc_table, addr, fabric_alloc_table) => {
                 let rt_ref_count = self.decrement_rt_ref_count();
                 if rt_ref_count == 1 {
-                    debug!(target: "libfabric", "Freeing runtime LibfabricAlloc: {:?}",  self);
+                    debug!(target: "libfabric", "Freeing runtime LibfabricSafeBasicAlloc: {:?}",  self);
 
                     rt_alloc_table.free(*addr).expect(&format!(
                         "[{:?}] Error removing from runtime alloc table {:x}",
@@ -3801,22 +3801,22 @@ impl Drop for LibfabricAlloc {
                     ));
                 }
                 if fabric_ref_count == 2 {
-                    debug!(target: "libfabric", "Dropping fabric LibfabricAlloc from rt LibfabricAlloc: {:?}", self);
+                    debug!(target: "libfabric", "Dropping fabric LibfabricSafeBasicAlloc from rt LibfabricSafeBasicAlloc: {:?}", self);
                     fabric_alloc_table.remove_from_alloc(self);
                 }
             }
         }
-        trace!(target: "drop", "end drop LibfabricAlloc");
+        trace!(target: "drop", "end drop LibfabricSafeBasicAlloc");
     }
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct OneSidedLibfabricAlloc {
+pub(crate) struct OneSidedLibfabricSafeBasicAlloc {
     pub(crate) remote_pe: usize,
-    pub(crate) alloc: LibfabricAlloc,
+    pub(crate) alloc: LibfabricSafeBasicAlloc,
 }
 
-impl OneSidedLibfabricAlloc {
+impl OneSidedLibfabricSafeBasicAlloc {
     pub(crate) fn num_bytes(&self) -> usize {
         self.alloc.num_bytes()
     }
@@ -3825,17 +3825,17 @@ impl OneSidedLibfabricAlloc {
     }
     pub(crate) fn sub_alloc(&self, offset: usize, len: usize) -> AllocResult<Self> {
         let sub_alloc = self.alloc.sub_alloc(offset, len)?;
-        Ok(OneSidedLibfabricAlloc {
+        Ok(OneSidedLibfabricSafeBasicAlloc {
             remote_pe: self.remote_pe,
             alloc: sub_alloc,
         })
     }
 }
 
-impl From<OneSidedLibfabricAlloc> for CommAlloc {
-    fn from(alloc: OneSidedLibfabricAlloc) -> Self {
+impl From<OneSidedLibfabricSafeBasicAlloc> for CommAlloc {
+    fn from(alloc: OneSidedLibfabricSafeBasicAlloc) -> Self {
         CommAlloc {
-            inner_alloc: Arc::new(CommAllocInner::OneSidedLibfabricAlloc(alloc)),
+            inner_alloc: Arc::new(CommAllocInner::OneSidedLibfabricSafeBasicAlloc(alloc)),
             // alloc_type: CommAllocType::Remote,
         }
     }

@@ -175,7 +175,7 @@ shmem_feature() {
   esac
 }
 
-# All three libfabric lamellae backends (enable-libfabric/-sys/-sys-opt) are
+# All three libfabric lamellae backends (enable-libfabric-safe-basic/-sys/-sys-opt) are
 # cfg-additive in the runtime -- they can all be compiled in at once and
 # selected at runtime via LAMELLAR_BACKEND (see run_op_and_array_hpc below).
 # So instead of building just the one `--fabric` feature requested, build

@@ -78,7 +78,7 @@ fn configure_with(
 }
 
 #[cfg(any(
-    feature = "enable-libfabric",
+    feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-sys",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c"
@@ -98,7 +98,7 @@ fn node_total_memory_bytes() -> Option<u64> {
 }
 
 #[cfg(not(any(
-    feature = "enable-libfabric",
+    feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-sys",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c"
@@ -140,7 +140,7 @@ mod tests {
 
     #[test]
     fn libfabric_defaults_are_child_only() {
-        for backend in ["libfabric", "libfabric-sys", "libfabric-sys-opt"] {
+        for backend in ["libfabric-safe-basic", "libfabric-sys", "libfabric-sys-opt"] {
             let command = configured(backend, true, &[]);
             assert_eq!(
                 value(&command, "FI_MR_CACHE_MAX_SIZE"),
@@ -171,7 +171,7 @@ mod tests {
     #[test]
     fn explicit_overrides_and_disabled_hooks_are_preserved() {
         let command = configured(
-            "libfabric",
+            "libfabric-safe-basic",
             true,
             &[("FI_MR_CACHE_MAX_SIZE", "77"), ("UCX_MEM_EVENTS", "yes")],
         );
@@ -195,7 +195,7 @@ mod tests {
                 assert_eq!(value(&command, key), Some(expected.into()));
             }
         }
-        let command = configured("libfabric", false, &[("UCX_MEM_EVENTS", "yes")]);
+        let command = configured("libfabric-safe-basic", false, &[("UCX_MEM_EVENTS", "yes")]);
         assert_eq!(value(&command, "FI_MR_CACHE_MAX_COUNT"), None);
     }
 
@@ -203,7 +203,7 @@ mod tests {
     fn missing_memory_query_keeps_provider_default() {
         let mut command = Command::new("unused-test-command");
         command.env_clear();
-        configure_with(&mut command, "libfabric", true, |_| None, || None);
+        configure_with(&mut command, "libfabric-safe-basic", true, |_| None, || None);
         assert_eq!(value(&command, "FI_MR_CACHE_MAX_SIZE"), None);
         assert_eq!(value(&command, "UCX_MEM_EVENTS"), Some("no".into()));
     }

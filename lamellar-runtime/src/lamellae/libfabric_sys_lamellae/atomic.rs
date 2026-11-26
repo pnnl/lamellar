@@ -435,7 +435,7 @@ impl CommAllocAtomic for OneSidedLibfabricSysAlloc {
     ) {
         assert_eq!(
             pe, self.remote_pe,
-            "atomic op called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            "atomic op called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
         LibfabricSysAlloc::atomic_op_inner(&self.alloc, pe, offset, &mut op, true);

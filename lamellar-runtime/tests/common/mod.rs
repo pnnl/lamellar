@@ -46,7 +46,7 @@ fn active_features() -> Vec<&'static str> {
         "enable-rofi-c-shared-pmix",
         "rofi-c",
         "enable-rofi-rust",
-        "enable-libfabric",
+        "enable-libfabric-safe-basic",
         "enable-libfabric-sys",
         "enable-ucx",
         "enable-ucx-opt",

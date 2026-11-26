@@ -23,7 +23,7 @@ use crate::{
 
 use super::{fabric::*, rofi::*, Scheduler};
 
-// Mirror libfabric_lamellae's structure: separate futures for put/get/get_buffer/get_into_buffer.
+// Mirror libfabric_safe_basic_lamellae's structure: separate futures for put/get/get_buffer/get_into_buffer.
 
 pub(super) enum AllocOp<T: Remote> {
     Put(usize, T),

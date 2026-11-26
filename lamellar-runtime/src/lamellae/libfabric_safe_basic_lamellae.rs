@@ -12,7 +12,7 @@ use super::{
     SerializedData, SERIALIZE_HEADER_LEN,
 };
 use crate::{config, env_var::HeapMode, lamellar_arch::LamellarArchRT, scheduler::Scheduler};
-use comm::LibfabricComm;
+use comm::LibfabricSafeBasicComm;
 
 use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
@@ -21,14 +21,14 @@ use std::sync::Arc;
 use tracing::trace;
 use zerocopy::IntoBytes;
 
-pub(crate) struct LibfabricBuilder {
+pub(crate) struct LibfabricSafeBasicBuilder {
     my_pe: usize,
     num_pes: usize,
-    libfabric_comm: Arc<Comm>,
+    libfabric_safe_basic_comm: Arc<Comm>,
 }
 
-impl LibfabricBuilder {
-    pub(crate) fn new(provider: &str, domain: &str) -> LibfabricBuilder {
+impl LibfabricSafeBasicBuilder {
+    pub(crate) fn new(provider: &str, domain: &str) -> LibfabricSafeBasicBuilder {
         let provider = if !provider.is_empty() {
             Some(provider)
         } else {
@@ -39,36 +39,36 @@ impl LibfabricBuilder {
         } else {
             None
         };
-        let libfabric_comm: Arc<Comm> = Arc::new(LibfabricComm::new(provider, domain).into());
-        LibfabricBuilder {
-            my_pe: libfabric_comm.my_pe(),
-            num_pes: libfabric_comm.num_pes(),
-            libfabric_comm: libfabric_comm,
+        let libfabric_safe_basic_comm: Arc<Comm> = Arc::new(LibfabricSafeBasicComm::new(provider, domain).into());
+        LibfabricSafeBasicBuilder {
+            my_pe: libfabric_safe_basic_comm.my_pe(),
+            num_pes: libfabric_safe_basic_comm.num_pes(),
+            libfabric_safe_basic_comm: libfabric_safe_basic_comm,
         }
     }
 }
 
-impl LamellaeInit for LibfabricBuilder {
+impl LamellaeInit for LibfabricSafeBasicBuilder {
     fn init_fabric(&mut self) -> (usize, usize) {
         (self.my_pe, self.num_pes)
     }
     fn init_lamellae(&mut self, scheduler: Arc<Scheduler>) -> Arc<Lamellae> {
         // blocking collective waits keep serving incoming messages when the PE has a single thread (see lamellae/comm.rs)
         crate::lamellae::comm::install_blocking_progress(&scheduler);
-        let libfabric = Libfabric::new(
+        let libfabric = LibfabricSafeBasic::new(
             self.my_pe,
             self.num_pes,
-            self.libfabric_comm.clone(),
+            self.libfabric_safe_basic_comm.clone(),
             scheduler.clone(),
         );
         trace!("created new libfabric instance");
         let cq = libfabric.cq();
         trace!("created command queue for libfabric");
-        let libfabric = Arc::new(Lamellae::Libfabric(libfabric));
-        let libfabric_clone = libfabric.clone();
+        let libfabric = Arc::new(Lamellae::LibfabricSafeBasic(libfabric));
+        let libfabric_safe_basic_clone = libfabric.clone();
         let cq_clone = cq.clone();
         scheduler.submit_task(async move {
-            cq_clone.recv_data(libfabric_clone.clone()).await;
+            cq_clone.recv_data(libfabric_safe_basic_clone.clone()).await;
         });
 
         let cq_clone = cq.clone();
@@ -83,40 +83,40 @@ impl LamellaeInit for LibfabricBuilder {
     }
 }
 
-pub(crate) struct Libfabric {
+pub(crate) struct LibfabricSafeBasic {
     my_pe: usize,
     num_pes: usize,
-    libfabric_comm: Arc<Comm>,
+    libfabric_safe_basic_comm: Arc<Comm>,
     active: Arc<AtomicU8>,
     cq: Arc<CommandQueue>,
 }
 
-impl std::fmt::Debug for Libfabric {
+impl std::fmt::Debug for LibfabricSafeBasic {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "Libfabric {{ my_pe: {}, num_pes: {},  active: {:?} }}",
+            "LibfabricSafeBasic {{ my_pe: {}, num_pes: {},  active: {:?} }}",
             self.my_pe, self.num_pes, self.active,
         )
     }
 }
 
-impl Libfabric {
+impl LibfabricSafeBasic {
     fn new(
         my_pe: usize,
         num_pes: usize,
-        libfabric_comm: Arc<Comm>,
+        libfabric_safe_basic_comm: Arc<Comm>,
         scheduler: Arc<Scheduler>,
-    ) -> Libfabric {
+    ) -> LibfabricSafeBasic {
         // println!("my_pe {:?} num_pes {:?}",my_pe,num_pes);
         let active = Arc::new(AtomicU8::new(CmdQStatus::Active as u8));
-        Libfabric {
+        LibfabricSafeBasic {
             my_pe: my_pe,
             num_pes: num_pes,
-            libfabric_comm: libfabric_comm.clone(),
+            libfabric_safe_basic_comm: libfabric_safe_basic_comm.clone(),
             active: active.clone(),
             cq: Arc::new(CommandQueue::new(
-                libfabric_comm,
+                libfabric_safe_basic_comm,
                 scheduler,
                 my_pe,
                 num_pes,
@@ -131,11 +131,11 @@ impl Libfabric {
         self.cq.wait_all_print();
     }
     pub(crate) fn comm(&self) -> &Comm {
-        &self.libfabric_comm
+        &self.libfabric_safe_basic_comm
     }
 }
 
-impl LamellaeShutdown for Libfabric {
+impl LamellaeShutdown for LibfabricSafeBasic {
     fn shutdown(&self) {
         // println!("libfabric Lamellae shuting down");
         let _ = self.active.compare_exchange(
@@ -162,11 +162,11 @@ impl LamellaeShutdown for Libfabric {
             .store(CmdQStatus::Panic as u8, Ordering::Relaxed);
     }
     fn force_deinit(&self) {
-        self.libfabric_comm.force_shutdown();
+        self.libfabric_safe_basic_comm.force_shutdown();
     }
 }
 
-impl LamellaeUtil for Libfabric {
+impl LamellaeUtil for LibfabricSafeBasic {
     async fn send_to_pes_async(
         &self,
         pe: Option<usize>,
@@ -202,7 +202,7 @@ impl LamellaeUtil for Libfabric {
     }
 }
 
-impl Ser for Libfabric {
+impl Ser for LibfabricSafeBasic {
     fn serialize_header(
         &self,
         header: SerializeHeader,
@@ -210,7 +210,7 @@ impl Ser for Libfabric {
     ) -> Result<SerializedData, anyhow::Error> {
         let header_size = SERIALIZE_HEADER_LEN;
         let mut ser_data =
-            SerializedData::new(self.libfabric_comm.clone(), header_size + serialized_size)?;
+            SerializedData::new(self.libfabric_safe_basic_comm.clone(), header_size + serialized_size)?;
         ser_data
             .header_as_bytes_mut()
             .copy_from_slice(header.as_bytes()); //fixed-size zerocopy header

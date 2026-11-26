@@ -1,7 +1,7 @@
 use crate::lamellae::shmem_opt_lamellae::atomic::{ShmemOptAtomicCompareExchangeFuture, ShmemOptAtomicFetchFuture, ShmemOptAtomicFuture};
-#[cfg(feature = "enable-libfabric")]
-use crate::lamellae::libfabric_lamellae::atomic::{
-    LibfabricAtomicCompareExchangeFuture, LibfabricAtomicFetchFuture, LibfabricAtomicFuture,
+#[cfg(feature = "enable-libfabric-safe-basic")]
+use crate::lamellae::libfabric_safe_basic_lamellae::atomic::{
+    LibfabricSafeBasicAtomicCompareExchangeFuture, LibfabricSafeBasicAtomicFetchFuture, LibfabricSafeBasicAtomicFuture,
 };
 #[cfg(feature = "enable-libfabric-sys")]
 use crate::lamellae::libfabric_sys_lamellae::atomic::{
@@ -137,8 +137,8 @@ pub(crate) enum AtomicOpFuture<T> {
     LibfabricSys(#[pin] LibfabricSysAtomicFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptAtomicFuture<T>),
-    #[cfg(feature = "enable-libfabric")]
-    Libfabric(#[pin] LibfabricAtomicFuture<T>),
+    #[cfg(feature = "enable-libfabric-safe-basic")]
+    LibfabricSafeBasic(#[pin] LibfabricSafeBasicAtomicFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxAtomicFuture<T>),
     #[cfg(feature = "enable-ucx-opt")]
@@ -158,8 +158,8 @@ impl<T: Remote> AtomicOpHandle<T> {
             AtomicOpFuture::LibfabricSys(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicOpFuture::LibfabricSysOpt(f) => f.block(),
-            #[cfg(feature = "enable-libfabric")]
-            AtomicOpFuture::Libfabric(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            AtomicOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             AtomicOpFuture::Ucx(f) => f.block(),
             #[cfg(feature = "enable-ucx-opt")]
@@ -183,8 +183,8 @@ impl<T: Remote> AtomicOpHandle<T> {
             AtomicOpFuture::LibfabricSys(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicOpFuture::LibfabricSysOpt(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric")]
-            AtomicOpFuture::Libfabric(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            AtomicOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             AtomicOpFuture::Ucx(f) => f.spawn(),
             #[cfg(feature = "enable-ucx-opt")]
@@ -208,8 +208,8 @@ impl<T: Remote> Future for AtomicOpHandle<T> {
             AtomicOpFutureProj::LibfabricSys(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric")]
-            AtomicOpFutureProj::Libfabric(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            AtomicOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             AtomicOpFutureProj::Ucx(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx-opt")]
@@ -241,8 +241,8 @@ pub(crate) enum AtomicFetchOpFuture<T> {
     LibfabricSys(#[pin] LibfabricSysAtomicFetchFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptAtomicFetchFuture<T>),
-    #[cfg(feature = "enable-libfabric")]
-    Libfabric(#[pin] LibfabricAtomicFetchFuture<T>),
+    #[cfg(feature = "enable-libfabric-safe-basic")]
+    LibfabricSafeBasic(#[pin] LibfabricSafeBasicAtomicFetchFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxAtomicFetchFuture<T>),
     #[cfg(feature = "enable-ucx-opt")]
@@ -262,8 +262,8 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
             AtomicFetchOpFuture::LibfabricSys(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicFetchOpFuture::LibfabricSysOpt(f) => f.block(),
-            #[cfg(feature = "enable-libfabric")]
-            AtomicFetchOpFuture::Libfabric(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            AtomicFetchOpFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             AtomicFetchOpFuture::Ucx(f) => f.block(),
             #[cfg(feature = "enable-ucx-opt")]
@@ -287,8 +287,8 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
             AtomicFetchOpFuture::LibfabricSys(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicFetchOpFuture::LibfabricSysOpt(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric")]
-            AtomicFetchOpFuture::Libfabric(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            AtomicFetchOpFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             AtomicFetchOpFuture::Ucx(f) => f.spawn(),
             #[cfg(feature = "enable-ucx-opt")]
@@ -312,8 +312,8 @@ impl<T: Remote> Future for AtomicFetchOpHandle<T> {
             AtomicFetchOpFutureProj::LibfabricSys(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicFetchOpFutureProj::LibfabricSysOpt(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric")]
-            AtomicFetchOpFutureProj::Libfabric(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            AtomicFetchOpFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             AtomicFetchOpFutureProj::Ucx(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx-opt")]
@@ -347,8 +347,8 @@ pub(crate) enum AtomicCompareExchangeFuture<T> {
     LibfabricSys(#[pin] LibfabricSysAtomicCompareExchangeFuture<T>),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(#[pin] LibfabricSysOptAtomicCompareExchangeFuture<T>),
-    #[cfg(feature = "enable-libfabric")]
-    Libfabric(#[pin] LibfabricAtomicCompareExchangeFuture<T>),
+    #[cfg(feature = "enable-libfabric-safe-basic")]
+    LibfabricSafeBasic(#[pin] LibfabricSafeBasicAtomicCompareExchangeFuture<T>),
     #[cfg(feature = "enable-ucx")]
     Ucx(#[pin] UcxAtomicCompareExchangeFuture<T>),
     #[cfg(feature = "enable-ucx-opt")]
@@ -370,8 +370,8 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFuture::LibfabricSys(f) => f.block(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicCompareExchangeFuture::LibfabricSysOpt(f) => f.block(),
-            #[cfg(feature = "enable-libfabric")]
-            AtomicCompareExchangeFuture::Libfabric(f) => f.block(),
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            AtomicCompareExchangeFuture::LibfabricSafeBasic(f) => f.block(),
             #[cfg(feature = "enable-ucx")]
             AtomicCompareExchangeFuture::Ucx(f) => f.block(),
             #[cfg(feature = "enable-ucx-opt")]
@@ -396,8 +396,8 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFuture::LibfabricSys(f) => f.spawn(),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicCompareExchangeFuture::LibfabricSysOpt(f) => f.spawn(),
-            #[cfg(feature = "enable-libfabric")]
-            AtomicCompareExchangeFuture::Libfabric(f) => f.spawn(),
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            AtomicCompareExchangeFuture::LibfabricSafeBasic(f) => f.spawn(),
             #[cfg(feature = "enable-ucx")]
             AtomicCompareExchangeFuture::Ucx(f) => f.spawn(),
             #[cfg(feature = "enable-ucx-opt")]
@@ -421,8 +421,8 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFutureProj::LibfabricSys(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric-sys-opt")]
             AtomicCompareExchangeFutureProj::LibfabricSysOpt(f) => f.poll(cx),
-            #[cfg(feature = "enable-libfabric")]
-            AtomicCompareExchangeFutureProj::Libfabric(f) => f.poll(cx),
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            AtomicCompareExchangeFutureProj::LibfabricSafeBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx")]
             AtomicCompareExchangeFutureProj::Ucx(f) => f.poll(cx),
             #[cfg(feature = "enable-ucx-opt")]
@@ -493,7 +493,7 @@ impl<T> std::fmt::Debug for AtomicOp<T> {
 
 impl<T> AtomicOp<T> {
     #[cfg(any(
-        feature = "enable-libfabric",
+        feature = "enable-libfabric-safe-basic",
         feature = "enable-libfabric-sys",
         feature = "enable-libfabric-sys-opt",
     ))]

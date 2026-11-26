@@ -159,7 +159,7 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
     }
 
     #[cfg(any(
-        feature = "enable-libfabric",
+        feature = "enable-libfabric-safe-basic",
         feature = "enable-libfabric-sys",
         feature = "enable-libfabric-sys-opt",
         feature = "enable-ucx-opt"

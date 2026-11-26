@@ -105,7 +105,7 @@ fn explicit_backend(func: &ItemFn) -> Option<&'static str> {
                 .take_while(|c| c.is_alphanumeric() || *c == '_')
                 .collect();
             return match variant.as_str() {
-                "Libfabric" => Some("libfabric"),
+                "LibfabricSafeBasic" => Some("libfabric-safe-basic"),
                 "LibfabricSys" => Some("libfabric-sys"),
                 "LibfabricSysOpt" => Some("libfabric-sys-opt"),
                 "Rofi" | "RofiC" => Some("rofi_c"),
@@ -219,7 +219,7 @@ mod tests {
     #[test]
     fn literal_backend_hints_include_rofi() {
         for (variant, expected) in [
-            ("Libfabric", "libfabric"),
+            ("LibfabricSafeBasic", "libfabric-safe-basic"),
             ("LibfabricSys", "libfabric-sys"),
             ("LibfabricSysOpt", "libfabric-sys-opt"),
             ("RofiC", "rofi_c"),

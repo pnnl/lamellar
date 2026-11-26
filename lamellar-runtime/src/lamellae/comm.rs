@@ -1,7 +1,7 @@
 pub(crate) mod alloc;
 pub(crate) mod atomic;
 #[cfg(any(
-    feature = "enable-libfabric",
+    feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-sys",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-ucx",
@@ -11,7 +11,7 @@ pub(crate) mod atomic_domain;
 pub(crate) mod collective;
 pub(crate) mod error;
 #[cfg(any(
-    feature = "enable-libfabric",
+    feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-sys",
     feature = "enable-libfabric-sys-opt",
     feature = "enable-rofi-c"
@@ -19,10 +19,10 @@ pub(crate) mod error;
 pub(crate) mod ofi_mr_cache;
 pub(crate) mod rdma;
 pub(crate) mod slice;
-#[cfg(any(feature = "enable-libfabric", feature = "enable-libfabric-sys", feature = "enable-libfabric-sys-opt", feature = "enable-ucx", feature = "enable-ucx-opt"))]
+#[cfg(any(feature = "enable-libfabric-safe-basic", feature = "enable-libfabric-sys", feature = "enable-libfabric-sys-opt", feature = "enable-ucx", feature = "enable-ucx-opt"))]
 pub(crate) mod staging;
 #[cfg(any(
-    feature = "enable-libfabric",
+    feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-sys",
     feature = "enable-libfabric-sys-opt"
 ))]
@@ -45,8 +45,8 @@ use crate::lamellae::libfabric_sys_lamellae::comm::LibfabricSysComm;
 #[cfg(feature = "enable-libfabric-sys-opt")]
 use crate::lamellae::libfabric_sys_opt_lamellae::comm::LibfabricSysOptComm;
 
-#[cfg(feature = "enable-libfabric")]
-use crate::lamellae::libfabric_lamellae::comm::LibfabricComm;
+#[cfg(feature = "enable-libfabric-safe-basic")]
+use crate::lamellae::libfabric_safe_basic_lamellae::comm::LibfabricSafeBasicComm;
 
 
 #[cfg(feature = "enable-rofi-c")]
@@ -98,8 +98,8 @@ pub(crate) enum Comm {
     LibfabricSys(LibfabricSysComm),
     #[cfg(feature = "enable-libfabric-sys-opt")]
     LibfabricSysOpt(LibfabricSysOptComm),
-    #[cfg(feature = "enable-libfabric")]
-    Libfabric(LibfabricComm),
+    #[cfg(feature = "enable-libfabric-safe-basic")]
+    LibfabricSafeBasic(LibfabricSafeBasicComm),
     #[cfg(feature = "enable-ucx")]
     Ucx(UcxComm),
     #[cfg(feature = "enable-ucx-opt")]
@@ -289,7 +289,7 @@ pub(crate) enum AtomicDomain {
     /// Atomics are performed by the device and are not coherent with CPU atomics.
     #[cfg_attr(
         not(any(
-            feature = "enable-libfabric",
+            feature = "enable-libfabric-safe-basic",
             feature = "enable-libfabric-sys",
             feature = "enable-libfabric-sys-opt",
             feature = "enable-ucx",
@@ -302,7 +302,7 @@ pub(crate) enum AtomicDomain {
     /// `DeviceOnly` by code that needs strict coherence.
     #[cfg_attr(
         not(any(
-            feature = "enable-libfabric",
+            feature = "enable-libfabric-safe-basic",
             feature = "enable-libfabric-sys",
             feature = "enable-libfabric-sys-opt",
             feature = "enable-ucx",
@@ -323,7 +323,7 @@ impl AtomicDomain {
 #[cfg(any(feature = "enable-ucx", feature = "enable-ucx-opt"))]
 pub(crate) use atomic_domain::ucx_atomic_domain;
 #[cfg(any(
-    feature = "enable-libfabric",
+    feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-sys",
     feature = "enable-libfabric-sys-opt"
 ))]

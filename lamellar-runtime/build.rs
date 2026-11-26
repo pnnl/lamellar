@@ -114,7 +114,7 @@ fn main() {
     #[cfg(any(
         feature = "enable-rofi-c",
         feature = "enable-rofi-c-shared",
-        feature = "enable-libfabric"
+        feature = "enable-libfabric-safe-basic"
     ))]
     {
         println!("cargo::rustc-link-lib=dylib=numa");
