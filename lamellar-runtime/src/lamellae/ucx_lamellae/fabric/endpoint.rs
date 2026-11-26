@@ -355,9 +355,9 @@ impl UcxRequest {
         // No waker in a blocking wait -- spin `poll_local` with a no-op waker, using the
         // worker's fair blocking progress lock (see `poll_local`'s doc comment for why this
         // must not be the async path's try-lock-and-spin).
-        let noop_waker = futures_util::task::noop_waker();
+        let noop_waker = Waker::noop();
         loop {
-            match self.poll_local(&noop_waker, true) {
+            match self.poll_local(noop_waker, true) {
                 LocalPoll::Ready(res) => break res?,
                 LocalPoll::Pending { .. } => {}
             }
@@ -597,8 +597,8 @@ impl Endpoint {
     /// Blocking twin of [`Endpoint::poll_wait_epoch`]: spins with a no-op waker, exactly like
     /// [`UcxRequest::wait`] does for local completion.
     fn wait_epoch(&self, ew: &mut EpochWait) -> Result<(), Error> {
-        let noop_waker = futures_util::task::noop_waker();
-        let mut cx = std::task::Context::from_waker(&noop_waker);
+        let noop_waker = Waker::noop();
+        let mut cx = std::task::Context::from_waker(noop_waker);
         loop {
             match self.poll_wait_epoch(ew, &mut cx) {
                 Poll::Ready(res) => return res,
