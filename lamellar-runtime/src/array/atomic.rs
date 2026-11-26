@@ -1821,6 +1821,41 @@ impl<T: Dist + AmDist + ElementArithmeticOps + 'static> AtomicArray<T> {
             AtomicArray::GenericAtomicArray(array) => array.prod(),
         }
     }
+
+    #[doc(alias("One-sided", "onesided"))]
+    /// Like [`sum`](Self::sum), but each PE may add its local elements in a different order from a left-to-right fold (eight independent
+    /// accumulators), which lets the loop vectorise. The result is identical for integers; for floating point it can differ from
+    /// `sum` in the last bits, so use it where that is acceptable. The values from the different PEs are still combined in a fixed order.
+    ///
+    /// # Examples
+    /// ```
+    /// use lamellar::array::prelude::*;
+    /// let world = LamellarWorldBuilder::new().build();
+    /// let array = AtomicArray::<usize>::new(&world, 100, Distribution::Block).block();
+    /// let _ = array.dist_iter().for_each(|elem| elem.store(2)).block();
+    /// array.barrier();
+    /// let sum = array.sum_fast().block().expect("array has length > 0");
+    /// assert_eq!(sum, 2 * array.len());
+    ///```
+    #[must_use = "this function is lazy and does nothing unless awaited. Either await the returned future, or call 'spawn()' or 'block()' on it "]
+    pub fn sum_fast(&self) -> crate::array::ArrayReduceHandle<T> {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.sum_fast(),
+            AtomicArray::GenericAtomicArray(array) => array.sum_fast(),
+        }
+    }
+
+    #[doc(alias("One-sided", "onesided"))]
+    /// Like [`prod`](Self::prod), but each PE may multiply its local elements in a different order from a left-to-right fold (eight independent
+    /// accumulators), which lets the loop vectorise. The result is identical for integers; for floating point it can differ from
+    /// `prod` in the last bits, so use it where that is acceptable. The values from the different PEs are still combined in a fixed order.
+    #[must_use = "this function is lazy and does nothing unless awaited. Either await the returned future, or call 'spawn()' or 'block()' on it "]
+    pub fn prod_fast(&self) -> crate::array::ArrayReduceHandle<T> {
+        match self {
+            AtomicArray::NativeAtomicArray(array) => array.prod_fast(),
+            AtomicArray::GenericAtomicArray(array) => array.prod_fast(),
+        }
+    }
 }
 impl<T: Dist + AmDist + ElementComparePartialEqOps + 'static> AtomicArray<T> {
     #[doc(alias("One-sided", "onesided"))]

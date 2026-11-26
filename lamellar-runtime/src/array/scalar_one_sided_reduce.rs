@@ -11,6 +11,11 @@ pub enum BuiltinOp {
     And,
     Or,
     Xor,
+    /// `Sum` where the local reduction may combine the elements in a different order than left to right (see
+    /// `reduce_lanes`): exact for integers, may differ in the last bits for floating point
+    SumFast,
+    /// `Prod`, with the same freedom as `SumFast`
+    ProdFast,
 }
 
 /// Selects the closure implementing `$op` for scalar type `$ty`. The op set depends
@@ -19,8 +24,8 @@ pub enum BuiltinOp {
 macro_rules! builtin_op_closure {
     (@arith $op:expr, $ty:ty, $msg:literal, [$($extra:tt)*]) => {{
         let closure: fn($ty, $ty) -> $ty = match $op {
-            BuiltinOp::Sum  => |a, b| a + b,
-            BuiltinOp::Prod => |a, b| a * b,
+            BuiltinOp::Sum | BuiltinOp::SumFast   => |a, b| a + b,
+            BuiltinOp::Prod | BuiltinOp::ProdFast => |a, b| a * b,
             BuiltinOp::Max  => |a, b| if a > b { a } else { b },
             BuiltinOp::Min  => |a, b| if a < b { a } else { b },
             $($extra)*
@@ -57,6 +62,8 @@ macro_rules! reduce_local_by_op {
         match $op {
             BuiltinOp::Sum  => $local.reduce(|a, b| a + b),
             BuiltinOp::Prod => $local.reduce(|a, b| a * b),
+            BuiltinOp::SumFast  => $local.reduce_fast(|a, b| a + b),
+            BuiltinOp::ProdFast => $local.reduce_fast(|a, b| a * b),
             BuiltinOp::Max  => $local.reduce(|a, b| if a > b { a } else { b }),
             BuiltinOp::Min  => $local.reduce(|a, b| if a < b { a } else { b }),
             $($extra)*
@@ -71,15 +78,9 @@ macro_rules! reduce_local_by_op {
         ])
     };
     (floats $op:expr, $local:expr, $msg:literal) => {
-        if crate::array::fast_float_reduce() && matches!($op, BuiltinOp::Sum | BuiltinOp::Prod) {
-            // opt-in (`LAMELLAR_FAST_FLOAT_REDUCE`): eight independent accumulators, so the loop vectorises; the result may differ in the last bits
-            match $op {
-                BuiltinOp::Sum => $local.reduce_reassociating(|a, b| a + b),
-                _ => $local.reduce_reassociating(|a, b| a * b),
-            }
-        } else {
-            reduce_local_by_op!(@arith $op, $local, $msg, [])
-        }
+        // `SumFast`/`ProdFast` (the `sum_fast`/`prod_fast` calls) use eight independent accumulators, so the loop vectorises; the
+        // result may differ in the last bits from `Sum`/`Prod`, which fold left to right
+        reduce_local_by_op!(@arith $op, $local, $msg, [])
     };
     (bools $op:expr, $local:expr, $msg:literal) => {
         match $op {
@@ -212,7 +213,21 @@ impl ScalarBuiltinReductionAm {
 
 #[cfg(test)]
 mod tests {
+    use super::BuiltinOp;
     use crate::array::reduce_lanes;
+
+    #[test]
+    #[allow(unreachable_patterns)] // the integer arm of `builtin_op_closure` handles every variant, so its fallback is dead
+    fn fast_ops_merge_the_per_pe_results_like_the_plain_ones() {
+        // the merge of the partial results of two PEs does not reassociate anything: it is the same closure
+        let sum: fn(f64, f64) -> f64 = builtin_op_closure!(floats BuiltinOp::SumFast, f64, "unsupported");
+        let prod: fn(f64, f64) -> f64 = builtin_op_closure!(floats BuiltinOp::ProdFast, f64, "unsupported");
+        assert_eq!(sum(1.5, 2.25), 3.75);
+        assert_eq!(prod(1.5, 4.0), 6.0);
+        let isum: fn(u64, u64) -> u64 = builtin_op_closure!(ints BuiltinOp::SumFast, u64, "unsupported");
+        let iprod: fn(u64, u64) -> u64 = builtin_op_closure!(ints BuiltinOp::ProdFast, u64, "unsupported");
+        assert_eq!((isum(40, 2), iprod(21, 2)), (42, 42));
+    }
 
     #[test]
     fn lanes_reduce_matches_a_sequential_fold_for_integers() {

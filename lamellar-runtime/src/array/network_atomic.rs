@@ -1623,6 +1623,44 @@ impl<T: Dist + AmDist + ElementArithmeticOps + 'static> NetworkAtomicArray<T> {
             None => self.array.reduce_data_user("prod", self.clone().into()),
         }
     }
+
+    #[doc(alias("One-sided", "onesided"))]
+    /// Like [`sum`](Self::sum), but each PE may add its local elements in a different order from a left-to-right fold (eight independent
+    /// accumulators), which lets the loop vectorise. The result is identical for integers; for floating point it can differ from
+    /// `sum` in the last bits, so use it where that is acceptable. The values from the different PEs are still combined in a fixed order.
+    #[doc(hidden)]
+    pub fn sum_fast(&self) -> crate::array::ArrayReduceHandle<T> {
+        match ScalarType::get_type::<T>() {
+            Some((scalar_type, _)) => {
+                self.array
+                    .reduce_data(Arc::new(ScalarBuiltinReductionAm::new(
+                        self.clone().into(),
+                        scalar_type,
+                        BuiltinOp::SumFast,
+                    )))
+            }
+            None => self.array.reduce_data_user("sum", self.clone().into()),
+        }
+    }
+
+    #[doc(alias("One-sided", "onesided"))]
+    /// Like [`prod`](Self::prod), but each PE may multiply its local elements in a different order from a left-to-right fold (eight independent
+    /// accumulators), which lets the loop vectorise. The result is identical for integers; for floating point it can differ from
+    /// `prod` in the last bits, so use it where that is acceptable. The values from the different PEs are still combined in a fixed order.
+    #[doc(hidden)]
+    pub fn prod_fast(&self) -> crate::array::ArrayReduceHandle<T> {
+        match ScalarType::get_type::<T>() {
+            Some((scalar_type, _)) => {
+                self.array
+                    .reduce_data(Arc::new(ScalarBuiltinReductionAm::new(
+                        self.clone().into(),
+                        scalar_type,
+                        BuiltinOp::ProdFast,
+                    )))
+            }
+            None => self.array.reduce_data_user("prod", self.clone().into()),
+        }
+    }
 }
 impl<T: Dist + AmDist + ElementComparePartialEqOps + 'static> NetworkAtomicArray<T> {
     #[doc(hidden)]

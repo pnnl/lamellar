@@ -1274,6 +1274,60 @@ impl<T: Dist + AmDist + ElementArithmeticOps + 'static> LocalLockReadGuard<T> {
             lock_guard: self,
         }
     }
+
+    #[doc(alias("One-sided", "onesided"))]
+    /// Like [`sum`](Self::sum), but each PE may add its local elements in a different order from a left-to-right fold (eight independent
+    /// accumulators), which lets the loop vectorise. The result is identical for integers; for floating point it can differ from
+    /// `sum` in the last bits, so use it where that is acceptable. The values from the different PEs are still combined in a fixed order.
+    #[must_use = "this function is lazy and does nothing unless awaited. Either await the returned future, or call 'spawn()' or 'block()' on it "]
+    pub fn sum_fast(self) -> LocalLockArrayReduceHandle<T> {
+        let req = match ScalarType::get_type::<T>() {
+            Some((scalar_type, _)) => {
+                self.array
+                    .array
+                    .reduce_data(Arc::new(ScalarBuiltinReductionAm::new(
+                        self.array.clone().into(),
+                        scalar_type,
+                        BuiltinOp::SumFast,
+                    )))
+            }
+            None => self
+                .array
+                .array
+                .reduce_data_user("sum", self.array.clone().into()),
+        };
+        LocalLockArrayReduceHandle {
+            req,
+            lock_guard: self,
+        }
+    }
+
+    #[doc(alias("One-sided", "onesided"))]
+    /// Like [`prod`](Self::prod), but each PE may multiply its local elements in a different order from a left-to-right fold (eight independent
+    /// accumulators), which lets the loop vectorise. The result is identical for integers; for floating point it can differ from
+    /// `prod` in the last bits, so use it where that is acceptable. The values from the different PEs are still combined in a fixed order.
+    #[must_use = "this function is lazy and does nothing unless awaited. Either await the returned future, or call 'spawn()' or 'block()' on it "]
+    pub fn prod_fast(self) -> LocalLockArrayReduceHandle<T> {
+        let req = match ScalarType::get_type::<T>() {
+            Some((scalar_type, _)) => {
+                self.array
+                    .array
+                    .reduce_data(Arc::new(ScalarBuiltinReductionAm::new(
+                        self.array.clone().into(),
+                        scalar_type,
+                        BuiltinOp::ProdFast,
+                    )))
+            }
+            None => self
+                .array
+                .array
+                .reduce_data_user("prod", self.array.clone().into()),
+        };
+        LocalLockArrayReduceHandle {
+            req,
+            lock_guard: self,
+        }
+    }
 }
 impl<T: Dist + AmDist + ElementComparePartialEqOps + 'static> LocalLockReadGuard<T> {
     #[doc(alias("One-sided", "onesided"))]

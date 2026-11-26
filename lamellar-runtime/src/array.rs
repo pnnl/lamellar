@@ -1153,7 +1153,7 @@ pub enum __LamellarLocalData<'a, T: Dist> {
 
 /// Reduces `slice` with eight independent accumulators and then folds those together. The accumulators do not depend on each other,
 /// so the loop can run vectorised, but the operands are combined in a different order from a left-to-right fold: for floating point
-/// the last bits of the result differ. Used only when `LAMELLAR_FAST_FLOAT_REDUCE` is set (see `fast_float_reduce`).
+/// the last bits of the result differ. Used only by the `sum_fast` and `prod_fast` calls.
 pub(crate) fn reduce_lanes<T: Copy>(slice: &[T], op: impl Fn(T, T) -> T) -> Option<T> {
     const LANES: usize = 8;
     let Some(first) = slice.first_chunk::<LANES>() else {
@@ -1170,21 +1170,10 @@ pub(crate) fn reduce_lanes<T: Copy>(slice: &[T], op: impl Fn(T, T) -> T) -> Opti
     Some(chunks.remainder().iter().copied().fold(combined, op))
 }
 
-/// Whether local floating-point sum/product reductions may reassociate (`LAMELLAR_FAST_FLOAT_REDUCE=1`). Off by default: the result
-/// then equals a sequential left-to-right fold of each PE's slice, bit for bit.
-pub(crate) fn fast_float_reduce() -> bool {
-    static FAST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *FAST.get_or_init(|| {
-        matches!(
-            std::env::var("LAMELLAR_FAST_FLOAT_REDUCE").as_deref(),
-            Ok("1") | Ok("true") | Ok("on") | Ok("yes")
-        )
-    })
-}
-
 impl<T: Dist> __LamellarLocalData<'_, T> {
-    /// Like `reduce`, but a plain slice is reduced with `reduce_lanes` (reassociating `op`; only for operations where that is acceptable).
-    pub fn reduce_reassociating<Op>(self, reduce: Op) -> Option<T>
+    /// Like `reduce`, but a plain slice is reduced with `reduce_lanes` (combining the elements in a different order from a
+    /// left-to-right fold; only for operations where that is acceptable).
+    pub fn reduce_fast<Op>(self, reduce: Op) -> Option<T>
     where
         Op: Fn(T, T) -> T,
     {
