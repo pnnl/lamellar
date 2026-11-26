@@ -60,6 +60,7 @@ pub fn generic_help_text() -> String {
 /// as the environment variables behind each flag.
 pub fn generic_help_text_with_prefix(prefix: &str) -> String {
     let mut s = String::new();
+    s.push_str("  (every launch flag taking a value accepts both `--flag value` and `--flag=value`)\n");
     s.push_str(&format!("  --nodes <n>            number of nodes to allocate/launch across [env: {prefix}_NODES]\n"));
     s.push_str(&format!("  --pes <n>              total number of PEs to launch [env: {prefix}_PES]\n"));
     s.push_str(&format!("  --pes-per-node <n>     PEs to launch per node [env: {prefix}_PES_PER_NODE]\n"));

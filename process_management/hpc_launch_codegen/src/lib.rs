@@ -336,10 +336,10 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
         let local = format_ident!("{}", f.local);
         quote! { let mut #local: Option<String> = None; }
     });
-    let extra_reserved = cfg.extra_flags.iter().map(|f| {
+    let extra_reserved: Vec<_> = cfg.extra_flags.iter().map(|f| {
         let flag = f.flag;
         quote! { #flag, }
-    });
+    }).collect();
     let extra_parse = cfg.extra_flags.iter().map(|f| {
         let flag = f.flag;
         let local = format_ident!("{}", f.local);
@@ -402,7 +402,7 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
             let pos = args
                 .iter()
                 .position(|x| x == "--")
-                .or_else(|| args.iter().position(|x| RESERVED_LAUNCH_FLAGS.contains(&x.as_str())));
+                .or_else(|| args.iter().position(|x| RESERVED_LAUNCH_FLAGS.contains(&x.split_once('=').map(|(k, _)| k).unwrap_or(x.as_str()))));
             if let Some(pos) = pos {
                 let has_explicit_sep = args.get(pos).map(|x| x == "--").unwrap_or(false);
                 let extra_args: Vec<String> = if has_explicit_sep {
@@ -418,7 +418,36 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                     println!("Any other flags are passed through verbatim to the underlying launcher (prterun/srun).");
                     std::process::exit(0);
                 }
-                let mut extra = extra_args.into_iter().peekable();
+                // `--flag=value` is accepted for every launch flag that takes a value, same as `--flag value`.
+                // Tokens inside a `--salloc-opts` section are left alone (salloc takes both spellings itself).
+                const VALUE_LAUNCH_FLAGS: &[&str] = &[
+                    "--output-dir", "--nodes", "--pes", "--pes-per-node", "--threads-per-pe", "--log",
+                    #(#extra_reserved)*
+                ];
+                let mut normalized = Vec::<String>::with_capacity(extra_args.len());
+                let mut in_salloc_opts = false;
+                for a in extra_args {
+                    if in_salloc_opts {
+                        if a == "--" {
+                            in_salloc_opts = false;
+                        }
+                        normalized.push(a);
+                        continue;
+                    }
+                    if a == "--salloc-opts" {
+                        in_salloc_opts = true;
+                        normalized.push(a);
+                        continue;
+                    }
+                    match a.split_once('=') {
+                        Some((k, v)) if VALUE_LAUNCH_FLAGS.contains(&k) => {
+                            normalized.push(k.to_string());
+                            normalized.push(v.to_string());
+                        }
+                        _ => normalized.push(a),
+                    }
+                }
+                let mut extra = normalized.into_iter().peekable();
                 while let Some(x) = extra.next() {
                     #(#extra_parse)*
                     if x == "--time" {
