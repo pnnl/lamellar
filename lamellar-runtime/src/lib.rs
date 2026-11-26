@@ -53,11 +53,14 @@
 //! Lamellar relies on network providers called Lamellae to perform the transfer of data throughout the system.
 //! Currently several such Lamellae exist (some require feature flags to enable):
 //! - `local` -  used for single-PE (single system, single process) development (this is the default),
-//! - `shmem` -  used for multi-PE (single system, multi-process) development, useful for emulating distributed environments (communicates through shared memory)
+//! - `shmem` -  used for multi-PE (single system, multi-process) development (communicates through shared memory); always compiled in
+//! - `shmem-dist-emu` -  like `shmem` but uses the command-queue active message path of the network backends, useful for emulating distributed environments on one node; always compiled in, never the default
 //! - `rofi-c` - used for multi-PE (multi system, multi-process) distributed development, based on the Rust OpenFabrics Interface Transport Layer (ROFI) (<https://github.com/pnnl/lamellar/tree/master/communication_frameworks/rofi>).
 //!     - Requires the Rofi C-library and libfabrics; enable with `features = ["enable-rofi-c"]` in your `Cargo.toml`
-//! - `libfabric` - multi-PE distributed backend using libfabrics directly; enable with `features = ["enable-libfabric-safe-basic"]`
-//! - `ucx` - multi-PE distributed backend using UCX; enable with `features = ["enable-ucx-basic"]`
+//! - `libfabric` - multi-PE distributed backend using libfabric directly (verbs); enable with `features = ["enable-libfabric"]`
+//! - `libfabric-basic`, `libfabric-safe-basic` - simpler reference libfabric backends (raw bindings without the staging pool, and the safe `lamellar-libfabric` wrapper); enable with `enable-libfabric-basic` / `enable-libfabric-safe-basic`
+//! - `ucx` - multi-PE distributed backend using UCX; enable with `features = ["enable-ucx"]`
+//! - `ucx-basic` - the simpler single-worker UCX backend; enable with `enable-ucx-basic`
 //!
 //! The long term goal for lamellar is that you can develop using the `local` backend and then when you are ready to run distributed switch to the `rofi` backend with no changes to your code.
 //! Currently the inverse is true, if it compiles and runs using `rofi` it will compile and run when using `local` and `shmem` with no changes.
@@ -85,7 +88,7 @@
 //!         .with_lamellae( Default::default() ) //if "enable-rofi-c" feature is active default is rofi, otherwise  default is `Local`
 //!         //.with_lamellae( Backend::RofiC ) //explicity set the lamellae backend to rofi,
 //!         //.with_lamellae( Backend::Local ) //explicity set the lamellae backend to local
-//!         //.with_lamellae( Backend::ShmemDistEmu ) //explicity set the lamellae backend to use shared memory
+//!         //.with_lamellae( Backend::Shmem ) //explicity set the lamellae backend to use shared memory
 //!         .build();
 //! }
 //! ```

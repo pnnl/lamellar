@@ -27,12 +27,12 @@ or missing something, the fix belongs in the runtime (see [Runtime changes](#run
 
 ```bash
 cargo install cargo-c                                              # once; provides `cargo cinstall`
-cargo cinstall --release --prefix $HOME/shmem --features ucx-opt   # libshmem.so/.a, shmem.h, shmem.pc, CMake package
+cargo cinstall --release --prefix $HOME/shmem --features ucx   # libshmem.so/.a, shmem.h, shmem.pc, CMake package
 cargo install --path wrappers --root $HOME/shmem                   # shmemcc, oshcc, shmemcxx, oshcxx, oshrun, shmemrun
 export PATH=$HOME/shmem/bin:$PATH
 
 shmemcc hello.c -o hello
-LAMELLAR_BACKEND=ucx-opt oshrun -N 2 --pes-per-node 4 ./hello      # inside a Slurm allocation
+LAMELLAR_BACKEND=ucx oshrun -N 2 --pes-per-node 4 ./hello      # inside a Slurm allocation
 ```
 
 Pick the backend with the Cargo features at install time and `LAMELLAR_BACKEND` at run time (see [Backends](#backends)).
@@ -60,12 +60,12 @@ Backends are Cargo features:
 
 | Run-time backend | Cargo features |
 |---|---|
-| `shmem` | none (default) |
-| `shmem-opt` | `shmem-opt` |
+| `shmem-dist-emu` | none (default) |
+| `shmem` | `shmem` |
+| `ucx-basic` | `ucx-basic` |
 | `ucx` | `ucx` |
-| `ucx-opt` | `ucx-opt` |
+| `libfabric-safe-basic` | `libfabric-safe-basic-shared` |
 | `libfabric` | `libfabric-shared` |
-| `libfabric-sys-opt` | `libfabric-sys-opt-shared` |
 
 Notes:
 
@@ -82,9 +82,9 @@ Notes:
 `tools/build-static.sh <backend> [prefix]` (prefix defaults to `target/stage/<backend>-static`) builds a self-contained static
 library and installs it with the header, `shmem.pc`, the CMake package and the wrappers, and a PRRTE (`<prefix>/prrte`, built against the same vendored PMIx)
 that `oshrun` uses in place of a `prterun` from `PATH`. `<backend>` is `shmem`, `ucx` or
-`libfabric`, and names a family: the plain lamellae, their `-opt` version and `shmem-opt` are always built together (`ucx` gives
-`ucx`, `ucx-opt`, `shmem` and `shmem-opt`; `libfabric` gives `libfabric`, `libfabric-sys-opt`, `shmem`, `shmem-opt`), and
-`LAMELLAR_BACKEND` picks one at run time. The old names `ucx-opt`, `libfabric-sys-opt` and `shmem-opt` are accepted as aliases. It
+`libfabric`, and names a family: the optimized lamellae, their `-basic` version and `shmem` are always built together (`ucx` gives
+`ucx-basic`, `ucx`, `shmem-dist-emu` and `shmem`; `libfabric` gives `libfabric-safe-basic`, `libfabric`, `shmem-dist-emu`, `shmem`), and
+`LAMELLAR_BACKEND` picks one at run time. The old `-opt` names are no longer accepted. It
 builds without the `*-shared` features:
 
 ```bash
@@ -108,7 +108,7 @@ How the archives are made:
   archive with `--whole-archive` (as the wrappers and the CMake package do) so the shim's own active-message registrations
   survive too.
 
-Sizes are about 42 MB for `libfabric-sys-opt` and 110 MB for `ucx-opt`.
+Sizes are about 42 MB for `libfabric` and 110 MB for `ucx`.
 
 ## Usage
 
@@ -141,9 +141,9 @@ oshrun [-np N] [-N|--nodes M] [--pes-per-node P] prog [args...]
 ```
 
 * **Inside a Slurm allocation** the processes are placed on the allocated nodes with `srun`: the single-node backends
-  (`shmem`, `shmem-opt`) directly, the network backends with `srun --mpi=pmix` where Slurm has PMIx, otherwise `prterun`.
-* The single-node backends (`shmem`, `shmem-opt`) take their rank, size and job id from PMIx when the library was built with a PMIx
-  client (the `shmem-opt` feature, and so every prefix from `tools/build-static.sh`, enables it) and `LAMELLAR_NUM_PES` is not set, so
+  (`shmem-dist-emu`, `shmem`) directly, the network backends with `srun --mpi=pmix` where Slurm has PMIx, otherwise `prterun`.
+* The single-node backends (`shmem-dist-emu`, `shmem`) take their rank, size and job id from PMIx when the library was built with a PMIx
+  client (the `shmem` feature, and so every prefix from `tools/build-static.sh`, enables it) and `LAMELLAR_NUM_PES` is not set, so
   `prterun` works. Otherwise, or when `LAMELLAR_NUM_PES` is set, they read `LAMELLAR_PE_ID`, `LAMELLAR_NUM_PES` and `LAMELLAR_JOB_ID`,
   which `oshrun` sets (or set them yourself under `srun`). A launcher that provides neither makes every process PE 0 of a 1-PE job;
   they then fight over the same `/dev/shm/lamellar_<job>_*` names (`shm_open ... File exists`).
@@ -165,12 +165,12 @@ PE's own address.
 
 | Backend (`LAMELLAR_BACKEND`) | Scope | Globals as remote targets | Notes |
 |---|---|---|---|
-| `libfabric-sys-opt` | multi-node | yes | Raw libfabric calls. Collectives come from libfabric's collective provider and are slow (see limitations). |
-| `ucx-opt` | multi-node | yes | UCX with ticketed completion and UCC collectives. Best collective performance of the network backends. |
-| `shmem-opt` | single node | yes | POSIX shared memory. Remaps the program's `.data/.bss` onto a shared file; see caveats below. |
-| `libfabric` | multi-node | yes | Original libfabric lamellae. |
-| `ucx` | multi-node | yes | Original UCX lamellae. |
-| `shmem` | single node | **no** | Original shared-memory lamellae. |
+| `libfabric` | multi-node | yes | Raw libfabric calls. Collectives come from libfabric's collective provider and are slow (see limitations). |
+| `ucx` | multi-node | yes | UCX with ticketed completion and UCC collectives. Best collective performance of the network backends. |
+| `shmem` | single node | yes | POSIX shared memory. Remaps the program's `.data/.bss` onto a shared file; see caveats below. |
+| `libfabric-safe-basic` | multi-node | yes | Original libfabric lamellae. |
+| `ucx-basic` | multi-node | yes | Original UCX lamellae. |
+| `shmem-dist-emu` | single node | **no** | Original shared-memory lamellae. |
 | `rofi` | multi-node | not tested | The feature exists; it is not exercised by the tests. |
 
 The optimized lamellae (`*-opt`) are the ones the tests and tuning use. The original lamellae still build but are treated as
@@ -192,8 +192,8 @@ legacy.
 | `SHMEM_LOCAL_AMO` | backend dependent | `net` / `cpu`: whether a PE's atomics on its own memory go through the network path. |
 | `SHMEM_WARN_DATA` | off | Print why the data segment could not be registered. |
 | `SHMEM_PUT_LOCAL_COMPLETE`, `SHMEM_QUIET=region` | off | Experimental UCX switches. |
-| `SHMEM_SYMMETRIC_VA` | off | `1` (or a hex address) maps the symmetric heap at one virtual address that is the same on every PE (default `0x300000000000`) and registers it with the runtime, so raw pointer values can be compared or shipped between PEs. Works on `ucx`, `ucx-opt`, `libfabric-sys-opt`, `shmem-opt` and (with the shmem-opt code compiled in) `shmem`. The runtime pool shrinks to its own headroom in this mode. |
-| `LAMELLAR_SHMEM_OPT_EXTERNAL` | set to `1` by the shim for `shmem-opt`, and for `shmem` when `SHMEM_SYMMETRIC_VA` is set | Enables the runtime's registration of caller memory on the single-node lamellae (the `.data/.bss` remap, the canonical heap). |
+| `SHMEM_SYMMETRIC_VA` | off | `1` (or a hex address) maps the symmetric heap at one virtual address that is the same on every PE (default `0x300000000000`) and registers it with the runtime, so raw pointer values can be compared or shipped between PEs. Works on `ucx-basic`, `ucx`, `libfabric`, `shmem` and (through the same registration code) `shmem-dist-emu`. The runtime pool shrinks to its own headroom in this mode. |
+| `LAMELLAR_SHMEM_EXTERNAL` | set to `1` by the shim for `shmem`, and for `shmem-dist-emu` when `SHMEM_SYMMETRIC_VA` is set | Enables the runtime's registration of caller memory on the single-node lamellae (the `.data/.bss` remap, the canonical heap). |
 | `SHMEM_REQUIRE_ALLOCATION` | off | `oshrun` refuses to run outside a Slurm allocation. |
 | `OSHRUN_LAUNCHER`, `OSHRUN_CORES_PER_PE`, `OSHRUN_MAP_BY`, `OSHRUN_BIND`, `OSHRUN_CPUS` | | Launcher controls for the `srun-pmix` / `prterun` paths (see `wrappers/src/launch.rs`). |
 | `SHMEM_PREFIX`, `SHMEM_INCDIR`, `SHMEM_LIBDIR`, `OSHCC_*` | | Where the compiler wrappers look for the library, and which compiler they drive. |
@@ -247,16 +247,16 @@ in `include/shmem.h` is exported. By area:
 
 **Backends**
 
-* The original `shmem` backend cannot register globals. Its runtime allreduce reads the other PEs' data and folds it on the
-  host, as `shmem-opt` does, so `float` and `double` `*_to_all` work with the runtime reduce on (checked at 2, 4, 8 and 16
+* The original `shmem-dist-emu` backend cannot register globals. Its runtime allreduce reads the other PEs' data and folds it on the
+  host, as `shmem` does, so `float` and `double` `*_to_all` work with the runtime reduce on (checked at 2, 4, 8 and 16
   PEs). The rest of its reductions (rooted `reduce`, `reduce_scatter`), which the shim does not use, still go through
-  integer-only atomics. The original `libfabric` and `ucx` backends have not been checked with the runtime reduce.
-* `shmem-opt` global-data caveats: the program's `.data/.bss` is copied to a per-PE file in `/dev/shm` and remapped
+  integer-only atomics. The original `libfabric-safe-basic` and `ucx-basic` backends have not been checked with the runtime reduce.
+* `shmem` global-data caveats: the program's `.data/.bss` is copied to a per-PE file in `/dev/shm` and remapped
   `MAP_SHARED` over the original range, so (a) transparent huge pages are lost for that range, (b) a `fork`ed child
   shares the range with its parent, (c) writes to a global between the copy and the remap can be lost, (d) a failed
   remap destroys the mapping and aborts, (e) statically linking `libshmem.a` puts runtime statics inside the range,
   (f) the registered start must be page aligned, and (g) `/dev/shm` usage grows by the segment size per PE.
-* `libfabric-sys-opt` collectives depend on libfabric 1.22's collective provider, which has two known bugs (below).
+* `libfabric` collectives depend on libfabric 1.22's collective provider, which has two known bugs (below).
 * **Static linking** needs a prefix made by `tools/build-static.sh` for the UCX and libfabric backends (see
   [A static libshmem.a](#a-static-libshmema)); the prefix from `cargo cinstall` with the `*-shared` features has no
   self-contained archive. The result still depends on the system's verbs, rdmacm and similar shared libraries, so it is
@@ -269,14 +269,14 @@ in `include/shmem.h` is exported. By area:
   barrier. Both are runtime items.
 * Non-fetching atomics (`add`, `inc`) wait for completion on the network backends, unlike OSHMEM, which returns at once.
   Strided `iput`/`iget` are far slower than OSHMEM.
-* On `libfabric-sys-opt`, put and get between ordinary memory and the heap are staged through the runtime's registered
+* On `libfabric`, put and get between ordinary memory and the heap are staged through the runtime's registered
   pool from 512 B up (the transfer size at which libfabric stops injecting). This protects against libfabric's
   registration cache going stale when a heap range is recycled, which can land a get in old physical pages. Staging
   blocks are recycled, and `*_nbi` operations stay asynchronous (the block is held until the next `shmem_quiet`). The
   copy is within about 5% of letting the provider register the buffer directly up to 4 KiB; at 64 KiB a put is about
   13% and a get about 32% slower, and from 1 MiB a put is 20% to 40% slower and a get about 1.9x slower (1 MiB get 169 us
   versus 90 us, 4 MiB get 659 us versus 345 us; two nodes). `LAMELLAR_RDMA_STAGING=0` restores the faster path without
-  the protection. `ucx-opt` is not affected.
+  the protection. `ucx` is not affected.
 
 **Other**
 
@@ -288,15 +288,15 @@ in `include/shmem.h` is exported. By area:
 Compared with Open MPI's OSHMEM (5.0.2 on UCX) on one two-node InfiniBand cluster, medians of repeated runs; these are
 indicative, since fabric state swings results by several times between jobs (compare variants inside one allocation):
 
-* **Point-to-point, inter-node:** 8 B put and get latency is about 1.3 to 1.5x OSHMEM's on `ucx-opt` and `libfabric-sys-opt`;
-  large transfers (64 KiB and up) are on par, and `libfabric-sys-opt` reaches OSHMEM's bandwidth at 64 KiB. 8 B put message
+* **Point-to-point, inter-node:** 8 B put and get latency is about 1.3 to 1.5x OSHMEM's on `ucx` and `libfabric`;
+  large transfers (64 KiB and up) are on par, and `libfabric` reaches OSHMEM's bandwidth at 64 KiB. 8 B put message
   rate is about 0.6x.
 * **Atomics, inter-node:** fetching atomics are about 1.5x OSHMEM's latency. `swap` was about 3x before it moved to the native swap, which halved its
-  latency (5.8 to 2.8 us on `ucx-opt`, 8.4 to 4.6 us on `libfabric-sys-opt`); it has not been re-measured against OSHMEM.
-* **Collectives, 64 PEs on 2 nodes:** `ucx-opt` broadcast and fcollect are within 1.5 to 2.5x of OSHMEM, `libfabric-sys-opt` is
+  latency (5.8 to 2.8 us on `ucx`, 8.4 to 4.6 us on `libfabric`); it has not been re-measured against OSHMEM.
+* **Collectives, 64 PEs on 2 nodes:** `ucx` broadcast and fcollect are within 1.5 to 2.5x of OSHMEM, `libfabric` is
   about 50x to 80x slower, and the barrier and `sum_to_all` are slower on both. Routing `sum_to_all` through the runtime
   was 4 to 20x faster than the shim's own fold.
-* **Single node:** `shmem-opt` is far ahead of OSHMEM on blocking atomics and contended fetch-add, behind it on small
+* **Single node:** `shmem` is far ahead of OSHMEM on blocking atomics and contended fetch-add, behind it on small
   put/get latency and 8 B put message rate, and on par for large transfers.
 
 ## Testing and benchmarking
@@ -306,18 +306,18 @@ wrappers users get. Stage a backend and run its tests (the run needs a Slurm all
 start the processes):
 
 ```bash
-tests/stage.sh ucx-opt                                   # install into target/stage/ucx-opt and build the tests
-ctest --test-dir target/tests-build/ucx-opt -L single-node --output-on-failure
-ctest --test-dir target/tests-build/ucx-opt -L multinode   --output-on-failure   # >= 2 nodes, network backends
-ctest --test-dir target/tests-build/ucx-opt -L aslr        --output-on-failure   # PIE / RELRO data-segment layouts
+tests/stage.sh ucx                                   # install into target/stage/ucx and build the tests
+ctest --test-dir target/tests-build/ucx -L single-node --output-on-failure
+ctest --test-dir target/tests-build/ucx -L multinode   --output-on-failure   # >= 2 nodes, network backends
+ctest --test-dir target/tests-build/ucx -L aslr        --output-on-failure   # PIE / RELRO data-segment layouts
 ```
 
-`tests/stage.sh` takes `shmem`, `shmem-opt`, `ucx`, `ucx-opt`, `ucx-shared`, `libfabric` or `libfabric-sys-opt`. The tests
+`tests/stage.sh` takes `shmem-dist-emu`, `shmem`, `ucx-basic`, `ucx`, `ucx-shared`, `libfabric-safe-basic` or `libfabric`. The tests
 are the programs in `tests/c` and `tests/cxx` (ring, full API coverage, globals, bulk transfers, threads, non-blocking,
 atomicity, progress, C++, and a reduction-correctness check); a test passes when the launcher exits 0, the success marker
 appears once per PE, and no failure text appears (`tests/cmake/expect.cmake`).
 
-For `ucx`, `ucx-opt`, `ucx-shared`, `libfabric` and `libfabric-sys-opt`, `tests/stage.sh` also runs `tools/build-static.sh` into
+For `ucx-basic`, `ucx`, `ucx-shared`, `libfabric-safe-basic` and `libfabric`, `tests/stage.sh` also runs `tools/build-static.sh` into
 `target/stage/<backend>-static` and links the `ring_static` test against that archive (a second build of the backend, so
 staging takes longer). `SHMEM_SKIP_STATIC=1` skips it and the static test.
 
@@ -356,21 +356,21 @@ The shim depends on the following changes in `lamellar-runtime` (branch `openshm
     as `.data/.bss` and get an ordinary `SharedMemoryRegion` back.
 * `MemoryRegion`'s put, get, atomic and compare-exchange methods are generic over the element type, so
   `SharedMemoryRegion` and `OneSidedMemoryRegion` no longer clone the region with `as_base` on every call (about 20-25 ns
-  per operation, measured on `shmem-opt`).
+  per operation, measured on `shmem`).
 * `register_external` (register caller-owned memory such as `.data/.bss` for remote access): a default in `CommMem`
-  that returns `Unsupported`, with implementations on `libfabric`, `ucx`, `ucx-opt`, `libfabric-sys-opt` and `shmem-opt`.
-  On `shmem-opt` it remaps the range onto a shared file (`shmem_opt_lamellae/external.rs`).
-* `shmem_opt_lamellae/rdma.rs`: a 4 KiB-aliasing-aware copy (`copy_bytes`) for remote reads. Without it a 64 KiB+ heap
+  that returns `Unsupported`, with implementations on `libfabric-safe-basic`, `ucx-basic`, `ucx`, `libfabric` and `shmem`.
+  On `shmem` it remaps the range onto a shared file (`shmem_lamellae/external.rs`).
+* `shmem_lamellae/rdma.rs`: a 4 KiB-aliasing-aware copy (`copy_bytes`) for remote reads. Without it a 64 KiB+ heap
   get from a `malloc`'d buffer ran at 3.5 GB/s instead of about 50 GB/s whenever the destination was a few bytes past a
   page boundary relative to the page-aligned source.
-* `libfabric_sys_opt_lamellae/fabric.rs::broadcast_inner`: broadcasts whose element count is not a multiple of the group
+* `libfabric_lamellae/fabric.rs::broadcast_inner`: broadcasts whose element count is not a multiple of the group
   size go through a zero-padded bounce buffer, because libfabric's collective provider writes `ceil(count/ranks)*ranks`
   elements into the caller's buffer.
-* `libfabric_sys_opt_lamellae`: staging blocks for unregistered local buffers are recycled instead of allocated per transfer,
+* `libfabric_lamellae`: staging blocks for unregistered local buffers are recycled instead of allocated per transfer,
   and unmanaged (`*_nbi`) puts and gets stay asynchronous: the staging block, and a get's copy-out, are held until the next
   `wait_all`. (See the cost on large transfers under [Current limitations](#current-limitations).)
 * `shmem_lamellae` (the original shmem backend): `reduce_all`, `reduce_all_into_buffer` and `reduce_all_in_place` read the
-  other PEs' data in place and fold it with `local_reduce` (shared with `shmem-opt`) instead of applying atomic fetch-ops
+  other PEs' data in place and fold it with `local_reduce` (shared with `shmem`) instead of applying atomic fetch-ops
   into PE 0's data, so float reductions work and every PE gets the same bits.
 
 **In the vendored libfabric** (`communication_frameworks/libfabric-src/libfabric`)
@@ -388,18 +388,18 @@ The shim depends on the following changes in `lamellar-runtime` (branch `openshm
    k-nomial broadcast, recursive-doubling/Bruck allgather, k-nomial and SRA allreduce, with libfabric's own collectives
    kept only for large messages. Motivation: libfabric's provider scales linearly in PE count and has the two bugs above.
 2. **A faster runtime barrier**: node-leader hierarchy with a shared-memory node barrier.
-3. **A true all-to-all collective.** The runtime's `alltoall` is an all-gather on at least `ucx_opt` and `shmem_opt`
+3. **A true all-to-all collective.** The runtime's `alltoall` is an all-gather on at least `ucx` and `shmem`
    (every PE contributes the same `len` elements) and the libfabric version was not verified (documented on
    `CommAllocCollectiveAllToAll` in `comm/collective.rs`). `shmem_alltoall*` / `shmem_alltoalls*` stay unimplemented in the
    shim until the runtime has a personalized exchange (source `len * num_pes`, block `j` to PE `j`) that behaves the same on
    every lamellae.
-4. **The remaining reductions on the original `shmem` lamellae** (`reduce`, `reduce_into_buffer`, `reduce_scatter`) still use
+4. **The remaining reductions on the original `shmem-dist-emu` lamellae** (`reduce`, `reduce_into_buffer`, `reduce_scatter`) still use
    integer-only atomics (`typed_atomic_fetch_op` in `comm/atomic.rs` has no `f32`/`f64`), so floats panic there; the shim
    does not use them. Converting them to the host fold that `reduce_all` now uses, or retiring that lamellae, closes it.
 5. **Non-blocking-completion semantics for `add`/`inc`** on the network lamellae, to close the AMO gap to OSHMEM.
 6. **Runtime teams for arbitrary PE subsets** (cached per PE list) so OpenSHMEM active sets and, later, 1.5 teams can use
    runtime collectives.
-7. **Error reporting for collective failures** instead of silent spins: the libfabric-sys-opt wait loops should surface
+7. **Error reporting for collective failures** instead of silent spins: the libfabric wait loops should surface
    a failed collective with a message and a timeout.
 8. **Strided RMA (`iput`/`iget`) as a native runtime operation** instead of per-element transfers.
 9. Upstream the two libfabric fixes.
@@ -422,8 +422,8 @@ The shim depends on the following changes in `lamellar-runtime` (branch `openshm
 * Land the runtime collectives layer above and re-measure against OSHMEM: target within 2x at 64 PEs for 8 B barrier,
   broadcast, fcollect and `sum_to_all`.
 * Fix the AMO gaps and strided RMA, then re-measure the four optimized lamellae.
-* Check the original `libfabric`/`ucx` backends with the runtime reduce and barrier defaults, or retire them.
-* A single-node PIE/ASLR test for `shmem-opt`, and a measurement of the huge-page cost of the `.data/.bss` remap on
+* Check the original `libfabric-safe-basic`/`ucx-basic` backends with the runtime reduce and barrier defaults, or retire them.
+* A single-node PIE/ASLR test for `shmem`, and a measurement of the huge-page cost of the `.data/.bss` remap on
   large static arrays.
 
 ## Repository layout

@@ -67,7 +67,7 @@
 //!   not changed by this setting
 //! - `LAMELLAR_ROFI_DOMAIN` - the domain for the rofi backend (only used with the rofi backend), default: ""
 //! - `LAMELLAR_DISABLE_ON_NODE_SHMEM` - set to true or 1 to disable same-node shared-memory fast path (UCX/libfabric), default: false
-//! - `LAMELLAR_ON_NODE_SHM_BACKING` - how the same-node segments of the UCX/libfabric backends (and the plain `shmem` backend) are
+//! - `LAMELLAR_ON_NODE_SHM_BACKING` - how the same-node segments of the UCX/libfabric backends (and the `shmem-dist-emu` backend) are
 //!   backed, default: `xpmem` when lamellar was built with the `enable-xpmem` feature (on by default) and `/dev/xpmem` is usable on the
 //!   node, otherwise `posix` for each segment that fits (the segment size times the PEs of the node within three quarters of the
 //!   `/dev/shm` capacity) and `memfd` for the rest

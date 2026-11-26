@@ -3,11 +3,11 @@
 Picks up right after Part 1 (`../part1_rust_basics/`). Everything here runs on a single
 node using multiple local PEs (processes) via the `shmem` backend — no cluster, no `libfabric`,`ucx`,etc.
 But these can easily be enabled via passing
-`--features enable-libfabric-safe-basic`
-`--features enable-ucx-basic`
+`--features enable-libfabric`
+`--features enable-ucx`
 or adding them to  features section in the lamellar entry in cargo.toml 
 
-**macOS**: `enable-ucx-basic` and `enable-libfabric-safe-basic` are not supported on macOS — UCX's
+**macOS**: `enable-ucx` and `enable-libfabric` are not supported on macOS — UCX's
 build requires `-lrt` (Linux-only), and the `libfabric`/`libfabric-sys` bindings assume
 Linux-only libfabric headers/errno codes. Stick to the default `shmem` backend on macOS.
 

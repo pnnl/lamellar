@@ -53,16 +53,41 @@ More details can be found in the [Memory Region](https://docs.rs/lamellar/latest
 # Network Backends
 
 Lamellar relies on network providers called Lamellae to perform the transfer of data throughout the system.
-Currently the following Lamellae exist:
-- `local` -  used for single-PE (single system, single process) development (this is the default),
-- `shmem` -  used for multi-PE (single system, multi-process) development, useful for emulating distributed environments (communicates through shared memory)
+Pick a backend with a Cargo feature at build time and choose among the compiled-in backends at runtime with `LAMELLAR_BACKEND=<name>`
+(or `--lamellae <name>` with `#[lamellar::main]`, or `Backend::*` in the world builder). If you do not choose, the first available of
+`libfabric`, `rofi_c`, `libfabric-basic`, `libfabric-safe-basic`, `ucx`, `ucx-basic` is used, otherwise `local`.
+
+Each transport comes in an optimized form, which is the default and what most users want, and a `-basic` form kept as a simpler
+reference implementation for debugging and for measuring what the optimizations buy.
+
+| Backend | Feature | Scope | Use it for |
+|---|---|---|---|
+| `local` | always on | one PE | development; the default when nothing else is enabled |
+| `shmem` | always on | one node, many processes | fastest single-node runs |
+| `shmem-dist-emu` | always on | one node, many processes | emulating a distributed backend on one node |
+| `ucx` | `enable-ucx` | many nodes | distributed runs over UCX |
+| `ucx-basic` | `enable-ucx-basic` | many nodes | reference UCX path |
+| `libfabric` | `enable-libfabric` | many nodes | distributed runs directly over libfabric (verbs) |
+| `libfabric-basic` | `enable-libfabric-basic` | many nodes | reference libfabric path on the raw bindings |
+| `libfabric-safe-basic` | `enable-libfabric-safe-basic` | many nodes | reference libfabric path on the safe `lamellar-libfabric` wrapper |
+| `rofi_c` | `enable-rofi-c` | many nodes | the original ROFI transport |
+
+- `local` -  used for single-PE (single system, single process) development (this is the default when no other backend is enabled).
+- `shmem` and `shmem-dist-emu` -  multiple PEs on one node, as separate processes, communicating through shared memory. Single node only by design.
+    - `shmem` places every PE's symmetric heap at the same virtual address in a shared window and moves active messages through a zero-copy mailbox of per-PE-pair byte rings (the `stream` batcher is its default). It can also make a program's own `.data`/`.bss` reachable by other PEs (opt-in with `LAMELLAR_SHMEM_EXTERNAL=1`).
+    - `shmem-dist-emu` uses the same command-queue active-message path as the network backends, so it behaves as much like a distributed run as one node allows; select it with `LAMELLAR_BACKEND=shmem-dist-emu`. It is never the default.
+    - Both are always compiled in (no feature).
 - `rofi_c` - used for multi-PE (multi system, multi-process) distributed development, based on the Rust OpenFabrics Interface Transport Layer (ROFI) (<https://github.com/pnnl/lamellar/tree/master/communication_frameworks/rofi>).
     - Enabled by adding ```features = ["enable-rofi-c"]``` (or `enable-rofi-c-shared` / `enable-rofi-rust`) to the lamellar entry in your `Cargo.toml` file. This builds against ROFI's default PMI-1 backend; add `enable-rofi-c-pmix` (or `enable-rofi-c-shared-pmix`) instead to use ROFI's PMIx backend (ROFI has no PMI-2 client, so PMI-1/PMIx are the only choices).
-- `libfabric` / `libfabric-sys` - used for multi-PE distributed development directly against libfabric.
-    - Enabled by adding ```features = ["enable-libfabric-safe-basic"]``` (see Cargo.toml for the `-sys`/`-async` variants) to the lamellar entry in your `Cargo.toml` file
-- `ucx` - used for multi-PE distributed development based on [UCX](https://github.com/openucx/ucx).
-    - Enabled by adding ```features = ["enable-ucx-basic"]``` to the lamellar entry in your `Cargo.toml` file
+- `libfabric`, `libfabric-basic`, `libfabric-safe-basic` - used for multi-PE distributed development directly against [libfabric](https://ofiwg.github.io/libfabric/).
+    - Enabled by adding ```features = ["enable-libfabric"]``` (or `enable-libfabric-basic`, `enable-libfabric-safe-basic`) to the lamellar entry in your `Cargo.toml` file
+    - `libfabric` uses the raw `lamellar-libfabric-sys` bindings with a recycled staging-block pool and targets the verbs provider; `libfabric-basic` uses the same bindings without the staging pool; `libfabric-safe-basic` goes through the safe `lamellar-libfabric` wrapper. A tuned `libfabric-safe` variant is planned.
+- `ucx`, `ucx-basic` - used for multi-PE distributed development based on [UCX](https://github.com/openucx/ucx) (with UCC for collectives).
+    - Enabled by adding ```features = ["enable-ucx"]``` (or `enable-ucx-basic`) to the lamellar entry in your `Cargo.toml` file
+    - `ucx` runs one UCX worker per executor thread (at most four by default) and stages small gets into unregistered buffers through registered memory; `ucx-basic` is the original single-worker path.
     - All of the above distributed backends rely on system libraries (e.g. libfabric, ROFI, UCX) which may not be installed on your system.
+
+Choosing: one node, for speed: `shmem`. One node, to emulate a distributed run while developing or debugging: `shmem-dist-emu`. Several nodes: `ucx` or `libfabric`, whichever matches your network. Chasing a bug or comparing against a baseline: the `-basic` form of the same transport (`shmem-dist-emu` for shmem).
 
 The long term goal for lamellar is that you can develop using the `local` backend and then when you are ready to run distributed switch to a distributed backend (e.g. `rofi_c`, `libfabric`, `ucx`) with no changes to your code.
 Currently the inverse is true, if it compiles and runs using a distributed backend it will compile and run when using `local` and `shmem` with no changes.
@@ -78,7 +103,7 @@ For the full breakdown of required packages, backend-by-backend native library t
 **By default on Linux, lamellar vendors PMIx/PRRTE/libevent/hwloc from source** — every native dependency pulled in by the default feature set (`with-pmix-vendored`, `enable-lamellar-main`) is built from source, including hwloc, which the vendored PMIx build (`openpmix-src`) compiles from its bundled source and shares with PRRTE. This is what you want on clusters/containers where you don't control what's installed, or where installed versions are outdated/incompatible. To use a system hwloc instead, set `HWLOC_DIR` (see below).
 
 The relevant feature flags:
-- `with-pmix` (**enabled by default**) - selects PMIx as the backend for the `pmi` abstraction crate (used by `enable-libfabric-safe-basic`/`enable-ucx-basic`), via `pmi/with-pmix`. Just a backend selection — doesn't vendor anything by itself, see `vendored-pmi` below.
+- `with-pmix` (**enabled by default**) - selects PMIx as the backend for the `pmi` abstraction crate (used by `enable-libfabric`/`enable-ucx`), via `pmi/with-pmix`. Just a backend selection — doesn't vendor anything by itself, see `vendored-pmi` below.
 - `vendored-pmi` (**enabled by default**) - builds `pmi`'s PMIx (and PMI/PMI2, if those backends are selected instead/as well) from source, via `pmi/vendored`. Without it, `pmi`'s backend links a system install.
 - `with-pmix-vendored` - convenience alias equal to `with-pmix` + `vendored-pmi` together (matches `pmi`'s own feature name).
 - `enable-lamellar-main` (**enabled by default**) - builds PRRTE from source (via `prrte-sys/prrte-src`) for the `#[lamellar::main]` launcher, and pulls in `pmix-sys` as PRRTE's PMIx dependency. PRRTE reuses whichever hwloc `pmix-sys` built or linked.
@@ -98,7 +123,7 @@ Each native dependency has its own env-var override, checked by the correspondin
 
 | Dependency | Env var(s) | Notes |
 |---|---|---|
-| PMIx | `PMIX_LIB_DIR` + `PMIX_INCLUDE_DIR` (links `pmix-sys` itself) and/or `PMIX_DIR` (PRRTE's own `--with-pmix`, if not pkg-config-discoverable) | drop `vendored-pmix`, and `vendored-pmi` too if `enable-libfabric-safe-basic`/`enable-ucx-basic` are in use — see note above |
+| PMIx | `PMIX_LIB_DIR` + `PMIX_INCLUDE_DIR` (links `pmix-sys` itself) and/or `PMIX_DIR` (PRRTE's own `--with-pmix`, if not pkg-config-discoverable) | drop `vendored-pmix`, and `vendored-pmi` too if `enable-libfabric`/`enable-ucx` are in use — see note above |
 | PRRTE | `PRRTE_LIB_DIR` + `PRRTE_INCLUDE_DIR` + `PRRTE_BIN_DIR` | use `prrte-sys` with `prrte-src` omitted, see `prrte-sys`'s README |
 | hwloc | `HWLOC_DIR` (install prefix) | no feature to disable — when set, the vendored PMIx build links it instead of building its bundled hwloc, and PRRTE reuses the same one |
 | libevent | `LIBEVENT_DIR` (install prefix) | drop `vendored-libevent` |
@@ -159,7 +184,7 @@ If you come from C/C++/MPI, the mapping is roughly: `Cargo.toml` is the Makefile
 
 | In your app's `Cargo.toml` | On the command line in `lamellar-runtime/` |
 |---|---|
-| `features = ["enable-libfabric-safe-basic"]` | `--features enable-libfabric-safe-basic` |
+| `features = ["enable-libfabric"]` | `--features enable-libfabric` |
 | `default-features = false` | `--no-default-features` |
 
 Cargo will not fetch a different Lamellar: this repo's `Cargo.toml` has a `[patch.crates-io]` section (Variant B) that already points the supporting crates (`pmi`, `rofisys`, the libfabric and UCX crates, ...) at the sibling directories of this checkout. The only things downloaded are third-party Rust crates (`bindgen`, `tokio`, ...), cached under `~/.cargo`. On a machine without outbound network, run `cargo fetch` on a login node first, then build with `--offline`.
@@ -168,7 +193,7 @@ Cargo will not fetch a different Lamellar: this repo's `Cargo.toml` has a `[patc
 
 ```toml
 [dependencies]
-lamellar = { path = "/path/to/lamellar-repo/lamellar-runtime", features = ["enable-libfabric-safe-basic"] }
+lamellar = { path = "/path/to/lamellar-repo/lamellar-runtime", features = ["enable-libfabric"] }
 
 # Make the supporting crates come from the clone too, not crates.io.
 [patch.crates-io]
@@ -181,7 +206,7 @@ Copy the full list from the `[patch.crates-io]` section at the bottom of `lamell
 
 ### Build and run an example
 
-Pick a backend feature (`enable-libfabric-safe-basic`, `enable-ucx-basic`, `enable-rofi-c`, ...; see "Network Backends") and an example name (anything under `examples/`, or a `[[example]]` entry in `Cargo.toml`):
+Pick a backend feature (`enable-libfabric`, `enable-ucx`, `enable-rofi-c`, ...; see "Network Backends") and an example name (anything under `examples/`, or a `[[example]]` entry in `Cargo.toml`):
 
 ```
 cd lamellar-runtime
@@ -189,7 +214,7 @@ cargo build --profile release-dev --features <backend-feature> --example <exampl
 cargo run   --profile release-dev --features <backend-feature> --example <example-name> -- -- --pes 2 --lamellae <backend>
 ```
 
-For instance `--features enable-libfabric-safe-basic --example hello_world_am` with `--lamellae libfabric`. The executable lands in `target/release-dev/examples/<example-name>`. Distributed runs need an allocation first (see "Running Lamellar Applications"). The first build is slow because it compiles the bundled native libraries; later builds are incremental.
+For instance `--features enable-libfabric --example hello_world_am` with `--lamellae libfabric`. The executable lands in `target/release-dev/examples/<example-name>`. Distributed runs need an allocation first (see "Running Lamellar Applications"). The first build is slow because it compiles the bundled native libraries; later builds are incremental.
 
 ### Using a system install of a native library (example: libfabric)
 
@@ -198,10 +223,10 @@ Each native library (libfabric, UCX, UCC, ROFI, PMIx, ...) is either built from 
 ```
 export OFI_DIR=/path/to/libfabric/prefix                 # contains lib/libfabric.so, include/rdma/fabric.h
 export LD_LIBRARY_PATH=$OFI_DIR/lib:$LD_LIBRARY_PATH     # shared libs must be findable at run time
-cargo build --profile release-dev --features enable-libfabric-safe-basic --example hello_world_am
+cargo build --profile release-dev --features enable-libfabric --example hello_world_am
 ```
 
-The same pattern works for the other backends, e.g. `UCX_DIR`/`UCC_DIR` with `enable-ucx-basic`, or `ROFI_DIR` (plus `OFI_DIR`, since ROFI is built on libfabric) with `enable-rofi-c`.
+The same pattern works for the other backends, e.g. `UCX_DIR`/`UCC_DIR` with `enable-ucx`, or `ROFI_DIR` (plus `OFI_DIR`, since ROFI is built on libfabric) with `enable-rofi-c`.
 
 Caveats:
 - Lamellar's bindings are only tested against specific library versions (for libfabric, see [libfabric-sys' README](../communication_frameworks/libfabric-sys/README.md)); other releases may mismatch.
@@ -220,7 +245,7 @@ For a workstation, simply copy the following to the dependency section of you Ca
 
 If planning to use within a distributed HPC system copy the following to your Cargo.toml file:
 
-```lamellar = { version = "0.8.0", features = ["enable-libfabric-safe-basic"]}``` # you can also use "enable-ucx-basic", "enable-rofi-c" instead/in addition too
+```lamellar = { version = "0.8.0", features = ["enable-libfabric"]}``` # you can also use "enable-ucx", "enable-rofi-c" instead/in addition too
 
 NOTE: as of Lamellar 0.6.1 It is no longer necessary to manually install Libfabric, the build process will now try to automatically build libfabric for you.
 If this process fails, it is still possible to pass in a manual libfabric installation via the OFI_DIR envrionment variable.
@@ -308,14 +333,14 @@ cargo run --profile release-dev --features '<feature-list>' --example <example-n
 - everything between the two `--` is forwarded to your application unmodified
 - everything after the second `--` is forwarded to the launcher (`prterun`/`srun`) — `--np <N>` sets the number of PEs, `--map-by` controls process/thread placement, etc.
 
-Example (uses `enable-ucx-basic`, `enable-libfabric-safe-basic`, `enable-rofi-c`, and `tokio-executor` features together, launching 2 PEs, 4 threads each):
+Example (uses `enable-ucx`, `enable-libfabric`, `enable-rofi-c`, and `tokio-executor` features together, launching 2 PEs, 4 threads each):
 ```
-cargo run --profile release --features 'enable-ucx-basic,enable-libfabric-safe-basic,enable-rofi-c,tokio-executor' --example load_store_test -- AtomicArray Block f32 128 -- --pes 2 --threads-per-pe 4 --lamellae shmem
+cargo run --profile release --features 'enable-ucx,enable-libfabric,enable-rofi-c,tokio-executor' --example load_store_test -- AtomicArray Block f32 128 -- --pes 2 --threads-per-pe 4 --lamellae shmem
 ```
 
 or for an example where the binary does not take arguments (note the `-- --` this is necessary due to how cargo parses args):
 ```
-cargo run --profile release --features 'enable-ucx-basic,enable-libfabric-safe-basic,enable-rofi-c,tokio-executor' --example am_no_return -- -- --pes 2 --threads-per-pe 4 --lamellae shmem
+cargo run --profile release --features 'enable-ucx,enable-libfabric,enable-rofi-c,tokio-executor' --example am_no_return -- -- --pes 2 --threads-per-pe 4 --lamellae shmem
 ```
 
 
@@ -338,9 +363,9 @@ cargo run --profile release-dev --example load_store_test -- AtomicArray Block f
 
 ### Other launch flags
 
-- `--lamellae <name>` — sets `LAMELLAR_BACKEND` for the launched job (same values as the `LAMELLAR_BACKEND` env var: `local`, `shmem`, `rofi_c`, `libfabric`, `libfabric-sys`, `ucx`). `--help` lists which of these are actually available in the build (backend features that weren't enabled at compile time aren't offered) and which one is the compiled-in default.
+- `--lamellae <name>` — sets `LAMELLAR_BACKEND` for the launched job (same values as the `LAMELLAR_BACKEND` env var: `local`, `shmem`, `shmem-dist-emu`, `rofi_c`, `libfabric`, `libfabric-basic`, `libfabric-safe-basic`, `ucx`, `ucx-basic`). `--help` lists which of these are actually available in the build (backend features that weren't enabled at compile time aren't offered) and which one is the compiled-in default.
 - `--cmd-queue <variant>` — sets `LAMELLAR_CMD_QUEUE` for the launched job (`batched`, `get` (default), `geteager`, `getslots`, `put`, `putslots`, `puteager`).
-- `--batcher <variant>` — sets `LAMELLAR_BATCHER` for the launched job (`auto` (default: `stream` on shmem-opt, else `adaptive`), `simple`, `adaptive`, `stream`, `direct`, `team_am`, `vec_simple` (experimental), `vec_team_am` (experimental)).
+- `--batcher <variant>` — sets `LAMELLAR_BATCHER` for the launched job (`auto` (default: `stream` on `shmem`, else `adaptive`), `simple`, `adaptive`, `stream`, `direct`, `team_am`, `vec_simple` (experimental), `vec_team_am` (experimental)).
 - `--help` / `-h` — print all launch flags recognized after the second `--` and exit, without launching anything.
 
 ## distributed backends (multi-process, multi-system)
@@ -376,7 +401,7 @@ You can select which backend/lamellae to use by specifing the --lamellae <backen
 ```cargo run --release -- <app args> -- --lamellae <backend>```
 
 or by setting the following envrionment variable:
-```LAMELLAR_BACKEND="backend"``` where backend is one of `local`, `shmem`, `rofi_c`, `libfabric-sys`, `libfabric`, or `ucx`.
+```LAMELLAR_BACKEND="backend"``` where backend is one of `local`, `shmem`, `shmem-dist-emu`, `rofi_c`, `libfabric`, `libfabric-basic`, `libfabric-safe-basic`, `ucx`, or `ucx-basic`.
 
 or by setting the backend programmatically:
 ```
@@ -495,10 +520,11 @@ Commonly used variables include:
  - `LAMELLAR_BACKEND` - the backend used during execution. Note that if a backend is explicitly set in the world builder, this variable is ignored.
      - possible values
          - `local` -- default
-         - `shmem`
+         - `shmem` -- single node; zero-copy mailbox over a universal-address shared heap
+         - `shmem-dist-emu` -- single node; the command-queue active message path of the network backends
          - `rofi_c`  -- only available with the `enable-rofi-c` (or related `enable-rofi-*`) feature
-         - `libfabric-sys` / `libfabric` -- only available with the corresponding `enable-libfabric-safe-basic*` feature
-         - `ucx` -- only available with the `enable-ucx-basic` feature
+         - `libfabric`, `libfabric-basic`, `libfabric-safe-basic` -- only available with the corresponding `enable-libfabric*` feature
+         - `ucx`, `ucx-basic` -- only available with the corresponding `enable-ucx*` feature
  - `LAMELLAR_EXECUTOR` - the executor used during execution. Note that if a executor is explicitly set in the world builder, this variable is ignored.
      - possible values
          - `lamellar` -- default, work stealing backend
@@ -535,7 +561,7 @@ BUILD REQUIREMENTS
 Optional:
 Lamellar requires the following dependencies if wanting to run in a distributed HPC environment:
 the rofi lamellae is enabled by adding "enable-rofi-c" (or "enable-rofi-c-shared"/"enable-rofi-rust") to features either in cargo.toml or the command line when building. i.e. cargo build --features enable-rofi-c
-Rofi can either be built from source and then setting the ROFI_DIR environment variable to the Rofi install directory, or by letting the rofi-sys crate build it automatically. Similarly, the `enable-ucx-basic`/`enable-libfabric-safe-basic*` features enable the UCX/libfabric backends, each with their own `-sys` crate that can build its dependency automatically.
+Rofi can either be built from source and then setting the ROFI_DIR environment variable to the Rofi install directory, or by letting the rofi-sys crate build it automatically. Similarly, the `enable-ucx`/`enable-libfabric*` features enable the UCX/libfabric backends, each with their own `-sys` crate that can build its dependency automatically.
 
 * [libfabric](https://github.com/ofiwg/libfabric) 
 * [UCX](https://github.com/openucx/ucx)
@@ -559,7 +585,7 @@ In the following, assume a root directory ${ROOT}
  `cd ${ROOT} && git clone https://github.com/pnnl/lamellar`
 
 1. Select Lamellae to use:
-    * In Cargo.toml add "enable-rofi-c" (or "enable-ucx-basic", "enable-libfabric-safe-basic") feature if wanting to use a distributed backend (or pass --features enable-rofi-c to your cargo build command), otherwise only support for local and shmem backends will be built.
+    * In Cargo.toml add "enable-rofi-c" (or "enable-ucx", "enable-libfabric") feature if wanting to use a distributed backend (or pass --features enable-rofi-c to your cargo build command), otherwise only support for local and shmem backends will be built.
 
 2. Compile Lamellar lib and test executable (feature flags can be passed to command line instead of specifying in cargo.toml)
 
@@ -578,7 +604,7 @@ Note: we do an explicit build instead of `cargo run --examples` as they are inte
 HISTORY
 -------
 - version 0.8.0
-  - new UCX lamellae backend (`enable-ucx-basic`), including sub-team allocation, on-node fastpath, and UCC-based network-accelerated collectives
+  - new UCX lamellae backend (`enable-ucx`, now `enable-ucx-basic`), including sub-team allocation, on-node fastpath, and UCC-based network-accelerated collectives
   - new libfabric lamellae backends (standard/`-sys`/`-async` variants) with network-accelerated collectives (allreduce, gather, scatter, alltoall, broadcast)
   - ROFI backend refactored into a `rofi_c` design with improved lifecycle/drop handling and atomic-op fixes
   - new `shmem`/`local` backends with PMI-based PE discovery and their own collective implementations

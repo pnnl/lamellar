@@ -103,6 +103,21 @@ dependencies and have not been exercised for these benchmarks; the default stati
 
 ## 3. Supported backend/fabric matrix
 
+**Names.** The harness (`--fabric`, the feature names of `randperf-lamellar`, the results files and charts) keeps the labels it always used.
+The runtime renamed its backends, so these labels no longer equal the `LAMELLAR_BACKEND` values; `hpc_driver.sh` translates them
+(`runtime_backend`):
+
+| Harness label | `LAMELLAR_BACKEND` / lamellar feature suffix |
+|---|---|
+| `libfabric-sys-opt` | `libfabric` |
+| `libfabric-sys` | `libfabric-basic` |
+| `libfabric` | `libfabric-safe-basic` |
+| `ucx-opt` | `ucx` |
+| `ucx` | `ucx-basic` |
+| `shmem-opt` | `shmem` |
+| `shmem` | `shmem-dist-emu` |
+| `rofi_c` | `rofi_c` |
+
 | Backend | Fabric | `randperf-lamellar` feature | `randperf-shmem`/`shmem-shim` feature |
 |---|---|---|---|
 | Lamellar | libfabric | `libfabric` | — |
@@ -130,8 +145,8 @@ OMPI+libfabric has no wired feature anywhere in the workspace (see
 `openshmem-rs/shmem-shim/Cargo.toml`) — don't try to combine `--osh ompi` with
 `--fabric libfabric`/`libfabric-sys`/`libfabric-sys-opt`.
 
-The three libfabric variants are alternate Lamellar lamellae backends (the `LAMELLAR_BACKEND` values `libfabric`,
-`libfabric-sys`, `libfabric-sys-opt`), not different network fabrics — the SOS
+The three libfabric variants are alternate Lamellar lamellae backends (harness labels `libfabric`,
+`libfabric-sys`, `libfabric-sys-opt`; `LAMELLAR_BACKEND` values `libfabric-safe-basic`, `libfabric-basic`, `libfabric`), not different network fabrics — the SOS
 shmem leg's OFI transport is the same regardless of which one is selected, so
 they all map to the single `sos-ofi` feature above. Because they're
 cfg-additive in the runtime (not mutually exclusive), all three can be
@@ -253,7 +268,7 @@ OMPI_MCA_btl='^sm'
 *runtime*, not build time, via `LAMELLAR_BACKEND`):
 
 ```bash
-LAMELLAR_BACKEND=libfabric-sys-opt   # or: ucx, ucx-opt, libfabric, libfabric-sys, rofi_c, shmem-opt, shmem
+LAMELLAR_BACKEND=libfabric   # or: ucx, ucx-basic, libfabric-basic, libfabric-safe-basic, rofi_c, shmem, shmem-dist-emu
 LAMELLAR_PRTERUN=<builds/bin/runtime/prrte/bin/prterun>   # the staged launcher (hpc_driver.sh sets it)
 LAMELLAR_EXECUTOR=single_thread
 LAMELLAR_HEAP_SIZE=1073741824

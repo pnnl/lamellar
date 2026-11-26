@@ -22,10 +22,10 @@
 /// two are inside. Without `enable-on-node-shmem` it exercises ordinary sub-team allocation only and should pass
 /// everywhere.
 ///
-/// Expected results: the bug existed in the three libfabric backends (`libfabric`, `libfabric_sys`,
+/// Expected results: the bug existed in the three libfabric backends (`libfabric-safe-basic`, `libfabric-basic`,
 /// `libfabric`) and is fixed by allocating sub-allocations from anonymous memory. Measured: hung before the
-/// fix and passes after it on `libfabric`; the same change was applied to `libfabric` and `libfabric_sys`
-/// and compile-checked only. From reading the code, `ucx`, `ucx` and the shared-memory backends do not allocate
+/// fix and passes after it on `libfabric`; the same change was applied to `libfabric-safe-basic` and `libfabric-basic`
+/// and compile-checked only. From reading the code, `ucx-basic`, `ucx` and the shared-memory backends do not allocate
 /// shared memory in `sub_alloc`, so they are not expected to hang; not measured with this program.
 ///
 /// Run (example, one node with 4 PEs):

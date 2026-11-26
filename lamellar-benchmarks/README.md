@@ -101,9 +101,9 @@ also be set as an environment variable, which is useful in job scripts.
 | `--pes <N>`           | `LAMELLAR_PES`          | total PEs across all nodes                                          |
 | `--pes-per-node <N>`  | `LAMELLAR_PES_PER_NODE` | PEs per node                                                         |
 | `--threads-per-pe <N>`| `LAMELLAR_THREADS`      | worker threads per PE                                                |
-| `--lamellae <name>`   | `LAMELLAR_BACKEND`      | communication backend: `local`, `shmem`, `ucx`, `libfabric`, `rofi_c`|
+| `--lamellae <name>`   | `LAMELLAR_BACKEND`      | communication backend: `local`, `shmem`, `shmem-dist-emu`, `ucx`, `ucx-basic`, `libfabric`, `libfabric-basic`, `libfabric-safe-basic`, `rofi_c`|
 | `--cmd-queue <name>`  | `LAMELLAR_CMD_QUEUE`    | command queue protocol (default `get`)                              |
-| `--batcher <name>`    | `LAMELLAR_BATCHER`      | active-message batcher (default `auto`: `stream` on shmem-opt, else `adaptive`) |
+| `--batcher <name>`    | `LAMELLAR_BATCHER`      | active-message batcher (default `auto`: `stream` on `shmem`, else `adaptive`) |
 | `--output-dir <dir>`  | -                        | redirect each PE's stdout/stderr into `<dir>`                       |
 | `--salloc-opts ...`   | -                        | extra args forwarded to `salloc`, terminated by `--`                |
 
@@ -111,9 +111,9 @@ Any flag not listed above is passed through verbatim to the underlying
 launcher (`prterun`/`srun`). The full list is always available from the
 binary itself: `cargo run --profile release-dev -p <benchmark> -- -- --help`.
 
-Note that these benchmarks are built with `ucx`, `libfabric`, and `rofi_c` all
-enabled, so if `--lamellae`/`LAMELLAR_BACKEND` is left unset the runtime picks
-`rofi_c` rather than `local`. Always pass `--lamellae local` explicitly for a
+Note that these benchmarks are built with `ucx`, `ucx-basic`, `libfabric`, `libfabric-basic`,
+`libfabric-safe-basic` and `rofi_c` all enabled, so if `--lamellae`/`LAMELLAR_BACKEND` is left unset the runtime picks
+`libfabric` rather than `local`. Always pass `--lamellae local` explicitly for a
 single-node development run.
 
 ### Running distributed
