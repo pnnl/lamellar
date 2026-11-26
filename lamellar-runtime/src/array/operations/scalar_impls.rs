@@ -345,7 +345,7 @@ impl PackedIndicies {
         let byte_width = self.byte_width;
         let value_bytes =
             // SAFETY: `value` is a live local `T`. This is sound only while `byte_width <= size_of::<T>()`, which is not checked here: the only caller passes a `usize` index and the width comes from `array_index_size`, capped at 8 bytes. The low bytes are taken, which assumes a little-endian target.
-            unsafe { std::slice::from_raw_parts((&raw const value) as *const u8, byte_width) };
+            unsafe { std::slice::from_raw_parts((&raw const value).cast::<u8>(), byte_width) };
         self.data.extend_from_slice(value_bytes);
     }
     pub(crate) fn as_ptr(&self) -> *const u8 {
@@ -392,12 +392,12 @@ impl PackedIdxVal {
         let idx_byte_width = self.idx_byte_width;
         // SAFETY: `idx` is a live local `usize`. This is sound only while `idx_byte_width <= size_of::<usize>()`, which is not checked here: the width comes from `array_index_size`, capped at 8 bytes. The low bytes are taken, which assumes a little-endian target.
         let idx_bytes = unsafe {
-            std::slice::from_raw_parts((&raw const idx) as *const u8, idx_byte_width)
+            std::slice::from_raw_parts((&raw const idx).cast::<u8>(), idx_byte_width)
         };
         self.data.extend_from_slice(idx_bytes);
         // SAFETY: `value` is a live local `T` and the slice length is exactly size_of::<T>().
         let value_bytes = unsafe {
-            std::slice::from_raw_parts((&raw const value) as *const u8, std::mem::size_of::<T>())
+            std::slice::from_raw_parts((&raw const value).cast::<u8>(), std::mem::size_of::<T>())
         };
         self.data.extend_from_slice(value_bytes);
     }

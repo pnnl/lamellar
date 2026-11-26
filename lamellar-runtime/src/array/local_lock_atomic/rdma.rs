@@ -1079,7 +1079,7 @@ impl<T: Dist> LamellarRdmaPut<T> for LocalLockArray<T> {
                 // Requires initialized object bytes, including padding; Dist alone does not prove this.
                 data: unsafe {
                     std::slice::from_raw_parts(
-                        &raw const data as *const u8,
+                        (&raw const data).cast::<u8>(),
                         std::mem::size_of::<T>(),
                     )
                     .to_vec()
@@ -1102,7 +1102,7 @@ impl<T: Dist> LamellarRdmaPut<T> for LocalLockArray<T> {
                 // Requires initialized object bytes, including padding; Dist alone does not prove this.
                 data: unsafe {
                     std::slice::from_raw_parts(
-                        &raw const data as *const u8,
+                        (&raw const data).cast::<u8>(),
                         std::mem::size_of::<T>(),
                     )
                     .to_vec()
@@ -1154,7 +1154,7 @@ impl<T: Dist> LamellarRdmaPut<T> for LocalLockArray<T> {
             // SAFETY: borrows the live scalar for exactly its size while copying it.
             // Requires initialized object bytes, including padding; Dist alone does not prove this.
             data: unsafe {
-                std::slice::from_raw_parts(&raw const data as *const u8, std::mem::size_of::<T>())
+                std::slice::from_raw_parts((&raw const data).cast::<u8>(), std::mem::size_of::<T>())
                     .to_vec()
             },
         });
@@ -1171,7 +1171,7 @@ impl<T: Dist> LamellarRdmaPut<T> for LocalLockArray<T> {
             // SAFETY: borrows the live scalar for exactly its size while copying it.
             // Requires initialized object bytes, including padding; Dist alone does not prove this.
             data: unsafe {
-                std::slice::from_raw_parts(&raw const data as *const u8, std::mem::size_of::<T>())
+                std::slice::from_raw_parts((&raw const data).cast::<u8>(), std::mem::size_of::<T>())
                     .to_vec()
             },
         });
@@ -1574,7 +1574,7 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm for LocalLockInitGetI
                             buf_slice[start_index + i * num_pes] = *val;
                         }
                     } else {
-                        let data_t_ptr = data.as_ptr() as *mut T;
+                        let data_t_ptr = data.as_ptr().cast::<T>().cast_mut();
                         for i in 0..(data.len() / std::mem::size_of::<T>()) {
                             buf_slice[start_index + i * num_pes] =
                                 // SAFETY: i is bounded by the whole T objects in this completed

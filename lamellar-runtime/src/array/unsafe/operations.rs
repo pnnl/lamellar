@@ -617,7 +617,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
 
         // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
         let val_bytes_slice = unsafe {
-            std::slice::from_raw_parts(&raw const val as *const u8, std::mem::size_of::<T>())
+            std::slice::from_raw_parts((&raw const val).cast::<u8>(), std::mem::size_of::<T>())
         };
 
         // println!("single_val_multi_index");

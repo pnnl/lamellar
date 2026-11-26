@@ -1645,7 +1645,7 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
                             buf_slice[start_index + i * num_pes] = *val;
                         }
                     } else {
-                        let data_t_ptr = data.as_ptr() as *mut T;
+                        let data_t_ptr = data.as_ptr().cast::<T>().cast_mut();
                         for i in 0..(data.len() / std::mem::size_of::<T>()) {
                             buf_slice[start_index + i * num_pes] =
                                 // SAFETY: `i` is below the number of whole `T` elements in `data`, so the unaligned read stays inside the

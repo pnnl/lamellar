@@ -1197,7 +1197,7 @@ impl<T: Dist> LamellarRdmaPut<T> for GenericAtomicArray<T> {
                 // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
                 data: unsafe {
                     std::slice::from_raw_parts(
-                        (&raw const data) as *const u8,
+                        (&raw const data).cast::<u8>(),
                         std::mem::size_of::<T>(),
                     )
                     .to_vec()
@@ -1221,7 +1221,7 @@ impl<T: Dist> LamellarRdmaPut<T> for GenericAtomicArray<T> {
                 // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
                 data: unsafe {
                     std::slice::from_raw_parts(
-                        (&raw const data) as *const u8,
+                        (&raw const data).cast::<u8>(),
                         std::mem::size_of::<T>(),
                     )
                     .to_vec()
@@ -1277,7 +1277,7 @@ impl<T: Dist> LamellarRdmaPut<T> for GenericAtomicArray<T> {
             // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
             data: unsafe {
                 std::slice::from_raw_parts(
-                    (&raw const data) as *const u8,
+                    (&raw const data).cast::<u8>(),
                     std::mem::size_of::<T>(),
                 )
                 .to_vec()
@@ -1298,7 +1298,7 @@ impl<T: Dist> LamellarRdmaPut<T> for GenericAtomicArray<T> {
             // into an owned Vec. Padding bytes of `T`, if any, are copied as raw bytes like every Block/PE transfer here.
             data: unsafe {
                 std::slice::from_raw_parts(
-                    (&raw const data) as *const u8,
+                    (&raw const data).cast::<u8>(),
                     std::mem::size_of::<T>(),
                 )
                 .to_vec()
@@ -1766,7 +1766,7 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
                             buf_slice[start_index + i * num_pes] = *val;
                         }
                     } else {
-                        let data_t_ptr = data.as_ptr() as *mut T;
+                        let data_t_ptr = data.as_ptr().cast::<T>().cast_mut();
                         for i in 0..(data.len() / std::mem::size_of::<T>()) {
                             buf_slice[start_index + i * num_pes] =
                                 // SAFETY: `i` is below the number of whole `T` elements in `data`, so the unaligned read stays inside the

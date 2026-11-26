@@ -145,18 +145,18 @@ impl<T: Dist> From<ArrayOpCmd<T>> for ArrayOpCmd<Vec<u8>> {
             ArrayOpCmd::Put => ArrayOpCmd::Put,
             ArrayOpCmd::Get => ArrayOpCmd::Get,
             ArrayOpCmd::CompareExchange(old) => {
-                let old_u8 = &raw const old as *const u8;
+                let old_u8 = (&raw const old).cast::<u8>();
                 let old_u8_vec = unsafe {
                     std::slice::from_raw_parts(old_u8, std::mem::size_of::<T>()).to_vec()
                 };
                 ArrayOpCmd::CompareExchange(old_u8_vec)
             }
             ArrayOpCmd::CompareExchangeEps(old, eps) => {
-                let old_u8 = &raw const old as *const u8;
+                let old_u8 = (&raw const old).cast::<u8>();
                 let old_u8_vec = unsafe {
                     std::slice::from_raw_parts(old_u8, std::mem::size_of::<T>()).to_vec()
                 };
-                let eps_u8 = &raw const eps as *const u8;
+                let eps_u8 = (&raw const eps).cast::<u8>();
                 let eps_u8_vec = unsafe {
                     std::slice::from_raw_parts(eps_u8, std::mem::size_of::<T>()).to_vec()
                 };
@@ -276,7 +276,7 @@ impl<I, T: Dist> IdxVal<I, T> {
     pub fn as_bytes(&self) -> &[u8] {
         unsafe {
             std::slice::from_raw_parts(
-                std::ptr::from_ref::<Self>(self) as *const u8,
+                std::ptr::from_ref::<Self>(self).cast::<u8>(),
                 std::mem::size_of::<Self>(),
             )
         }
