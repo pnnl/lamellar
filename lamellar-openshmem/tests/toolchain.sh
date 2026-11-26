@@ -2,8 +2,8 @@
 # End-to-end toolchain test: install into a temporary prefix with cargo (cargo-c for the library, `cargo install` for the
 # wrappers), then build and run programs through every entry point (wrapper C/C++, static link, pkg-config, CMake).
 #
-#   bash tests/toolchain.sh                        the default (shmem) backend
-#   FEATURES=shmem-opt bash tests/toolchain.sh     another backend's cargo features (the run-time backend follows)
+#   bash tests/toolchain.sh                        the default (shmem-dist-emu) backend
+#   FEATURES=shmem bash tests/toolchain.sh     another backend's cargo features (the run-time backend follows)
 #
 # Needs cargo-c (`cargo install cargo-c`). Installing and compiling need no allocation; the stages that run programs are
 # skipped unless the script runs inside a Slurm allocation or TOOLCHAIN_RUN=1 is set.
@@ -16,12 +16,12 @@ prefix="$tmp/prefix"
 target="${TARGET:-target}"
 FEATURES="${FEATURES:-}"
 case "$FEATURES" in   # the run-time backend that goes with the cargo features
-  *libfabric-sys-opt*) backend_default=libfabric-sys-opt ;;
+  *libfabric-safe-basic*) backend_default=libfabric-safe-basic ;;
   *libfabric*)         backend_default=libfabric ;;
-  *ucx-opt*)           backend_default=ucx-opt ;;
+  *ucx-basic*|*ucx-shared*) backend_default=ucx-basic ;;
   *ucx*)               backend_default=ucx ;;
-  *shmem-opt*)         backend_default=shmem-opt ;;
-  *)                   backend_default=shmem ;;
+  *shmem*)             backend_default=shmem ;;
+  *)                   backend_default=shmem-dist-emu ;;
 esac
 [[ "$FEATURES" == *libfabric* || "$FEATURES" == *ucx* ]] && [ -x "$root/target/fab/prrte/bin/prterun" ] && export PATH="$root/target/fab/prrte/bin:$PATH"
 export LAMELLAR_BACKEND="${LAMELLAR_BACKEND:-$backend_default}" SHMEM_SYMMETRIC_SIZE="${SHMEM_SYMMETRIC_SIZE:-67108864}" \

@@ -7,14 +7,14 @@ publish = false
 [dependencies]
 lamellar = { git = "https://github.com/pnnl/lamellar", rev = "8b1e8b3930edd3f569d1fa8d1cc4e724adfc7546", features = [
     "runtime-warnings-panic",
-    "enable-ucx-basic",
+    "enable-ucx",
 ] }
 rand = "0.9.0"
 
 
 # Only the native crates actually pulled in by lamellar's default features +
-# enable-ucx-basic (with-pmix/vendored-pmi/enable-lamellar-main/vendored-pmix +
-# enable-ucx-basic itself) — pmi1/pmi2/libfabric/rofi-c backends aren't enabled, so
+# enable-ucx (with-pmix/vendored-pmi/enable-lamellar-main/vendored-pmix +
+# enable-ucx itself) — pmi1/pmi2/libfabric/rofi-c backends aren't enabled, so
 # their patches are omitted. Pinned to lamellar-runtime@8b1e8b39 (above) and
 # the lamellar monorepo's master as of this pin.
 [patch.crates-io]

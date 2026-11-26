@@ -41,8 +41,8 @@ hpcx-ucx = ["fabric-deps"]
 # An Open MPI that is already installed (OMPI_DIR=<prefix> at build time): nothing is compiled, liboshmem is linked from there.
 ompi-system = []
 # lamellar-openshmem comes in families. A family has every lamellae of its network and, always, both single-node shared-memory lamellae
-# (shmem is part of lamellar itself, shmem-opt is a feature). The crate has no feature for the libfabric-sys lamellae, so lamellar's own
+# (shmem-dist-emu is part of lamellar itself, shmem is a feature). The crate has no feature for the libfabric-basic lamellae, so lamellar's own
 # features enable-libfabric-basic and enable-rofi-c-pmix (the rofi_c lamellae) are switched on directly (cargo unifies the features of the one lamellar crate).
-lamellar-openshmem-ucx = ["dep:lamellar-openshmem", "lamellar-openshmem/ucx", "lamellar-openshmem/ucx-opt", "lamellar-openshmem/shmem-opt"]
-lamellar-openshmem-libfabric = ["dep:lamellar-openshmem", "dep:lamellar", "lamellar-openshmem/libfabric", "lamellar-openshmem/libfabric-sys-opt", "lamellar-openshmem/shmem-opt", "lamellar/enable-libfabric-basic", "lamellar/enable-rofi-c-pmix"]
+lamellar-openshmem-ucx = ["dep:lamellar-openshmem", "lamellar-openshmem/ucx-basic", "lamellar-openshmem/ucx", "lamellar-openshmem/shmem"]
+lamellar-openshmem-libfabric = ["dep:lamellar-openshmem", "dep:lamellar", "lamellar-openshmem/libfabric-safe-basic", "lamellar-openshmem/libfabric", "lamellar-openshmem/shmem", "lamellar/enable-libfabric-basic", "lamellar/enable-rofi-c-pmix"]
 lamellar-openshmem = ["lamellar-openshmem-ucx", "lamellar-openshmem-libfabric"]   # both families in one binary

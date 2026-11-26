@@ -4,13 +4,13 @@
 #   tests/stage.sh <backend> [extra cmake arguments]
 #
 #   backend             run-time backend   cargo features
-#   shmem               shmem              (none)
-#   shmem-opt           shmem-opt          shmem-opt
-#   ucx                 ucx                ucx
-#   ucx-opt             ucx-opt            ucx-opt
-#   ucx-shared          ucx                ucx-shared        (UCX as shared libraries, copied next to libshmem.so)
-#   libfabric           libfabric          libfabric-shared  (libfabric.so copied next to libshmem.so)
-#   libfabric-sys-opt   libfabric-sys-opt  libfabric-sys-opt-shared
+#   shmem-dist-emu         shmem-dist-emu        (none)
+#   shmem                  shmem                 shmem
+#   ucx-basic              ucx-basic             ucx-basic
+#   ucx                    ucx                   ucx
+#   ucx-shared             ucx-basic             ucx-shared        (UCX as shared libraries, copied next to libshmem.so)
+#   libfabric-safe-basic   libfabric-safe-basic  libfabric-safe-basic-shared  (libfabric.so copied next to libshmem.so)
+#   libfabric              libfabric             libfabric-shared
 #
 # Result: the library, header, pkg-config file, CMake package and the wrappers (shmemcc, oshrun, ...) in
 # target/stage/<backend>, and the built tests in target/tests-build/<backend>. Then, inside a Slurm allocation:
@@ -24,13 +24,13 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 name="${1:?usage: tests/stage.sh <backend> [extra cmake arguments]}"; shift
 case "$name" in
-  shmem)             features=""; backend=shmem ;;
-  shmem-opt)         features="shmem-opt"; backend=shmem-opt ;;
-  ucx)               features="ucx"; backend=ucx ;;
-  ucx-opt)           features="ucx-opt"; backend=ucx-opt ;;
-  ucx-shared)        features="ucx-shared"; backend=ucx ;;
-  libfabric)         features="libfabric-shared"; backend=libfabric ;;
-  libfabric-sys-opt) features="libfabric-sys-opt-shared"; backend=libfabric-sys-opt ;;
+  shmem-dist-emu)       features=""; backend=shmem-dist-emu ;;
+  shmem)                features="shmem"; backend=shmem ;;
+  ucx-basic)            features="ucx-basic"; backend=ucx-basic ;;
+  ucx)                  features="ucx"; backend=ucx ;;
+  ucx-shared)           features="ucx-shared"; backend=ucx-basic ;;
+  libfabric-safe-basic) features="libfabric-safe-basic-shared"; backend=libfabric-safe-basic ;;
+  libfabric)            features="libfabric-shared"; backend=libfabric ;;
   *) echo "tests/stage.sh: unknown backend '$name' (see the header of this script)" >&2; exit 2 ;;
 esac
 cargo cinstall --help >/dev/null 2>&1 || { echo "tests/stage.sh needs cargo-c: cargo install cargo-c" >&2; exit 2; }
@@ -47,16 +47,16 @@ python3 "$root/include/gen_shmem_h.py" "$root/include/shmem.h"
 cargo install --path "$root/wrappers" --root "$prefix" --force ${CARGOFLAGS:-}
 case "$name" in
   ucx-shared) "$root/tools/copy-ucx.sh" "$tdir/$triple" "$prefix/lib" ;;
-  libfabric|libfabric-sys-opt) "$root/tools/copy-libfabric.sh" "$tdir/$triple" "$prefix/lib" ;;
+  libfabric-safe-basic|libfabric) "$root/tools/copy-libfabric.sh" "$tdir/$triple" "$prefix/lib" ;;
 esac
 
 echo "== build the tests"
-globals=ON; [ "$name" = shmem ] && globals=OFF    # the original shmem backend cannot register the data segment
+globals=ON; [ "$name" = shmem-dist-emu ] && globals=OFF    # the shmem-dist-emu backend cannot register the data segment
 # UCX and libfabric need a self-contained static library (tools/build-static.sh, a second build of the backend without the
 # *-shared features); SHMEM_SKIP_STATIC=1 skips it and the static test
 static=ON; static_prefix=""
 case "$name" in
-  ucx|ucx-opt|ucx-shared|libfabric|libfabric-sys-opt)
+  ucx-basic|ucx|ucx-shared|libfabric-safe-basic|libfabric)
     if [ "${SHMEM_SKIP_STATIC:-0}" = 1 ]; then
       static=OFF
     else

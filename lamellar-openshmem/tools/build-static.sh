@@ -5,14 +5,14 @@
 #   tools/build-static.sh <backend> [prefix]       prefix defaults to target/stage/<backend>-static
 #
 #   backend    cargo features                           LAMELLAR_BACKEND values the library offers
-#   shmem      shmem-opt                                shmem, shmem-opt
-#   ucx        ucx ucx-opt shmem-opt                    ucx, ucx-opt, shmem, shmem-opt
-#   libfabric  libfabric libfabric-sys-opt shmem-opt    libfabric, libfabric-sys-opt, shmem, shmem-opt
-#   rofi       rofi shmem-opt                           rofi_c, shmem, shmem-opt
+#   shmem      shmem                                    shmem, shmem-dist-emu
+#   ucx        ucx-basic ucx shmem                      ucx-basic, ucx, shmem, shmem-dist-emu
+#   libfabric  libfabric-safe-basic libfabric shmem     libfabric-safe-basic, libfabric, shmem, shmem-dist-emu
+#   rofi       rofi shmem                               rofi_c, shmem, shmem-dist-emu
 #
-# A backend names a family: the plain lamellae and their -opt version are always built together, and so is shmem-opt, so
-# one library serves every choice of LAMELLAR_BACKEND at run time (single-node shmem and shmem-opt only run on one node).
-# The old names ucx-opt, ucx-all, libfabric-sys-opt and shmem-opt are accepted as aliases for their family.
+# A backend names a family: the optimized lamellae and their -basic versions are always built together, and so is shmem
+# (shmem-dist-emu is part of lamellar itself), so one library serves every choice of LAMELLAR_BACKEND at run time
+# (single-node shmem and shmem-dist-emu only run on one node). The old -opt names and ucx-all are no longer accepted.
 #
 # The result needs only system libraries at link time (verbs, rdmacm, numa, libc, ...), listed in <prefix>/lib/shmem.libs
 # and in Libs.private of shmem.pc. A program links it with
@@ -32,10 +32,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 name="${1:?usage: tools/build-static.sh <backend> [prefix]}"
 prefix="${2:-$root/target/stage/$name-static}"
 case "$name" in
-  shmem|shmem-opt)                  family=shmem;     features="shmem-opt" ;;
-  ucx|ucx-opt|ucx-all)              family=ucx;       features="ucx ucx-opt shmem-opt" ;;
-  libfabric|libfabric-sys-opt)      family=libfabric; features="libfabric libfabric-sys-opt shmem-opt" ;;
-  rofi|rofi_c)                      family=rofi;      features="rofi shmem-opt" ;;
+  shmem)                            family=shmem;     features="shmem" ;;
+  ucx)                              family=ucx;       features="ucx-basic ucx shmem" ;;
+  libfabric)                        family=libfabric; features="libfabric-safe-basic libfabric shmem" ;;
+  rofi|rofi_c)                      family=rofi;      features="rofi shmem" ;;
   *) echo "tools/build-static.sh: unknown backend '$name' (see the header of this script)" >&2; exit 2 ;;
 esac
 cargo cinstall --help >/dev/null 2>&1 || { echo "tools/build-static.sh needs cargo-c: cargo install cargo-c" >&2; exit 2; }
