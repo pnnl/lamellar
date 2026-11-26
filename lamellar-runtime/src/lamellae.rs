@@ -112,41 +112,41 @@ impl Default for Backend {
         // println!("default backend: {}", config().backend);
         match config().backend.as_str() {
             "rofi_c" => {
-                #[cfg(feature = "enable-rofi-c")]
-                return Backend::RofiC;
-                #[cfg(not(feature = "enable-rofi-c"))]
-                panic!("unable to set rofi C backend, recompile with 'enable-rofi-c' feature")
+                cfg_select! {
+                    feature = "enable-rofi-c" => { return Backend::RofiC; }
+                    _ => { panic!("unable to set rofi C backend, recompile with 'enable-rofi-c' feature") }
+                }
             }
             "libfabric-basic" => {
-                #[cfg(feature = "enable-libfabric-basic")]
-                return Backend::LibfabricBasic;
-                #[cfg(not(feature = "enable-libfabric-basic"))]
-                panic!("unable to set libfabric-basic backend, recompile with 'enable-libfabric-basic' feature")
+                cfg_select! {
+                    feature = "enable-libfabric-basic" => { return Backend::LibfabricBasic; }
+                    _ => { panic!("unable to set libfabric-basic backend, recompile with 'enable-libfabric-basic' feature") }
+                }
             }
             "libfabric" => {
-                #[cfg(feature = "enable-libfabric")]
-                return Backend::Libfabric;
-                #[cfg(not(feature = "enable-libfabric"))]
-                panic!("unable to set libfabric backend, recompile with 'enable-libfabric' feature")
+                cfg_select! {
+                    feature = "enable-libfabric" => { return Backend::Libfabric; }
+                    _ => { panic!("unable to set libfabric backend, recompile with 'enable-libfabric' feature") }
+                }
             }
             "libfabric-safe-basic" => {
-                #[cfg(feature = "enable-libfabric-safe-basic")]
-                return Backend::LibfabricSafeBasic;
-                #[cfg(not(feature = "enable-libfabric-safe-basic"))]
-                panic!("unable to set libfabric-safe-basic backend, recompile with 'enable-libfabric-safe-basic' feature")
+                cfg_select! {
+                    feature = "enable-libfabric-safe-basic" => { return Backend::LibfabricSafeBasic; }
+                    _ => { panic!("unable to set libfabric-safe-basic backend, recompile with 'enable-libfabric-safe-basic' feature") }
+                }
             }
 
             "ucx-basic" => {
-                #[cfg(feature = "enable-ucx-basic")]
-                return Backend::UcxBasic;
-                #[cfg(not(feature = "enable-ucx-basic"))]
-                panic!("unable to set ucx-basic backend, recompile with 'enable-ucx-basic' feature")
+                cfg_select! {
+                    feature = "enable-ucx-basic" => { return Backend::UcxBasic; }
+                    _ => { panic!("unable to set ucx-basic backend, recompile with 'enable-ucx-basic' feature") }
+                }
             }
             "ucx" => {
-                #[cfg(feature = "enable-ucx")]
-                return Backend::Ucx;
-                #[cfg(not(feature = "enable-ucx"))]
-                panic!("unable to set ucx backend, recompile with 'enable-ucx' feature")
+                cfg_select! {
+                    feature = "enable-ucx" => { return Backend::Ucx; }
+                    _ => { panic!("unable to set ucx backend, recompile with 'enable-ucx' feature") }
+                }
             }
             "shmem-dist-emu" => {
                 return Backend::ShmemDistEmu;

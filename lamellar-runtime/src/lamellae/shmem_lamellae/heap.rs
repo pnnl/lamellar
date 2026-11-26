@@ -325,18 +325,18 @@ impl ShmemHeap {
     }
 
     fn xpmem_available() -> Result<(), String> {
-        #[cfg(feature = "enable-xpmem")]
-        {
-            if let Err(e) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/xpmem") {
-                return Err(format!("cannot open /dev/xpmem: {e}"));
+        cfg_select! {
+            feature = "enable-xpmem" => {
+                if let Err(e) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/xpmem") {
+                    return Err(format!("cannot open /dev/xpmem: {e}"));
+                }
+                if unsafe { lamellar_xpmem_sys::xpmem_version() } < 0 {
+                    return Err("xpmem_version() failed".to_string());
+                }
+                Ok(())
             }
-            if unsafe { lamellar_xpmem_sys::xpmem_version() } < 0 {
-                return Err("xpmem_version() failed".to_string());
-            }
-            Ok(())
+            _ => { Err("lamellar was built without the enable-xpmem feature".to_string()) }
         }
-        #[cfg(not(feature = "enable-xpmem"))]
-        Err("lamellar was built without the enable-xpmem feature".to_string())
     }
 
     #[cfg(not(feature = "enable-xpmem"))]
