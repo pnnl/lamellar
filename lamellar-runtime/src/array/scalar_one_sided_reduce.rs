@@ -49,6 +49,40 @@ macro_rules! builtin_op_closure {
     }};
 }
 
+/// Runs the reduction `$op` over `$local` (an `__LamellarLocalData`). Each arm hands `reduce` its own closure, so the per-element
+/// operation is inlined into a loop of its own (the compiler can unroll and, for integers, vectorise it). Picking the operation
+/// first as a `fn` pointer, as `builtin_op_closure` does, costs an indirect call per element.
+macro_rules! reduce_local_by_op {
+    (@arith $op:expr, $local:expr, $msg:literal, [$($extra:tt)*]) => {
+        match $op {
+            BuiltinOp::Sum  => $local.reduce(|a, b| a + b),
+            BuiltinOp::Prod => $local.reduce(|a, b| a * b),
+            BuiltinOp::Max  => $local.reduce(|a, b| if a > b { a } else { b }),
+            BuiltinOp::Min  => $local.reduce(|a, b| if a < b { a } else { b }),
+            $($extra)*
+            _ => panic!($msg),
+        }
+    };
+    (ints $op:expr, $local:expr, $msg:literal) => {
+        reduce_local_by_op!(@arith $op, $local, $msg, [
+            BuiltinOp::And  => $local.reduce(|a, b| a & b),
+            BuiltinOp::Or   => $local.reduce(|a, b| a | b),
+            BuiltinOp::Xor  => $local.reduce(|a, b| a ^ b),
+        ])
+    };
+    (floats $op:expr, $local:expr, $msg:literal) => {
+        reduce_local_by_op!(@arith $op, $local, $msg, [])
+    };
+    (bools $op:expr, $local:expr, $msg:literal) => {
+        match $op {
+            BuiltinOp::And  => $local.reduce(|a, b| a & b),
+            BuiltinOp::Or   => $local.reduce(|a, b| a | b),
+            BuiltinOp::Xor  => $local.reduce(|a, b| a ^ b),
+            _ => panic!($msg),
+        }
+    };
+}
+
 /// Generates `reduce_scalar_local` and `merge_scalar`. Types are grouped by class
 /// so each class gets its own set of supported ops; all arms land in a single
 /// `match self.scalar_type`.
@@ -86,8 +120,7 @@ macro_rules! impl_reduce_scalar_type_match {
     };
     (@reduce $this:ident, $class:ident, $ty:ident) => {{
         let local = $this.data.local_data::<$ty>().await;
-        let closure = builtin_op_closure!($class $this.op, $ty, "reduce operation not supported");
-        match local.reduce(closure) {
+        match reduce_local_by_op!($class $this.op, local, "reduce operation not supported") {
             Some(v) => crate::serialize(&v, false).expect("reduce_scalar_local ser res"),
             None => Vec::new(),
         }
