@@ -830,7 +830,7 @@ impl OptOfi {
             (*(*hints).tx_attr).tclass = libfabric_sys::FI_TC_LOW_LATENCY;
             (*(*hints).tx_attr).op_flags = (libfabric_sys::FI_DELIVERY_COMPLETE) as u64;
             (*hints).addr_format = libfabric_sys::FI_FORMAT_UNSPEC;
-            let version = 1 << 16 | 22;
+            let version = (2 << 16) | 7; // FI_VERSION(2, 7): the release vendored by libfabric-src
             let mut c_info = MaybeUninit::<*mut libfabric_sys::fi_info>::uninit();
             let ret = libfabric_sys::fi_getinfo(
                 version,
