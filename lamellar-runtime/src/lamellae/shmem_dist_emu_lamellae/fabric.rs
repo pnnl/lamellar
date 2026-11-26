@@ -104,8 +104,13 @@ impl Drop for ShmemDistEmuHandle {
         }
         xp.peers.clear();
         let shared = self.shmem.take();
+        // SAFETY: the counter lies inside the mapped segment, is `isize`-aligned and is only accessed atomically.
         let released = unsafe {
-            &*(self.base_addr.add(XP_CTR_RELEASED * std::mem::size_of::<AtomicIsize>()) as *const AtomicIsize)
+            AtomicIsize::from_ptr(
+                self.base_addr
+                    .add(XP_CTR_RELEASED * std::mem::size_of::<AtomicIsize>())
+                    .cast::<isize>(),
+            )
         };
         released.fetch_add(1, Ordering::SeqCst);
         // Phase two: this PE's region may only go away (xpmem_remove + munmap) once every PE has detached from it, but the
@@ -117,7 +122,8 @@ impl Drop for ShmemDistEmuHandle {
         let job = move || {
             let _keep_shared_counter_mapped = shared;
             let start = std::time::Instant::now();
-            let counter = unsafe { &*(counter as *const AtomicIsize) };
+            // SAFETY: `shared` (kept alive by this closure) keeps the counter's segment mapped; it is aligned and only accessed atomically.
+            let counter = unsafe { AtomicIsize::from_ptr(counter as *mut isize) };
             while counter.load(Ordering::SeqCst) < n {
                 if start.elapsed().as_secs() > 300 {
                     std::mem::forget(owner);
@@ -942,7 +948,7 @@ impl ShmemDistEmuAllocator {
             //temporarily use the first element of the shared segment as a counter barrier
             // SAFETY: the segment base is non-null, page aligned and large enough for one `AtomicIsize`, which every
             // PE of the allocation only accesses atomically.
-            let cnt = unsafe { &*(shmem.base_ptr() as *const AtomicIsize) };
+            let cnt = unsafe { AtomicIsize::from_ptr(shmem.base_ptr().cast::<isize>()) };
             if sub_alloc_pe_id == 0 {
                 cnt.fetch_add(pes.len() as isize, Ordering::SeqCst);
             }
@@ -1042,7 +1048,7 @@ impl ShmemDistEmuAllocator {
         let sync = |i: usize| {
             // SAFETY: `i` is one of the few counter indices (0..=2) that fit before `XP_META_OFF`; the counter is aligned
             // and only accessed atomically.
-            let c = unsafe { &*(sb.add(i * std::mem::size_of::<AtomicIsize>()) as *const AtomicIsize) };
+            let c = unsafe { AtomicIsize::from_ptr(sb.add(i * std::mem::size_of::<AtomicIsize>()).cast::<isize>()) };
             if leader {
                 c.fetch_add(n as isize, Ordering::SeqCst);
             }

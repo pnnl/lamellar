@@ -481,8 +481,9 @@ impl ShmemHeap {
             let p = (self.ctl as *mut u8)
                 .add(std::mem::size_of::<CtlHeader>())
                 .add(self.num_pes * self.num_pes * std::mem::size_of::<CachePadded<AllocSlot>>())
-                as *const AtomicU64;
-            &*p.add(pe)
+                .cast::<u64>();
+            // SAFETY: `pe < num_pes`, so the slot lies inside the control segment; it is `u64`-aligned and only accessed atomically.
+            AtomicU64::from_ptr(p.add(pe))
         }
     }
 
