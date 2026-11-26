@@ -73,8 +73,48 @@ pub(crate) fn core_slice(allowed: &[usize], rank: usize, size: usize, job_cores:
 // launcher already confined to fewer cores than the job owns keeps those cores (see `core_slice`).
 // `LAMELLAR_NIC_NUMA=<n>` names the adapter's NUMA node instead of reading `/sys/class/infiniband/*/device/numa_node`.
 
+/// How the cores nearest the adapter are handed out.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NicNear {
+    /// consecutive cores, nearest NUMA domain first (`LAMELLAR_NIC_NEAR=1`, `domain`)
+    Domain,
+    /// the adapter's socket only, one core from each NUMA domain in turn, so neighbouring PEs do not share an L3 slice or memory
+    /// controller (`LAMELLAR_NIC_NEAR=spread`)
+    Spread,
+}
+
+fn nic_near_mode() -> Option<NicNear> {
+    match std::env::var("LAMELLAR_NIC_NEAR").as_deref() {
+        Ok("1") | Ok("true") | Ok("on") | Ok("yes") | Ok("domain") => Some(NicNear::Domain),
+        Ok("spread") => Some(NicNear::Spread),
+        _ => None,
+    }
+}
+
 fn nic_near_enabled() -> bool {
-    matches!(std::env::var("LAMELLAR_NIC_NEAR").as_deref(), Ok("1") | Ok("true") | Ok("on") | Ok("yes"))
+    nic_near_mode().is_some()
+}
+
+/// Orders `per_node` (the allowed cores of each NUMA node, nearest node first, with that node's distance) for `Spread`: nodes
+/// closer than the farthest distance class form the adapter's socket; one core from each of them in turn, then the far nodes in order.
+pub(crate) fn spread_order(per_node: &[(usize, Vec<usize>)]) -> Vec<usize> {
+    let far = per_node.iter().map(|(d, _)| *d).max().unwrap_or(0);
+    let near: Vec<&Vec<usize>> = per_node.iter().filter(|(d, _)| *d < far).map(|(_, c)| c).collect();
+    let mut order = Vec::new();
+    let depth = near.iter().map(|c| c.len()).max().unwrap_or(0);
+    for k in 0..depth {
+        for cores in &near {
+            if let Some(c) = cores.get(k) {
+                order.push(*c);
+            }
+        }
+    }
+    for (d, cores) in per_node {
+        if *d >= far {
+            order.extend(cores.iter().copied());
+        }
+    }
+    order
 }
 
 /// Parses a kernel cpu list such as `0-3,8,10-11`.
@@ -136,12 +176,17 @@ fn cores_nearest_nic(allowed: &[usize]) -> Option<Vec<usize>> {
     if distances.is_empty() {
         return None;
     }
-    let mut ranked = Vec::with_capacity(allowed.len());
+    let mut per_node: Vec<(usize, Vec<usize>)> = Vec::new();
     for node in numa_nodes_by_distance(&distances) {
         if let Some(list) = read_sys(&format!("/sys/devices/system/node/node{node}/cpulist")) {
-            ranked.extend(parse_cpulist(&list).into_iter().filter(|c| allowed.contains(c)));
+            per_node.push((distances[node], parse_cpulist(&list).into_iter().filter(|c| allowed.contains(c)).collect()));
         }
     }
+    let ranked: Vec<usize> = if nic_near_mode() == Some(NicNear::Spread) {
+        spread_order(&per_node)
+    } else {
+        per_node.into_iter().flat_map(|(_, c)| c).collect()
+    };
     (!ranked.is_empty()).then_some(ranked)
 }
 
@@ -238,6 +283,13 @@ mod tests {
     fn numa_nodes_sort_nearest_first_with_ties_by_number() {
         // distances from node 2: itself 10, node 3 (same socket) 12, nodes 0 and 1 (other socket) 32
         assert_eq!(super::numa_nodes_by_distance(&[32, 32, 10, 12]), vec![2, 3, 0, 1]);
+    }
+
+    #[test]
+    fn spread_takes_one_core_per_near_domain_in_turn_then_the_far_domains() {
+        // two near domains (distances 10 and 12) of 2 cores each, one far domain (32)
+        let per_node = vec![(10, vec![40, 41]), (12, vec![44, 45]), (32, vec![0, 1])];
+        assert_eq!(super::spread_order(&per_node), vec![40, 44, 41, 45, 0, 1]);
     }
 
     #[test]

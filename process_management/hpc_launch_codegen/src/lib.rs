@@ -256,7 +256,7 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                         _ => false,
                     };
                     // {PREFIX}_NIC_NEAR=1: leave the PEs unbound so the runtime can place them on the cores nearest the network adapter
-                    let nic_near = matches!(std::env::var(#nic_near_env).as_deref(), Ok("1") | Ok("true") | Ok("on") | Ok("yes"));
+                    let nic_near = std::env::var(#nic_near_env).map(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")).unwrap_or(false);
                     prterun_args.push("--map-by".to_string());
                     if spans_multiple_domains || nic_near {
                         prterun_args.push("node".to_string());
