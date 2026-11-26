@@ -1,6 +1,6 @@
 /* SHMEM_THREAD_MULTIPLE: several application threads per PE call SHMEM concurrently.
  * Checks (per thread, distinct slots): put/get round trips, bulk put/get with a data pattern,
- * and one shared counter hit by every thread of every PE (atomicity). THREADS=<n> (default 8). */
+ * and one shared counter hit by every thread of every PE (atomicity). SHMEM_TEST_THREADS=<n> (default 8). */
 #include <shmem.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -39,7 +39,7 @@ int main(void) {
     int provided = -1;
     shmem_init_thread(SHMEM_THREAD_MULTIPLE, &provided);
     me = shmem_my_pe(); np = shmem_n_pes();
-    nthreads = getenv("THREADS") ? atoi(getenv("THREADS")) : 8;
+    nthreads = getenv("SHMEM_TEST_THREADS") ? atoi(getenv("SHMEM_TEST_THREADS")) : 8;
     if (nthreads > 64) nthreads = 64;
     slots = shmem_calloc(nthreads, sizeof(long));
     bulk = shmem_malloc((size_t)nthreads * BULK);

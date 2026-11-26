@@ -10,7 +10,7 @@
 int main(void) {
     shmem_init();
     int me = shmem_my_pe(), np = shmem_n_pes();
-    long n = getenv("N") ? atol(getenv("N")) : 20000;
+    long n = getenv("SHMEM_TEST_N") ? atol(getenv("SHMEM_TEST_N")) : 20000;
     long *c = shmem_calloc(4, sizeof(long)); /* [0] fadd mixed, [1] fadd control, [2] cswap mixed, [3] cswap control */
     shmem_barrier_all();
 

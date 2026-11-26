@@ -3,19 +3,19 @@
 # wrappers), then build and run programs through every entry point (wrapper C/C++, static link, pkg-config, CMake).
 #
 #   bash tests/toolchain.sh                        the default (shmem-dist-emu) backend
-#   FEATURES=shmem bash tests/toolchain.sh     another backend's cargo features (the run-time backend follows)
+#   SHIM_FEATURES=shmem bash tests/toolchain.sh     another backend's cargo features (the run-time backend follows)
 #
 # Needs cargo-c (`cargo install cargo-c`). Installing and compiling need no allocation; the stages that run programs are
-# skipped unless the script runs inside a Slurm allocation or TOOLCHAIN_RUN=1 is set.
+# skipped unless the script runs inside a Slurm allocation or SHIM_TOOLCHAIN_RUN=1 is set.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # Scratch space on a shared filesystem, so compute nodes can see what a login node built.
 mkdir -p "$root/target"
-tmp="$(mktemp -d "${TOOLCHAIN_TMP:-$root/target}/toolchain.XXXXXX")"; trap 'rm -rf "$tmp"' EXIT
+tmp="$(mktemp -d "${SHIM_TOOLCHAIN_TMP:-$root/target}/toolchain.XXXXXX")"; trap 'rm -rf "$tmp"' EXIT
 prefix="$tmp/prefix"
-target="${TARGET:-target}"
-FEATURES="${FEATURES:-}"
-case "$FEATURES" in   # the run-time backend that goes with the cargo features
+target="${SHIM_TARGET:-target}"
+SHIM_FEATURES="${SHIM_FEATURES:-}"
+case "$SHIM_FEATURES" in   # the run-time backend that goes with the cargo features
   *libfabric-safe-basic*) backend_default=libfabric-safe-basic ;;
   *libfabric*)         backend_default=libfabric ;;
   *ucx-basic*|*ucx-shared*) backend_default=ucx-basic ;;
@@ -23,13 +23,13 @@ case "$FEATURES" in   # the run-time backend that goes with the cargo features
   *shmem*)             backend_default=shmem ;;
   *)                   backend_default=shmem-dist-emu ;;
 esac
-[[ "$FEATURES" == *libfabric* || "$FEATURES" == *ucx* ]] && [ -x "$root/target/fab/prrte/bin/prterun" ] && export PATH="$root/target/fab/prrte/bin:$PATH"
+[[ "$SHIM_FEATURES" == *libfabric* || "$SHIM_FEATURES" == *ucx* ]] && [ -x "$root/target/fab/prrte/bin/prterun" ] && export PATH="$root/target/fab/prrte/bin:$PATH"
 export LAMELLAR_BACKEND="${LAMELLAR_BACKEND:-$backend_default}" SHMEM_SYMMETRIC_SIZE="${SHMEM_SYMMETRIC_SIZE:-67108864}" \
        LAMELLAR_HEAP_SIZE="${LAMELLAR_HEAP_SIZE:-1073741824}" LAMELLAR_THREADS="${LAMELLAR_THREADS:-2}"
 can_run=0
-if [ -n "${SLURM_JOB_ID:-}" ] || [ "${TOOLCHAIN_RUN:-0}" = 1 ]; then can_run=1
+if [ -n "${SLURM_JOB_ID:-}" ] || [ "${SHIM_TOOLCHAIN_RUN:-0}" = 1 ]; then can_run=1
 else
-  echo "NOTE: not inside a Slurm allocation (and TOOLCHAIN_RUN is not 1) -- install and compile stages only; run stages SKIPPED."
+  echo "NOTE: not inside a Slurm allocation (and SHIM_TOOLCHAIN_RUN is not 1) -- install and compile stages only; run stages SKIPPED."
 fi
 pass() { if [ $can_run = 1 ]; then echo "  ok: $1"; else echo "  ok (build only, run skipped): $1"; fi; }
 fail() { echo "  FAIL: $1"; exit 1; }
@@ -41,16 +41,16 @@ cargo cinstall --help >/dev/null 2>&1 || { echo "tests/toolchain.sh needs cargo-
 
 echo "== install to $prefix"
 ( cd "$root" && cargo cinstall --release --prefix "$prefix" --libdir "$prefix/lib" --target-dir "$target" \
-    ${FEATURES:+--features "$FEATURES"} ${CARGOFLAGS:-} >/dev/null )
-cargo install --path "$root/wrappers" --root "$prefix" --force ${CARGOFLAGS:-} >/dev/null 2>&1
+    ${SHIM_FEATURES:+--features "$SHIM_FEATURES"} ${SHIM_CARGOFLAGS:-} >/dev/null )
+cargo install --path "$root/wrappers" --root "$prefix" --force ${SHIM_CARGOFLAGS:-} >/dev/null 2>&1
 # a libfabric.so build needs the library next to libshmem.so (cargo-c does not copy it)
-if [[ "$FEATURES" == *libfabric*shared* ]]; then
+if [[ "$SHIM_FEATURES" == *libfabric*shared* ]]; then
   triple="$(rustc -vV | sed -n 's/^host: //p')"
   "$root/tools/copy-libfabric.sh" "$target/$triple" "$prefix/lib" >/dev/null
 fi
 req=(bin/shmemcc bin/oshcc bin/shmemcxx bin/oshcxx bin/oshrun bin/shmemrun include/shmem.h lib/libshmem.so lib/libshmem.a
      lib/pkgconfig/shmem.pc share/cmake/LamellarShmem/LamellarShmemConfig.cmake)
-[[ "$FEATURES" == *libfabric*shared* ]] && req+=(lib/libfabric.so.1)
+[[ "$SHIM_FEATURES" == *libfabric*shared* ]] && req+=(lib/libfabric.so.1)
 for f in "${req[@]}"; do
   [ -e "$prefix/$f" ] || fail "missing $f"; done; pass "installed layout"
 export PATH="$prefix/bin:$PATH"

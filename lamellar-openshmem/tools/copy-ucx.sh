@@ -8,7 +8,7 @@
 set -eu
 target="$1"; dest="$2"
 src=$(ls -dt "$target"/release/build/lamellar-ucx-sys-*/out/lib 2>/dev/null | while read -r d; do [ -e "$d/libucp.so" ] && { echo "$d"; break; }; done)
-[ -n "$src" ] || { echo "copy-ucx: no libucp.so under $target/release/build (was it built with FEATURES=ucx-shared?)" >&2; exit 1; }
+[ -n "$src" ] || { echo "copy-ucx: no libucp.so under $target/release/build (was it built with SHIM_FEATURES=ucx-shared?)" >&2; exit 1; }
 mkdir -p "$dest/ucx"
 cp -P "$src"/libuc*.so* "$dest"/
 if [ -d "$src/ucx" ]; then cp -P "$src"/ucx/*.so* "$dest/ucx"/; fi

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the vendored PRRTE (prterun) and stage it, with its PMIx, under STAGE_DIR/{prrte,pmix}.
-#   tools/stage-prrte.sh STAGE_DIR     (CARGOFLAGS=--offline etc. are passed through)
+#   tools/stage-prrte.sh STAGE_DIR     (SHIM_CARGOFLAGS=--offline etc. are passed through)
 # This is a compile (autotools, several minutes): run it on a login node, not inside a job.
 # It builds through a scratch crate so the monorepo [patch] paths apply (building prrte-sys on its
 # own would pull the older crates.io pmix-sys, which needs a system hwloc).
@@ -32,7 +32,7 @@ prrte-src = { path = "$repo/process_management/prrte-src" }
 
 [workspace]
 TOML
-(cd "$work" && CARGO_BUILD_BUILD_DIR="$work/target" ${CARGO:-cargo} build --release ${CARGOFLAGS:-} --target-dir "$work/target")
+(cd "$work" && CARGO_BUILD_BUILD_DIR="$work/target" ${CARGO:-cargo} build --release ${SHIM_CARGOFLAGS:-} --target-dir "$work/target")
 # both cargo build-dir layouts: build/<crate>-<hash> and build/<crate>/<hash>
 newest() { ls -dt "$work"/target/release/build/$1 "$work"/target/release/build/${1/-\*\//\/*\/} 2>/dev/null | while read -r d; do [ -e "$d/$2" ] && { echo "$d"; break; }; done; }
 prrte="$(newest 'prrte-sys-*/out' bin/prterun)"; pmix="$(newest 'pmix-sys-*/out' include/pmix.h)"

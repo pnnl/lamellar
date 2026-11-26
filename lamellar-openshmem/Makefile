@@ -13,10 +13,10 @@
 # (cargo-c: `cargo install cargo-c`). Staging a backend and running the tests: tests/stage.sh <backend>, then ctest
 # (see tests/CMakeLists.txt).
 CARGO    ?= cargo
-FEATURES ?=
-CARGOFLAGS ?=
-TARGET   ?= target
-FEAT     := $(if $(FEATURES),--features $(FEATURES),)
+SHIM_FEATURES ?=
+SHIM_CARGOFLAGS ?=
+SHIM_TARGET   ?= target
+FEAT     := $(if $(SHIM_FEATURES),--features $(SHIM_FEATURES),)
 
 # Optional local targets (site-specific helpers); not part of the repository.
 -include local.mk
@@ -25,7 +25,7 @@ FEAT     := $(if $(FEATURES),--features $(FEATURES),)
 all: build header
 
 build:
-	$(CARGO) build --release --target-dir $(TARGET) $(FEAT) $(CARGOFLAGS)
+	$(CARGO) build --release --target-dir $(SHIM_TARGET) $(FEAT) $(SHIM_CARGOFLAGS)
 
 header:
 	python3 include/gen_shmem_h.py include/shmem.h
@@ -37,8 +37,8 @@ prrte:
 	tools/stage-prrte.sh target/fab
 
 check: all
-	bash tests/check_header.sh $(TARGET)/release/libshmem.so
-	FEATURES="$(FEATURES)" TARGET=$(TARGET) bash tests/toolchain.sh
+	bash tests/check_header.sh $(SHIM_TARGET)/release/libshmem.so
+	SHIM_FEATURES="$(SHIM_FEATURES)" SHIM_TARGET=$(SHIM_TARGET) bash tests/toolchain.sh
 
 clean:
 	$(CARGO) clean

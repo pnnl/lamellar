@@ -323,7 +323,7 @@ staging takes longer). `SHMEM_SKIP_STATIC=1` skips it and the static test.
 
 Other checks: `tests/check_header.sh` (every declared function is exported), `tests/toolchain.sh` (installs into a
 temporary prefix and builds and runs programs through the wrappers, static link, pkg-config and CMake;
-`FEATURES=<backend features>` selects the backend), and `make check` runs both.
+`SHIM_FEATURES=<backend features>` selects the backend), and `make check` runs both.
 
 `tests/bench/shmem_bench.c` is a micro-benchmark that uses only the public API, so the same source builds against other
 OpenSHMEM implementations (for example Open MPI's OSHMEM) for comparison:
