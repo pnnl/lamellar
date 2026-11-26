@@ -14,8 +14,8 @@
 //!   one, otherwise a `prterun` on `PATH`. Set `SHMEM_REQUIRE_ALLOCATION=1` to refuse to run outside an allocation instead (useful where
 //!   programs must only run on compute nodes).
 //!
-//! Environment: `LAMELLAR_BACKEND` / `SHMEM_BACKEND` (backend), `OSHRUN_LAUNCHER` (`srun-pmix` or `prterun`),
-//! `OSHRUN_CORES_PER_PE`, `OSHRUN_MAP_BY`, `OSHRUN_BIND`, `OSHRUN_CPUS`, `SHMEM_PROGRESS_THREAD`.
+//! Environment: `LAMELLAR_BACKEND` (backend), `OSHRUN_LAUNCHER` (`srun-pmix` or `prterun`), `OSHRUN_BIND` (bind each PE to its own
+//! cores from the launcher; PEs are launched unbound by default), `SHMEM_PROGRESS_THREAD`.
 
 use std::env;
 use std::ffi::OsString;
@@ -93,6 +93,23 @@ pub fn is_single_node(backend: &str) -> bool {
 
 fn env_nonempty(k: &str) -> Option<String> {
     env::var(k).ok().filter(|v| !v.is_empty())
+}
+
+/// A boolean environment variable, with the runtime's rule (`lamellar::env_var::env_flag`): `1`/`true`/`on`/`yes` are on,
+/// `0`/`false`/`off`/`no`/empty/unset are off, anything else is an error. This crate does not depend on the runtime, so the
+/// rule is repeated here.
+fn env_flag(name: &str) -> bool {
+    match env::var(name) {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "on" | "yes" => true,
+            "0" | "false" | "off" | "no" | "" => false,
+            _ => {
+                eprintln!("oshrun: {name} must be one of 1/true/on/yes or 0/false/off/no, got {v:?}");
+                std::process::exit(2);
+            }
+        },
+        Err(_) => false,
+    }
 }
 
 fn in_path(prog: &str) -> bool {
@@ -177,20 +194,23 @@ fn spawn_local(o: &Opts, backend: &str) -> i32 {
     rc
 }
 
-/// Cores to give each PE under `srun`: the same default as under `prterun` (`OSHRUN_CORES_PER_PE`, else one core per executor
-/// thread, so one for the default `single_thread` executor, plus one for the progress thread).
+/// Cores to give each PE under `srun` when `OSHRUN_BIND` binds them: the same as under `prterun`.
 fn srun_cores_per_pe() -> usize {
     prterun_cores_per_pe()
-        .parse::<usize>()
-        .ok()
-        .filter(|v| *v >= 1)
-        .unwrap_or(1)
 }
 
-/// `srun` flags that give every task its own cores, unless `OSHRUN_BIND=none`. Slurm ignores the `SRUN_CPUS_PER_TASK` and
-/// `SRUN_CPU_BIND` environment variables on some systems, so they are passed as flags.
+/// The binding the launcher applies to each PE: `None` (the default, same as `hpc_launch`) launches PEs unbound and lets the
+/// runtime pin its threads; `OSHRUN_BIND=<policy>` (for example `core`) binds each PE to its own cores from the launcher.
+fn bind_policy() -> Option<String> {
+    env_nonempty("OSHRUN_BIND").filter(|b| b != "none")
+}
+
+/// `srun` binding flags. Unbound (default): `--cpu-bind=none`, so every task keeps the whole node and the runtime pins its own
+/// threads. With `OSHRUN_BIND` set: one core set per PE. Slurm ignores the `SRUN_CPUS_PER_TASK` and `SRUN_CPU_BIND` environment
+/// variables on some systems, so they are passed as flags.
 fn srun_binding_args(c: &mut Command) {
-    if env_nonempty("OSHRUN_BIND").as_deref() == Some("none") {
+    if bind_policy().is_none() {
+        c.arg("--cpu-bind=none");
         return;
     }
     c.arg(format!("--cpus-per-task={}", srun_cores_per_pe()))
@@ -199,21 +219,15 @@ fn srun_binding_args(c: &mut Command) {
 
 /// Cores each PE needs by default: one per executor thread (the shim's default `single_thread` executor runs one, a
 /// work-stealing executor runs `LAMELLAR_THREADS`), plus one for the optional progress thread.
-fn prterun_cores_per_pe() -> String {
-    env_nonempty("OSHRUN_CORES_PER_PE").unwrap_or_else(|| {
-        let threads = match env_nonempty("LAMELLAR_EXECUTOR").as_deref() {
-            None | Some("single_thread") => 1,
-            Some(_) => env_nonempty("LAMELLAR_THREADS")
-                .and_then(|t| t.parse::<usize>().ok())
-                .filter(|t| *t >= 1)
-                .unwrap_or(1),
-        };
-        let progress = match env::var("SHMEM_PROGRESS_THREAD").as_deref() {
-            Ok("0") | Ok("") | Err(_) => 0,
-            Ok(_) => 1,
-        };
-        (threads + progress).to_string()
-    })
+fn prterun_cores_per_pe() -> usize {
+    let threads = match env_nonempty("LAMELLAR_EXECUTOR").as_deref() {
+        None | Some("single_thread") => 1,
+        Some(_) => env_nonempty("LAMELLAR_THREADS")
+            .and_then(|t| t.parse::<usize>().ok())
+            .filter(|t| *t >= 1)
+            .unwrap_or(1),
+    };
+    threads + usize::from(env_flag("SHMEM_PROGRESS_THREAD"))
 }
 
 pub fn main() -> i32 {
@@ -225,9 +239,7 @@ pub fn main() -> i32 {
             return 2;
         }
     };
-    let backend = env_nonempty("LAMELLAR_BACKEND")
-        .or_else(|| env_nonempty("SHMEM_BACKEND"))
-        .unwrap_or_default();
+    let backend = env_nonempty("LAMELLAR_BACKEND").unwrap_or_default();
     let single = is_single_node(&backend);
     if backend == "local" && o.n != 1 {
         eprintln!("oshrun: backend local supports one PE");
@@ -243,7 +255,7 @@ pub fn main() -> i32 {
 
     let slurm_job = env_nonempty("SLURM_JOB_ID");
     let Some(slurm_job) = slurm_job else {
-        if env::var("SHMEM_REQUIRE_ALLOCATION").as_deref() == Ok("1") {
+        if env_flag("SHMEM_REQUIRE_ALLOCATION") {
             let host = Command::new("hostname")
                 .output()
                 .ok()
@@ -266,7 +278,8 @@ pub fn main() -> i32 {
         };
         let mut c = Command::new(prog);
         c.args(pre)
-            .args(["-n", &o.n.to_string(), "--oversubscribe"])
+            .args(["-n", &o.n.to_string(), "--oversubscribe", "--bind-to"])
+            .arg(bind_policy().unwrap_or_else(|| "none".into()))
             .args(&o.prog);
         return exec(c, "prterun");
     };
@@ -345,14 +358,19 @@ pub fn main() -> i32 {
             let have_nodelist = env_nonempty("SLURM_JOB_NODELIST").is_some()
                 || env_nonempty("SLURM_NODELIST").is_some();
             if have_nodelist {
-                // Give every PE its own cores: prterun's default binds per NUMA domain, so co-located PEs would
+                // Default: PEs are launched unbound (like hpc_launch) and the runtime pins their threads. With OSHRUN_BIND set,
+                // give every PE its own cores instead: prterun's default binds per NUMA domain, so co-located PEs would
                 // share a small set of cores. PE=<k> reserves k cores per PE.
-                let cpp = prterun_cores_per_pe();
-                let mapby = env_nonempty("OSHRUN_MAP_BY").unwrap_or_else(|| match o.ppn {
-                    Some(p) => format!("ppr:{p}:node:PE={cpp}"),
-                    None => format!("slot:PE={cpp}"),
-                });
-                let bind = env_nonempty("OSHRUN_BIND").unwrap_or_else(|| "core".into());
+                let bound = bind_policy();
+                let pe = match &bound {
+                    Some(_) => format!(":PE={}", prterun_cores_per_pe()),
+                    None => String::new(),
+                };
+                let mapby = match o.ppn {
+                    Some(p) => format!("ppr:{p}:node{pe}"),
+                    None => format!("slot{pe}"),
+                };
+                let bind = bound.unwrap_or_else(|| "none".into());
                 let Some((prog, pre)) = prterun() else {
                     eprintln!(
                         "oshrun: no prterun found (neither bundled next to oshrun nor on PATH)"
@@ -382,9 +400,8 @@ pub fn main() -> i32 {
                 );
                 return 2;
             }
-            let cpus = env_nonempty("OSHRUN_CPUS")
-                .or_else(|| env_nonempty("SLURM_CPUS_ON_NODE"))
-                .unwrap_or_else(|| "1".into());
+            let cpus = env_nonempty("SLURM_CPUS_ON_NODE").unwrap_or_else(|| "1".into());
+            let bind = bind_policy().unwrap_or_else(|| "none".into());
             let Some((prog, pre)) = prterun() else {
                 eprintln!("oshrun: no prterun found (neither bundled next to oshrun nor on PATH)");
                 return 1;
@@ -397,7 +414,7 @@ pub fn main() -> i32 {
             ])
             .arg(prog)
             .args(pre)
-            .args(["-n", &o.n.to_string(), "--oversubscribe"])
+            .args(["-n", &o.n.to_string(), "--oversubscribe", "--bind-to", &bind])
             .args(&o.prog);
             exec(c, "srun")
         }

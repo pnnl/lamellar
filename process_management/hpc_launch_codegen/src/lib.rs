@@ -159,7 +159,6 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
     let threads_env = cfg.env("THREADS");
     let log_env = cfg.env("LOG");
     let time_env = cfg.env("MAIN_TIME");
-    let nic_near_env = cfg.env("NIC_NEAR");
 
     let msg_mkdir = format!("{tool}: failed to create output directory");
     let msg_inconsistent = format!(
@@ -218,10 +217,11 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                 if !has_flag(&prterun_args, &["--cpus-per-task"]) {
                     prterun_args.push(format!("--cpus-per-task={}", threads_per_pe));
                 }
-                if let Some(d) = numa_domains {
-                    if d > 1 && !has_flag(&prterun_args, &["--cpu-bind"]) {
-                        prterun_args.push("--cpu-bind=ldoms".to_string());
-                    }
+                // Launch the PEs unbound, like the prterun path: every task keeps the whole node's cores (verified with
+                // `taskset`: `--cpu-bind=none` gives each task 0-63 whatever --cpus-per-task is) and the runtime pins its own
+                // threads. Pass your own `--cpu-bind` to bind from the launcher.
+                if !has_flag(&prterun_args, &["--cpu-bind"]) {
+                    prterun_args.push("--cpu-bind=none".to_string());
                 }
             }
         },
@@ -234,41 +234,18 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                     }
                 }
                 if pes_per_node.is_some() && !has_flag(&prterun_args, &["--map-by"]) {
-                    // Keep the mapping *policy* as "node" so ranks still spread across
-                    // all allocated nodes. `PE=<n>` implicitly binds each rank to <n>
-                    // cpus, and PRRTE rejects combining a PE= directive with any
-                    // --bind-to other than "core"/"hwt" -- so NUMA-awareness here
-                    // comes entirely from sizing PE= to threads_per_pe. But if a single
-                    // PE needs more cores than fit in one package (socket), that
-                    // per-core binding would have to span multiple packages, which
-                    // PRRTE always refuses ("bound to CPUs in more than one package").
-                    // In that case drop PE= entirely and let the rank float across the
-                    // whole node. This is a package boundary, not a NUMA domain one --
-                    // a package can contain multiple NUMA domains, so pes_per_node can
-                    // be well below numa_domains while still fitting in one package.
-                    // pes_per_node < packages is only a necessary precondition for that,
-                    // not sufficient -- only actually span if threads_per_pe wouldn't
-                    // fit within a single package's cores.
-                    let spans_multiple_domains = match packages {
-                        Some(p) if p > 1 && pes_per_node.unwrap_or(1) < p => {
-                            match #cp::cores_per_package() {
-                                Some(cores_per_pkg) => threads_per_pe > cores_per_pkg,
-                                None => true,
-                            }
-                        }
-                        _ => false,
-                    };
-                    // {PREFIX}_NIC_NEAR=1: leave the PEs unbound so the runtime can place them on the cores nearest the network adapter
-                    let nic_near = std::env::var(#nic_near_env).map(|v| !matches!(v.as_str(), "" | "0" | "false" | "off" | "no")).unwrap_or(false);
+                    // Keep the mapping *policy* as "node" so ranks still spread across all allocated nodes, and launch the PEs
+                    // UNBOUND (`--bind-to none`): the runtime pins each PE's executor threads itself, splitting the node's cores
+                    // evenly among the PEs on it (or following LAMELLAR_NIC_NEAR), and leaves the PE's other threads free. Measured
+                    // on junction (`histo`, `index_gather`, `randperm`), that takes 0.5-0.8 of the iteration time of the old launcher
+                    // binding (`--map-by node:PE=<executor threads>`, each PE and ALL its threads confined to that many cores) at
+                    // 4-32 PEs per node and is equal at 1-2 PEs per node. To bind PEs from the launcher anyway, pass your own
+                    // `--map-by` (and `--bind-to`) after the `--`: this block is then skipped.
                     prterun_args.push("--map-by".to_string());
-                    if spans_multiple_domains || nic_near {
-                        prterun_args.push("node".to_string());
-                        if !has_flag(&prterun_args, &["--bind-to"]) {
-                            prterun_args.push("--bind-to".to_string());
-                            prterun_args.push("none".to_string());
-                        }
-                    } else {
-                        prterun_args.push(format!("node:PE={}", threads_per_pe));
+                    prterun_args.push("node".to_string());
+                    if !has_flag(&prterun_args, &["--bind-to"]) {
+                        prterun_args.push("--bind-to".to_string());
+                        prterun_args.push("none".to_string());
                     }
                 }
             }
