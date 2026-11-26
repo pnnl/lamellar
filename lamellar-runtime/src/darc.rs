@@ -1005,7 +1005,7 @@ impl<T> TeamAndItem<T> {
         match self {
             TeamAndItem::Team(team_rt) => {
                 let ptr = Box::into_raw(Box::new(team_rt));
-                (ptr as *const DarcInner<LamellarTeamRT>, ptr as *const T)
+                (ptr.cast::<DarcInner<LamellarTeamRT>>().cast_const(), ptr.cast::<T>().cast_const())
             }
             TeamAndItem::NonTeam(team_darc, item) => (
                 Darc::into_raw_team(team_darc),
@@ -1418,7 +1418,7 @@ impl<T: Send + Sync> Darc<T> {
             );
             if team.addr() == item.addr() {
                 // this means we are the world team, so we actually need to point to ourself
-                team = darc_temp_ptr as *const DarcInner<LamellarTeamRT>;
+                team = darc_temp_ptr.cast::<DarcInner<LamellarTeamRT>>().cast_const();
             }
             (*darc_temp_ptr).team = team; //&team_rt, //Arc::into_raw(temp_team),
             trace!("darc team ptr addr: {:p}", &(*darc_temp_ptr).team);
