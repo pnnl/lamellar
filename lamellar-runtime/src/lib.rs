@@ -290,6 +290,8 @@ pub use env_var::config;
 pub use env_var::{available_backends, compiled_default_backend};
 
 mod launch_env;
+#[cfg(feature = "pmi")]
+mod pmi_session;
 #[doc(hidden)]
 pub use launch_env::configure_libfabric_launch_env;
 

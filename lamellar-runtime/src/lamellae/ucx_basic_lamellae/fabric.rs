@@ -34,7 +34,7 @@ use crate::lamellae::shmem_utils::{
     ShmemSegment, attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem,
 };
 
-use pmi::pmi::{Pmi, PmiBuilder};
+use pmi::pmi::Pmi;
 #[cfg(feature = "enable-on-node-shmem")]
 use std::ffi::c_void;
 
@@ -237,14 +237,12 @@ impl std::fmt::Debug for UcxBasicWorld {
 #[lamellar_prof::prof]
 impl UcxBasicWorld {
     pub(crate) fn new() -> Self {
-        let my_pmi = Arc::new(
-            PmiBuilder::init()
-                .map_err(|e| {
+        let my_pmi = crate::pmi_session::get()
+            .map_err(|e| {
                     eprintln!("Error initializing PMI: {:?}", e);
                     FabricError::InitError(1)
                 })
-                .unwrap(),
-        );
+            .unwrap();
         let context = Context::new(my_pmi.clone()).unwrap();
         let worker = context.create_worker().unwrap();
 
@@ -257,14 +255,6 @@ impl UcxBasicWorld {
 
         let my_pe = my_pmi.rank();
         let num_pes = my_pmi.ranks().len();
-        // which PEs share this node, so the executor threads of co-located PEs do not all pin to the same cores
-        crate::scheduler::placement::record_node_pes(
-            my_pmi
-                .ranks_on_node(my_pmi.node())
-                .into_iter()
-                .map(|pe| pe as usize)
-                .collect(),
-        );
         #[cfg(feature = "enable-on-node-shmem")]
         let disable_on_node_shmem = crate::env_var::on_node_shmem_disabled();
         #[cfg(feature = "enable-on-node-shmem")]

@@ -485,6 +485,10 @@ impl Drop for LamellarWorld {
                 lamellae.comm().barrier();
             }
 
+            // the lamellae (which hold the other references to the PMI session) are gone: close the world's own
+            #[cfg(feature = "pmi")]
+            crate::pmi_session::release();
+
             // LAMELLAES.write().clear();
             debug!("LamellarWorld dropped");
         } else {
@@ -773,16 +777,22 @@ impl LamellarWorldBuilder {
         {
             RuntimeWarning::Oversubscribed(max_num_threads, cores.get()).print();
         }
+        let single_node = matches!(
+            self.primary_lamellae,
+            Backend::Local | Backend::ShmemDistEmu | Backend::Shmem
+        );
+        if !single_node {
+            // ask the process manager which PEs share this node, once, for every network backend: the executor threads of
+            // co-located PEs must not all pin to the same cores, and no backend should have to remember to say so
+            crate::scheduler::placement::record_node_pes_from_pmi();
+        }
         let mut lamellae_builder = create_lamellae(self.primary_lamellae, max_num_threads);
         trace!("lamellae created");
         // println!("{:?}: init_lamellae", timer.elapsed());
 
         // timer = std::time::Instant::now();
         let (my_pe, num_pes) = lamellae_builder.init_fabric();
-        if matches!(
-            self.primary_lamellae,
-            Backend::Local | Backend::ShmemDistEmu | Backend::Shmem
-        ) {
+        if single_node {
             // the single-node backends keep every PE on this node, and have no network adapter to be placed near
             crate::scheduler::placement::record_node_pes((0..num_pes).collect());
             crate::scheduler::placement::record_single_node_backend();

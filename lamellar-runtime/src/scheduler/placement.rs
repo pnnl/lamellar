@@ -33,6 +33,34 @@ pub(crate) fn record_node_pes(mut pes: Vec<usize>) {
     let _ = NODE_PES.set(pes);
 }
 
+/// Asks the process manager which PEs share this node and records them (see `record_node_pes`). Done once by the world builder for
+/// every network backend, before the backend starts any threads of its own, through the process's one PMI session
+/// (`crate::pmi_session`), which the backends then share. If the process manager cannot be reached the peers stay unknown, and
+/// `must_not_pin` keeps unbound PEs from piling onto the same cores.
+#[cfg(feature = "pmi")]
+pub(crate) fn record_node_pes_from_pmi() {
+    match crate::pmi_session::get() {
+        Ok(pmi) => {
+            record_node_pes(
+                pmi.ranks_on_node(pmi.node())
+                    .into_iter()
+                    .map(|pe| pe as usize)
+                    .collect(),
+            );
+        }
+        Err(error) => {
+            tracing::warn!(
+                "placement: could not ask the process manager which PEs share this node (PMI error {})",
+                error.c_err()
+            );
+        }
+    }
+}
+
+/// Without the `pmi` feature there is no process manager to ask: the node's PEs stay unknown.
+#[cfg(not(feature = "pmi"))]
+pub(crate) fn record_node_pes_from_pmi() {}
+
 /// This PE's rank among the PEs on its node, and how many PEs the node has. `(0, 1)` when nothing was recorded.
 fn node_rank_and_size(my_pe: usize) -> (usize, usize) {
     match NODE_PES.get() {
@@ -403,6 +431,12 @@ pub(crate) fn report_threads_later(my_pe: usize) {
     }
 }
 
+/// Whether placement has nothing safe to do: the node's PEs are unknown (so every PE would take the same cores) and the launcher
+/// did not already confine this PE to its own cores.
+pub(crate) fn must_not_pin(peers_known: bool, allowed: usize, job: usize) -> bool {
+    !peers_known && allowed >= job
+}
+
 /// The cores this PE's executor threads should spread over (thread `i` uses entry `i % len`). Empty: do not pin.
 pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
     let allowed: Vec<usize> = core_affinity::get_core_ids()
@@ -415,6 +449,18 @@ pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
     }
     let (rank, size) = node_rank_and_size(my_pe);
     let job = job_cores(allowed.len());
+    // A backend that never said which PEs share the node (`record_node_pes`) leaves every PE believing it is alone, and an unbound
+    // PE alone on its node takes all the cores: all the PEs of a node would then pin to the same few. Leave such PEs to the OS.
+    if must_not_pin(NODE_PES.get().is_some(), allowed.len(), job) {
+        if report_enabled() {
+            eprintln!(
+                "PLACEMENT pe={my_pe} decision: policy=node peers unknown (not pinning) allowed({})={} job_cores={job}",
+                allowed.len(),
+                cores_text(&allowed)
+            );
+        }
+        return Vec::new();
+    }
     // a PE the launcher confined to fewer cores than the job owns keeps them, NIC-near or not
     let (policy, chosen): (&str, Vec<usize>) = if nic_near_mode() == Some(NicNear::Rotate)
         && allowed.len() >= job
@@ -553,6 +599,16 @@ mod tests {
         assert_eq!(super::rotate_to_domain(&node, &[0, 1, 2, 3]), node);
         // a launcher that allows only some cores: the rotation starts at the first allowed core of the domain
         assert_eq!(super::rotate_to_domain(&[2, 3, 9, 10], &[8, 9, 10, 11]), vec![9, 10, 2, 3]);
+    }
+
+    #[test]
+    fn unknown_node_peers_mean_no_pinning_unless_the_launcher_already_bound_the_pe() {
+        // unbound (the PE sees every core of the job) and nobody said who shares the node: do not pin
+        assert!(super::must_not_pin(false, 64, 64));
+        // the same PE with its peers known is placed normally
+        assert!(!super::must_not_pin(true, 64, 64));
+        // launcher-bound to its own cores: keep them, whether or not the peers are known
+        assert!(!super::must_not_pin(false, 4, 64));
     }
 
     #[test]

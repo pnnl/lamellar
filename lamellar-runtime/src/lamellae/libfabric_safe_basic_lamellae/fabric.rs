@@ -46,7 +46,7 @@ use crate::lamellae::shmem_utils::{
 };
 
 use parking_lot::{Mutex, RwLock};
-use pmi::{pmi::Pmi, pmi::PmiBuilder};
+use pmi::pmi::Pmi;
 use std::{
     collections::HashMap,
     sync::{
@@ -671,20 +671,12 @@ impl std::fmt::Debug for Ofi {
 
 impl Ofi {
     pub(crate) fn new(provider: Option<&str>, domain: Option<&str>) -> FabricResult<Arc<Self>> {
-        let my_pmi = Arc::new(PmiBuilder::init().map_err(|e| {
+        let my_pmi = crate::pmi_session::get().map_err(|e| {
             eprintln!("Error initializing PMI: {:?}", e);
             FabricError::InitError(1)
-        })?);
+        })?;
 
         let num_pes = my_pmi.ranks().len();
-        // which PEs share this node, so the executor threads of co-located PEs do not all pin to the same cores
-        crate::scheduler::placement::record_node_pes(
-            my_pmi
-                .ranks_on_node(my_pmi.node())
-                .into_iter()
-                .map(|pe| pe as usize)
-                .collect(),
-        );
         // PMI (and the caller) may already have started threads. Environment defaults belong to the launcher,
         // before child exec; fabric initialization only validates the cache configuration (see comm::ofi_mr_cache).
         crate::lamellae::comm::ofi_mr_cache::configure_mr_cache_monitor(my_pmi.rank());
