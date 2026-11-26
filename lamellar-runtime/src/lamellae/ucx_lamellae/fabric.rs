@@ -1565,7 +1565,7 @@ impl UcxAlloc {
     #[inline]
     pub(crate) fn direct_op(&self, pe: usize) -> bool {
         #[cfg(feature = "enable-on-node-shmem")]
-        if self.same_node_bases.get(pe).map_or(false, |b| b.is_some()) {
+        if self.same_node_bases.get(pe).is_some_and(|b| b.is_some()) {
             return true;
         }
         pe == self.my_pe

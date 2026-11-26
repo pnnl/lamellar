@@ -39,9 +39,7 @@ static EXT_ID: AtomicUsize = AtomicUsize::new(0);
 
 /// Remapping the caller's memory is invasive (see the module docs), so it is opt-in at the runtime level.
 pub(crate) fn enabled() -> bool {
-    std::env::var("LAMELLAR_SHMEM_EXTERNAL")
-        .map(|v| v == "1")
-        .unwrap_or(false)
+    std::env::var("LAMELLAR_SHMEM_EXTERNAL").is_ok_and(|v| v == "1")
 }
 
 struct ExternInner {

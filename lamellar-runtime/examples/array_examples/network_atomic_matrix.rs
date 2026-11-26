@@ -277,7 +277,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let elem = args.get(1).cloned().unwrap_or_else(|| "usize".to_string());
     let world = lamellar::LamellarWorldBuilder::new().build();
-    let device_backend = std::env::var("LAMELLAR_BACKEND").map(|b| b.starts_with("ucx")).unwrap_or(false);
+    let device_backend = std::env::var("LAMELLAR_BACKEND").is_ok_and(|b| b.starts_with("ucx"));
     if device_backend && matches!(elem.as_str(), "u8" | "i8" | "u16" | "i16") {
         if world.my_pe() == 0 {
             println!("network_atomic_matrix<{elem}>: SKIPPED (8 and 16-bit elements have no device atomics on the UCX backends)");

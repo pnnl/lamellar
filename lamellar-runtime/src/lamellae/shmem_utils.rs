@@ -252,9 +252,9 @@ pub(crate) fn create_xpmem_segment(size: usize) -> (ShmemSegment, u64) {
     use lamellar_xpmem_sys::*;
     const HUGE: usize = 2 << 20;
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-    let len = (size.max(1) + page - 1) / page * page;
+    let len = size.max(1).div_ceil(page) * page;
     let huge = size >= HUGE;
-    let (len, align) = if huge { ((len + HUGE - 1) / HUGE * HUGE, HUGE) } else { (len, 0) };
+    let (len, align) = if huge { (len.div_ceil(HUGE) * HUGE, HUGE) } else { (len, 0) };
     let raw = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
@@ -269,7 +269,7 @@ pub(crate) fn create_xpmem_segment(size: usize) -> (ShmemSegment, u64) {
         panic!("unable to allocate {len} bytes for an xpmem segment: {}", std::io::Error::last_os_error());
     }
     let map = if huge {
-        let start = (raw as usize + HUGE - 1) / HUGE * HUGE;
+        let start = (raw as usize).div_ceil(HUGE) * HUGE;
         unsafe {
             // trim the alignment slack on both sides
             if start > raw as usize {
@@ -332,9 +332,9 @@ fn try_attach_xpmem(token: u64, size: usize) -> Result<ShmemSegment, String> {
     }
     let segid = token as i64;
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
-    let mut len = (size.max(1) + page - 1) / page * page;
+    let mut len = size.max(1).div_ceil(page) * page;
     if size >= HUGE {
-        len = (len + HUGE - 1) / HUGE * HUGE; // the owner rounds its mapping up to 2 MiB
+        len = len.div_ceil(HUGE) * HUGE; // the owner rounds its mapping up to 2 MiB
     }
     let err = || std::io::Error::last_os_error().to_string();
     unsafe {

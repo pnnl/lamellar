@@ -170,7 +170,7 @@ fn region_shift_for(num_pes: usize) -> u32 {
 }
 
 fn env_flag(name: &str) -> bool {
-    std::env::var(name).map(|v| v == "1").unwrap_or(false)
+    std::env::var(name).is_ok_and(|v| v == "1")
 }
 
 /// `LAMELLAR_SHMEM_BACKING`: true for `xpmem`; anything else (unset, `tmpfs`) is the tmpfs default.
