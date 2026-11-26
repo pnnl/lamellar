@@ -71,7 +71,15 @@ macro_rules! reduce_local_by_op {
         ])
     };
     (floats $op:expr, $local:expr, $msg:literal) => {
-        reduce_local_by_op!(@arith $op, $local, $msg, [])
+        if crate::array::fast_float_reduce() && matches!($op, BuiltinOp::Sum | BuiltinOp::Prod) {
+            // opt-in (`LAMELLAR_FAST_FLOAT_REDUCE`): eight independent accumulators, so the loop vectorises; the result may differ in the last bits
+            match $op {
+                BuiltinOp::Sum => $local.reduce_reassociating(|a, b| a + b),
+                _ => $local.reduce_reassociating(|a, b| a * b),
+            }
+        } else {
+            reduce_local_by_op!(@arith $op, $local, $msg, [])
+        }
     };
     (bools $op:expr, $local:expr, $msg:literal) => {
         match $op {
@@ -198,6 +206,29 @@ impl ScalarBuiltinReductionAm {
             end_pe: num_pes,
             scalar_type,
             op,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::array::reduce_lanes;
+
+    #[test]
+    fn lanes_reduce_matches_a_sequential_fold_for_integers() {
+        for len in [0usize, 1, 7, 8, 9, 15, 16, 17, 100, 1003] {
+            let v: Vec<u64> = (0..len as u64).map(|i| i * 3 + 1).collect();
+            assert_eq!(reduce_lanes(&v, |a, b| a + b), v.iter().copied().reduce(|a, b| a + b), "sum, len {len}");
+            assert_eq!(reduce_lanes(&v, |a, b| a.max(b)), v.iter().copied().reduce(|a, b| a.max(b)), "max, len {len}");
+        }
+    }
+
+    #[test]
+    fn lanes_reduce_is_exact_for_floats_whose_partial_sums_are_exact() {
+        // small integers: every partial sum is exactly representable, so reassociating cannot change the result
+        for len in [0usize, 1, 7, 8, 9, 64, 1001] {
+            let v: Vec<f64> = (0..len).map(|i| (i % 5) as f64).collect();
+            assert_eq!(reduce_lanes(&v, |a, b| a + b), v.iter().copied().reduce(|a, b| a + b), "len {len}");
         }
     }
 }
