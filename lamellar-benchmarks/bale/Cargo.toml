@@ -61,7 +61,6 @@ lamellar-ucc-sys = { path = "../../communication_frameworks/lamellar-ucc-sys" }
 opt-level = 3
 lto = true
 codegen-units = 1
-debug = true
 panic = "abort"
 
 [profile.release-dev]
@@ -69,5 +68,3 @@ inherits = "release"
 opt-level = 3
 lto = "thin"
 codegen-units = 255
-debug = true
-strip = false
