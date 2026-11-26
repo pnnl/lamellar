@@ -16,7 +16,6 @@ resolver = "3"
 lamellar = { path = "../../lamellar-runtime" }
 hpc_launch = { path = "../../process_management/hpc_launch" }
 shmem-shim = { path = "openshmem-rs/shmem-shim", version = "0.1.0" }
-hwlocality-sys = { version = "0.7.1", features = ["hwloc-latest", "vendored"] }
 libevent-sys = { version = "0.4", features = [
     "bundled",
     "openssl_bundled",

@@ -7,7 +7,6 @@ description = "Small shim exposing necessary OpenSHMEM functions for randperf"
 links = "shmem"
 
 [dependencies]
-hwlocality-sys = { workspace = true }
 libevent-sys = { workspace = true }
 libfabric-sys = { workspace = true, optional = true }
 # OpenSHMEM on Lamellar, as an ordinary dependency (lamellar-openshmem in this repository; all four lamellae compiled in statically; LAMELLAR_BACKEND picks one at run time)

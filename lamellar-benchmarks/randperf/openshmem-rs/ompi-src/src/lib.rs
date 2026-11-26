@@ -94,14 +94,15 @@ impl Build {
 
     fn with_hwloc(&self, config: &mut autotools::Config) {
         println!("cargo:warn=Locating hwloc installation...");
-        if let Ok(hwloc_dir) = env::var("DEP_HWLOC_ROOT") {
+        // the hwloc that pmix-sys's vendored openpmix-src build already built (exported as DEP_PMIX_HWLOC_ROOT), as sos-src does
+        if let Ok(hwloc_dir) = env::var("DEP_PMIX_HWLOC_ROOT") {
             println!("cargo:rerun-if-changed={}/lib", hwloc_dir);
             println!("cargo:rerun-if-changed={}/include", hwloc_dir);
             println!("cargo:rustc-link-search={}/lib", hwloc_dir);
             println!("cargo:rustc-link-arg=-Wl,-rpath,{}", hwloc_dir);
             config.with("hwloc", Some(&hwloc_dir.to_string()));
         } else {
-            println!("cargo:error=hwloc not found via DEP_HWLOC_ROOT");
+            println!("cargo:error=hwloc not found via DEP_PMIX_HWLOC_ROOT");
         }
     }
 

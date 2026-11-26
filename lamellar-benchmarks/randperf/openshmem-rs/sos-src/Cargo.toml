@@ -7,7 +7,6 @@ edition = "2024"
 autotools = { workspace = true }
 libfabric-sys = { workspace = true, optional = true }
 lamellar-ucx-sys = { workspace = true, optional = true }
-hwlocality-sys = { workspace = true }
 libevent-sys = { workspace = true }
 pmix-sys = { workspace = true }
 
