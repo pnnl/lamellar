@@ -81,6 +81,22 @@ pub(crate) fn spin_until(mut cond: impl FnMut() -> bool) {
     }
 }
 
+/// `spin_until` for a wait on other PEs inside a collective: past the spin budget every step runs one scheduler task when the
+/// executor is single-threaded ([`crate::lamellae::comm::serve_or_yield`]), so a PE waiting here keeps serving the messages
+/// that a slower PE may be waiting on before it can arrive. Do not use it while holding a lock a task could take.
+#[inline]
+pub(crate) fn spin_until_serving(mut cond: impl FnMut() -> bool) {
+    let mut spins = 0usize;
+    while !cond() {
+        if spins < SPIN_BEFORE_YIELD {
+            std::hint::spin_loop();
+            spins += 1;
+        } else {
+            crate::lamellae::comm::serve_or_yield();
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 #[repr(C)]
 struct Range {
@@ -883,7 +899,7 @@ impl ShmemHeap {
             hdr.bar_gen
                 .store(generation.wrapping_add(1), Ordering::Release);
         } else {
-            spin_until(|| hdr.bar_gen.load(Ordering::Acquire) != generation);
+            spin_until_serving(|| hdr.bar_gen.load(Ordering::Acquire) != generation);
         }
     }
 

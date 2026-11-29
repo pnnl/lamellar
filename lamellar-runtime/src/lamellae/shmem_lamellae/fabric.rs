@@ -9,7 +9,7 @@ use std::{
 use parking_lot::{Mutex, RwLock};
 use tracing::{debug, trace};
 
-use super::heap::{LARGE_GRANULE, SMALL_GRANULE, ShmemHeap, round_up, spin_until};
+use super::heap::{LARGE_GRANULE, SMALL_GRANULE, ShmemHeap, round_up, spin_until_serving};
 use super::mailbox::MailboxRelease;
 use crate::{
     lamellae::{
@@ -457,13 +457,13 @@ impl ShmemAlloc {
     #[inline]
     pub(crate) fn coll_wait_arrive(&self, idx: usize, epoch: usize) {
         let w = self.sync_word(idx, SYNC_ARRIVE);
-        spin_until(|| w.load(Ordering::Acquire) >= epoch);
+        spin_until_serving(|| w.load(Ordering::Acquire) >= epoch);
     }
 
     #[inline]
     pub(crate) fn coll_wait_done(&self, idx: usize, epoch: usize) {
         let w = self.sync_word(idx, SYNC_DONE);
-        spin_until(|| w.load(Ordering::Acquire) >= epoch);
+        spin_until_serving(|| w.load(Ordering::Acquire) >= epoch);
     }
 
     pub(crate) fn coll_wait_all_arrive(&self, epoch: usize) {
@@ -565,7 +565,7 @@ impl ShmemAlloc {
     pub(crate) fn coll_rd_get<T>(&self, idx: usize, epoch: usize, k: usize) -> *const T {
         let sub = self.rd_sub(idx, epoch, k);
         let f = unsafe { AtomicUsize::from_ptr(sub as *mut usize) };
-        spin_until(|| f.load(Ordering::Acquire) >= epoch);
+        spin_until_serving(|| f.load(Ordering::Acquire) >= epoch);
         (sub + RD_HDR) as *const T
     }
 

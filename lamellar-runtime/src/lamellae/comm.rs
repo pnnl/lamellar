@@ -262,6 +262,18 @@ pub(crate) fn blocking_progress() {
     }
 }
 
+/// One step of a spin-wait that waits for other PEs: with the single-thread executor run one scheduler task (see
+/// [`blocking_progress`]) so the PE keeps serving incoming messages, with any other executor yield the core (the other
+/// threads serve the messages).
+#[inline]
+#[allow(dead_code)]
+pub(crate) fn serve_or_yield() {
+    match BLOCKING_PROGRESS.get() {
+        Some(f) => f(),
+        None => std::thread::yield_now(),
+    }
+}
+
 #[enum_dispatch]
 pub(crate) trait CommProgress {
     fn flush_all(&self);

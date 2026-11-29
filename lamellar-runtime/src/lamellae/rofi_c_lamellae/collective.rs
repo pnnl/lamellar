@@ -129,7 +129,7 @@ impl<R: Send + 'static> RofiCCollectiveFuture<R> {
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
             while !self.progress() {
-                std::thread::yield_now();
+                crate::lamellae::comm::serve_or_yield();
             }
             self.result()
         })
@@ -163,7 +163,7 @@ impl<R: Send + 'static> Drop for RofiCCollectiveFuture<R> {
         }
         // ROFI is still reading and writing the op's buffers until the collective completes
         while !self.progress() {
-            std::thread::yield_now();
+            crate::lamellae::comm::serve_or_yield();
         }
     }
 }
