@@ -549,6 +549,14 @@ name = "compare_exchange_test"
 path = "tests/array/atomic_ops/compare_exchange_test.rs"
 
 [[example]]
+name = "network_atomic_ops_test"
+path = "tests/array/atomic_ops/network_atomic_ops_test.rs"
+
+[[example]]
+name = "single_thread_serve_check"
+path = "examples/misc/single_thread_serve_check.rs"
+
+[[example]]
 name = "shared_mem_region_subregion_test"
 path = "tests/memregion/collective/shared_mem_region_subregion_test.rs"
 
