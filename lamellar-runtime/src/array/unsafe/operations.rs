@@ -724,10 +724,11 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         // driving them all through a single block_on(join_all(...)) -- lets
         // them run in parallel across the scheduler's worker pool rather
         // than being serialized onto this one thread. Wrapped in
-        // block_in_place so that on the tokio/smol executors this
+        // block_in_place so that on the tokio executor this
         // thread doesn't wedge the whole worker pool while it waits --
         // exec_task() is a no-op there, but the submitted tasks make
-        // progress on their own via the executor's own spawn.
+        // progress on their own via the executor's own spawn. (smol's
+        // exec_task() runs a queued task on the calling thread.)
         let scheduler = self.inner.data.team.scheduler.clone();
         scheduler.block_in_place(|| {
             while tasks_done.load(Ordering::SeqCst) < num_tasks {
@@ -969,7 +970,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         let the_array: UnsafeArray<T> = self.clone();
         // Run this inline instead of spawning it onto the scheduler and
         // busy-waiting on exec_task() for it to finish: exec_task() is a
-        // no-op on the tokio/smol executors, so spinning on it here
+        // no-op on the tokio executor, so spinning on it here
         // (inside a task already running on that same fixed-size worker
         // pool, e.g. via for_each_async) can wedge every worker thread at
         // once with nothing left to run the task they're all waiting on.

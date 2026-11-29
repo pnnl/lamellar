@@ -79,23 +79,13 @@ impl LamellarExecutor for SmolRt {
 
     // //#[tracing::instrument(skip_all)]
     fn exec_task(&self) {
-        // smol has no way to run a queued task on the calling thread. Callers sit in a
-        // spin loop (barrier, wait_all, blocking_wait, ...) around this call, so yield the
-        // core to the workers instead of burning it: with a busy-spinning main thread plus
-        // the worker threads, a PE bound to few cores starves its own workers.
-        std::thread::yield_now();
-    }
-
-    // The worker pool is a fixed size, so grow it by one thread while we block here
-    // so other tasks keep making progress; the extra thread exits once `f` returns.
-    fn block_in_place<F, R>(&self, f: F) -> R
-    where
-        F: FnOnce() -> R,
-    {
-        let (tx, _extra) = SmolRt::spawn_worker(&self.ex);
-        let result = f();
-        tx.close();
-        result
+        // Callers sit in a spin loop (barrier, wait_all, blocking_wait, ...) around this call: run one queued task on this
+        // thread when there is one, so the waiting thread helps drain the queue like it does under the other executors, and
+        // otherwise yield the core to the workers (with a busy-spinning main thread plus the worker threads, a PE bound to
+        // few cores starves its own workers).
+        if !self.ex.try_tick() {
+            std::thread::yield_now();
+        }
     }
 
     // fn set_max_workers(&mut self, num_workers: usize) {
@@ -134,21 +124,6 @@ impl SmolRt {
             ex,
             shutdown_tx,
         }
-    }
-
-    /// start one extra worker thread; closing the returned sender stops it
-    fn spawn_worker(
-        ex: &Arc<SmolExecutor<'static>>,
-    ) -> (async_channel::Sender<()>, std::thread::JoinHandle<()>) {
-        let (tx, rx) = async_channel::bounded::<()>(1);
-        let ex = ex.clone();
-        let handle = std::thread::Builder::new()
-            .name("lamellar_worker".to_string())
-            .spawn(move || {
-                let _ = async_io::block_on(ex.run(rx.recv()));
-            })
-            .expect("failed to spawn lamellar_worker thread");
-        (tx, handle)
     }
 }
 
