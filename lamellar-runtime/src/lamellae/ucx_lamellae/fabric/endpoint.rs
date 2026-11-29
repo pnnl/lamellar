@@ -222,10 +222,28 @@ pub(crate) struct EpochWait {
     /// no longer means "someone else owns it", it may mean "I do, from my own last poll" (see
     /// [`EpochFlush`]'s doc comment for why only the driver may ever poll the shared request).
     is_driver: bool,
+    /// Set by [`Endpoint::wait_epoch`]: this wait runs on a thread that spins until the flush completes, so a flush it
+    /// drives is always completed (unlike one driven from an async task, which only advances when the executor polls it).
+    blocking: bool,
     /// Parked-on-`settled` registration for a non-driver waiter. Must outlive the poll that
     /// created it: dropping an `EventListener` unregisters it, so a listener held only as a
     /// local would never be woken by the driver's `notify` and the task would hang forever.
     listener: Option<EventListener>,
+}
+
+impl Drop for EpochWait {
+    fn drop(&mut self) {
+        // A wait that is the driver of the in-flight flush and is dropped before the flush completed (its task was cancelled, or a
+        // panic unwound through it) would leave the flush in `inflight` with nobody polling it: `flushed` would never advance and
+        // every waiter parked on `settled` would sleep forever. Clear the entry and wake them: the first one to run finds no flush
+        // in flight and becomes the driver of a new one. Dropping the abandoned flush request is safe: an unread completion is
+        // only a missed wakeup (see `UcxRequest`'s drop).
+        if self.is_driver {
+            let abandoned = self.endpoint.epoch.inflight.lock().take();
+            drop(abandoned);
+            self.endpoint.epoch.settled.notify(usize::MAX);
+        }
+    }
 }
 
 pub(crate) struct UcxRequest {
@@ -412,6 +430,9 @@ impl Drop for UcxRequest {
 struct InFlightFlush {
     target: u64,
     request: UcxRequest,
+    /// The driver is a blocking waiter (it spins until the flush completes), not an async task that only advances when the
+    /// executor polls it. A blocking waiter must not park behind a task-driven flush (see [`Endpoint::wait_epoch`]).
+    blocking: bool,
 }
 
 /// D2: per-`Endpoint` remote-completion tracking, replacing the whole-worker flush previously
@@ -572,7 +593,7 @@ impl Endpoint {
                 if inflight.is_none() {
                     let s = self.epoch.posted.load(Ordering::Acquire);
                     let request = self.issue_flush();
-                    *inflight = Some(InFlightFlush { target: s, request });
+                    *inflight = Some(InFlightFlush { target: s, request, blocking: ew.blocking });
                     ew.is_driver = true;
                     continue; // re-enter the loop and drive it via the `ew.is_driver` branch
                 }
@@ -609,10 +630,32 @@ impl Endpoint {
 
     /// Blocking twin of [`Endpoint::poll_wait_epoch`]: spins with a no-op waker, exactly like
     /// [`UcxRequest::wait`] does for local completion.
+    ///
+    /// A blocking waiter may park behind a flush driven by another blocking thread (that thread spins until the flush
+    /// completes), but not behind one driven from an async task: that flush only advances when the executor polls the task,
+    /// and under the single-thread executor the thread spinning here is the only thread that could. The waiter then issues
+    /// and drives a flush of its own (a flush covers every op posted before it was issued, so it satisfies `target` just as
+    /// the task's flush would).
     fn wait_epoch(&self, ew: &mut EpochWait) -> Result<(), Error> {
+        ew.blocking = true;
         let noop_waker = Waker::noop();
         let mut cx = std::task::Context::from_waker(noop_waker);
         loop {
+            if !ew.is_driver {
+                if self.epoch.flushed.load(Ordering::Acquire) >= ew.target {
+                    return Ok(());
+                }
+                let task_driven = self
+                    .epoch
+                    .inflight
+                    .lock()
+                    .as_ref()
+                    .is_some_and(|flush| !flush.blocking);
+                if task_driven {
+                    self.flush_privately()?;
+                    continue;
+                }
+            }
             match self.poll_wait_epoch(ew, &mut cx) {
                 Poll::Ready(res) => return res,
                 // This is a blocking wait loop, so take a real blocking progress pass here
@@ -620,6 +663,29 @@ impl Endpoint {
                 // try-lock-and-spin loop has no anti-starvation guarantee under heavy
                 // contention (see `Worker::progress_blocking`'s doc comment for the livelock
                 // this caused in a real np=4 correctness run).
+                Poll::Pending => self.worker.progress_blocking(32),
+            }
+        }
+    }
+
+    /// Issues a flush that is not shared with any other waiter and spins it to completion, then publishes the epoch it
+    /// covered. Only [`Endpoint::wait_epoch`] uses it, when the shared flush is owned by an async task.
+    fn flush_privately(&self) -> Result<(), Error> {
+        // read before the flush is issued, like the driver does: every op with epoch <= s was posted already
+        let covered = self.epoch.posted.load(Ordering::Acquire);
+        let mut request = self.issue_flush();
+        let noop_waker = Waker::noop();
+        let mut cx = std::task::Context::from_waker(noop_waker);
+        loop {
+            match request.poll_wait(&mut cx) {
+                Poll::Ready(res) => {
+                    if res.is_ok() {
+                        self.epoch.flushed.fetch_max(covered, Ordering::AcqRel);
+                        // waiters parked behind another flush recheck `flushed`
+                        self.epoch.settled.notify(usize::MAX);
+                    }
+                    return res;
+                }
                 Poll::Pending => self.worker.progress_blocking(32),
             }
         }
@@ -728,6 +794,7 @@ impl Endpoint {
                 endpoint: self.clone(),
                 target,
                 is_driver: false,
+                blocking: false,
                 listener: None,
             }),
         ))
@@ -893,6 +960,7 @@ impl Endpoint {
                 endpoint: self.clone(),
                 target,
                 is_driver: false,
+                blocking: false,
                 listener: None,
             })
         } else {
@@ -989,6 +1057,7 @@ impl Endpoint {
                 endpoint: self.clone(),
                 target,
                 is_driver: false,
+                blocking: false,
                 listener: None,
             })
         } else {
