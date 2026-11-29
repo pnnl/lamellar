@@ -3998,6 +3998,11 @@ impl LibfabricBasicAlloc {
     pub(crate) fn wait(&self) {
         self.ofi.comm_group.wait_all()
     }
+
+    /// Only this PE's puts and gets on the allocation's fabric, not collectives (see `CommAllocInner::wait_rma`).
+    pub(crate) fn wait_rma(&self) {
+        self.ofi.comm_group.wait_rma()
+    }
 }
 
 impl Drop for LibfabricBasicAlloc {

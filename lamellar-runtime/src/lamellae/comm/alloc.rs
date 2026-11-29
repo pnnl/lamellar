@@ -571,7 +571,8 @@ impl CommAllocInner {
     }
 
     /// Wait for this PE's outstanding one-sided operations on the allocation, without waiting for collectives.  On the UCX
-    /// backends this is the worker flush; on every other backend it is the same as [`CommAllocInner::wait`].
+    /// backends this is the worker flush, on the libfabric backends the put and get counters; on every other backend it is
+    /// the same as [`CommAllocInner::wait`].
     pub(crate) fn wait_rma(&self) {
         match self {
             #[cfg(feature = "enable-ucx-basic")]
@@ -582,6 +583,23 @@ impl CommAllocInner {
             CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => inner_alloc.alloc.wait_rma(),
             #[cfg(feature = "enable-ucx")]
             CommAllocInner::OneSidedUcxAlloc(inner_alloc) => inner_alloc.alloc.wait_rma(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => inner_alloc.wait_rma(),
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => inner_alloc.alloc.wait_rma(),
+            #[cfg(feature = "enable-libfabric")]
+            CommAllocInner::LibfabricAlloc(inner_alloc) => inner_alloc.wait_rma(),
+            #[cfg(feature = "enable-libfabric")]
+            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => inner_alloc.alloc.wait_rma(),
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
+                inner_alloc.wait_rma().expect("error waiting on libfabric alloc")
+            }
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => inner_alloc
+                .alloc
+                .wait_rma()
+                .expect("error waiting on onesided libfabric alloc"),
             _ => self.wait(),
         }
     }

@@ -4769,6 +4769,11 @@ impl LibfabricAlloc {
     pub(crate) fn wait(&self) {
         self.ofi.comm_group.wait_all()
     }
+
+    /// Only this PE's puts and gets on the allocation's fabric, not collectives (see `CommAllocInner::wait_rma`).
+    pub(crate) fn wait_rma(&self) {
+        self.ofi.comm_group.wait_rma()
+    }
 }
 
 impl Drop for LibfabricAlloc {
@@ -4823,8 +4828,10 @@ impl Drop for LibfabricAlloc {
             // one may still be in flight here: drain before the MR is closed and the
             // mapping released (else the NIC touches memory glibc may already reuse).
             // Skipped after teardown, when the endpoint/cntrs are already closed.
+            // Only this PE's puts and gets are drained, not collectives: this drop can run as a task inside a wait for a collective
+            // (a Darc's cleanup run while the PE waits in one), and waiting here for that same collective would never finish.
             if !self.ofi.teardown_done.load(Ordering::SeqCst) {
-                self.ofi.comm_group.wait_all();
+                self.ofi.comm_group.wait_rma();
             }
             // Close provider objects before the backing mmap/shared-memory
             // segment is released by field destruction.
