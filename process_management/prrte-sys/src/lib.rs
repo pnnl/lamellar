@@ -124,7 +124,13 @@ pub fn prterun_prefix() -> Option<PathBuf> {
 /// and `PMIX_PREFIX` too when that prefix also holds PMIx's files (PMIx is
 /// often installed separately; then its own prefix is left alone). Variables
 /// already set in the environment are never overridden.
+///
+/// It also silences PMIx's "compression unavailable" warning: the vendored PMIx is built without zlib (nothing here needs
+/// compressed payloads), and without a compressor the launcher would otherwise print that warning on every launch.
 pub fn apply_prefix_env(cmd: &mut std::process::Command) {
+    if std::env::var_os("PMIX_MCA_pcompress_base_silence_warning").is_none() {
+        cmd.env("PMIX_MCA_pcompress_base_silence_warning", "1");
+    }
     let Some(prefix) = prterun_prefix() else {
         return;
     };

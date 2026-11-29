@@ -129,6 +129,37 @@ fn install_help_files(src_tree: &Path, prefix: &Path) {
     }
 }
 
+/// Copy PMIx's help files (`<pmix prefix>/share/pmix/help-*.txt`) into `<prefix>/share/pmix`.
+///
+/// The PMIx inside `prterun` has its install prefix compiled in, and that prefix is the PMIx build directory, which a copied or
+/// deployed tree (or another node) does not have. Every PMIx message then prints "Sorry! You were supposed to get help about: ...
+/// couldn't open the help file" instead of the text. With the files in this tree, `prrte_sys::apply_prefix_env` points
+/// `PMIX_PREFIX` at it and PMIx finds them. Existing files are left alone.
+fn install_pmix_help_files(pmix_prefix: &Path, prefix: &Path) {
+    let from = pmix_prefix.join("share/pmix");
+    let to = prefix.join("share/pmix");
+    let Ok(entries) = std::fs::read_dir(&from) else {
+        println!(
+            "cargo::warning=prrte-src: no PMIx help files in {}; PMIx messages printed by prterun will be missing their text",
+            from.display()
+        );
+        return;
+    };
+    if let Err(e) = std::fs::create_dir_all(&to) {
+        println!("cargo::warning=prrte-src: cannot create {} ({e})", to.display());
+        return;
+    }
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let dst = to.join(&name);
+        if entry.path().is_file() && !dst.exists() {
+            if let Err(e) = std::fs::copy(entry.path(), &dst) {
+                println!("cargo::warning=prrte-src: cannot install {} ({e})", dst.display());
+            }
+        }
+    }
+}
+
 fn copy_rec(src: &Path, dst: &Path) -> std::io::Result<()> {
     if src.is_dir() {
         if dst.exists() && !dst.is_dir() {
@@ -310,6 +341,9 @@ impl Build {
         }
         let prrte_build = prrte_config.build();
         install_help_files(&prrte_path, &prrte_build);
+        if let Some(dir) = libpmix_dir.as_ref() {
+            install_pmix_help_files(Path::new(dir), &prrte_build);
+        }
 
         let include_dir = prrte_build.join("include");
         let lib_dir = prrte_build.join("lib");
