@@ -1841,6 +1841,33 @@ int rofi_transport_collective_post(rofi_transport_t *rofi, rofi_collective_op_t 
     return 0;
 }
 
+// Joins the collective group over `pes` (all PEs when NULL) if it has not been joined yet. Joining is itself a collective that
+// finishes only once every PE of the group has joined, and it blocks the calling thread until then; rofi_transport_collective_post
+// does it on its first use of a group, so a caller that cannot afford to block there (a PE with a single thread that still has
+// to answer messages) joins the groups it will use up front, at a point where every PE of the group is known to be arriving.
+int rofi_transport_collective_join(rofi_transport_t *rofi, const uint64_t *pes, uint64_t num_pes) {
+    uint64_t *world = NULL;
+    if (pes == NULL) {
+        num_pes = rofi->desc.nodes;
+        world = malloc(num_pes * sizeof(uint64_t));
+        if (world == NULL) {
+            return -ENOMEM;
+        }
+        for (uint64_t i = 0; i < num_pes; i++) {
+            world[i] = i;
+        }
+        pes = world;
+    }
+    if (num_pes == 0) {
+        free(world);
+        return -FI_EINVAL;
+    }
+    struct fid_mc *mc;
+    int ret = rofi_transport_get_user_coll_group(rofi, pes, num_pes, &mc);
+    free(world);
+    return ret;
+}
+
 // Makes progress and checks whether the collective `req_ptr` (from rofi_transport_collective_post) has completed. Never
 // waits for the lock. Returns 1 when it has completed (the request is then released and must not be used again), 0 while
 // it is still running, and a negative error if it failed (also released) or progress failed (not released).

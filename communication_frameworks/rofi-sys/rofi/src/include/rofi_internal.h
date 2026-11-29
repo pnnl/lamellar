@@ -163,6 +163,7 @@ int rofi_query_atomic_internal(rofi_datatype_t, rofi_atomic_op_t);
 int rofi_query_collective_internal(rofi_collective_op_t, rofi_datatype_t, rofi_atomic_op_t);
 int rofi_collective_post_internal(rofi_collective_op_t, const uint64_t *, uint64_t, uint64_t, const void *, void *, size_t, rofi_datatype_t, rofi_atomic_op_t, void **);
 int rofi_collective_progress_internal(void *);
+int rofi_collective_join_internal(const uint64_t *, uint64_t);
 int rofi_query_fetch_atomic_internal(rofi_datatype_t, rofi_atomic_op_t);
 int rofi_query_compare_atomic_internal(rofi_datatype_t, rofi_atomic_op_t);
 ssize_t rofi_atomic_op_internal(void *, const void *, size_t, rofi_datatype_t, rofi_atomic_op_t, unsigned int);

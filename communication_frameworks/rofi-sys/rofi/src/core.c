@@ -218,6 +218,13 @@ int rofi_collective_progress_internal(void *req) {
     return rofi_transport_collective_progress(&rofi, req);
 }
 
+int rofi_collective_join_internal(const uint64_t *pes, uint64_t num_pes) {
+    if (rofi.info == NULL || !(rofi.info->caps & FI_COLLECTIVE)) {
+        return -1; // the provider has no collectives: nothing to join
+    }
+    return rofi_transport_collective_join(&rofi, pes, num_pes);
+}
+
 int rofi_has_atomics_internal(void) {
     if (rofi.info == NULL || rofi.domain == NULL) {
         return 0;

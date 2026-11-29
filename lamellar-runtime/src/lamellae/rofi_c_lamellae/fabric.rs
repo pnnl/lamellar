@@ -37,6 +37,8 @@ impl RofiC {
         if let Err(_) = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_init(prov, dom) {
             return Err(FabricError::InitError(1));
         }
+        // every PE is in startup here: join the world's collective group now, not at the first collective (see rofi_c_collective_join)
+        crate::lamellae::rofi_c_lamellae::rofi::rofi_c_collective_join(None);
         let num_pes = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_get_size();
         let my_pe = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_get_id();
         let world = Arc::new(RofiC {

@@ -51,7 +51,7 @@ pub(crate) fn rofi_c_alloc(size: usize, alloc: AllocationType) -> AllocResult<*m
     let base_ptr_ptr = (&raw mut base_ptr).cast::<*mut std::ffi::c_void>();
     // println!("rofi_c_alloc");
     unsafe {
-        let ret = match alloc {
+        let ret = match &alloc {
             AllocationType::Sub(pes) => rofisys::rofi_sub_alloc(
                 size,
                 0x0,
@@ -60,11 +60,16 @@ pub(crate) fn rofi_c_alloc(size: usize, alloc: AllocationType) -> AllocResult<*m
                 pes.len() as u64,
             ),
             AllocationType::Global => rofisys::rofi_alloc(size, 0x0, base_ptr_ptr),
-            _ => return Err(AllocError::UnexpectedAllocationType(alloc)),
+            _ => return Err(AllocError::UnexpectedAllocationType(alloc.clone())),
         };
 
         if ret != 0 {
             return Err(AllocError::FabricAllocationError(ret));
+        }
+        // the collective that created a team's allocation is where every PE of the team is known to arrive: join the team's
+        // collective group now (see `rofi_c_collective_join`)
+        if let AllocationType::Sub(pes) = &alloc {
+            rofi_c_collective_join(Some(pes));
         }
     }
     //println!("[{:?}] ({:?}:{:?}) rofi_c_alloc addr: {:x} size {:?}",rofi_c_get_id(),file!(),line!(),base_ptr as usize, size);
@@ -1084,6 +1089,23 @@ fn rofi_c_collective_type<T: 'static>(
 static COLLECTIVE_AVAIL: std::sync::LazyLock<
     Mutex<std::collections::HashMap<(TypeId, u32, u32), bool>>,
 > = std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// Joins ROFI's collective group over `team` (all PEs when `None`) ahead of the first collective that uses it.
+///
+/// The first collective over a set of PEs joins its group, and the join finishes only once every PE of the set has joined,
+/// blocking the calling thread until then. With the single-thread executor that thread is also the one that answers messages,
+/// so a PE that reaches its first collective while a peer still needs an answer from it would deadlock the pair. Joining
+/// where every PE of the set is known to arrive (the startup of the lamellae, the creation of a team) means that no later
+/// collective waits for a join. Collective: every PE of `team` must call it. Does nothing when the provider has no collectives.
+pub(crate) fn rofi_c_collective_join(team: Option<&[usize]>) {
+    let (pes, num_pes) = match team {
+        Some(team) => (team.as_ptr().cast::<u64>(), team.len() as u64),
+        None => (std::ptr::null(), 0),
+    };
+    // SAFETY: pes/num_pes come from the live `team` slice (or null/0). A non-zero result (no collectives, or a failed join)
+    // is not an error here: the first collective that needs the group reports the failure itself.
+    let _ = unsafe { rofisys::rofi_collective_join(pes, num_pes) };
+}
 
 /// Whether the provider implements `kind` for `T` (and the reduction in `kind`). Asked of libfabric once per combination.
 pub(crate) fn rofi_c_collective_avail<T: 'static>(kind: &CollectiveOpKind) -> bool {

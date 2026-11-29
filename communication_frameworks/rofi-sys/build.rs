@@ -511,6 +511,8 @@ fn build_bindings() {
 
 fn main() {
     println!("cargo::rerun-if-changed={}", "build.rs");
+    // the bundled ROFI C source is copied and built from here, so a change to it has to rerun this script
+    println!("cargo::rerun-if-changed={}", "rofi");
     println!("cargo::rerun-if-env-changed=DEP_OFI_ROOT");
     println!("cargo::rerun-if-env-changed=DEP_OFI_VERSION");
     println!("cargo::rerun-if-env-changed=DEP_PMIX_ROOT");

@@ -671,6 +671,27 @@ int rofi_collective_progress(void *req) {
 }
 
 /**
+ * @brief Join the collective group over a set of PEs ahead of the first collective that uses it
+ *
+ * The first rofi_collective_post over a set of PEs joins its libfabric collective group, and the join finishes only once
+ * every PE of the group has joined: that first post blocks the calling thread until then. A caller that must keep answering
+ * messages on that thread (a PE with a single thread) calls this instead, at a point where every PE of the group is known
+ * to be arriving (the PE's startup, or the creation of a team), so that later posts never wait for a join. Joining a group
+ * that is already joined returns at once.
+ *
+ * @param[in] pes The PEs of the group in rank order (all PEs when NULL); the caller must be one of them
+ * @param[in] num_pes The number of PEs in \p pes (ignored when \p pes is NULL)
+ * @return 0 on success (including when already joined), -1 if the provider has no collectives, otherwise an error code
+ *
+ * \b blocking: yes (collective: every PE of the group must call it)
+ * \b thread-safe: yes
+ */
+int rofi_collective_join(const uint64_t *pes, uint64_t num_pes) {
+    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    return rofi_collective_join_internal(pes, num_pes);
+}
+
+/**
  * @brief The libfabric provider this ROFI was compiled for.
  *
  * The provider is fixed at configure time (`--with-ofi-provider`), which selects the fi_info hints and the provider
