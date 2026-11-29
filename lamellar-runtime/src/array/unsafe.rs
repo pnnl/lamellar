@@ -319,7 +319,9 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
         let team = team.into().team.clone();
         team.async_barrier().await;
         let task_group = LamellarTaskGroup::new(team.clone());
-        let my_pe = team.team_pe_id().unwrap();
+        let my_pe = team.team_pe_id().expect(
+            "an array was created on a PE that is not a member of its team (create_team_from_arch returns Some on every PE of the parent team, members or not: check team_pe_id() before creating an array on it)",
+        );
         // the field, not `team.num_pes()`: on a `Darc<LamellarTeamRT>` that method call resolves to `Darc`'s own
         // `LamellarEnv::num_pes`, the PE count of the team the Darc was created over (the parent of a sub-team)
         let num_pes = team.num_pes;
