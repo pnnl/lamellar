@@ -1183,6 +1183,39 @@ impl<T: Dist> NetworkAtomicArray<T> {
         println!(" compare_exchange / compare_exchange_epsilon={cas}");
     }
 
+    /// Whether this array can perform every operation in `ops` on this backend. On a backend whose atomics are CPU-coherent
+    /// the answer is always `true` (an operation without a NIC atomic runs as an owner-side CPU atomic). On a backend whose
+    /// atomics live in the device domain, an operation with neither a NIC atomic nor a NIC compare-and-swap panics when it is
+    /// issued, so a caller that would rather skip an element type than panic asks first.
+    ///
+    /// The names are `load`, `store`, `swap`, `add`, `sub`, `mul`, `div`, `rem`, `bit_and`, `bit_or`, `bit_xor` and
+    /// `compare_exchange`; any other name panics.
+    pub fn supports_ops(&self, ops: &[&str]) -> bool {
+        use crate::array::network_atomic::operations::{LocalOpKind, OpSupport};
+        use crate::lamellae::CommInfo;
+        if self.array.inner.data.team.lamellae.comm().atomic_domain().is_cpu_coherent() {
+            return true;
+        }
+        ops.iter().all(|name| {
+            let kind = match *name {
+                "compare_exchange" => return self.op_support.cas,
+                "load" => LocalOpKind::Load,
+                "store" => LocalOpKind::Store,
+                "swap" => LocalOpKind::Swap,
+                "add" => LocalOpKind::FetchAdd,
+                "sub" => LocalOpKind::FetchSub,
+                "mul" => LocalOpKind::FetchMul,
+                "div" => LocalOpKind::FetchDiv,
+                "rem" => LocalOpKind::FetchRem,
+                "bit_and" => LocalOpKind::FetchBitAnd,
+                "bit_or" => LocalOpKind::FetchBitOr,
+                "bit_xor" => LocalOpKind::FetchBitXor,
+                other => panic!("supports_ops: unknown operation name `{other}`"),
+            };
+            kind.support(&self.op_support) != OpSupport::Unsupported
+        })
+    }
+
     /// Warns, once per process, when this array was created on a backend that has no NIC atomics at all (the shared-memory
     /// and local backends, or a transport without atomic support): every operation then runs as an owner-side CPU atomic,
     /// exactly as on an `AtomicArray`, so a `NetworkAtomicArray` brings nothing there.
@@ -1194,13 +1227,31 @@ impl<T: Dist> NetworkAtomicArray<T> {
             return;
         }
         let lamellae = format!("{:?}", array.inner.data.team.lamellae.comm().backend());
+        // On a CPU-coherent backend the operations fall back to owner-side CPU atomics; in the device domain there is no
+        // such fallback (it would mix CPU and device atomics on one word), so they panic when issued.
+        let coherent = array
+            .inner
+            .data
+            .team
+            .lamellae
+            .comm()
+            .atomic_domain()
+            .is_cpu_coherent();
         crate::array::network_atomic::operations::warn_once(
             format!("network-atomic-none-{lamellae}"),
-            || {
-                format!(
-                    "A `NetworkAtomicArray` was created with the `{lamellae}` lamellae, which has no NIC atomics. Its \
+            move || {
+                if coherent {
+                    format!(
+                        "A `NetworkAtomicArray` was created with the `{lamellae}` lamellae, which has no NIC atomics. Its \
                  operations run as owner-side CPU atomics, the same as an `AtomicArray`; use `AtomicArray` here."
-                )
+                    )
+                } else {
+                    format!(
+                        "A `NetworkAtomicArray` was created with the `{lamellae}` lamellae, which has no device atomics for \
+                 this element type, and its atomics are not coherent with CPU atomics. Its operations panic when issued; \
+                 use `AtomicArray` here."
+                    )
+                }
             },
         );
     }

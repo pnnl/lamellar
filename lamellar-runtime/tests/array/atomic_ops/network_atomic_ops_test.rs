@@ -15,6 +15,31 @@ macro_rules! run {
         let num_pes = world.num_pes();
         let my_pe = world.my_pe();
         let array = NetworkAtomicArray::<$t>::new(world, len, $dist).block();
+        // an element type the backend has no atomics for (UCX has none for 8- and 16-bit elements) makes the array panic when
+        // an operation is issued; the example reports it as unsupported instead, like the other examples do
+        let needed: &[&str] = match $op {
+            "add" | "fetch_add" => &["load", "store", "add"],
+            "sub" => &["load", "store", "sub"],
+            "mul" => &["load", "store", "mul"],
+            "div" => &["load", "store", "div"],
+            "rem" => &["load", "store", "rem"],
+            "bit_or" => &["load", "store", "bit_or"],
+            "bit_and" => &["load", "store", "bit_and"],
+            "bit_xor" => &["load", "store", "bit_xor"],
+            "swap" => &["load", "store", "swap"],
+            "compare_exchange" => &["load", "store", "compare_exchange"],
+            "load_store" => &["load", "store"],
+            other => panic!("unsupported op {other}"),
+        };
+        if !array.supports_ops(needed) {
+            println!(
+                "PE {}: network_atomic_ops_test {}: UNSUPPORTED (this backend has no atomics for {} elements)",
+                world.my_pe(),
+                $op,
+                stringify!($t)
+            );
+            return;
+        }
         let all: Vec<usize> = (0..len).collect();
         let evens: Vec<usize> = (0..len).filter(|i| i % 2 == 0).collect();
         let odds: Vec<usize> = (0..len).filter(|i| i % 2 == 1).collect();
