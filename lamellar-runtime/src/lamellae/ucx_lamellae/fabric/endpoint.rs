@@ -216,34 +216,10 @@ fn issue_raw(issue: impl FnOnce() -> ucs_status_ptr_t) -> LocalState {
 pub(crate) struct EpochWait {
     endpoint: Arc<Endpoint>,
     target: u64,
-    /// D5 fix: true once this wait has claimed driver status for the currently in-flight flush
-    /// that will (eventually) satisfy `target`. Consulted on every poll of this SAME `EpochWait`
-    /// so a re-poll never re-decides driver status from scratch -- `inflight` being non-`None`
-    /// no longer means "someone else owns it", it may mean "I do, from my own last poll" (see
-    /// [`EpochFlush`]'s doc comment for why only the driver may ever poll the shared request).
-    is_driver: bool,
-    /// Set by [`Endpoint::wait_epoch`]: this wait runs on a thread that spins until the flush completes, so a flush it
-    /// drives is always completed (unlike one driven from an async task, which only advances when the executor polls it).
-    blocking: bool,
-    /// Parked-on-`settled` registration for a non-driver waiter. Must outlive the poll that
-    /// created it: dropping an `EventListener` unregisters it, so a listener held only as a
-    /// local would never be woken by the driver's `notify` and the task would hang forever.
+    /// Parked-on-`settled` registration of an async wait. Must outlive the poll that created it:
+    /// dropping an `EventListener` unregisters it, so a listener held only as a local would never
+    /// be woken by the flush's completion callback and the task would hang forever.
     listener: Option<EventListener>,
-}
-
-impl Drop for EpochWait {
-    fn drop(&mut self) {
-        // A wait that is the driver of the in-flight flush and is dropped before the flush completed (its task was cancelled, or a
-        // panic unwound through it) would leave the flush in `inflight` with nobody polling it: `flushed` would never advance and
-        // every waiter parked on `settled` would sleep forever. Clear the entry and wake them: the first one to run finds no flush
-        // in flight and becomes the driver of a new one. Dropping the abandoned flush request is safe: an unread completion is
-        // only a missed wakeup (see `UcxRequest`'s drop).
-        if self.is_driver {
-            let abandoned = self.endpoint.epoch.inflight.lock().take();
-            drop(abandoned);
-            self.endpoint.epoch.settled.notify(usize::MAX);
-        }
-    }
 }
 
 pub(crate) struct UcxRequest {
@@ -426,44 +402,73 @@ impl Drop for UcxRequest {
     }
 }
 
-/// A single `ucp_ep_flush_nbx` issued to reach at least `target` posted ops (see [`EpochFlush`]).
-struct InFlightFlush {
-    target: u64,
-    request: UcxRequest,
-    /// The driver is a blocking waiter (it spins until the flush completes), not an async task that only advances when the
-    /// executor polls it. A blocking waiter must not park behind a task-driven flush (see [`Endpoint::wait_epoch`]).
-    blocking: bool,
-}
-
 /// D2: per-`Endpoint` remote-completion tracking, replacing the whole-worker flush previously
 /// used to wait for managed puts/atomic-stores to become visible on this PE.
 ///
 /// `posted` is incremented by exactly one, strictly *after* `issue_ticketed` returns for the op
 /// being reserved (never before) -- so a flush that reads `posted == s` is guaranteed every op
 /// with epoch <= s was already posted to the NIC by the time the flush was issued. At most one
-/// `ucp_ep_flush_nbx` is ever in flight per endpoint: concurrent waiters coalesce onto it, and
-/// once it completes, `flushed` is raised to the snapshot it covered.
+/// `ucp_ep_flush_nbx` is ever in flight per endpoint: concurrent waiters share it, and once it
+/// completes, `flushed` is raised to the snapshot it covered.
 ///
-/// Only the caller that creates an `InFlightFlush` ("the driver") ever polls its `request` --
-/// that request's `Ticket` has a single-slot `AtomicWaker`, so a second caller registering its
-/// own waker there would silently clobber the driver's registration and be lost forever (this
-/// was a real livelock: `put_buffer_test` UnsafeArray np=2 repeatedly coalesces multiple waiters
-/// onto the same endpoint's flush). Non-driver callers instead park on `settled`, a proper
-/// multi-listener broadcast, and are woken (to recheck `flushed`) whenever the driver resolves
-/// its flush, whether that satisfies their own target or not.
+/// Nobody polls the flush request. Its completion callback ([`epoch_flush_cb`]) runs from
+/// whichever thread progresses the worker and does everything the completion means: it raises
+/// `flushed`, clears `inflight` and wakes everything parked on `settled`. So a waiter -- an async
+/// task or a thread blocked in [`Endpoint::wait_epoch`] -- only ever checks `flushed`, makes sure
+/// a flush that covers it is in flight, and waits; none of them depends on another waiter being
+/// scheduled, and a waiter that is dropped leaves nothing behind.
 #[derive(Default)]
 struct EpochFlush {
     posted: AtomicU64,
     flushed: AtomicU64,
-    inflight: Mutex<Option<InFlightFlush>>,
+    /// The epoch the flush currently in flight covers, `None` while no flush is in flight.
+    inflight: Mutex<Option<u64>>,
+    /// Set once a flush failed: this endpoint's remote completions can no longer be confirmed.
+    failed: Mutex<Option<Error>>,
     settled: Event,
+}
+
+impl EpochFlush {
+    /// Publishes the end of the flush that covered `covered`: `flushed` first, then `inflight` is
+    /// cleared (a waiter that sees `inflight == None` must also see the flush's coverage, else it
+    /// would start a redundant flush), then everything parked on `settled` is woken to recheck.
+    fn finish_flush(&self, covered: u64, result: Result<(), Error>) {
+        match result {
+            Ok(()) => {
+                self.flushed.fetch_max(covered, Ordering::AcqRel);
+            }
+            Err(e) => *self.failed.lock() = Some(e),
+        }
+        self.inflight.lock().take();
+        self.settled.notify(usize::MAX);
+    }
+}
+
+/// `user_data` of an epoch flush: keeps the flush's [`EpochFlush`] alive until the callback ran,
+/// whatever happens to the endpoint in between.
+struct EpochFlushCtx {
+    epoch: Arc<EpochFlush>,
+    covered: u64,
+}
+
+/// Completion callback of the endpoint's epoch flush (see [`EpochFlush`]); runs inside
+/// `ucp_worker_progress`, like [`completion_cb`], and likewise frees the request.
+unsafe extern "C" fn epoch_flush_cb(
+    request: *mut std::ffi::c_void,
+    status: ucs_status_t,
+    user_data: *mut std::ffi::c_void,
+) {
+    let ctx = unsafe { Box::from_raw(user_data as *mut EpochFlushCtx) };
+    TRACKED_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
+    unsafe { ucp_request_free(request) };
+    ctx.epoch.finish_flush(ctx.covered, Error::from_status(status));
 }
 
 #[derive(Debug)]
 pub(crate) struct Endpoint {
     pub(crate) worker: Arc<Worker>,
     pub(crate) handle: ucp_ep_h,
-    epoch: EpochFlush,
+    epoch: Arc<EpochFlush>,
 }
 
 unsafe impl Send for Endpoint {}
@@ -513,181 +518,139 @@ impl Endpoint {
             worker,
             // request_size,
             handle: unsafe { handle.assume_init() },
-            epoch: EpochFlush::default(),
+            epoch: Arc::default(),
         });
         Ok(ep)
     }
 
-    /// Issues one `ucp_ep_flush_nbx` on this endpoint, ticket-tracked like every other op.
-    fn issue_flush(&self) -> UcxRequest {
-        let local = issue_ticketed(None, |user_data| unsafe {
+    /// Issues one `ucp_ep_flush_nbx` on this endpoint covering every op posted so far, and records it in
+    /// `inflight` (the caller holds that lock). Its completion callback publishes the result (see
+    /// [`EpochFlush`]). Returns `true` when the flush finished before returning (nothing was outstanding, or
+    /// it failed immediately): the callback will not run then, so the result is published here and the caller
+    /// must wake the waiters once it has released the lock.
+    fn start_flush(&self, inflight: &mut Option<u64>) -> bool {
+        let covered = self.epoch.posted.load(Ordering::Acquire);
+        let ctx = Box::into_raw(Box::new(EpochFlushCtx {
+            epoch: self.epoch.clone(),
+            covered,
+        }));
+        // Counted before issuing so a completion that fires on another thread right away cannot decrement first.
+        TRACKED_INFLIGHT.fetch_add(1, Ordering::Relaxed);
+        let request = unsafe {
             ucp_ep_flush_nbx(self.handle, &{
                 let mut p: ucp_request_param_t = std::mem::zeroed();
                 p.op_attr_mask = ucp_op_attr_t::UCP_OP_ATTR_FIELD_CALLBACK as u32
                     | ucp_op_attr_t::UCP_OP_ATTR_FIELD_USER_DATA as u32;
-                p.cb.send = Some(completion_cb);
-                p.user_data = user_data;
+                p.cb.send = Some(epoch_flush_cb);
+                p.user_data = ctx.cast();
                 p.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
                 p
             })
-        });
-        UcxRequest::new_pending_local(local, &self.worker, None)
+        };
+        if request.is_null() || !UCS_PTR_IS_PTR(request) {
+            // Finished inline, or failed immediately: per the UCX nbx contract the callback is never invoked,
+            // so reclaim the context here and publish the result ourselves (without the `inflight` lock, which
+            // the caller holds: nothing was recorded in it).
+            drop(unsafe { Box::from_raw(ctx) });
+            TRACKED_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
+            match Error::from_ptr(request) {
+                Ok(()) => {
+                    self.epoch.flushed.fetch_max(covered, Ordering::AcqRel);
+                }
+                Err(e) => *self.epoch.failed.lock() = Some(e),
+            }
+            true
+        } else {
+            *inflight = Some(covered);
+            false
+        }
     }
 
-    /// Non-blocking: is epoch `ew.target` on this endpoint remotely visible yet? Coalesces
-    /// concurrent callers onto a single in-flight `ucp_ep_flush_nbx` (see [`EpochFlush`]).
-    ///
-    /// Only the caller that currently holds driver status (`ew.is_driver`) for the in-flight
-    /// flush polls its `request` directly; everyone else parks on `settled` instead of racing
-    /// to register on the same request's single-slot ticket waker (see [`EpochFlush`]'s doc
-    /// comment -- this used to lose a coalesced caller's wakeup permanently).
+    /// One look at a wait's epoch: `Ok(true)` once it is covered. Otherwise makes sure a flush that will cover it
+    /// is in flight (starting one when none is) and returns `Ok(false)`: the caller then waits for the flush's
+    /// completion callback. An in-flight flush issued before the wait's op was posted does not cover it; the
+    /// next look, after that flush completed, starts the one that does.
+    fn epoch_step(&self, ew: &EpochWait) -> Result<bool, Error> {
+        let epoch = &self.epoch;
+        let covered = |target: u64| epoch.flushed.load(Ordering::Acquire) >= target;
+        if covered(ew.target) {
+            return Ok(true);
+        }
+        if let Some(e) = *epoch.failed.lock() {
+            return Err(e);
+        }
+        let mut inflight = epoch.inflight.lock();
+        // a finishing flush publishes `flushed` before it clears `inflight`, so look again under the lock
+        if covered(ew.target) {
+            return Ok(true);
+        }
+        if inflight.is_none() {
+            let finished = self.start_flush(&mut inflight);
+            drop(inflight);
+            if finished {
+                epoch.settled.notify(usize::MAX);
+                if let Some(e) = *epoch.failed.lock() {
+                    return Err(e);
+                }
+                return Ok(covered(ew.target));
+            }
+        }
+        Ok(false)
+    }
+
+    /// Non-blocking: is epoch `ew.target` on this endpoint remotely visible yet? Shares the in-flight
+    /// `ucp_ep_flush_nbx` with every other waiter (see [`EpochFlush`]) and parks on `settled`, which the flush's
+    /// completion callback notifies. Each poll also takes one try-lock progress pass over the worker, like
+    /// [`UcxRequest::poll_wait`]: nothing else is guaranteed to progress it.
     fn poll_wait_epoch(
         &self,
         ew: &mut EpochWait,
         cx: &mut std::task::Context<'_>,
     ) -> Poll<Result<(), Error>> {
-        let target = ew.target;
         loop {
-            // A wait that owns the in-flight flush must drive it to completion even if a
-            // different flush already raised `flushed` past `target`: returning early would
-            // orphan the registered flush, and everyone parked behind it would never wake.
-            if !ew.is_driver && self.epoch.flushed.load(Ordering::Acquire) >= target {
-                return Poll::Ready(Ok(()));
+            // Listen BEFORE looking: a flush that completes after this point notifies the listener, so whatever the
+            // look finds (nothing in flight, or a flush that does not cover this wait and so has to be followed by a
+            // new one) cannot go stale unnoticed. Looking first and listening second loses the notification of a
+            // flush that completes in between, and the wait then sleeps with nothing in flight to wake it.
+            let mut listener = match ew.listener.take() {
+                Some(l) => l,
+                None => self.epoch.settled.listen(),
+            };
+            match self.epoch_step(ew) {
+                Ok(true) => return Poll::Ready(Ok(())),
+                Ok(false) => {}
+                Err(e) => return Poll::Ready(Err(e)),
             }
-            if ew.is_driver {
-                let mut inflight = self.epoch.inflight.lock();
-                let flush = inflight
-                    .as_mut()
-                    .expect("driver's own InFlightFlush missing from EpochFlush::inflight");
-                let flush_target = flush.target;
-                match flush.request.poll_wait(cx) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(res) => {
-                        // Publish `flushed` BEFORE clearing `inflight`: a waiter that sees
-                        // `inflight == None` must also see the flush's coverage, otherwise it
-                        // starts a redundant flush that the finishing driver then orphans.
-                        if res.is_ok() {
-                            self.epoch.flushed.fetch_max(flush_target, Ordering::AcqRel);
-                        }
-                        inflight.take();
-                        drop(inflight);
-                        ew.is_driver = false;
-                        // Wake every coalesced non-driver waiter so they recheck `flushed`
-                        // (whether or not this particular flush satisfies their own target).
-                        self.epoch.settled.notify(usize::MAX);
-                        match res {
-                            Ok(()) => {
-                                // loop back: this flush may not have covered `target` if more
-                                // ops were posted after it was issued -- re-check and possibly
-                                // become driver of a new one.
-                            }
-                            Err(e) => return Poll::Ready(Err(e)),
-                        }
+            let acquired = self.worker.try_progress(32);
+            if self.epoch.flushed.load(Ordering::Acquire) >= ew.target
+                || self.epoch.failed.lock().is_some()
+            {
+                continue;
+            }
+            match Pin::new(&mut listener).poll(cx) {
+                Poll::Ready(()) => continue, // notified: look again
+                Poll::Pending => {
+                    ew.listener = Some(listener);
+                    // as in `poll_wait`: when another thread holds the progress lock, hedge with a self-rewake
+                    if !acquired {
+                        cx.waker().wake_by_ref();
                     }
-                }
-            } else {
-                let mut inflight = self.epoch.inflight.lock();
-                if self.epoch.flushed.load(Ordering::Acquire) >= target {
-                    return Poll::Ready(Ok(()));
-                }
-                if inflight.is_none() {
-                    let s = self.epoch.posted.load(Ordering::Acquire);
-                    let request = self.issue_flush();
-                    *inflight = Some(InFlightFlush { target: s, request, blocking: ew.blocking });
-                    ew.is_driver = true;
-                    continue; // re-enter the loop and drive it via the `ew.is_driver` branch
-                }
-                // Someone else already owns the in-flight flush's ticket registration -- do
-                // not touch `flush.request` ourselves. Park on the broadcast instead.
-                //
-                // The listener MUST be registered while `inflight` is still locked: the
-                // driver clears `inflight` under this same lock before it notifies, so a
-                // listener created after dropping the lock can miss that notification
-                // entirely and then sleep with no flush left in flight to wake it.
-                //
-                // Reuse the listener from a previous poll of this same wait so its waker
-                // registration survives between polls (see `EpochWait::listener`).
-                let mut listener = match ew.listener.take() {
-                    Some(l) => l,
-                    None => self.epoch.settled.listen(),
-                };
-                drop(inflight);
-                // Listen-then-recheck: catch a `settled` notification that landed between our
-                // check above and this registration.
-                if self.epoch.flushed.load(Ordering::Acquire) >= target {
-                    return Poll::Ready(Ok(()));
-                }
-                match Pin::new(&mut listener).poll(cx) {
-                    Poll::Ready(()) => continue, // notified -- recheck at the top of the loop
-                    Poll::Pending => {
-                        ew.listener = Some(listener);
-                        return Poll::Pending;
-                    }
+                    return Poll::Pending;
                 }
             }
         }
     }
 
-    /// Blocking twin of [`Endpoint::poll_wait_epoch`]: spins with a no-op waker, exactly like
-    /// [`UcxRequest::wait`] does for local completion.
-    ///
-    /// A blocking waiter may park behind a flush driven by another blocking thread (that thread spins until the flush
-    /// completes), but not behind one driven from an async task: that flush only advances when the executor polls the task,
-    /// and under the single-thread executor the thread spinning here is the only thread that could. The waiter then issues
-    /// and drives a flush of its own (a flush covers every op posted before it was issued, so it satisfies `target` just as
-    /// the task's flush would).
+    /// Blocking twin of [`Endpoint::poll_wait_epoch`]: looks, then takes a blocking progress pass (the flush's
+    /// completion callback runs inside it), until the epoch is covered. A real blocking pass rather than the
+    /// try-lock of the async path: a pure try-lock-and-spin loop has no anti-starvation guarantee under heavy
+    /// contention (see `Worker::progress_blocking`'s doc comment for the livelock this caused in a real np=4 run).
     fn wait_epoch(&self, ew: &mut EpochWait) -> Result<(), Error> {
-        ew.blocking = true;
-        let noop_waker = Waker::noop();
-        let mut cx = std::task::Context::from_waker(noop_waker);
         loop {
-            if !ew.is_driver {
-                if self.epoch.flushed.load(Ordering::Acquire) >= ew.target {
-                    return Ok(());
-                }
-                let task_driven = self
-                    .epoch
-                    .inflight
-                    .lock()
-                    .as_ref()
-                    .is_some_and(|flush| !flush.blocking);
-                if task_driven {
-                    self.flush_privately()?;
-                    continue;
-                }
+            if self.epoch_step(ew)? {
+                return Ok(());
             }
-            match self.poll_wait_epoch(ew, &mut cx) {
-                Poll::Ready(res) => return res,
-                // This is a blocking wait loop, so take a real blocking progress pass here
-                // rather than relying on the inner `poll_wait`'s try-lock -- a pure
-                // try-lock-and-spin loop has no anti-starvation guarantee under heavy
-                // contention (see `Worker::progress_blocking`'s doc comment for the livelock
-                // this caused in a real np=4 correctness run).
-                Poll::Pending => self.worker.progress_blocking(32),
-            }
-        }
-    }
-
-    /// Issues a flush that is not shared with any other waiter and spins it to completion, then publishes the epoch it
-    /// covered. Only [`Endpoint::wait_epoch`] uses it, when the shared flush is owned by an async task.
-    fn flush_privately(&self) -> Result<(), Error> {
-        // read before the flush is issued, like the driver does: every op with epoch <= s was posted already
-        let covered = self.epoch.posted.load(Ordering::Acquire);
-        let mut request = self.issue_flush();
-        let noop_waker = Waker::noop();
-        let mut cx = std::task::Context::from_waker(noop_waker);
-        loop {
-            match request.poll_wait(&mut cx) {
-                Poll::Ready(res) => {
-                    if res.is_ok() {
-                        self.epoch.flushed.fetch_max(covered, Ordering::AcqRel);
-                        // waiters parked behind another flush recheck `flushed`
-                        self.epoch.settled.notify(usize::MAX);
-                    }
-                    return res;
-                }
-                Poll::Pending => self.worker.progress_blocking(32),
-            }
+            self.worker.progress_blocking(32);
         }
     }
 
@@ -793,8 +756,6 @@ impl Endpoint {
             Some(EpochWait {
                 endpoint: self.clone(),
                 target,
-                is_driver: false,
-                blocking: false,
                 listener: None,
             }),
         ))
@@ -959,8 +920,6 @@ impl Endpoint {
             Some(EpochWait {
                 endpoint: self.clone(),
                 target,
-                is_driver: false,
-                blocking: false,
                 listener: None,
             })
         } else {
@@ -1056,8 +1015,6 @@ impl Endpoint {
             Some(EpochWait {
                 endpoint: self.clone(),
                 target,
-                is_driver: false,
-                blocking: false,
                 listener: None,
             })
         } else {
