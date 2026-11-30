@@ -9,10 +9,7 @@ use crate::{
 
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::Arc;
 #[derive(Debug)]
 pub(crate) struct LocalAlloc {
     pub(crate) ptr: *mut u8,
@@ -76,8 +73,6 @@ pub(crate) struct LocalComm {
     pub(crate) my_pe: usize,
     pub(crate) allocs: Arc<Mutex<HashMap<usize, Arc<LocalAlloc>>>>,
     pub(crate) heap_allocs: Arc<Mutex<HashMap<usize, Arc<LocalAlloc>>>>,
-    pub(crate) put_amt: Arc<AtomicUsize>,
-    pub(crate) get_amt: Arc<AtomicUsize>,
 }
 
 impl LocalComm {
@@ -87,8 +82,6 @@ impl LocalComm {
             my_pe: 0,
             allocs: Arc::new(Mutex::new(HashMap::new())),
             heap_allocs: Arc::new(Mutex::new(HashMap::new())),
-            put_amt: Arc::new(AtomicUsize::new(0)),
-            get_amt: Arc::new(AtomicUsize::new(0)),
         }
     }
 }
@@ -119,10 +112,6 @@ impl CommInfo for LocalComm {
     }
     fn atomic_op_avail<T: 'static>(&self, _op: AtomicOp<T>) -> bool {
         atomic_type_supported::<T>()
-    }
-    fn MB_sent(&self) -> f64 {
-        (self.put_amt.load(Ordering::SeqCst) + self.get_amt.load(Ordering::SeqCst)) as f64
-            / 1_000_000.0
     }
 
     fn collective_avail<T: 'static>(&self, _op: CollectiveOpKind) -> bool {

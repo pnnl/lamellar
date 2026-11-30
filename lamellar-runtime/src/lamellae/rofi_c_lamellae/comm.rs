@@ -23,10 +23,8 @@ pub(crate) struct RofiCComm {
     _init: AtomicBool,
     pub(crate) num_pes: usize,
     pub(crate) my_pe: usize,
-    pub(crate) put_amt: Arc<AtomicUsize>,
     #[expect(dead_code)]
     pub(crate) put_cnt: Arc<AtomicUsize>,
-    pub(crate) get_amt: Arc<AtomicUsize>,
     #[expect(dead_code)]
     pub(crate) get_cnt: Arc<AtomicUsize>,
 }
@@ -64,9 +62,7 @@ impl RofiCComm {
             _init: AtomicBool::new(true),
             num_pes,
             my_pe: rofi_c.my_pe,
-            put_amt: Arc::new(AtomicUsize::new(0)),
             put_cnt: Arc::new(AtomicUsize::new(0)),
-            get_amt: Arc::new(AtomicUsize::new(0)),
             get_cnt: Arc::new(AtomicUsize::new(0)),
         };
         rofi_c_comm
@@ -104,10 +100,6 @@ impl CommInfo for RofiCComm {
     }
     fn backend(&self) -> Backend {
         Backend::RofiC
-    }
-    fn MB_sent(&self) -> f64 {
-        (self.put_amt.load(Ordering::SeqCst) + self.get_amt.load(Ordering::SeqCst)) as f64
-            / 1_000_000.0
     }
     fn atomic_avail<T: 'static>(&self) -> bool
     where

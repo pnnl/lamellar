@@ -24,9 +24,7 @@ pub(crate) struct LibfabricSafeBasicComm {
     _init: AtomicBool,
     pub(crate) num_pes: usize,
     pub(crate) my_pe: usize,
-    pub(crate) put_amt: Arc<AtomicUsize>,
     // pub(crate) put_cnt: Arc<AtomicUsize>,
-    pub(crate) get_amt: Arc<AtomicUsize>,
     // pub(crate) get_cnt: Arc<AtomicUsize>,
 }
 
@@ -67,9 +65,7 @@ impl LibfabricSafeBasicComm {
             _init: AtomicBool::new(true),
             num_pes: num_pes,
             my_pe: ofi.my_pe,
-            put_amt: Arc::new(AtomicUsize::new(0)),
             // put_cnt: Arc::new(AtomicUsize::new(0)),
-            get_amt: Arc::new(AtomicUsize::new(0)),
             // get_cnt: Arc::new(AtomicUsize::new(0)),
         }
     }
@@ -133,10 +129,6 @@ impl CommInfo for LibfabricSafeBasicComm {
     }
     fn atomic_op_avail<T: 'static>(&self, op: AtomicOp<T>) -> bool {
         self.ofi.atomic_op_avail::<T>(op)
-    }
-    fn MB_sent(&self) -> f64 {
-        (self.put_amt.load(Ordering::SeqCst) + self.get_amt.load(Ordering::SeqCst)) as f64
-            / 1_000_000.0
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {
         self.ofi.collective_avail::<T>(op)

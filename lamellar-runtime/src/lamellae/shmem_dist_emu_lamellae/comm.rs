@@ -20,7 +20,6 @@ use pmi::pmi::{Pmi, PmiBuilder};
 use parking_lot::RwLock;
 
 use std::env;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tracing::trace;
 
@@ -31,8 +30,6 @@ pub(crate) struct ShmemDistEmuComm {
     _init: AtomicBool,
     pub(crate) num_pes: usize,
     pub(crate) my_pe: usize,
-    pub(crate) put_amt: Arc<AtomicUsize>,
-    pub(crate) get_amt: Arc<AtomicUsize>,
     pub(crate) allocator: ShmemDistEmuAllocator,
 }
 
@@ -91,8 +88,6 @@ impl ShmemDistEmuComm {
             _init: AtomicBool::new(true),
             num_pes: num_pes,
             my_pe: my_pe,
-            put_amt: Arc::new(AtomicUsize::new(0)),
-            get_amt: Arc::new(AtomicUsize::new(0)),
             allocator: allocator,
         };
         shmem.runtime_allocs.write()[0]
@@ -149,10 +144,6 @@ impl CommInfo for ShmemDistEmuComm {
     }
     fn atomic_op_avail<T: 'static>(&self, _op: AtomicOp<T>) -> bool {
         atomic_type_supported::<T>()
-    }
-    fn MB_sent(&self) -> f64 {
-        (self.put_amt.load(Ordering::SeqCst) + self.get_amt.load(Ordering::SeqCst)) as f64
-            / 1_000_000.0
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {
         match op {

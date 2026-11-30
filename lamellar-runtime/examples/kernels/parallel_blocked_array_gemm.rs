@@ -186,11 +186,10 @@ fn main() {
     if my_pe == 0 {
         println!("Elapsed: {:?}", elapsed);
         println!(
-            "blksize: {:?} elapsed {:?} Gflops: {:?} MBsend: {:?}",
+            "blksize: {:?} elapsed {:?} Gflops: {:?}",
             blocksize,
             elapsed,
-            num_gops / elapsed,
-            world.MB_sent()
+            num_gops / elapsed
         );
     }
 }

@@ -224,30 +224,6 @@ impl LamellarWorld {
         self.num_pes
     }
 
-    // #[doc(hidden)]
-    #[expect(non_snake_case)]
-    // //#[tracing::instrument(skip_all, level = "debug")]
-    /// Returns the total megabytes sent by this PE across all active lamellae backends.
-    ///
-    /// This is primarily useful for measuring communication overhead during development and profiling.
-    /// Only the value from the first registered backend is currently returned.
-    ///
-    /// # Examples
-    ///```
-    /// use lamellar::LamellarWorldBuilder;
-    ///
-    /// let world = LamellarWorldBuilder::new().build();
-    /// let mb_sent = world.MB_sent();
-    /// println!("MB sent: {}", mb_sent);
-    ///```
-    pub fn MB_sent(&self) -> f64 {
-        let mut sent = vec![];
-        for (_backend, lamellae) in LAMELLAES.read().iter() {
-            sent.push(lamellae.comm().MB_sent());
-        }
-        sent[0]
-    }
-
     #[doc(alias = "Collective")]
     /// Create a team containing any number of pe's from the world using the provided LamellarArch (layout)
     ///

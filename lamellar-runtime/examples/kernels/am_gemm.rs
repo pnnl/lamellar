@@ -201,7 +201,6 @@ fn main() {
     if my_pe == 0 {
         println!("starting");
     }
-    let mut tot_mb = 0.0f64;
     // for bs in [2000, 1000, 500].iter() {
     for bs in [elem_per_pe, elem_per_pe / 2, elem_per_pe / 4].iter() {
         let block_size = *bs;
@@ -255,13 +254,10 @@ fn main() {
         let elapsed = start.elapsed().as_secs_f64();
         if my_pe == 0 {
             println!(
-                "blocksize {:?} elapsed {:?} Gflops: {:?} MB: {:?} ({:?}, {:?}) tasks {:?}",
+                "blocksize {:?} elapsed {:?} Gflops: {:?} tasks {:?}",
                 block_size,
                 elapsed,
                 num_gops / elapsed,
-                world.MB_sent() - tot_mb,
-                world.MB_sent(),
-                tot_mb,
                 tasks
             );
         }
@@ -278,6 +274,5 @@ fn main() {
         //     }
         //     world.barrier();
         // }
-        tot_mb = world.MB_sent();
     }
 }

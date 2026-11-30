@@ -59,8 +59,6 @@ fn main() {
         for i in 0..num_bytes {
             _data.push(i as u8);
         }
-
-        let old: f64 = world.MB_sent();
         let mut sum = 0;
         let mut cnt = 0;
         let mut exp = 20;
@@ -93,11 +91,10 @@ fn main() {
         world.wait_all();
         world.barrier();
         let cur_t = timer.elapsed().as_secs_f64();
-        let cur: f64 = world.MB_sent();
         if my_pe == 0 {
             println!(
                 "tx_size: {:?}B num_tx: {:?} num_bytes: {:?}MB time: {:?} (issue time: {:?})
-                throughput (avg): {:?}MB/s (cuml): {:?}MB/s total_bytes (w/ overhead) {:?}MB throughput (w/ overhead){:?} latency: {:?}us",
+                throughput (avg): {:?}MB/s (cuml): {:?}MB/s latency: {:?}us",
                 num_bytes, //transfer size
                 cnt,  //num transfers
                 sum as f64/ 1048576.0,
@@ -105,8 +102,6 @@ fn main() {
                 sub_time,
                 (sum as f64 / 1048576.0) / cur_t, // throughput of user payload
                 ((sum*(num_pes-1) as u64) as f64 / 1048576.0) / cur_t,
-                cur - old, //total bytes sent including overhead
-                (cur - old) as f64 / cur_t, //throughput including overhead
                 (cur_t/cnt as f64) * 1_000_000 as f64 ,
             );
             bws.push((sum as f64 / 1048576.0) / cur_t);

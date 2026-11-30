@@ -23,8 +23,6 @@ pub(crate) struct UcxComm {
     _init: AtomicBool,
     pub(crate) num_pes: usize,
     pub(crate) my_pe: usize,
-    pub(crate) put_amt: Arc<AtomicUsize>,
-    pub(crate) get_amt: Arc<AtomicUsize>,
 }
 
 pub(crate) static HEAP_SIZE: AtomicUsize = AtomicUsize::new(4 * 1024 * 1024 * 1024);
@@ -61,9 +59,7 @@ impl UcxComm {
             _init: AtomicBool::new(true),
             num_pes: num_pes,
             my_pe: ucx.my_pe,
-            put_amt: Arc::new(AtomicUsize::new(0)),
             // put_cnt: Arc::new(AtomicUsize::new(0)),
-            get_amt: Arc::new(AtomicUsize::new(0)),
             // get_cnt: Arc::new(AtomicUsize::new(0)),
         };
         ucx_basic_comm.runtime_allocs.write()[0]
@@ -117,10 +113,6 @@ impl CommInfo for UcxComm {
     }
     fn atomic_domain(&self) -> crate::lamellae::AtomicDomain {
         crate::lamellae::ucx_atomic_domain()
-    }
-    fn MB_sent(&self) -> f64 {
-        (self.put_amt.load(Ordering::SeqCst) + self.get_amt.load(Ordering::SeqCst)) as f64
-            / 1_000_000.0
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {
         let avail = self.ucx.collective_avail::<T>(op);
