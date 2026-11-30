@@ -528,7 +528,12 @@ impl CommGroup {
     /// resync could strand waiters: an op completing before its own `fetch_add` lets another
     /// thread's `fetch_max` lift `cnt` to the counter, and the late `fetch_add` then pushes
     /// `cnt` one past anything the counter will ever reach.
-    fn post_put_inject<F>(&self, mut fun: F)
+    ///
+    /// With `blocking` the call returns only once the target has applied the op (the put counter reached this
+    /// op), exactly like [`Self::post_put`]: a blocking write or atomic that returned earlier would let later
+    /// operations by this PE, and by same-node peers that update the word directly with CPU atomics, be
+    /// overwritten when the target finally applies the late op.
+    fn post_put_inject<F>(&self, blocking: bool, mut fun: F)
     where
         F: FnMut() -> isize,
     {
@@ -545,6 +550,10 @@ impl CommGroup {
             } else {
                 panic!("Error posting put: {}", ret);
             }
+        }
+        if blocking {
+            // same wait as `post_put`: through wait_for_cntr, never a raw counter read
+            self.wait_for_cntr(&self.put_cnt, self.put_cntr, "tx");
         }
     }
 
@@ -3538,7 +3547,7 @@ impl LibfabricAlloc {
                 pe,
                 remote_dst_addr
             );
-            cg.post_put_inject(|| unsafe {
+            cg.post_put_inject(blocking, || unsafe {
                 libfabric_sys::inlined_fi_inject_write(
                     cg.ep,
                     src_addr.as_ptr().cast(),
@@ -4019,9 +4028,9 @@ impl LibfabricAlloc {
         pe: usize,
         offset: usize,
         op: &mut AtomicOp<T>,
-        // fi_inject_atomic (below) never generates a completion, so there's nothing
-        // for `blocking` to wait on here -- see post_put_inject's doc comment.
-        _blocking: bool,
+        // fi_inject_atomic (below) generates no CQ entry, but the put counter still counts it, so a blocking
+        // atomic waits on that counter -- see post_put_inject's doc comment.
+        blocking: bool,
     ) {
         #[cfg(feature = "enable-on-node-shmem")]
         {
@@ -4065,7 +4074,7 @@ impl LibfabricAlloc {
         let cg = &self.ofi.comm_group;
         let data_type = rust_type_to_fi_type::<T>().expect("Unsupported type for atomic operation");
         let op = atomic_op_to_fi_atomic_op(op);
-        cg.post_put_inject(|| unsafe {
+        cg.post_put_inject(blocking, || unsafe {
             libfabric_sys::inlined_fi_inject_atomic(
                 cg.ep,
                 buf.as_ptr().cast(),
