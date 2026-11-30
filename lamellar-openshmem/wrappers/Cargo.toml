@@ -12,7 +12,7 @@ default = []
 bundled-prrte = ["dep:prrte-sys"]
 
 [build-dependencies]
-prrte-sys = { version = "0.1.0", features = ["prrte-src", "vendored-libevent", "vendored-pmix"], optional = true }
+prrte-sys = { version = "0.1.2", features = ["prrte-src", "vendored-libevent", "vendored-pmix"], optional = true }
 
 # Resolve the PRRTE/PMIx crates from this monorepo, as the shim does (only used with bundled-prrte).
 [patch.crates-io]

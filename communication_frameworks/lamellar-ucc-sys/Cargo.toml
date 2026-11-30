@@ -16,7 +16,7 @@ links = "ucc"
 
 
 [dependencies]
-lamellar-ucx-sys = { version = "0.1.0" }
+lamellar-ucx-sys = { version = "0.1.1" }
 [build-dependencies]
 autotools = "0.2.7"
 bindgen = "0.72.1"

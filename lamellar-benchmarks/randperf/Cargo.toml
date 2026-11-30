@@ -21,10 +21,10 @@ libevent-sys = { version = "0.4", features = [
     "openssl_bundled",
     "threading",
 ] }
-libfabric-sys = { version = "0.1.0", package = "lamellar-libfabric-sys" }
-pmix-sys = { version = "0.1.0", features = ["vendored"] }
-prrte-sys = { version = "0.1.0", features = ["vendored"] }
-lamellar-ucx-sys = { version = "0.1.0" }
+libfabric-sys = { version = "0.1.2", package = "lamellar-libfabric-sys" }
+pmix-sys = { version = "0.1.2", features = ["vendored"] }
+prrte-sys = { version = "0.1.2", features = ["vendored"] }
+lamellar-ucx-sys = { version = "0.1.1" }
 
 bindgen = "0.72.1"
 subprocess = "0.1.18"

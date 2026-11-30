@@ -15,7 +15,7 @@ edition = "2024"
 rust-version = "1.100"
 
 [workspace.dependencies]
-lamellar = { version = "0.8.0", features = [
+lamellar = { version = "1.0.0-rc.1", features = [
     "enable-ucx-basic",
     "enable-ucx",
     "enable-libfabric-safe-basic",

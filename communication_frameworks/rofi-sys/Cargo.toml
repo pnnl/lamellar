@@ -21,8 +21,8 @@ links = "rofi"
 # pmix-sys = { path = "../../process_management/pmix-sys", features = [
 #     "vendored",
 # ] }
-libfabric-sys = { package = "lamellar-libfabric-sys", version = "0.1.0" }
-pmix-sys = { version = "0.1.0", optional = true }
+libfabric-sys = { package = "lamellar-libfabric-sys", version = "0.1.2" }
+pmix-sys = { version = "0.1.2", optional = true }
 
 [build-dependencies]
 bindgen = "0.72.1"

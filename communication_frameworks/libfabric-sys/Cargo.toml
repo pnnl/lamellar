@@ -1,6 +1,6 @@
 [package]
 name = "lamellar-libfabric-sys"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.100"
 links = "ofi"
@@ -19,7 +19,7 @@ name = "libfabric_sys"
 
 [build-dependencies]
 bindgen = "0.72.1"
-libfabric-src = { package = "lamellar-libfabric-src", version = "0.1.0" }
+libfabric-src = { package = "lamellar-libfabric-src", version = "0.1.2" }
 
 [features]
 shared = ["libfabric-src/shared"]
