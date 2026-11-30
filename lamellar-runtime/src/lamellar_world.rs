@@ -458,6 +458,26 @@ impl Clone for LamellarWorld {
     }
 }
 
+/// Ends the process after a panic that left the world unusable (see `LAMELLAR_PANIC_ABORT`): status 101, the code a Rust
+/// program that panics in `main` exits with, after flushing what this PE printed. The launcher ends the other PEs.
+fn exit_after_panic(my_pe: usize, why: &str) -> ! {
+    use std::io::Write;
+    println!(
+        "[PE {my_pe}] exiting: {why} (set LAMELLAR_PANIC_ABORT=0 to keep running and shut down collectively instead)"
+    );
+    let _ = std::io::stdout().flush();
+    let _ = std::io::stderr().flush();
+    std::process::exit(101)
+}
+
+/// Whether the current thread is one the runtime itself created (an executor's worker): nobody can catch a panic on it, so
+/// the process cannot continue after one.
+fn on_runtime_thread() -> bool {
+    std::thread::current().name().is_some_and(|name| {
+        matches!(name, "worker_thread" | "lamellar_worker") || name.starts_with("tokio-runtime-worker")
+    })
+}
+
 impl Drop for LamellarWorld {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn drop(&mut self) {
@@ -465,6 +485,12 @@ impl Drop for LamellarWorld {
         let cnt = self.ref_cnt.fetch_sub(1, Ordering::SeqCst);
         if cnt == 1 {
             debug!("Dropping LamellarWorld");
+            // A panic is unwinding past the world: the PEs may be at different points, so the collective shutdown below could
+            // wait forever for peers that are not coming. Leave instead; the launcher ends the job when this process exits
+            // with a failure status.
+            if std::thread::panicking() && crate::env_var::panic_abort() {
+                exit_after_panic(self.my_pe, "the program panicked");
+            }
             if self.team.panic.load(Ordering::SeqCst) < 2 {
                 self.team.barrier();
                 self.team.wait_all();
@@ -888,7 +914,7 @@ impl LamellarWorldBuilder {
             // for p in panics.lock().iter(){
             //     println!("{p}");
             // }
-            println!("{panic_info}");
+            println!("[PE {my_pe}] {panic_info}");
             println!("{backtrace:#?}");
 
             let mut shutdown = false;
@@ -908,6 +934,11 @@ impl LamellarWorldBuilder {
             }
             if !shutdown {
                 println!("unable to shutdown Lamellar Runtime gracefully");
+            }
+            // a panic on a thread the runtime owns (an executor worker, where active messages run) cannot be caught by
+            // anything, and the PE cannot finish its part of the job: end the process so the launcher ends the job
+            if crate::env_var::panic_abort() && on_runtime_thread() {
+                exit_after_panic(my_pe, "a Lamellar runtime thread panicked");
             }
 
             // if let Some(rt) = weak_rt.upgrade() {

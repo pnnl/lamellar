@@ -69,6 +69,7 @@
 //! - `LAMELLAR_BLOCKING_CALL_WARNING` - flag used to print warnings when users call barriers on worker threads. Default: true
 //! - `LAMELLAR_DROPPED_UNUSED_HANDLE_WARNING` - flag used to print warnings when users drop active message handles without awaiting, spawning, or blocking on them. Default:
 //! - `LAMELLAR_UNSPAWNED_TASK_WARNING` - flag used to print warnings when users attempt to call wait_all while there are tasks that have not been spawned. Default: true
+//! - `LAMELLAR_PANIC_ABORT` - flag: when a panic escapes a PE (its `main` unwinds past the world, or a runtime thread panics) exit the process at once with status 101, so the launcher ends the whole job, instead of waiting in the collective shutdown for PEs that never arrive. Default: true
 //! - `LAMELLAR_BARRIER_DISSEMINATION_FACTOR` - (Experimental) The dissemination factor for the n-way barrier, default: 2
 //! - `LAMELLAR_BATCH_OP_THREADS` - the number of threads used to initiate batched operations, defaults to 1/2 LAMELLAR_THREADS (it was 1/4, which left a single task packing a whole batch at 4 threads per PE)
 //! - `LAMELLAR_ARRAY_INDEX_SIZE` - specify static or dynamic array index size
@@ -405,6 +406,11 @@ pub(crate) fn blocking_call_warning() -> Option<bool> {
         .or(config().blocking_call_warning)
 }
 
+/// `LAMELLAR_PANIC_ABORT` (default on): a panic that escapes a PE ends the process at once, see [`Config::panic_abort`].
+pub(crate) fn panic_abort() -> bool {
+    config().panic_abort.unwrap_or(true)
+}
+
 /// `LAMELLAR_SHMEM_EXTERNAL`, or the flag set with `LamellarWorldBuilder::with_shmem_external`.
 pub(crate) fn shmem_external() -> bool {
     OVERRIDES
@@ -497,6 +503,12 @@ pub struct Config {
     /// flag used to print warnings when users attempt to call wait_all while there are tasks that have not been spawned. Default: true
     #[serde(deserialize_with = "deserialize_bool_or_int_to_bool", default)]
     pub unspawned_task_warning: Option<bool>,
+
+    /// When a panic escapes a PE (its `main` unwinds past the world, or a runtime thread panics) the process exits at once with status 101,
+    /// so the launcher ends the whole job. Without it the panicking PE waits in the world's collective shutdown for peers that may be
+    /// somewhere else, and the job hangs until the launcher's timeout. Default: true
+    #[serde(deserialize_with = "deserialize_bool_or_int_to_bool", default)]
+    pub panic_abort: Option<bool>,
 
     /// The lamellae backend to use
     /// rofi -- multi pe distributed execution, default if rofi feature is turned on

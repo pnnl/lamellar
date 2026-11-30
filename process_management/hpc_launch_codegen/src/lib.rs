@@ -223,6 +223,11 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                 if !has_flag(&prterun_args, &["--cpu-bind"]) {
                     prterun_args.push("--cpu-bind=none".to_string());
                 }
+                // End the whole job as soon as one PE exits with a failure status (what a panic does): by default `srun` lets the
+                // other tasks run on, and they would wait for the PE that is gone.
+                if !has_flag(&prterun_args, &["--kill-on-bad-exit"]) {
+                    prterun_args.push("--kill-on-bad-exit=1".to_string());
+                }
             }
         },
         Launcher::Prterun => quote! {

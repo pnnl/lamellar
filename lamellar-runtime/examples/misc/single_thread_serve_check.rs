@@ -22,6 +22,7 @@
 ///   darc_in_collective  a Darc's last remote reference is dropped by a message while the PE waits in a collective
 ///   into_atomic     collective array conversion (allocates the new array)
 ///   array_drop, region_drop, darc_drop, team_destroy   dropping the object is the collective step
+///   panic_one_pe, panic_in_am   end in a deliberate panic on PE 1 (needs 2 or more PEs): the job must end, not hang
 ///   all             every scenario above in turn (each one gets its own check)
 /// Exit status 0 and `PASSED` on every PE when no hang occurs; a hang shows up as the launcher's timeout.
 use lamellar::ActiveMessaging;
@@ -99,6 +100,17 @@ struct CarryDarc {
 #[lamellar::am]
 impl LamellarAM for CarryDarc {
     async fn exec(self) {}
+}
+
+/// An active message that panics: with `panic_in_am` it makes PE 1 panic on a runtime thread.
+#[lamellar::AmData(Debug, Clone)]
+struct PanicAm {}
+
+#[lamellar::am]
+impl LamellarAM for PanicAm {
+    async fn exec(self) {
+        panic!("deliberate panic in an active message on PE {}", lamellar::current_pe);
+    }
 }
 
 fn collective(world: &LamellarWorld, scenario: &str, state: State) {
@@ -215,6 +227,27 @@ fn main() {
     if world.num_pes() < 2 {
         println!("single_thread_serve_check needs at least 2 PEs");
         return;
+    }
+    // Scenarios that end in a panic on ONE PE, to see the job end instead of hang. The exit status is non-zero and the
+    // launcher ends the other PEs: they are not part of `all`.
+    match scenario.as_str() {
+        "panic_one_pe" => {
+            world.barrier();
+            if world.my_pe() == 1 {
+                panic!("deliberate panic in main on PE 1");
+            }
+            world.barrier(); // the other PEs wait here for PE 1
+            return;
+        }
+        "panic_in_am" => {
+            world.barrier();
+            if world.my_pe() == 0 {
+                world.exec_am_pe(1, PanicAm {}).block();
+            }
+            world.barrier();
+            return;
+        }
+        _ => {}
     }
     if scenario == "all" {
         for s in ALL {
