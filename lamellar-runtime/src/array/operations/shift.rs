@@ -14,7 +14,6 @@ use super::handle::{
 )]
 pub trait ElementShiftOps: std::ops::ShlAssign + std::ops::ShrAssign + Dist + Sized {}
 
-// //#[doc(hidden)]
 // impl<T> ElementShiftOps for T where T: std::ops::ShlAssign + std::ops::ShrAssign + Dist //+ AmDist,,,
 // {
 // }
@@ -688,8 +687,7 @@ pub trait UnsafeShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
     }
 }
 
-#[doc(hidden)]
-pub trait LocalShiftOps<T: Dist + ElementShiftOps> {
+pub(crate) trait LocalShiftOps<T: Dist + ElementShiftOps> {
     fn local_shl(&mut self, idx_vals: impl Iterator<Item = (usize, T)>) {
         self.local_fetch_shl(idx_vals, false);
     }

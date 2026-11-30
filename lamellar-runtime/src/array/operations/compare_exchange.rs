@@ -744,8 +744,7 @@ pub trait UnsafeCompareExchangeEpsilonOps<T: ElementComparePartialEqOps>:
     }
 }
 
-#[doc(hidden)]
-pub trait LocalCompareExchangeOps<T: ElementCompareEqOps> {
+pub(crate) trait LocalCompareExchangeOps<T: ElementCompareEqOps> {
     fn local_compare_exchange(
         &mut self,
         idx_vals: impl Iterator<Item = (usize, T)>,
@@ -802,8 +801,7 @@ impl<T: ElementCompareEqOps> LocalCompareExchangeOps<T> for &mut [T] {
     }
 }
 
-#[doc(hidden)]
-pub trait LocalCompareExchangeOpsEpsilon<T: ElementComparePartialEqOps> {
+pub(crate) trait LocalCompareExchangeOpsEpsilon<T: ElementComparePartialEqOps> {
     fn local_compare_exchange_epsilon(
         &mut self,
         idx_vals: impl Iterator<Item = (usize, T)>,

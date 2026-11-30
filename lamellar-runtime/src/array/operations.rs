@@ -18,25 +18,32 @@ pub use handle::{
     ArrayBatchOpHandle, ArrayFetchBatchOpHandle, ArrayOpHandle, ArrayResultBatchOpHandle,
 };
 pub(crate) mod access;
-pub use access::{AccessOps, LocalAccessOps, UnsafeAccessOps};
+pub use access::{AccessOps, UnsafeAccessOps};
 pub(crate) mod arithmetic;
 pub use arithmetic::{
-    ArithmeticOps, ElementArithmeticOps, LocalArithmeticOps, UnsafeArithmeticOps,
+    ArithmeticOps, ElementArithmeticOps, UnsafeArithmeticOps,
 };
 pub(crate) mod bitwise;
-pub use bitwise::{BitWiseOps, ElementBitWiseOps, LocalBitWiseOps, UnsafeBitWiseOps};
+pub use bitwise::{BitWiseOps, ElementBitWiseOps, UnsafeBitWiseOps};
 pub(crate) mod compare_exchange;
 pub use compare_exchange::{
-    CompareExchangeEpsilonOps, CompareExchangeOps, ElementCompareEqOps, ElementComparePartialEqOps,
-    LocalCompareExchangeOps, LocalCompareExchangeOpsEpsilon, UnsafeCompareExchangeEpsilonOps,
+    CompareExchangeEpsilonOps, CompareExchangeOps, ElementCompareEqOps, ElementComparePartialEqOps, UnsafeCompareExchangeEpsilonOps,
     UnsafeCompareExchangeOps,
 };
 pub(crate) mod minmax;
-pub use minmax::{ElementMinMaxOps, LocalMinMaxOps, MinMaxOps, UnsafeMinMaxOps};
+pub use minmax::{ElementMinMaxOps, MinMaxOps, UnsafeMinMaxOps};
 pub(crate) mod read_only;
-pub use read_only::{LocalReadOnlyOps, ReadOnlyOps, UnsafeReadOnlyOps};
+pub use read_only::{ ReadOnlyOps, UnsafeReadOnlyOps};
 pub(crate) mod shift;
-pub use shift::{ElementShiftOps, LocalShiftOps, ShiftOps, UnsafeShiftOps};
+pub use shift::{ElementShiftOps, ShiftOps, UnsafeShiftOps};
+// the traits that apply a batch of operations to one PE's local data are runtime internals
+pub(crate) use access::LocalAccessOps;
+pub(crate) use arithmetic::LocalArithmeticOps;
+pub(crate) use bitwise::LocalBitWiseOps;
+pub(crate) use compare_exchange::{LocalCompareExchangeOps, LocalCompareExchangeOpsEpsilon};
+pub(crate) use minmax::LocalMinMaxOps;
+pub(crate) use read_only::LocalReadOnlyOps;
+pub(crate) use shift::LocalShiftOps;
 
 // use async_trait::async_trait;
 // use parking_lot::Mutex;

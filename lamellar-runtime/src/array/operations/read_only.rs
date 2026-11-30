@@ -253,8 +253,7 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     }
 }
 
-#[doc(hidden)]
-pub trait LocalReadOnlyOps<T: ElementOps> {
+pub(crate) trait LocalReadOnlyOps<T: ElementOps> {
     fn local_load<'a>(&self, idx_vals: impl Iterator<Item = (usize, T)>) -> Vec<T>;
 }
 

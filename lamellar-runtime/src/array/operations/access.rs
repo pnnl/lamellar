@@ -468,8 +468,7 @@ pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     }
 }
 
-#[doc(hidden)]
-pub trait LocalAccessOps<T: Dist + ElementOps> {
+pub(crate) trait LocalAccessOps<T: Dist + ElementOps> {
     fn local_store(&mut self, idx_vals: impl Iterator<Item = (usize, T)>);
     fn local_swap(&mut self, idx_vals: impl Iterator<Item = (usize, T)>) -> Vec<T>;
 }

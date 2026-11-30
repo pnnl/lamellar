@@ -834,8 +834,7 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     }
 }
 
-#[doc(hidden)]
-pub trait LocalMinMaxOps<T: Dist + ElementMinMaxOps> {
+pub(crate) trait LocalMinMaxOps<T: Dist + ElementMinMaxOps> {
     fn local_min(&mut self, idx_vals: impl Iterator<Item = (usize, T)>) {
         self.local_fetch_min(idx_vals, false);
     }

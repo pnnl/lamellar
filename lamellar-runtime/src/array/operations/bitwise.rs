@@ -19,7 +19,6 @@ pub trait ElementBitWiseOps:
 {
 }
 
-// //#[doc(hidden)]
 // impl<T> ElementBitWiseOps for T where
 //     T: std::ops::BitAndAssign + std::ops::BitOrAssign + std::ops::BitXorAssign + Dist //+ AmDist
 // {
@@ -1182,8 +1181,7 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     }
 }
 
-#[doc(hidden)]
-pub trait LocalBitWiseOps<T: Dist + ElementBitWiseOps> {
+pub(crate) trait LocalBitWiseOps<T: Dist + ElementBitWiseOps> {
     fn local_bit_and(&mut self, idx_vals: impl Iterator<Item = (usize, T)>) {
         self.local_fetch_bit_and(idx_vals, false);
     }

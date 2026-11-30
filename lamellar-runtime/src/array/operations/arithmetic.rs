@@ -1897,7 +1897,7 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
 
 #[doc(hidden)]
 // #[enum_dispatch(__LamellarMutLocalData<T>)]
-pub trait LocalArithmeticOps<T: Dist + ElementArithmeticOps> {
+pub(crate) trait LocalArithmeticOps<T: Dist + ElementArithmeticOps> {
     //the user facing trait enforces ElementArithmeticOps + ArrayOps so we don't apply those constraints here
     fn local_add(&mut self, idx_vals: impl Iterator<Item = (usize, T)>) {
         self.local_fetch_add(idx_vals, false);
