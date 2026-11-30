@@ -39,7 +39,6 @@ impl<T: Remote> InnerArray for LocalLockArray<T> {
     }
 }
 
-//#[doc(hidden)]
 #[derive(Clone)]
 pub struct LocalLockDistIter<'a, T: Dist> {
     data: LocalLockArray<T>,
@@ -92,7 +91,6 @@ impl<'a, T: Dist> std::fmt::Debug for LocalLockDistIter<'a, T> {
     }
 }
 
-//#[doc(hidden)]
 #[derive(Clone)]
 pub struct LocalLockLocalIter<'a, T: Dist> {
     data: LocalLockArray<T>,

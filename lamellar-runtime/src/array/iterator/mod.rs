@@ -11,7 +11,6 @@ pub mod consumer;
 
 use crate::memregion::Dist;
 
-// //#[doc(hidden)]
 // #[async_trait]
 // pub trait IterRequest {
 //     type Output;

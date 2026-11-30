@@ -53,7 +53,6 @@ use std::{
     sync::atomic::AtomicUsize,
 };
 
-//#[doc(hidden)]
 /// Prelude for using the [LamellarMemoryRegion] module
 pub mod prelude;
 
@@ -134,7 +133,6 @@ pub trait Dist:
 // }
 // pub(crate) enum MemregionRdmaOutputInner {}
 
-//#[doc(hidden)]
 /// Enum used to expose common methods for all registered memory regions
 // #[enum_dispatch(RegisteredMemoryRegion<T>, MemRegionId, AsBase, MemoryRegionRDMA<T>, RTMemoryRegionRDMA<T>, LamellarEnv)]
 #[enum_dispatch(RegisteredMemoryRegion<T>, MemoryRegionRDMA<T>,RTMemoryRegionRDMA<T>,MemRegionId, AsBase,LamellarEnv)]
@@ -492,7 +490,6 @@ pub(crate) trait MemRegionId {
 // because we want MemRegion to impl RegisteredMemoryRegion (so that it can be used in Shared + Local)
 // but MemRegion should not return LamellarMemoryRegions directly (as both SubRegion and AsBase require)
 // we will implement seperate functions for MemoryRegion itself.
-//#[doc(hidden)]
 
 /// Trait for creating subregions of a memory region
 pub trait SubRegion<T: Remote> {

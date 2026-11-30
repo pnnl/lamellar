@@ -113,7 +113,6 @@ pub trait LocalIteratorLauncher: InnerArray {
         [LocalIterSumHandle<I::Item>];
         [I: LocalIterator + 'static, I::Item: SyncSend +  for<'a> std::iter::Sum<&'a I::Item> + ElementArithmeticOps + std::iter::Sum<I::Item>, ]);
 
-    //#[doc(hidden)]
     fn local_global_index_from_local(&self, index: usize, chunk_size: usize) -> Option<usize> {
         if chunk_size == 1 {
             self.as_inner().global_index_from_local(index)
@@ -126,7 +125,6 @@ pub trait LocalIteratorLauncher: InnerArray {
         }
     }
 
-    //#[doc(hidden)]
     fn local_subarray_index_from_local(&self, index: usize, chunk_size: usize) -> Option<usize> {
         if chunk_size == 1 {
             self.as_inner().subarray_index_from_local(index)
@@ -139,7 +137,6 @@ pub trait LocalIteratorLauncher: InnerArray {
         }
     }
 
-    //#[doc(hidden)]
     fn team(&self) -> Arc<LamellarTeam> {
         self.as_inner().team()
     }

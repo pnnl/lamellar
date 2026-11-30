@@ -30,7 +30,6 @@ impl<T: Remote> InnerArray for NetworkAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 #[derive(Clone)]
 pub struct NetworkAtomicDistIter<T: Dist> {
     data: NetworkAtomicArray<T>,
@@ -63,7 +62,6 @@ impl<T: Dist> std::fmt::Debug for NetworkAtomicDistIter<T> {
     }
 }
 
-//#[doc(hidden)]
 #[derive(Clone)]
 pub struct NetworkAtomicLocalIter<T: Dist> {
     data: NetworkAtomicArray<T>,

@@ -1,4 +1,3 @@
-//#[doc(hidden)]
 // pub use crate::active_messaging::{
 //     registered_active_message::RegisteredAm, DarcSerde, LamellarActiveMessage, LamellarResultSerde,
 //     LamellarReturn, LamellarSerde, RemoteActiveMessage, Serde,

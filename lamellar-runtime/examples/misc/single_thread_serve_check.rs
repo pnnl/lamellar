@@ -109,7 +109,11 @@ struct PanicAm {}
 #[lamellar::am]
 impl LamellarAM for PanicAm {
     async fn exec(self) {
-        panic!("deliberate panic in an active message on PE {}", lamellar::current_pe);
+        let pe = lamellar::current_pe;
+        // written as a condition so the compiler does not see the end of the body as unreachable
+        if pe != usize::MAX {
+            panic!("deliberate panic in an active message on PE {pe}");
+        }
     }
 }
 

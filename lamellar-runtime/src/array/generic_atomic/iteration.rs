@@ -30,7 +30,6 @@ impl<T: Remote> InnerArray for GenericAtomicArray<T> {
     }
 }
 
-// //#[doc(hidden)]
 // #[derive(Clone)]
 // pub struct GenericAtomicDistIter<T: Dist> {
 //     data: GenericAtomicArray<T>,
@@ -63,7 +62,6 @@ impl<T: Remote> InnerArray for GenericAtomicArray<T> {
 //     }
 // }
 
-// //#[doc(hidden)]
 // #[derive(Clone)]
 // pub struct GenericAtomicLocalIter<T: Dist> {
 //     data: GenericAtomicArray<T>,

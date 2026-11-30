@@ -4,7 +4,6 @@ use async_lock::{RwLock, RwLockReadGuardArc, RwLockWriteGuardArc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use crate::{
     LamellarEnv, LamellarTeam,
@@ -159,43 +158,6 @@ impl<T> LocalRwDarc<T> {
         self.darc.inner()
     }
 
-    #[doc(hidden)]
-    pub fn serialize_update_cnts(&self, cnt: usize) {
-        // println!("serialize darc cnts");
-        // if self.darc.src_pe == cur_pe{
-        self.inner()
-            .dist_cnt
-            .fetch_add(cnt, std::sync::atomic::Ordering::SeqCst);
-        // }
-        // self.print();
-        // println!("done serialize darc cnts");
-    }
-
-    #[doc(hidden)]
-    pub fn deserialize_update_cnts(&self) {
-        // println!("deserialize darc? cnts");
-        // if self.darc.src_pe != cur_pe{
-        tracing::trace!(
-            "localrwdarc[{:?}] deserialize_update_cnts {:?}",
-            self.darc.id,
-            self.inner()
-        );
-        self.inner().inc_pe_ref_count(self.darc.src_pe, 1); // we need to increment by 2 cause bincode calls the serialize function twice when serializing...
-        // }
-        self.inner().local_cnt.fetch_add(1, Ordering::SeqCst);
-        // self.print();
-        // println!("done deserialize darc cnts");
-    }
-
-    #[doc(hidden)]
-    pub fn print(&self) {
-        println!(
-            "--------\norig: {:?} 0x{:x} {:?}\n--------",
-            self.darc.src_pe,
-            self.darc.inner.addr(),
-            self.inner()
-        );
-    }
 }
 
 impl<T> Drop for LocalRwDarc<T> {
@@ -438,7 +400,6 @@ impl<T: fmt::Display + Sync + Send> fmt::Display for LocalRwDarc<T> {
     }
 }
 
-// //#[doc(hidden)]
 // pub fn localrw_serialize<S, T>(localrw: &LocalRwDarc<T>, s: S) -> Result<S::Ok, S::Error>
 // where
 //     S: Serializer,
@@ -446,7 +407,6 @@ impl<T: fmt::Display + Sync + Send> fmt::Display for LocalRwDarc<T> {
 //     __NetworkDarc::<T>::from(&localrw.darc).serialize(s)
 // }
 
-// //#[doc(hidden)]
 // pub fn localrw_from_ndarc<'de, D, T>(deserializer: D) -> Result<LocalRwDarc<T>, D::Error>
 // where
 //     D: Deserializer<'de>,
@@ -461,7 +421,6 @@ impl<T: fmt::Display + Sync + Send> fmt::Display for LocalRwDarc<T> {
 //     Ok(rwdarc)
 // }
 
-//#[doc(hidden)]
 pub(crate) fn localrw_serialize2<S, T>(
     localrw: &Darc<Arc<RwLock<T>>>,
     s: S,
@@ -475,7 +434,6 @@ where
     ndarc.serialize(s)
 }
 
-//#[doc(hidden)]
 // #[allow(unreachable_pub)]
 pub(crate) fn localrw_from_ndarc2<'de, D, T>(
     deserializer: D,

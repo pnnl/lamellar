@@ -1,4 +1,3 @@
-use std::any;
 use std::future::poll_fn;
 use std::task::Poll;
 
@@ -17,11 +16,6 @@ pub async fn yield_now() {
         }
     })
     .await
-}
-
-#[doc(hidden)]
-pub fn print_type_of<T>(_: &T) {
-    println!("{}", any::type_name::<T>());
 }
 
 macro_rules! stats {

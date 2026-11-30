@@ -555,39 +555,6 @@ impl<T> GlobalRwDarc<T> {
         self.darc.inner()
     }
 
-    #[doc(hidden)]
-    pub fn serialize_update_cnts(&self, cnt: usize) {
-        // println!("serialize darc cnts");
-        // if self.darc.src_pe == cur_pe{
-        self.inner()
-            .dist_cnt
-            .fetch_add(cnt, std::sync::atomic::Ordering::SeqCst);
-        // }
-        // self.print();
-        // println!("done serialize darc cnts");
-    }
-
-    #[doc(hidden)]
-    pub fn deserialize_update_cnts(&self) {
-        // println!("deserialize darc? cnts");
-        // if self.darc.src_pe != cur_pe{
-        self.inner().inc_pe_ref_count(self.darc.src_pe, 1); // we need to increment by 2 cause bincode calls the serialize function twice when serializing...
-        // }
-        // self.inner().local_cnt.fetch_add(1, Ordering::SeqCst);
-        // self.print();
-        // println!("done deserialize darc cnts");
-    }
-
-    #[doc(hidden)]
-    pub fn print(&self) {
-        println!(
-            "--------\norig: {:?} 0x{:x} {:?}\n--------",
-            self.darc.src_pe,
-            self.darc.inner.addr(),
-            self.inner()
-        );
-    }
-
     #[doc(alias("One-sided", "onesided"))]
     /// Launches an active message to gather a global read lock associated with this GlobalRwDarc returning a handle representing this operation.
     /// The returned handle must either be await'd `.read().await` within an async context
@@ -943,7 +910,6 @@ impl<T: fmt::Display + Send> fmt::Display for GlobalRwDarc<T> {
     }
 }
 
-// //#[doc(hidden)]
 // pub fn globalrw_serialize<S, T>(localrw: &GlobalRwDarc<T>, s: S) -> Result<S::Ok, S::Error>
 // where
 //     S: Serializer,
@@ -951,7 +917,6 @@ impl<T: fmt::Display + Send> fmt::Display for GlobalRwDarc<T> {
 //     __NetworkDarc::<T>::from(&localrw.darc).serialize(s)
 // }
 
-// //#[doc(hidden)]
 // pub fn globalrw_from_ndarc<'de, D, T>(deserializer: D) -> Result<GlobalRwDarc<T>, D::Error>
 // where
 //     D: Deserializer<'de>,

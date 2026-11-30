@@ -221,15 +221,12 @@
 //!
 
 extern crate self as lamellar;
-//#[doc(hidden)]
 pub extern crate serde;
 
-//#[doc(hidden)]
 pub use serde::*;
 
 #[doc(hidden)]
 pub extern crate serde_bytes;
-// #[doc(hidden)]
 // pub use serde_bytes::*;
 
 #[doc(hidden)]
@@ -237,17 +234,12 @@ pub extern crate zerocopy;
 #[doc(hidden)]
 pub use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
-//#[doc(hidden)]
 // pub extern crate tracing;
-//#[doc(hidden)]
 pub use parking_lot;
-//#[doc(hidden)]
 pub use ::tracing;
 pub use ::tracing::*;
 
-//#[doc(hidden)]
 
-//#[doc(hidden)]
 pub use futures_util;
 
 #[cfg(feature = "mimalloc")]
@@ -255,14 +247,11 @@ pub use futures_util;
 static GLOBAL_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 pub mod active_messaging;
-// //#[doc(hidden)]
 pub use active_messaging::prelude::*;
 pub mod array;
-// //#[doc(hidden)]
 pub use array::prelude::*;
 mod barrier;
 pub mod darc;
-// //#[doc(hidden)]
 pub use darc::prelude::*;
 pub(crate) mod coarse_timer;
 mod lamellae;
@@ -275,12 +264,10 @@ mod lamellar_task_group;
 mod lamellar_team;
 mod lamellar_world;
 pub mod memregion;
-// //#[doc(hidden)]
 pub use memregion::prelude::*;
 mod scheduler;
 pub use scheduler::LAMELLAR_THREAD_ID;
 mod utils;
-//#[doc(hidden)]
 pub use utils::*;
 
 pub(crate) mod warnings;
@@ -303,13 +290,11 @@ pub use crate::lamellae::{
     AtomicCompareExchangeOpHandle, AtomicFetchOpHandle, AtomicOpHandle, RdmaHandle,
 };
 pub use crate::lamellar_arch::{BlockedArch, IdError, LamellarArch, StridedArch};
-// //#[doc(hidden)]
 pub use crate::lamellar_task_group::{
     AmGroup, AmGroupResult, BaseAmGroupReq, LamellarTaskGroup, TypedAmGroupBatchReq,
     TypedAmGroupBatchResult, TypedAmGroupResult,
 };
 pub use crate::lamellar_team::LamellarTeam;
-// //#[doc(hidden)]
 pub use crate::lamellar_team::ArcLamellarTeam;
 pub(crate) use crate::lamellar_team::LamellarTeamRT;
 pub use crate::lamellar_world::*;
@@ -318,7 +303,6 @@ pub use crate::scheduler::LamellarTask;
 
 // extern crate lamellar_impl;
 // pub mod lamellar_impl;
-// //#[doc(hidden)]
 pub use lamellar_impl::Dist;
 
 /// Lightweight backtrace-based profiler used by the `#[lamellar::prof]` macros.
@@ -345,7 +329,6 @@ pub use lamellar_main::{
     resolve_pe_defaults,
 };
 
-//#[doc(hidden)]
 pub use ::inventory;
 
 // use std::sync::atomic::AtomicUsize;

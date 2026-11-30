@@ -313,7 +313,6 @@ use std::sync::atomic::Ordering;
 /// ```
 pub use lamellar_impl::ArrayOps;
 
-// //#[doc(hidden)]
 
 /// The prelude contains all the traits and macros that are required to use the array types
 pub mod prelude;
@@ -362,11 +361,8 @@ pub use global_lock_atomic::{
 /// See the [iterator module][crate::array::iterator] for full details on the three iterator modes
 /// and their associated adapters.
 pub mod iterator;
-// //#[doc(hidden)]
 pub use iterator::distributed_iterator::DistributedIterator;
-// //#[doc(hidden)]
 pub use iterator::local_iterator::LocalIterator;
-// //#[doc(hidden)]
 pub use iterator::one_sided_iterator::OneSidedIterator;
 
 pub(crate) mod operations;
@@ -1596,7 +1592,6 @@ pub(crate) mod private {
     use crate::{Darc, active_messaging::*};
     use enum_dispatch::enum_dispatch;
     use std::sync::Arc;
-    //#[doc(hidden)]
     #[enum_dispatch(LamellarReadArray<T>,LamellarWriteArray<T>)]
     pub trait LamellarArrayPrivate<T: Dist>: Clone + LamellarRdmaGet<T> {
         // // fn my_pe(&self) -> usize;
@@ -1609,7 +1604,6 @@ pub(crate) mod private {
         fn as_lamellar_byte_array(&self) -> LamellarByteArray;
     }
 
-    //#[doc(hidden)]
     #[enum_dispatch(LamellarReadArray<T>,LamellarWriteArray<T>)]
     pub(crate) trait ArrayExecAm<T: Dist> {
         fn team_rt(&self) -> Darc<LamellarTeamRT>;
@@ -2021,7 +2015,6 @@ pub trait SubArray<T: Dist>: LamellarArray<T> {
 //     fn at(&self, index: usize) -> ArrayAtHandle<T>;
 // }
 
-// #[doc(hidden)]
 // #[enum_dispatch(LamellarReadArray<T>,LamellarWriteArray<T>)]
 // pub trait LamellarArrayInternalGet<T: Dist>: LamellarArray<T> {
 //     unsafe fn internal_get<U: Into<LamellarMemoryRegion<T>>>(
@@ -2119,7 +2112,6 @@ pub trait SubArray<T: Dist>: LamellarArray<T> {
 //     ) -> ArrayRdmaHandle<T>;
 // }
 
-// #[doc(hidden)]
 // #[enum_dispatch(LamellarWriteArray<T>)]
 // pub trait LamellarArrayInternalPut<T: Dist>: LamellarArray<T> {
 //     //put data from buf into self

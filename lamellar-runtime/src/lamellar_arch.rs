@@ -239,7 +239,6 @@ impl Iterator for LamellarArchRTiter {
     }
 }
 
-//#[doc(hidden)]
 #[derive(Copy, Clone, std::hash::Hash, Debug)]
 pub(crate) struct GlobalArch {
     pub(crate) num_pes: usize,

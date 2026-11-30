@@ -13,7 +13,6 @@ pub(crate) enum InternalResult {
     Unit,
 }
 
-//#[doc(hidden)]
 // #[enum_dispatch]
 pub(crate) trait LamellarRequest: Future {
     fn launch(&mut self);
@@ -22,7 +21,6 @@ pub(crate) trait LamellarRequest: Future {
     fn val(&self) -> Self::Output;
 }
 
-// //#[doc(hidden)]
 // #[async_trait]
 // pub trait LamellarMultiRequest: Sync + Send {
 //     type Output;

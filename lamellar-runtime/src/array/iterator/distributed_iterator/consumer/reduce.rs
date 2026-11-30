@@ -82,7 +82,6 @@ where
         self.iter.elems(in_elems)
     }
 }
-//#[doc(hidden)]
 #[pin_project]
 pub(crate) struct InnerDistIterReduceHandle<T, F> {
     pub(crate) reqs: VecDeque<TaskGroupLocalAmHandle<Option<T>>>,

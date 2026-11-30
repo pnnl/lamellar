@@ -121,7 +121,6 @@ impl Drop for MemRegionRecvGuard {
     }
 }
 
-//#[doc(hidden)]
 /// Internal serialization handle used to transfer a [`OneSidedMemoryRegion`] across PEs via active messages.
 ///
 /// This struct is an implementation detail of the network serialization layer for one-sided

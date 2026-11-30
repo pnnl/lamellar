@@ -29,7 +29,6 @@ impl<T: Remote> InnerArray for NativeAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 #[derive(Clone)]
 pub struct NativeAtomicDistIter<T: Dist> {
     data: NativeAtomicArray<T>,
@@ -62,7 +61,6 @@ impl<T: Dist> std::fmt::Debug for NativeAtomicDistIter<T> {
     }
 }
 
-//#[doc(hidden)]
 #[derive(Clone)]
 pub struct NativeAtomicLocalIter<T: Dist> {
     data: NativeAtomicArray<T>,

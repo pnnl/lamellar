@@ -649,13 +649,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::trace;
 
-// //#[doc(hidden)]
 /// The prelude for the active messaging module
 pub mod prelude;
 
 pub(crate) mod registered_active_message;
 use registered_active_message::RegisteredActiveMessages;
-// //#[doc(hidden)]
 pub use registered_active_message::RegisteredAm;
 
 pub(crate) mod batching;
@@ -776,7 +774,6 @@ pub use lamellar_impl::AmData;
 ///```
 pub use lamellar_impl::AmLocalData;
 
-// //#[doc(hidden)]
 /// This macro is used to setup the attributed type for use as data within an [AmGroup][crate::AmGroup] active message.
 ///
 /// Typically you will use this macro in place of `#[derive()]`, as it will manage deriving both the traits

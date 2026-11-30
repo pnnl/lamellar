@@ -78,7 +78,6 @@ where
     }
 }
 
-//#[doc(hidden)]
 #[pin_project]
 pub(crate) struct InnerLocalIterReduceHandle<T, F> {
     pub(crate) reqs: VecDeque<TaskGroupLocalAmHandle<Option<T>>>,

@@ -22,7 +22,6 @@ impl<T: Remote> InnerArray for GlobalLockArray<T> {
     }
 }
 
-//#[doc(hidden)]
 #[derive(Clone)]
 pub struct GlobalLockDistIter<T: Dist> {
     data: GlobalLockArray<T>,
@@ -68,7 +67,6 @@ impl<T: Dist> std::fmt::Debug for GlobalLockDistIter<T> {
     }
 }
 
-//#[doc(hidden)]
 #[derive(Clone)]
 pub struct GlobalLockLocalIter<T: Dist> {
     data: GlobalLockArray<T>,

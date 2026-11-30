@@ -1121,7 +1121,7 @@ pub struct __NativeAtomicLocalDataIter<'a, T: Dist> {
 }
 
 impl<T: Dist> __NativeAtomicLocalData<T> {
-    #[doc(hidden)]
+    /// A handle to the atomic element at `index`, counted from the first element of this local data. The element's operations are atomic.
     pub fn at(&self, index: usize) -> NativeAtomicElementRef<'_, T> {
         NativeAtomicElementRef {
             array: &self.array,
@@ -1130,7 +1130,7 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
         }
     }
 
-    #[doc(hidden)]
+    /// Like [`at`](Self::at), for code written against a slice-like interface; the handle is the same.
     pub fn get_mut(&self, index: usize) -> Option<NativeAtomicElementRef<'_, T>> {
         Some(NativeAtomicElementRef {
             array: &self.array,
@@ -1139,12 +1139,12 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
         })
     }
 
-    #[doc(hidden)]
+    /// The number of elements in this local data.
     pub fn len(&self) -> usize {
         self.end_index - self.start_index
     }
 
-    #[doc(hidden)]
+    /// An iterator over handles to the atomic elements of this local data.
     pub fn iter(&self) -> __NativeAtomicLocalDataIter<'_, T> {
         __NativeAtomicLocalDataIter {
             array: &self.array,
@@ -1153,7 +1153,7 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
         }
     }
 
-    #[doc(hidden)]
+    /// A view of the local elements from `start_index` up to (not including) `end_index`; `end_index` is clamped to the number of local elements.
     pub fn sub_data(&self, start_index: usize, end_index: usize) -> __NativeAtomicLocalData<T> {
         __NativeAtomicLocalData {
             array: self.array.clone(),
@@ -1162,7 +1162,7 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
         }
     }
 
-    #[doc(hidden)]
+    /// This PE's local memory reinterpreted as a slice of `A`, when `A` has exactly the size and alignment of the array's element type (for example the plain integer type); `None` otherwise. Another PE may update the array while the slice is read.
     pub fn as_slice<A>(&self) -> Option<&[A]> {
         // SAFETY: the local slice is valid for the array's lifetime and is reinterpreted only when `A` has exactly the element's
         // size and alignment (checked per arm by `layout_matches`).
@@ -1399,7 +1399,7 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///
     /// The returned slice aliases the PE-local array memory; the caller must ensure no other
     /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
-    pub unsafe fn __local_as_slice(&self) -> &[T] {
+    pub(crate) unsafe fn __local_as_slice(&self) -> &[T] {
         // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
         unsafe { self.array.local_as_mut_slice() }
     }
@@ -1408,7 +1408,7 @@ impl<T: Dist> NativeAtomicArray<T> {
     ///
     /// The returned slice aliases the PE-local array memory; the caller must ensure no other
     /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
-    pub unsafe fn __local_as_mut_slice(&self) -> &mut [T] {
+    pub(crate) unsafe fn __local_as_mut_slice(&self) -> &mut [T] {
         // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
         unsafe { self.array.local_as_mut_slice() }
     }
@@ -1445,7 +1445,6 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Nat
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> AsyncFrom<UnsafeArray<T>> for NativeAtomicArray<T> {
     async fn async_from(array: UnsafeArray<T>) -> Self {
         // println!("native from unsafe");
@@ -1460,7 +1459,6 @@ impl<T: Dist> AsyncFrom<UnsafeArray<T>> for NativeAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> From<NativeAtomicArray<T>> for __NativeAtomicByteArray {
     fn from(array: NativeAtomicArray<T>) -> Self {
         __NativeAtomicByteArray {
@@ -1470,7 +1468,6 @@ impl<T: Dist> From<NativeAtomicArray<T>> for __NativeAtomicByteArray {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> From<NativeAtomicArray<T>> for LamellarByteArray {
     fn from(array: NativeAtomicArray<T>) -> Self {
         LamellarByteArray::NativeAtomicArray(__NativeAtomicByteArray {
@@ -1480,7 +1477,6 @@ impl<T: Dist> From<NativeAtomicArray<T>> for LamellarByteArray {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> From<LamellarByteArray> for NativeAtomicArray<T> {
     fn from(array: LamellarByteArray) -> Self {
         if let LamellarByteArray::NativeAtomicArray(array) = array {
@@ -1491,7 +1487,6 @@ impl<T: Dist> From<LamellarByteArray> for NativeAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> From<NativeAtomicArray<T>> for __AtomicByteArray {
     fn from(array: NativeAtomicArray<T>) -> Self {
         __AtomicByteArray::NativeAtomicByteArray(__NativeAtomicByteArray {
@@ -1501,7 +1496,6 @@ impl<T: Dist> From<NativeAtomicArray<T>> for __AtomicByteArray {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> From<__NativeAtomicByteArray> for NativeAtomicArray<T> {
     fn from(array: __NativeAtomicByteArray) -> Self {
         NativeAtomicArray {
@@ -1522,7 +1516,6 @@ impl<T: Dist> From<&mut __NativeAtomicByteArray> for NativeAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> From<__NativeAtomicByteArray> for AtomicArray<T> {
     fn from(array: __NativeAtomicByteArray) -> Self {
         NativeAtomicArray {
@@ -1543,7 +1536,6 @@ impl<T: Dist> From<&mut __NativeAtomicByteArray> for AtomicArray<T> {
     }
 }
 
-// //#[doc(hidden)]
 impl<T: Dist> private::ArrayExecAm<T> for NativeAtomicArray<T> {
     fn team_rt(&self) -> Darc<LamellarTeamRT> {
         self.array.team_rt()
@@ -1553,7 +1545,6 @@ impl<T: Dist> private::ArrayExecAm<T> for NativeAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> private::LamellarArrayPrivate<T> for NativeAtomicArray<T> {
     fn inner_array(&self) -> &UnsafeArray<T> {
         &self.array
@@ -1631,7 +1622,6 @@ impl<T: Dist> ActiveMessaging for NativeAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> LamellarArray<T> for NativeAtomicArray<T> {
     fn len(&self) -> usize {
         self.array.len()
@@ -1671,13 +1661,10 @@ impl<T: Dist> LamellarEnv for NativeAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> LamellarWrite for NativeAtomicArray<T> {}
 
-//#[doc(hidden)]
 impl<T: Dist> LamellarRead for NativeAtomicArray<T> {}
 
-//#[doc(hidden)]
 impl<T: Dist> SubArray<T> for NativeAtomicArray<T> {
     type Array = NativeAtomicArray<T>;
     fn sub_array<R: std::ops::RangeBounds<usize>>(&self, range: R) -> Self::Array {
@@ -1691,7 +1678,6 @@ impl<T: Dist> SubArray<T> for NativeAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist + std::fmt::Debug> NativeAtomicArray<T> {
     #[doc(hidden)]
     pub fn print(&self) {
@@ -1699,7 +1685,6 @@ impl<T: Dist + std::fmt::Debug> NativeAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist + std::fmt::Debug> ArrayPrint<T> for NativeAtomicArray<T> {
     fn print(&self) {
         self.array.print()
@@ -1881,7 +1866,6 @@ pub enum NativeAtomicType {
     Usize,
 }
 
-//#[doc(hidden)]
 impl NativeAtomicType {
     pub(crate) fn of<T: 'static>() -> NativeAtomicType {
         let t = TypeId::of::<T>();

@@ -308,7 +308,6 @@ impl<'de, T: 'static> Deserialize<'de> for Darc<T> {
     }
 }
 
-//#[doc(hidden)]
 /// `WeakDarc` is a version of Darc that holds a non-owning reference to the managed object.
 /// (similar to [`Weak`](std::sync::Weak)).
 /// The managed object can be accessed by calling [`upgrade`](WeakDarc::upgrade), which returns an `Option<Darc<T>>`
@@ -1117,7 +1116,6 @@ impl Darc<LamellarTeamRT> {
 
 // #[lamellar_prof::prof]
 impl<T> Darc<T> {
-    //#[doc(hidden)]
     /// Downgrade a [Darc] to a [WeakDarc].
     ///
     /// # Examples
@@ -1196,10 +1194,9 @@ impl<T> Darc<T> {
     //     self.inner().rt_team()
     // }
 
-    #[doc(hidden)]
     //#[tracing::instrument(skip_all, level = "debug")]
     #[lamellar_prof::prof]
-    pub fn serialize_update_cnts(&self, cnt: usize) {
+    pub(crate) fn serialize_update_cnts(&self, cnt: usize) {
         trace!(target: "darc_clone", "darc[{:?}] serialize darc cnts {:?}", self.id, self.inner());
         self.inner()
             .dist_cnt
@@ -1209,21 +1206,9 @@ impl<T> Darc<T> {
             .fetch_add(cnt, std::sync::atomic::Ordering::SeqCst);
     }
 
-    // this occurs in the From<NetworkDarc> for Darc impl so we should be able to delete this...
-    #[doc(hidden)]
     //#[tracing::instrument(skip_all, level = "debug")]
     #[lamellar_prof::prof]
-    pub fn deserialize_update_cnts(&self) {
-        trace!(target: "darc_clone", "darc[{:?}] deserialize darc cnts {:?}", self.id, self.inner());
-        self.inner().inc_pe_ref_count(self.src_pe, 1);
-        self.inner().local_cnt.fetch_add(1, Ordering::SeqCst);
-        self.inner().total_local_cnt.fetch_add(1, Ordering::SeqCst);
-    }
-
-    #[doc(hidden)]
-    //#[tracing::instrument(skip_all, level = "debug")]
-    #[lamellar_prof::prof]
-    pub fn inc_local_cnt(&self, cnt: usize) -> usize {
+    pub(crate) fn inc_local_cnt(&self, cnt: usize) -> usize {
         trace!("darc[{:?}] inc_local_cnt {:?}", self.id, self.inner());
         self.inner().local_cnt.fetch_add(cnt, Ordering::SeqCst);
         self.inner()

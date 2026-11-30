@@ -171,7 +171,6 @@ where
     }
 }
 
-//#[doc(hidden)]
 pub(crate) struct InnerLocalIterForEachHandle {
     pub(crate) reqs: VecDeque<TaskGroupLocalAmHandle<()>>,
     spawned: bool,

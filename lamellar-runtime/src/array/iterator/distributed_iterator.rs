@@ -114,7 +114,6 @@ pub trait DistIteratorLauncher: InnerArray {
         [DistIterSumHandle<I::Item>];
         [I: DistributedIterator + 'static, I::Item: Dist + ArrayOps + ElementArithmeticOps + std::iter::Sum + Default, ]);
 
-    //#[doc(hidden)]
     fn global_index_from_local(&self, index: usize, chunk_size: usize) -> Option<usize> {
         if chunk_size == 1 {
             self.as_inner().global_index_from_local(index)
@@ -127,7 +126,6 @@ pub trait DistIteratorLauncher: InnerArray {
         }
     }
 
-    //#[doc(hidden)]
     fn subarray_index_from_local(&self, index: usize, chunk_size: usize) -> Option<usize> {
         if chunk_size == 1 {
             self.as_inner().subarray_index_from_local(index)
@@ -140,7 +138,6 @@ pub trait DistIteratorLauncher: InnerArray {
         }
     }
 
-    //#[doc(hidden)]
     fn team(&self) -> Arc<LamellarTeam> {
         self.as_inner().team()
     }

@@ -74,7 +74,6 @@ where
     }
 }
 
-//#[doc(hidden)]
 #[pin_project]
 pub(crate) struct InnerDistIterSumHandle<T> {
     pub(crate) reqs: VecDeque<TaskGroupLocalAmHandle<T>>,

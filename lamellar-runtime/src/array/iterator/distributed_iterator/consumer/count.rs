@@ -78,7 +78,6 @@ where
     }
 }
 
-//#[doc(hidden)]
 #[pin_project]
 pub(crate) struct InnerDistIterCountHandle {
     pub(crate) reqs: VecDeque<TaskGroupLocalAmHandle<usize>>,

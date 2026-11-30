@@ -905,7 +905,6 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
     ///
     /// # Panics
     /// Panics if `index` is out of bounds.
-    #[doc(hidden)]
     pub fn at(&self, index: usize) -> NetworkAtomicElementRef<'_, T> {
         let Some(val) = self.get_ref(index) else {
             panic!("__NetworkAtomicLocalData index {index} out of bounds");
@@ -914,14 +913,12 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
     }
 
     /// Same as [`at`](Self::at); the name `AtomicArray`'s local data uses for a reference to an element.
-    #[doc(hidden)]
     pub fn at_ref(&self, index: usize) -> NetworkAtomicElementRef<'_, T> {
         self.at(index)
     }
 
     /// Like [`at_ref`](Self::at_ref), but returns `None` if `index` is out of bounds. There is no cached CPU fast path:
     /// every operation on the reference goes through the array's atomic-domain dispatch.
-    #[doc(hidden)]
     pub fn get_ref(&self, index: usize) -> Option<NetworkAtomicElementRef<'_, T>> {
         (index < self.array.num_elems_local()).then(|| NetworkAtomicElementRef {
             array: &self.array,
@@ -930,17 +927,17 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         })
     }
 
-    #[doc(hidden)]
+    /// Like [`at`](Self::at), for code written against a slice-like interface; the handle is the same.
     pub fn get_mut(&self, index: usize) -> Option<NetworkAtomicElementRef<'_, T>> {
         self.get_ref(index)
     }
 
-    #[doc(hidden)]
+    /// The number of elements in this local data.
     pub fn len(&self) -> usize {
         self.end_index - self.start_index
     }
 
-    #[doc(hidden)]
+    /// An iterator over handles to the atomic elements of this local data.
     pub fn iter(&self) -> __NetworkAtomicLocalDataIter<'_, T> {
         __NetworkAtomicLocalDataIter {
             array: &self.array,
@@ -949,7 +946,7 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         }
     }
 
-    #[doc(hidden)]
+    /// A view of the local elements from `start_index` up to (not including) `end_index`; `end_index` is clamped to the number of local elements.
     pub fn sub_data(&self, start_index: usize, end_index: usize) -> __NetworkAtomicLocalData<T> {
         __NetworkAtomicLocalData {
             array: self.array.clone(),
@@ -958,7 +955,7 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         }
     }
 
-    #[doc(hidden)]
+    /// This PE's local memory reinterpreted as a slice of `A`, when `A` has exactly the size and alignment of the array's element type (for example the plain integer type); `None` otherwise. Another PE may update the array while the slice is read.
     pub fn as_slice<A>(&self) -> Option<&[A]> {
         // SAFETY: the local slice is valid for the array's lifetime and is reinterpreted only when `A` has exactly the element's
         // size and alignment (checked per arm by `layout_matches`).
@@ -1292,10 +1289,6 @@ impl<T: Dist> NetworkAtomicArray<T> {
         let dummy_val = array.dummy_val();
         UnsafeArray::detect_collective_support(comm, dummy_val)
     }
-
-    pub fn network_type(&self) -> NetworkAtomicType {
-        self.orig_t
-    }
 }
 
 #[doc(hidden)]
@@ -1329,7 +1322,7 @@ impl<T: Dist> NetworkAtomicArray<T> {
     ///
     /// The returned slice aliases the PE-local array memory; the caller must ensure no other
     /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
-    pub unsafe fn __local_as_slice(&self) -> &[T] {
+    pub(crate) unsafe fn __local_as_slice(&self) -> &[T] {
         // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
         unsafe { self.array.local_as_mut_slice() }
     }
@@ -1338,7 +1331,7 @@ impl<T: Dist> NetworkAtomicArray<T> {
     ///
     /// The returned slice aliases the PE-local array memory; the caller must ensure no other
     /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
-    pub unsafe fn __local_as_mut_slice(&self) -> &mut [T] {
+    pub(crate) unsafe fn __local_as_mut_slice(&self) -> &mut [T] {
         // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
         unsafe { self.array.local_as_mut_slice() }
     }
@@ -1391,7 +1384,6 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Net
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> AsyncFrom<UnsafeArray<T>> for NetworkAtomicArray<T> {
     async fn async_from(array: UnsafeArray<T>) -> Self {
         // println!("Network from unsafe");
@@ -1410,7 +1402,6 @@ impl<T: Dist> AsyncFrom<UnsafeArray<T>> for NetworkAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> From<NetworkAtomicArray<T>> for __NetworkAtomicByteArray {
     fn from(array: NetworkAtomicArray<T>) -> Self {
         __NetworkAtomicByteArray {
@@ -1420,7 +1411,6 @@ impl<T: Dist> From<NetworkAtomicArray<T>> for __NetworkAtomicByteArray {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> From<NetworkAtomicArray<T>> for LamellarByteArray {
     fn from(array: NetworkAtomicArray<T>) -> Self {
         LamellarByteArray::NetworkAtomicArray(__NetworkAtomicByteArray {
@@ -1430,7 +1420,6 @@ impl<T: Dist> From<NetworkAtomicArray<T>> for LamellarByteArray {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> From<LamellarByteArray> for NetworkAtomicArray<T> {
     fn from(array: LamellarByteArray) -> Self {
         if let LamellarByteArray::NetworkAtomicArray(array) = array {
@@ -1450,7 +1439,6 @@ impl From<__NetworkAtomicByteArray> for __NativeAtomicByteArray {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> From<__NetworkAtomicByteArray> for NetworkAtomicArray<T> {
     fn from(array: __NetworkAtomicByteArray) -> Self {
         let array: UnsafeArray<T> = array.array.into();
@@ -1474,7 +1462,6 @@ impl<T: Dist> From<&mut __NetworkAtomicByteArray> for NetworkAtomicArray<T> {
     }
 }
 
-// //#[doc(hidden)]
 impl<T: Dist> private::ArrayExecAm<T> for NetworkAtomicArray<T> {
     fn team_rt(&self) -> Darc<LamellarTeamRT> {
         self.array.team_rt()
@@ -1484,7 +1471,6 @@ impl<T: Dist> private::ArrayExecAm<T> for NetworkAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> private::LamellarArrayPrivate<T> for NetworkAtomicArray<T> {
     fn inner_array(&self) -> &UnsafeArray<T> {
         &self.array
@@ -1562,7 +1548,6 @@ impl<T: Dist> ActiveMessaging for NetworkAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> LamellarArray<T> for NetworkAtomicArray<T> {
     fn len(&self) -> usize {
         self.array.len()
@@ -1602,13 +1587,10 @@ impl<T: Dist> LamellarEnv for NetworkAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist> LamellarWrite for NetworkAtomicArray<T> {}
 
-//#[doc(hidden)]
 impl<T: Dist> LamellarRead for NetworkAtomicArray<T> {}
 
-//#[doc(hidden)]
 impl<T: Dist> SubArray<T> for NetworkAtomicArray<T> {
     type Array = NetworkAtomicArray<T>;
     fn sub_array<R: std::ops::RangeBounds<usize>>(&self, range: R) -> Self::Array {
@@ -1624,7 +1606,6 @@ impl<T: Dist> SubArray<T> for NetworkAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist + std::fmt::Debug> NetworkAtomicArray<T> {
     #[doc(hidden)]
     pub fn print(&self) {
@@ -1632,7 +1613,6 @@ impl<T: Dist + std::fmt::Debug> NetworkAtomicArray<T> {
     }
 }
 
-//#[doc(hidden)]
 impl<T: Dist + std::fmt::Debug> ArrayPrint<T> for NetworkAtomicArray<T> {
     fn print(&self) {
         self.array.print()
@@ -1789,7 +1769,6 @@ impl<T: Dist + AmDist + ElementBitWiseOps + 'static> NetworkAtomicArray<T> {
 }
 
 //for use within RDMA active messages to atomically read/write values
-//#[doc(hidden)]
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
 pub enum NetworkAtomicType {
     I8,
@@ -1804,7 +1783,6 @@ pub enum NetworkAtomicType {
     Usize,
 }
 
-//#[doc(hidden)]
 impl NetworkAtomicType {
     pub(crate) fn of<T: 'static>() -> NetworkAtomicType {
         let t = TypeId::of::<T>();

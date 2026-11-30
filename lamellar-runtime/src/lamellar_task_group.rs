@@ -43,7 +43,6 @@ pub(crate) struct TaskGroupAmHandleInner {
     // pending_reqs: Arc<Mutex<HashSet<usize>>>,
 }
 
-//#[doc(hidden)]
 /// A handle for a single-PE active message launched within a [`LamellarTaskGroup`].
 ///
 /// Returned by [`LamellarTaskGroup::exec_am_pe`] (via the [`ActiveMessaging`] impl on `LamellarTaskGroup`).
@@ -324,7 +323,6 @@ pub(crate) struct TaskGroupMultiAmHandleInner {
     // pending_reqs: Arc<Mutex<HashSet<usize>>>,
 }
 
-//#[doc(hidden)]
 /// A handle for a broadcast (all-PE) active message launched within a [`LamellarTaskGroup`].
 ///
 /// Returned by [`LamellarTaskGroup::exec_am_all`] (via the [`ActiveMessaging`] impl on `LamellarTaskGroup`).
@@ -655,7 +653,6 @@ impl<T: AmDist> Future for TaskGroupMultiAmHandle<T> {
     }
 }
 
-//#[doc(hidden)]
 /// A handle for a local-only active message launched within a [`LamellarTaskGroup`].
 ///
 /// Returned by [`LamellarTaskGroup::exec_am_local`] (via the [`ActiveMessaging`] impl on `LamellarTaskGroup`).

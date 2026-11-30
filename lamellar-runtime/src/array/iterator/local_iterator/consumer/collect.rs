@@ -168,7 +168,6 @@ where
     }
 }
 
-//#[doc(hidden)]
 #[pin_project]
 pub(crate) struct InnerLocalIterCollectHandle<T, A> {
     pub(crate) reqs: VecDeque<TaskGroupLocalAmHandle<Vec<(usize, T)>>>,

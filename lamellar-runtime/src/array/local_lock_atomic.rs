@@ -528,7 +528,7 @@ impl<T: Dist> LocalLockArray<T> {
     /// The caller must exclude writes to the local elements for the returned borrow, for example by holding this
     /// array's read or write lock. This accessor does not acquire a lock itself.
     #[deny(unsafe_op_in_unsafe_fn)]
-    pub unsafe fn __local_as_slice(&self) -> &[T] {
+    pub(crate) unsafe fn __local_as_slice(&self) -> &[T] {
         // SAFETY: the array retains initialized backing; the caller supplies synchronization for this borrow.
         // The raw accessor creates no intermediate mutable slice and the result lifetime is tied to &self.
         unsafe {
@@ -1061,7 +1061,6 @@ impl<T: Dist + std::fmt::Debug> ArrayPrint<T> for LocalLockArray<T> {
     }
 }
 
-//#[doc(hidden)]
 // Dropped Handle Warning triggered by AmHandle
 /// This handle is used to track completion of an Array Reduce operation initiated from a Local Lock Array.
 #[pin_project]

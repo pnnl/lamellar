@@ -1109,7 +1109,7 @@ pub struct __GenericAtomicLocalDataIter<'a, T: Dist> {
 }
 
 impl<T: Dist> __GenericAtomicLocalData<T> {
-    #[doc(hidden)]
+    /// A handle to the atomic element at `index`, counted from the first element of this local data. The element's operations are atomic.
     pub fn at(&self, index: usize) -> GenericAtomicElementRef<'_, T> {
         GenericAtomicElementRef {
             array: &self.array,
@@ -1117,7 +1117,7 @@ impl<T: Dist> __GenericAtomicLocalData<T> {
         }
     }
 
-    #[doc(hidden)]
+    /// Like [`at`](Self::at), for code written against a slice-like interface; the handle is the same.
     pub fn get_mut(&self, index: usize) -> Option<GenericAtomicElementRef<'_, T>> {
         Some(GenericAtomicElementRef {
             array: &self.array,
@@ -1125,13 +1125,13 @@ impl<T: Dist> __GenericAtomicLocalData<T> {
         })
     }
 
-    #[doc(hidden)]
+    /// The number of elements in this local data.
     pub fn len(&self) -> usize {
         // SAFETY: only the slice length is read; no element data is accessed.
         unsafe { self.array.__local_as_mut_slice().len() }
     }
 
-    #[doc(hidden)]
+    /// An iterator over handles to the atomic elements of this local data.
     pub fn iter(&self) -> __GenericAtomicLocalDataIter<'_, T> {
         __GenericAtomicLocalDataIter {
             array: &self.array,
@@ -1140,7 +1140,7 @@ impl<T: Dist> __GenericAtomicLocalData<T> {
         }
     }
 
-    #[doc(hidden)]
+    /// A view of the local elements from `start_index` up to (not including) `end_index`; `end_index` is clamped to the number of local elements.
     pub fn sub_data(&self, start_index: usize, end_index: usize) -> __GenericAtomicLocalData<T> {
         __GenericAtomicLocalData {
             array: self.array.clone(),
@@ -1252,7 +1252,6 @@ impl<T: Dist> GenericAtomicArray<T> {
 }
 #[doc(hidden)]
 impl<T: Dist> GenericAtomicArray<T> {
-    //#[doc(hidden)]
     pub fn use_distribution(self, distribution: Distribution) -> Self {
         GenericAtomicArray {
             locks: self.locks.clone(),
@@ -1260,7 +1259,6 @@ impl<T: Dist> GenericAtomicArray<T> {
         }
     }
 
-    //#[doc(hidden)]
     pub fn local_data(&self) -> __GenericAtomicLocalData<T> {
         __GenericAtomicLocalData {
             array: self.clone(),
@@ -1269,7 +1267,6 @@ impl<T: Dist> GenericAtomicArray<T> {
         }
     }
 
-    //#[doc(hidden)]
     pub fn mut_local_data(&self) -> __GenericAtomicLocalData<T> {
         __GenericAtomicLocalData {
             array: self.clone(),
@@ -1278,16 +1275,14 @@ impl<T: Dist> GenericAtomicArray<T> {
         }
     }
 
-    //#[doc(hidden)]
     /// # Safety
     ///
     /// The returned slice aliases the PE-local array memory; the caller must ensure no other
     /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
-    pub unsafe fn __local_as_slice(&self) -> &[T] {
+    pub(crate) unsafe fn __local_as_slice(&self) -> &[T] {
         // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
         unsafe { self.array.local_as_mut_slice() }
     }
-    //#[doc(hidden)]
     /// # Safety
     ///
     /// The returned slice aliases the PE-local array memory; the caller must ensure no other
@@ -1297,7 +1292,6 @@ impl<T: Dist> GenericAtomicArray<T> {
         unsafe { self.array.local_as_mut_slice() }
     }
 
-    //#[doc(hidden)]
     pub fn into_unsafe(self) -> IntoUnsafeArrayHandle<T> {
         // println!("generic into_unsafe");
         // self.array.into()
@@ -1308,25 +1302,21 @@ impl<T: Dist> GenericAtomicArray<T> {
         }
     }
 
-    //#[doc(hidden)]
     pub fn into_read_only(self) -> IntoReadOnlyArrayHandle<T> {
         // println!("generic into_read_only");
         self.array.into_read_only()
     }
 
-    //#[doc(hidden)]
     pub fn into_local_lock(self) -> IntoLocalLockArrayHandle<T> {
         // println!("generic into_local_lock");
         self.array.into_local_lock()
     }
 
-    //#[doc(hidden)]
     pub fn into_global_lock(self) -> IntoGlobalLockArrayHandle<T> {
         // println!("generic into_local_lock");
         self.array.into_global_lock()
     }
 
-    //#[doc(hidden)]
     pub fn lock_index(&self, index: usize) -> MutexGuard<'_, ()> {
         let index = self
             .array
