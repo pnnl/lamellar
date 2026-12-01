@@ -75,10 +75,11 @@ pub(crate) use shift::LocalShiftOps;
 ///     Debug,         // any addition traits you want derived
 ///     Clone,
 /// )]
-/// struct Custom {
+/// struct ArrayOpsTraitCustom {
 ///     int: usize,
 ///     float: f32,
 /// }
+/// ```
 pub trait ArrayOps {}
 
 #[doc(hidden)]

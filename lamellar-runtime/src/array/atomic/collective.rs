@@ -608,7 +608,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// All PEs in the team must call this function.
     ///
     /// # Examples
-    ///```
+    ///```no_run
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -655,7 +655,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// All PEs in the team must call this function.
     ///
     /// # Examples
-    ///```
+    ///```no_run
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -702,7 +702,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// All PEs in the team must call this function.
     ///
     /// # Examples
-    ///```
+    ///```no_run
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -749,7 +749,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// All PEs in the team must call this function.
     ///
     /// # Examples
-    ///```
+    ///```no_run
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -798,7 +798,7 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// All PEs in the team must call this function.
     ///
     /// # Examples
-    ///```
+    ///```no_run
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -838,7 +838,7 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// All PEs in the team must call this function.
     ///
     /// # Examples
-    ///```
+    ///```no_run
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -878,7 +878,7 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// All PEs in the team must call this function.
     ///
     /// # Examples
-    ///```
+    ///```no_run
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();

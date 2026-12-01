@@ -66,13 +66,13 @@ use std::marker::PhantomData;
 /// use lamellar::array::prelude::*;
 ///
 /// #[AmData(Debug,Clone)]
-/// struct MyAm{
+/// struct LamellarTeamAm{
 ///     world_pe: usize,
 ///     team_pe: Option<usize>,
 /// }
 ///
 /// #[lamellar::am]
-/// impl LamellarAM for MyAm{
+/// impl LamellarAM for LamellarTeamAm{
 ///     async fn exec(self) {
 ///         println!("Hello from world PE{:?}, team PE{:?}",self.world_pe, self.team_pe);
 ///     }
@@ -93,7 +93,7 @@ use std::marker::PhantomData;
 ///     Err(_) => None,
 /// };
 /// // we can launch and await the results of active messages on a given team
-/// let req = even_pes.exec_am_all(MyAm{world_pe,team_pe});
+/// let req = even_pes.exec_am_all(LamellarTeamAm{world_pe,team_pe});
 /// let result = req.block();
 /// // we can also create a distributed array so that its data only resides on the members of the team.
 /// let array: AtomicArray<usize> = AtomicArray::new(&even_pes, 100,Distribution::Block).block();
@@ -477,15 +477,15 @@ impl LamellarTeam {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmLocalData(Debug, Clone)]
-    /// struct MyLocalAm { val: usize }
+    /// struct LamellarTeamExecAmLocalThreadLocalAm { val: usize }
     ///
     /// #[lamellar::local_am]
-    /// impl LamellarAM for MyLocalAm {
+    /// impl LamellarAM for LamellarTeamExecAmLocalThreadLocalAm {
     ///     async fn exec(self) -> usize { self.val * 2 }
     /// }
     ///
     /// let world = LamellarWorldBuilder::new().build();
-    /// let handle = world.team().exec_am_local_thread(MyLocalAm { val: 21 }, 0);
+    /// let handle = world.team().exec_am_local_thread(LamellarTeamExecAmLocalThreadLocalAm { val: 21 }, 0);
     /// let result = handle.block();
     /// assert_eq!(result, 42);
     ///```
@@ -511,15 +511,15 @@ impl LamellarTeam {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug, Clone)]
-    /// struct MyAm { val: usize }
+    /// struct LamellarTeamSpawnAmAllAm { val: usize }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for LamellarTeamSpawnAmAllAm {
     ///     async fn exec(self) -> usize { lamellar::current_pe }
     /// }
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
-    /// let handle = world.spawn_am_all(MyAm { val: world.my_pe() });
+    /// let handle = world.spawn_am_all(LamellarTeamSpawnAmAllAm { val: world.my_pe() });
     /// let results = handle.block();
     ///```
     pub fn spawn_am_all<F>(&self, am: F) -> MultiAmHandle<F::Output>
@@ -547,15 +547,15 @@ impl LamellarTeam {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug, Clone)]
-    /// struct MyAm { val: usize }
+    /// struct LamellarTeamSpawnAmPeAm { val: usize }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for LamellarTeamSpawnAmPeAm {
     ///     async fn exec(self) -> usize { lamellar::current_pe }
     /// }
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
-    /// let handle = world.spawn_am_pe(0, MyAm { val: world.my_pe() });
+    /// let handle = world.spawn_am_pe(0, LamellarTeamSpawnAmPeAm { val: world.my_pe() });
     /// let result = handle.block();
     ///```
     pub fn spawn_am_pe<F>(&self, pe: usize, am: F) -> AmHandle<F::Output>
@@ -581,15 +581,15 @@ impl LamellarTeam {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmLocalData(Debug, Clone)]
-    /// struct MyLocalAm { val: usize }
+    /// struct LamellarTeamSpawnAmLocalLocalAm { val: usize }
     ///
     /// #[lamellar::local_am]
-    /// impl LamellarAM for MyLocalAm {
+    /// impl LamellarAM for LamellarTeamSpawnAmLocalLocalAm {
     ///     async fn exec(self) -> usize { self.val * 2 }
     /// }
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
-    /// let handle = world.spawn_am_local(MyLocalAm { val: 21 });
+    /// let handle = world.spawn_am_local(LamellarTeamSpawnAmLocalLocalAm { val: 21 });
     /// let result = handle.block();
     /// assert_eq!(result, 42);
     ///```

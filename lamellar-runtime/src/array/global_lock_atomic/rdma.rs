@@ -94,7 +94,7 @@ impl<T: Dist> GlobalLockArray<T> {
     /// Performs a put of a buffer into the array starting at global `index`.
     ///
     /// Acquires the global write lock on each target PE before writing to its local segment.
-    /// The runtime distributes writes across PEs according to the array's [`Distribution`].
+    /// The runtime distributes writes across PEs according to the array's [`Distribution`][crate::array::Distribution].
     /// Returns an [`ArrayRdmaPutHandle`] that must be `spawn()`ed or `block()`ed.
     ///
     /// # One-sided Operation

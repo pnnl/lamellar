@@ -186,12 +186,12 @@ impl<T: Sync + Send> LocalRwDarc<T> {
     /// use lamellar::darc::prelude::*;
     /// use lamellar::active_messaging::prelude::*;
     /// #[lamellar::AmData(Clone)]
-    /// struct DarcAm {
+    /// struct LocalRwDarcReadAm {
     ///     counter: LocalRwDarc<usize>, //each pe has a local atomicusize
     /// }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAm for DarcAm {
+    /// impl LamellarAm for LocalRwDarcReadAm {
     ///     async fn exec(self) {
     ///         let counter = self.counter.read().await; //block until we get the read lock
     ///         println!("the current counter value on pe {} = {}",lamellar::current_pe,counter);
@@ -201,7 +201,7 @@ impl<T: Sync + Send> LocalRwDarc<T> {
     /// let world = LamellarWorldBuilder::new().build();
     /// let my_pe = world.my_pe();
     /// let counter = LocalRwDarc::new(&world, 0).block().unwrap();
-    /// let _ = world.spawn_am_all(DarcAm {counter: counter.clone()});
+    /// let _ = world.spawn_am_all(LocalRwDarcReadAm {counter: counter.clone()});
     /// let guard = counter.read().block(); //we can also explicitly block on the lock in a non async context
     /// println!("the current counter value on pe {} main thread = {}",my_pe,*guard);
     ///```
@@ -228,12 +228,12 @@ impl<T: Sync + Send> LocalRwDarc<T> {
     /// use lamellar::darc::prelude::*;
     /// use lamellar::active_messaging::prelude::*;
     /// #[lamellar::AmData(Clone)]
-    /// struct DarcAm {
+    /// struct LocalRwDarcWriteAm {
     ///     counter: LocalRwDarc<usize>, //each pe has a local atomicusize
     /// }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAm for DarcAm {
+    /// impl LamellarAm for LocalRwDarcWriteAm {
     ///     async fn exec(self) {
     ///         let mut counter = self.counter.write().await; //block until we get the write lock
     ///         *counter += 1;
@@ -243,7 +243,7 @@ impl<T: Sync + Send> LocalRwDarc<T> {
     /// let world = LamellarWorldBuilder::new().build();
     /// let my_pe = world.my_pe();
     /// let counter = LocalRwDarc::new(&world, 0).block().unwrap();
-    /// let _ = world.spawn_am_all(DarcAm {counter: counter.clone()});
+    /// let _ = world.spawn_am_all(LocalRwDarcWriteAm {counter: counter.clone()});
     /// let mut  guard = counter.write().block(); //we can also explicitly block on the lock in a non async context
     /// *guard += my_pe;
     /// println!("the current counter value on pe {} main thread = {}",my_pe,*guard);

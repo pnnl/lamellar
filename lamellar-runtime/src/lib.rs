@@ -101,12 +101,12 @@
 //! use lamellar::active_messaging::prelude::*;
 //!
 //! #[AmData(Debug, Clone)] // `AmData` is a macro used in place of `derive`
-//! struct HelloWorld { //the "input data" we are sending with our active message
+//! struct QuickstartHelloAm { //the "input data" we are sending with our active message
 //!     my_pe: usize, // "pe" is processing element == a node
 //! }
 //!
 //! #[lamellar::am] // at a highlevel registers this LamellarAM implementation with the runtime for remote execution
-//! impl LamellarAM for HelloWorld {
+//! impl LamellarAM for QuickstartHelloAm {
 //!     async fn exec(&self) {
 //!         println!(
 //!             "Hello pe {:?} of {:?}, I'm pe {:?}",
@@ -121,7 +121,7 @@
 //!     let mut world = lamellar::LamellarWorldBuilder::new().build();
 //!     let my_pe = world.my_pe();
 //!     let num_pes = world.num_pes();
-//!     let am = HelloWorld { my_pe: my_pe };
+//!     let am = QuickstartHelloAm { my_pe: my_pe };
 //!     for pe in 0..num_pes{
 //!         let _ = world.spawn_am_pe(pe,am.clone()); // explicitly launch on each PE
 //!     }
@@ -159,12 +159,12 @@
 //! use std::sync::atomic::{AtomicUsize,Ordering};
 //!
 //! #[AmData(Debug, Clone)] // `AmData` is a macro used in place of `derive`
-//! struct DarcAm { //the "input data" we are sending with our active message
+//! struct CrateDarcExampleAm { //the "input data" we are sending with our active message
 //!     cnt: Darc<AtomicUsize>, // count how many times each PE executes an active message
 //! }
 //!
 //! #[lamellar::am] // at a highlevel registers this LamellarAM implementation with the runtime for remote execution
-//! impl LamellarAM for DarcAm {
+//! impl LamellarAM for CrateDarcExampleAm {
 //!     async fn exec(&self) {
 //!         self.cnt.fetch_add(1,Ordering::SeqCst);
 //!     }
@@ -176,9 +176,9 @@
 //!     let num_pes = world.num_pes();
 //!     let cnt = Darc::new(&world, AtomicUsize::new(0)).block().expect("Current PE is in world team");
 //!     for pe in 0..num_pes{
-//!         let _ = world.spawn_am_pe(pe,DarcAm{cnt: cnt.clone()}); // explicitly launch on each PE
+//!         let _ = world.spawn_am_pe(pe,CrateDarcExampleAm{cnt: cnt.clone()}); // explicitly launch on each PE
 //!     }
-//!     let _ = world.spawn_am_all(DarcAm{cnt: cnt.clone()}); //also possible to execute on every PE with a single call
+//!     let _ = world.spawn_am_all(CrateDarcExampleAm{cnt: cnt.clone()}); //also possible to execute on every PE with a single call
 //!     cnt.fetch_add(1,Ordering::SeqCst); //this is valid as well!
 //!     world.wait_all(); // wait for all active messages to finish
 //!     world.barrier();  // synchronize with other PEs

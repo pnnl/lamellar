@@ -854,7 +854,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     #[doc(alias("One-sided", "onesided"))]
     /// Fetches a single element from the given `pe` at `index` in this shared memory region.
     ///
-    /// Returns an [`RdmaGetHandle`] whose `block()` / `.await` resolves to `T`.
+    /// Returns an `RdmaGetHandle` whose `block()` / `.await` resolves to `T`.
     ///
     /// # Safety
     /// This call is always unsafe because mutual exclusivity is not enforced — other PEs
@@ -890,7 +890,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     #[doc(alias("One-sided", "onesided"))]
     /// Fetches a contiguous slice of `len` elements from the given `pe` at `index`.
     ///
-    /// Returns an [`RdmaGetBufferHandle`] whose `block()` / `.await` resolves to a `Vec<T>`.
+    /// Returns an `RdmaGetBufferHandle` whose `block()` / `.await` resolves to a `Vec<T>`.
     ///
     /// # Safety
     /// This call is always unsafe because:
@@ -928,7 +928,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     #[doc(alias("One-sided", "onesided"))]
     /// Fetches data from the given `pe` at `index` into a caller-supplied [`LamellarBuffer`].
     ///
-    /// Returns an [`RdmaGetIntoBufferHandle`] whose `block()` / `.await` resolves to `()`;
+    /// Returns an `RdmaGetIntoBufferHandle` whose `block()` / `.await` resolves to `()`;
     /// the fetched data is available through the [`LamellarBuffer`] after completion.
     ///
     /// Use [`LamellarBuffer::from_vec`] to wrap a `Vec<T>` as the destination, or
@@ -2433,7 +2433,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     }
 
     /// Performs a collective all-reduce minimum over `len` elements starting at `index`.
-    /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2475,7 +2475,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce maximum over `len` elements starting at `index`.
-    /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2517,7 +2517,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce sum over `len` elements starting at `index`.
-    /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2559,7 +2559,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce product over `len` elements starting at `index`.
-    /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2601,7 +2601,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce bitwise OR over `len` elements starting at `index`.
-    /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2643,7 +2643,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce bitwise XOR over `len` elements starting at `index`.
-    /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2685,7 +2685,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce bitwise AND over `len` elements starting at `index`.
-    /// Returns a [`CollectiveAllReduceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2727,7 +2727,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce minimum, storing results into `buffer`.
-    /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2776,7 +2776,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce maximum, storing results into `buffer`.
-    /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2825,7 +2825,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce sum, storing results into `buffer`.
-    /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2874,7 +2874,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce product, storing results into `buffer`.
-    /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2923,7 +2923,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce bitwise OR, storing results into `buffer`.
-    /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2972,7 +2972,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce bitwise XOR, storing results into `buffer`.
-    /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3021,7 +3021,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs a collective all-reduce bitwise AND, storing results into `buffer`.
-    /// Returns a [`CollectiveAllReduceIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3070,7 +3070,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Performs an in-place collective all-reduce minimum using `src_and_dst` as both source and destination.
-    /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceInPlaceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3111,7 +3111,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::Min)
     }
     /// Performs an in-place collective all-reduce maximum using `src_and_dst` as both source and destination.
-    /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceInPlaceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3152,7 +3152,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::Max)
     }
     /// Performs an in-place collective all-reduce sum using `src_and_dst` as both source and destination.
-    /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceInPlaceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3193,7 +3193,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::Sum)
     }
     /// Performs an in-place collective all-reduce product using `src_and_dst` as both source and destination.
-    /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceInPlaceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3234,7 +3234,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::Prod)
     }
     /// Performs an in-place collective all-reduce bitwise OR using `src_and_dst` as both source and destination.
-    /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceInPlaceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3275,7 +3275,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::BitOr)
     }
     /// Performs an in-place collective all-reduce bitwise XOR using `src_and_dst` as both source and destination.
-    /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceInPlaceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3316,7 +3316,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         unsafe { self.collective_ops() }.reduce_all_in_place(src_and_dst, ReduceOp::BitXor)
     }
     /// Performs an in-place collective all-reduce bitwise AND using `src_and_dst` as both source and destination.
-    /// Returns a [`CollectiveAllReduceInPlaceOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllReduceInPlaceOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -4205,7 +4205,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         )
     }
     /// Broadcasts `len` elements starting at `index` from the root PE to all PEs.
-    /// Returns a [`CollectiveAllToAllOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllToAllOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// `index + len` must not exceed the local segment length. Concurrent mutation is undefined behavior.
@@ -4235,7 +4235,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
         unsafe { self.collective_ops() }.alltoall(self.sub_region_offset + index, len)
     }
     /// Broadcasts `len` elements starting at `index` from the root PE to all PEs, storing results into `buffer`.
-    /// Returns a [`CollectiveAllToAllIntoBufferOpHandle`] that must be `block()`ed or `spawn()`ed.
+    /// Returns a `CollectiveAllToAllIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
     /// # Safety
     /// `index + len` must not exceed the local segment length. Concurrent mutation is undefined behavior.

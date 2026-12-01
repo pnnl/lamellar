@@ -179,16 +179,16 @@ impl<T: AmDist> TaskGroupAmHandle<T> {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug, Clone)]
-    /// struct MyAm { val: usize }
+    /// struct TaskGroupAmHandleSpawnAm { val: usize }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TaskGroupAmHandleSpawnAm {
     ///     async fn exec(self) -> usize { lamellar::current_pe }
     /// }
     ///
     /// let world = LamellarWorldBuilder::new().build();
     /// let group = LamellarTaskGroup::new(&world);
-    /// let handle = group.spawn_am_pe(0, MyAm { val: world.my_pe() });
+    /// let handle = group.spawn_am_pe(0, TaskGroupAmHandleSpawnAm { val: world.my_pe() });
     /// let task = handle.spawn();
     ///```
     ///
@@ -209,16 +209,16 @@ impl<T: AmDist> TaskGroupAmHandle<T> {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug, Clone)]
-    /// struct MyAm { val: usize }
+    /// struct TaskGroupAmHandleBlockAm { val: usize }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TaskGroupAmHandleBlockAm {
     ///     async fn exec(self) -> usize { lamellar::current_pe }
     /// }
     ///
     /// let world = LamellarWorldBuilder::new().build();
     /// let group = LamellarTaskGroup::new(&world);
-    /// let handle = group.spawn_am_pe(0, MyAm { val: world.my_pe() });
+    /// let handle = group.spawn_am_pe(0, TaskGroupAmHandleBlockAm { val: world.my_pe() });
     /// let result = handle.block();
     ///```
     ///
@@ -486,16 +486,16 @@ impl<T: AmDist> TaskGroupMultiAmHandle<T> {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug, Clone)]
-    /// struct MyAm { val: usize }
+    /// struct TaskGroupMultiAmHandleSpawnAm { val: usize }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TaskGroupMultiAmHandleSpawnAm {
     ///     async fn exec(self) -> usize { lamellar::current_pe }
     /// }
     ///
     /// let world = LamellarWorldBuilder::new().build();
     /// let group = LamellarTaskGroup::new(&world);
-    /// let handle = group.spawn_am_all(MyAm { val: world.my_pe() });
+    /// let handle = group.spawn_am_all(TaskGroupMultiAmHandleSpawnAm { val: world.my_pe() });
     /// let task = handle.spawn();
     ///```
     ///
@@ -516,16 +516,16 @@ impl<T: AmDist> TaskGroupMultiAmHandle<T> {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug, Clone)]
-    /// struct MyAm { val: usize }
+    /// struct TaskGroupMultiAmHandleBlockAm { val: usize }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TaskGroupMultiAmHandleBlockAm {
     ///     async fn exec(self) -> usize { lamellar::current_pe }
     /// }
     ///
     /// let world = LamellarWorldBuilder::new().build();
     /// let group = LamellarTaskGroup::new(&world);
-    /// let handle = group.spawn_am_all(MyAm { val: world.my_pe() });
+    /// let handle = group.spawn_am_all(TaskGroupMultiAmHandleBlockAm { val: world.my_pe() });
     /// let result = handle.block();
     ///```
     ///
@@ -734,16 +734,16 @@ impl<T: Send + 'static> TaskGroupLocalAmHandle<T> {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmLocalData(Debug, Clone)]
-    /// struct MyLocalAm { val: usize }
+    /// struct TaskGroupLocalAmHandleSpawnLocalAm { val: usize }
     ///
     /// #[lamellar::local_am]
-    /// impl LamellarAM for MyLocalAm {
+    /// impl LamellarAM for TaskGroupLocalAmHandleSpawnLocalAm {
     ///     async fn exec(self) -> usize { self.val * 2 }
     /// }
     ///
     /// let world = LamellarWorldBuilder::new().build();
     /// let group = LamellarTaskGroup::new(&world);
-    /// let handle = group.spawn_am_local(MyLocalAm { val: 21 });
+    /// let handle = group.spawn_am_local(TaskGroupLocalAmHandleSpawnLocalAm { val: 21 });
     /// let task = handle.spawn();
     ///```
     ///
@@ -764,16 +764,16 @@ impl<T: Send + 'static> TaskGroupLocalAmHandle<T> {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmLocalData(Debug, Clone)]
-    /// struct MyLocalAm { val: usize }
+    /// struct TaskGroupLocalAmHandleBlockLocalAm { val: usize }
     ///
     /// #[lamellar::local_am]
-    /// impl LamellarAM for MyLocalAm {
+    /// impl LamellarAM for TaskGroupLocalAmHandleBlockLocalAm {
     ///     async fn exec(self) -> usize { self.val * 2 }
     /// }
     ///
     /// let world = LamellarWorldBuilder::new().build();
     /// let group = LamellarTaskGroup::new(&world);
-    /// let handle = group.spawn_am_local(MyLocalAm { val: 21 });
+    /// let handle = group.spawn_am_local(TaskGroupLocalAmHandleBlockLocalAm { val: 21 });
     /// let result = handle.block();
     /// assert_eq!(result, 42);
     ///```
@@ -867,13 +867,13 @@ impl<T: 'static> Future for TaskGroupLocalAmHandle<T> {
 /// use lamellar::active_messaging::prelude::*;
 ///
 /// #[AmData(Debug,Clone)]
-/// struct MyAm{
+/// struct LamellarTaskGroupAm{
 ///     world_pe: usize,
 ///     team_pe: Option<usize>,
 /// }
 ///
 /// #[lamellar::am]
-/// impl LamellarAM for MyAm{
+/// impl LamellarAM for LamellarTaskGroupAm{
 ///     async fn exec(self) {
 ///         println!("Hello from world PE{:?}, team PE{:?}",self.world_pe, self.team_pe);
 ///     }
@@ -894,9 +894,9 @@ impl<T: 'static> Future for TaskGroupLocalAmHandle<T> {
 /// };
 /// let task_group_1 = LamellarTaskGroup::new(&world); //associate the task group with the world
 /// let task_group_2 = LamellarTaskGroup::new(&even_pes); //we can also associate the task group with a team/sub_team
-/// let _ = task_group_1.spawn_am_all(MyAm{world_pe,team_pe});
+/// let _ = task_group_1.spawn_am_all(LamellarTaskGroupAm{world_pe,team_pe});
 /// for pe in 0..even_pes.num_pes(){
-///    let _ = task_group_2.spawn_am_pe(pe,MyAm{world_pe,team_pe});
+///    let _ = task_group_2.spawn_am_pe(pe,LamellarTaskGroupAm{world_pe,team_pe});
 /// }
 /// task_group_1.wait_all(); //only need to wait for active messages launched with task_group_1 to finish
 /// //do interesting work
@@ -1508,16 +1508,16 @@ impl LamellarTaskGroup {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug, Clone)]
-    /// struct MyAm { val: usize }
+    /// struct LamellarTaskGroupSpawnAmAllAm { val: usize }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for LamellarTaskGroupSpawnAmAllAm {
     ///     async fn exec(self) -> usize { lamellar::current_pe }
     /// }
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
     /// let tg = LamellarTaskGroup::new(&world);
-    /// let handle = tg.spawn_am_all(MyAm { val: world.my_pe() });
+    /// let handle = tg.spawn_am_all(LamellarTaskGroupSpawnAmAllAm { val: world.my_pe() });
     /// let results = handle.block();
     ///```
     pub fn spawn_am_all<F>(&self, am: F) -> TaskGroupMultiAmHandle<F::Output>
@@ -1543,16 +1543,16 @@ impl LamellarTaskGroup {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug, Clone)]
-    /// struct MyAm { val: usize }
+    /// struct LamellarTaskGroupSpawnAmPeAm { val: usize }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for LamellarTaskGroupSpawnAmPeAm {
     ///     async fn exec(self) -> usize { lamellar::current_pe }
     /// }
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
     /// let tg = LamellarTaskGroup::new(&world);
-    /// let handle = tg.spawn_am_pe(0, MyAm { val: world.my_pe() });
+    /// let handle = tg.spawn_am_pe(0, LamellarTaskGroupSpawnAmPeAm { val: world.my_pe() });
     /// let result = handle.block();
     ///```
     pub fn spawn_am_pe<F>(&self, pe: usize, am: F) -> TaskGroupAmHandle<F::Output>
@@ -1576,16 +1576,16 @@ impl LamellarTaskGroup {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmLocalData(Debug, Clone)]
-    /// struct MyLocalAm { val: usize }
+    /// struct LamellarTaskGroupSpawnAmLocalLocalAm { val: usize }
     ///
     /// #[lamellar::local_am]
-    /// impl LamellarAM for MyLocalAm {
+    /// impl LamellarAM for LamellarTaskGroupSpawnAmLocalLocalAm {
     ///     async fn exec(self) -> usize { self.val * 2 }
     /// }
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
     /// let tg = LamellarTaskGroup::new(&world);
-    /// let handle = tg.spawn_am_local(MyLocalAm { val: 21 });
+    /// let handle = tg.spawn_am_local(LamellarTaskGroupSpawnAmLocalLocalAm { val: 21 });
     /// let result = handle.block();
     /// assert_eq!(result, 42);
     ///```
@@ -1616,17 +1616,17 @@ impl LamellarTaskGroup {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmLocalData(Debug, Clone)]
-    /// struct MyLocalAm { val: usize }
+    /// struct LamellarTaskGroupExecAmLocalThreadLocalAm { val: usize }
     ///
     /// #[lamellar::local_am]
-    /// impl LamellarAM for MyLocalAm {
+    /// impl LamellarAM for LamellarTaskGroupExecAmLocalThreadLocalAm {
     ///     async fn exec(self) -> usize { self.val * 2 }
     /// }
     ///
     /// let world = LamellarWorldBuilder::new().build();
     /// let tg = LamellarTaskGroup::new(&world);
     /// // Execute on worker thread 0
-    /// let handle = tg.exec_am_local_thread(MyLocalAm { val: 21 }, 0);
+    /// let handle = tg.exec_am_local_thread(LamellarTaskGroupExecAmLocalThreadLocalAm { val: 21 }, 0);
     /// let result = handle.block();
     /// assert_eq!(result, 42);
     ///```
@@ -1857,22 +1857,22 @@ impl LamellarResultDarcSerde for AmGroupAmReturn {}
 /// ```
 /// use lamellar::active_messaging::prelude::*;
 /// #[AmData(Debug,Clone)]
-/// struct Am1 {
+/// struct AmGroupAm1 {
 ///    foo: usize,
 /// }
 /// #[lamellar::am]
-/// impl LamellarAM for Am1{
+/// impl LamellarAM for AmGroupAm1{
 ///     async fn exec(self) {
 ///         println!("in am1 {:?} on PE{:?}",self.foo,  lamellar::current_pe);
 ///     }
 /// }
 ///
 /// #[AmData(Debug,Clone)]
-/// struct Am2 {
+/// struct AmGroupAm2 {
 ///    bar: String,
 /// }
 /// #[lamellar::am]
-/// impl LamellarAM for Am2{
+/// impl LamellarAM for AmGroupAm2{
 ///     async fn exec(self) {
 ///         println!("in am2 {:?} on PE{:?}",self.bar,lamellar::current_pe);
 ///     }
@@ -1883,8 +1883,8 @@ impl LamellarResultDarcSerde for AmGroupAmReturn {}
 ///     let my_pe = world.my_pe();
 ///     let num_pes = world.num_pes();
 ///
-///     let am1 = Am1{foo: 1};
-///     let am2 = Am2{bar: "hello".to_string()};
+///     let am1 = AmGroupAm1{foo: 1};
+///     let am2 = AmGroupAm2{bar: "hello".to_string()};
 ///     //create a new AmGroup
 ///     let mut am_group = AmGroup::new(&world);
 ///     // add the AMs to the group
@@ -1942,22 +1942,22 @@ impl AmGroup {
     /// ```
     /// use lamellar::active_messaging::prelude::*;
     /// #[AmData(Debug,Clone)]
-    /// struct Am1 {
+    /// struct AmGroupAddAmAllAm1 {
     ///    foo: usize,
     /// }
     /// #[lamellar::am]
-    /// impl LamellarAM for Am1{
+    /// impl LamellarAM for AmGroupAddAmAllAm1{
     ///     async fn exec(self) {
     ///         println!("in am1 {:?} on PE{:?}",self.foo,  lamellar::current_pe);
     ///     }
     /// }
     ///
     /// #[AmData(Debug,Clone)]
-    /// struct Am2 {
+    /// struct AmGroupAddAmAllAm2 {
     ///    bar: String,
     /// }
     /// #[lamellar::am]
-    /// impl LamellarAM for Am2{
+    /// impl LamellarAM for AmGroupAddAmAllAm2{
     ///     async fn exec(self) {
     ///         println!("in am2 {:?} on PE{:?}",self.bar,lamellar::current_pe);
     ///     }
@@ -1968,8 +1968,8 @@ impl AmGroup {
     ///     let my_pe = world.my_pe();
     ///     let num_pes = world.num_pes();
     ///
-    ///     let am1 = Am1{foo: 1};
-    ///     let am2 = Am2{bar: "hello".to_string()};
+    ///     let am1 = AmGroupAddAmAllAm1{foo: 1};
+    ///     let am2 = AmGroupAddAmAllAm2{bar: "hello".to_string()};
     ///     //create a new AmGroup
     ///     let mut am_group = AmGroup::new(&world);
     ///     // add the AMs to the group
@@ -2000,22 +2000,22 @@ impl AmGroup {
     /// ```
     /// use lamellar::active_messaging::prelude::*;
     /// #[AmData(Debug,Clone)]
-    /// struct Am1 {
+    /// struct AmGroupAddAmPeAm1 {
     ///    foo: usize,
     /// }
     /// #[lamellar::am]
-    /// impl LamellarAM for Am1{
+    /// impl LamellarAM for AmGroupAddAmPeAm1{
     ///     async fn exec(self){
     ///         println!("in am1 {:?} on PE{:?}",self.foo,  lamellar::current_pe);
     ///     }
     /// }
     ///
     /// #[AmData(Debug,Clone)]
-    /// struct Am2 {
+    /// struct AmGroupAddAmPeAm2 {
     ///    bar: String,
     /// }
     /// #[lamellar::am]
-    /// impl LamellarAM for Am2{
+    /// impl LamellarAM for AmGroupAddAmPeAm2{
     ///     async fn exec(self) {
     ///         println!("in am2 {:?} on PE{:?}",self.bar,lamellar::current_pe);
     ///     }
@@ -2026,8 +2026,8 @@ impl AmGroup {
     ///     let my_pe = world.my_pe();
     ///     let num_pes = world.num_pes();
     ///
-    ///     let am1 = Am1{foo: 1};
-    ///     let am2 = Am2{bar: "hello".to_string()};
+    ///     let am1 = AmGroupAddAmPeAm1{foo: 1};
+    ///     let am2 = AmGroupAddAmPeAm2{bar: "hello".to_string()};
     ///     //create a new AmGroup
     ///     let mut am_group = AmGroup::new(&world);
     ///     // add the AMs to the group
@@ -2057,22 +2057,22 @@ impl AmGroup {
     /// ```
     /// use lamellar::active_messaging::prelude::*;
     /// #[AmData(Debug,Clone)]
-    /// struct Am1 {
+    /// struct AmGroupExecAm1 {
     ///    foo: usize,
     /// }
     /// #[lamellar::am]
-    /// impl LamellarAM for Am1{
+    /// impl LamellarAM for AmGroupExecAm1{
     ///     async fn exec(self) {
     ///         println!("in am1 {:?} on PE{:?}",self.foo,  lamellar::current_pe);
     ///     }
     /// }
     ///
     /// #[AmData(Debug,Clone)]
-    /// struct Am2 {
+    /// struct AmGroupExecAm2 {
     ///    bar: String,
     /// }
     /// #[lamellar::am]
-    /// impl LamellarAM for Am2{
+    /// impl LamellarAM for AmGroupExecAm2{
     ///     async fn exec(self){
     ///         println!("in am2 {:?} on PE{:?}",self.bar,lamellar::current_pe);
     ///     }
@@ -2083,8 +2083,8 @@ impl AmGroup {
     ///     let my_pe = world.my_pe();
     ///     let num_pes = world.num_pes();
     ///
-    ///     let am1 = Am1{foo: 1};
-    ///     let am2 = Am2{bar: "hello".to_string()};
+    ///     let am1 = AmGroupExecAm1{foo: 1};
+    ///     let am2 = AmGroupExecAm2{bar: "hello".to_string()};
     ///     //create a new AmGroup
     ///     let mut am_group = AmGroup::new(&world);
     ///     // add the AMs to the group
@@ -2356,14 +2356,14 @@ impl<T> TypedAmGroupResult<T> {
     ///```
     /// use lamellar::active_messaging::prelude::*;
     /// #[AmData(Debug, Clone, AmGroup)]
-    /// struct MyAm { val: usize }
+    /// struct TypedAmGroupResultAtAm { val: usize }
     /// #[lamellar::am(AmGroup)]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TypedAmGroupResultAtAm {
     ///     async fn exec(self) -> usize { self.val }
     /// }
     /// let world = LamellarWorldBuilder::new().build();
-    /// let mut am_group = typed_am_group!{MyAm, &world};
-    /// am_group.add_am_pe(0, MyAm{val:1});
+    /// let mut am_group = typed_am_group!{TypedAmGroupResultAtAm, &world};
+    /// am_group.add_am_pe(0, TypedAmGroupResultAtAm{val:1});
     /// let results = world.block_on(am_group.exec());
     /// let first = results.at(0);
     ///```
@@ -2380,14 +2380,14 @@ impl<T> TypedAmGroupResult<T> {
     ///```
     /// use lamellar::active_messaging::prelude::*;
     /// #[AmData(Debug, Clone, AmGroup)]
-    /// struct MyAm { val: usize }
+    /// struct TypedAmGroupResultLenAm { val: usize }
     /// #[lamellar::am(AmGroup)]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TypedAmGroupResultLenAm {
     ///     async fn exec(self) -> usize { self.val }
     /// }
     /// let world = LamellarWorldBuilder::new().build();
-    /// let mut am_group = typed_am_group!{MyAm, &world};
-    /// am_group.add_am_pe(0, MyAm{val:1});
+    /// let mut am_group = typed_am_group!{TypedAmGroupResultLenAm, &world};
+    /// am_group.add_am_pe(0, TypedAmGroupResultLenAm{val:1});
     /// let results = world.block_on(am_group.exec());
     /// let len = results.len();
     ///```
@@ -2404,14 +2404,14 @@ impl<T> TypedAmGroupResult<T> {
     ///```
     /// use lamellar::active_messaging::prelude::*;
     /// #[AmData(Debug, Clone, AmGroup)]
-    /// struct MyAm { val: usize }
+    /// struct TypedAmGroupResultIterAm { val: usize }
     /// #[lamellar::am(AmGroup)]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TypedAmGroupResultIterAm {
     ///     async fn exec(self) -> usize { self.val }
     /// }
     /// let world = LamellarWorldBuilder::new().build();
-    /// let mut am_group = typed_am_group!{MyAm, &world};
-    /// am_group.add_am_pe(0, MyAm{val:1});
+    /// let mut am_group = typed_am_group!{TypedAmGroupResultIterAm, &world};
+    /// am_group.add_am_pe(0, TypedAmGroupResultIterAm{val:1});
     /// let results = world.block_on(am_group.exec());
     /// for result in results.iter() { println!("{:?}", result); }
     ///```
@@ -2558,14 +2558,14 @@ impl<T> TypedAmGroupValResult<T> {
     ///```
     /// use lamellar::active_messaging::prelude::*;
     /// #[AmData(Debug, Clone, AmGroup)]
-    /// struct MyAm { val: usize }
+    /// struct TypedAmGroupValResultAtAm { val: usize }
     /// #[lamellar::am(AmGroup)]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TypedAmGroupValResultAtAm {
     ///     async fn exec(self) -> usize { self.val }
     /// }
     /// let world = LamellarWorldBuilder::new().build();
-    /// let mut am_group = typed_am_group!{MyAm, &world};
-    /// am_group.add_am_pe(0, MyAm{val:1});
+    /// let mut am_group = typed_am_group!{TypedAmGroupValResultAtAm, &world};
+    /// am_group.add_am_pe(0, TypedAmGroupValResultAtAm{val:1});
     /// let results = world.block_on(am_group.exec());
     /// let first = results.at(0);
     ///```
@@ -2602,14 +2602,14 @@ impl<T> TypedAmGroupValResult<T> {
     ///```
     /// use lamellar::active_messaging::prelude::*;
     /// #[AmData(Debug, Clone, AmGroup)]
-    /// struct MyAm { val: usize }
+    /// struct TypedAmGroupValResultLenAm { val: usize }
     /// #[lamellar::am(AmGroup)]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TypedAmGroupValResultLenAm {
     ///     async fn exec(self) -> usize { self.val }
     /// }
     /// let world = LamellarWorldBuilder::new().build();
-    /// let mut am_group = typed_am_group!{MyAm, &world};
-    /// am_group.add_am_pe(0, MyAm{val:1});
+    /// let mut am_group = typed_am_group!{TypedAmGroupValResultLenAm, &world};
+    /// am_group.add_am_pe(0, TypedAmGroupValResultLenAm{val:1});
     /// let results = world.block_on(am_group.exec());
     /// let len = results.len();
     ///```
@@ -2650,14 +2650,14 @@ impl<T> TypedAmGroupUnitResult<T> {
     ///```
     /// use lamellar::active_messaging::prelude::*;
     /// #[AmData(Debug, Clone, AmGroup)]
-    /// struct MyAm {}
+    /// struct TypedAmGroupUnitResultAtAm {}
     /// #[lamellar::am(AmGroup)]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TypedAmGroupUnitResultAtAm {
     ///     async fn exec(self) -> () {}
     /// }
     /// let world = LamellarWorldBuilder::new().build();
-    /// let mut am_group = typed_am_group!{MyAm, &world};
-    /// am_group.add_am_pe(0, MyAm{});
+    /// let mut am_group = typed_am_group!{TypedAmGroupUnitResultAtAm, &world};
+    /// am_group.add_am_pe(0, TypedAmGroupUnitResultAtAm{});
     /// let results = world.block_on(am_group.exec());
     /// let first = results.at(0);
     ///```
@@ -2691,14 +2691,14 @@ impl<T> TypedAmGroupUnitResult<T> {
     ///```
     /// use lamellar::active_messaging::prelude::*;
     /// #[AmData(Debug, Clone, AmGroup)]
-    /// struct MyAm {}
+    /// struct TypedAmGroupUnitResultLenAm {}
     /// #[lamellar::am(AmGroup)]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for TypedAmGroupUnitResultLenAm {
     ///     async fn exec(self) -> () {}
     /// }
     /// let world = LamellarWorldBuilder::new().build();
-    /// let mut am_group = typed_am_group!{MyAm, &world};
-    /// am_group.add_am_pe(0, MyAm{});
+    /// let mut am_group = typed_am_group!{TypedAmGroupUnitResultLenAm, &world};
+    /// am_group.add_am_pe(0, TypedAmGroupUnitResultLenAm{});
     /// let results = world.block_on(am_group.exec());
     /// let len = results.len();
     ///```

@@ -16,7 +16,7 @@ use crate::{
 /// Represents a pending remote write. The transfer is not guaranteed to be
 /// complete until `spawn()`, `block()`, or `.await` is used to drive it to
 /// completion. Dropping this handle without doing so will only ensure
-/// completion if [`wait_all`][crate::LamellarArray::wait_all] or a barrier is
+/// completion if [`wait_all`][crate::ActiveMessaging::wait_all] or a barrier is
 /// subsequently called on the owning array or world.
 pub struct ArrayRdmaPutHandle<T: Dist> {
     pub(crate) array: LamellarByteArray, //prevents prematurely performing a local drop
@@ -88,7 +88,7 @@ impl<T: Dist> ArrayRdmaPutHandle<T> {
     }
     /// Blocks the current thread until the put transfer is complete.
     ///
-    /// Emits a [`RuntimeWarning`][crate::warnings::RuntimeWarning] when called inside an async
+    /// Emits a `RuntimeWarning` when called inside an async
     /// context; use `spawn()` or `.await` there instead.
     ///
     /// # Examples

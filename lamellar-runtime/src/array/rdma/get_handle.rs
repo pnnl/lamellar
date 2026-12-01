@@ -24,7 +24,7 @@ use crate::{
 ///
 /// Resolves to `T` when driven to completion via `spawn()`, `block()`, or `.await`.
 /// Dropping this handle without doing so will only ensure completion if
-/// [`wait_all`][crate::LamellarArray::wait_all] or a barrier is subsequently called.
+/// [`wait_all`][crate::ActiveMessaging::wait_all] or a barrier is subsequently called.
 pub struct ArrayRdmaGetHandle<T: Dist> {
     pub(crate) array: LamellarByteArray, //prevents prematurely performing a local drop
     pub(crate) state: ArrayRdmaGetState<T>,
@@ -91,7 +91,7 @@ impl<T: Dist> ArrayRdmaGetHandle<T> {
     /// Blocks the current thread until the get transfer is complete and returns the retrieved
     /// element.
     ///
-    /// Emits a [`RuntimeWarning`][crate::warnings::RuntimeWarning] when called inside an async
+    /// Emits a `RuntimeWarning` when called inside an async
     /// context; use `spawn()` or `.await` there instead.
     ///
     /// # Examples
@@ -160,7 +160,7 @@ impl<T: Dist> Future for ArrayRdmaGetHandle<T> {
 ///
 /// Resolves to `Vec<T>` when driven to completion via `spawn()`, `block()`, or `.await`.
 /// Dropping this handle without doing so will only ensure completion if
-/// [`wait_all`][crate::LamellarArray::wait_all] or a barrier is subsequently called.
+/// [`wait_all`][crate::ActiveMessaging::wait_all] or a barrier is subsequently called.
 #[pin_project]
 pub struct ArrayRdmaGetBufferHandle<T: Dist> {
     pub(crate) array: LamellarByteArray, //prevents prematurely performing a local drop
@@ -241,7 +241,7 @@ impl<T: Dist> ArrayRdmaGetBufferHandle<T> {
     /// Blocks the current thread until the get transfer is complete and returns the retrieved
     /// elements as `Vec<T>`.
     ///
-    /// Emits a [`RuntimeWarning`][crate::warnings::RuntimeWarning] when called inside an async
+    /// Emits a `RuntimeWarning` when called inside an async
     /// context; use `spawn()` or `.await` there instead.
     ///
     /// # Examples
@@ -339,7 +339,7 @@ impl<T: Dist> Future for ArrayRdmaGetBufferHandle<T> {
 /// Resolves to `()` when driven to completion via `spawn()`, `block()`, or `.await`; the
 /// transferred data is available in the original buffer afterwards.
 /// Dropping this handle without doing so will only ensure completion if
-/// [`wait_all`][crate::LamellarArray::wait_all] or a barrier is subsequently called.
+/// [`wait_all`][crate::ActiveMessaging::wait_all] or a barrier is subsequently called.
 #[pin_project]
 pub struct ArrayRdmaGetIntoBufferHandle<T: Dist, B: AsLamellarBuffer<T>> {
     pub(crate) array: LamellarByteArray, //prevents prematurely performing a local drop
@@ -438,7 +438,7 @@ impl<T: Dist, B: AsLamellarBuffer<T> + 'static> ArrayRdmaGetIntoBufferHandle<T, 
     /// complete.
     ///
     /// The buffer passed to the originating `get_into_buffer*` call will contain the results
-    /// after this returns. Emits a [`RuntimeWarning`][crate::warnings::RuntimeWarning] when
+    /// after this returns. Emits a `RuntimeWarning` when
     /// called inside an async context; use `spawn()` or `.await` there instead.
     ///
     /// # Examples

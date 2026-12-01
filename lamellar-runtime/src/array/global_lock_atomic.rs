@@ -1201,13 +1201,13 @@ impl<T: Dist + AmDist + 'static> GlobalLockReadGuard<T> {
     /// ```
     /// use lamellar::array::prelude::*;
     ///
-    /// register_reduction!(my_prod, |a,b| a*b, usize);
+    /// register_reduction!(global_lock_array_registered_prod, |a,b| a*b, usize);
     ///
     /// let world = LamellarWorldBuilder::new().build();
     /// let array = GlobalLockArray::<usize>::new(&world,10,Distribution::Block).block();
     /// array.dist_iter_mut().enumerate().for_each(move |(i,elem)| *elem = i*2).block();
     /// let read_guard = array.read_lock().block();
-    /// let prod = read_guard.registered_reduce("my_prod").block().expect("array has > 0 elements");
+    /// let prod = read_guard.registered_reduce("global_lock_array_registered_prod").block().expect("array has > 0 elements");
     ///```
     #[must_use = "this function is lazy and does nothing unless awaited. Either await the returned future, or call 'spawn()' or 'block()' on it "]
     pub fn registered_reduce(self, op: &str) -> GlobalLockArrayReduceHandle<T> {

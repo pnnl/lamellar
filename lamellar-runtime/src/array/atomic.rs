@@ -1081,7 +1081,7 @@ impl<'a, T: Dist + 'static> Iterator for AtomicLocalDataIter<'a, T> {
 impl<T: Dist + 'static> AtomicLocalData<T> {
     /// Returns a borrowed reference to the element at local `index`.
     ///
-    /// Unlike [`at`](AtomicLocalData::at), which returns an owned [AtomicElement] and so clones the array handle
+    /// Unlike [`at`](AtomicLocalData::at), which returns an owned `AtomicElement` and so clones the array handle
     /// (reference counts shared by every thread touching the array) for every element, this performs no reference
     /// counting. Prefer it in loops that touch many elements, e.g. an active message that applies a batch of updates.
     ///
@@ -1706,7 +1706,7 @@ impl<T: Dist + AmDist + 'static> AtomicArray<T> {
     /// use lamellar::array::prelude::*;
     /// use rand::Rng;
     ///
-    /// register_reduction!(my_sum, |a,b| a+b, usize);
+    /// register_reduction!(atomic_array_registered_sum, |a,b| a+b, usize);
     ///
     /// let world = LamellarWorldBuilder::new().build();
     /// let num_pes = world.num_pes();
@@ -1719,7 +1719,7 @@ impl<T: Dist + AmDist + 'static> AtomicArray<T> {
     /// world.wait_all();
     /// world.barrier();
     /// let array = array.into_read_only().block();
-    /// let sum = array.registered_reduce("my_sum").block().expect("array has length > 0"); // equivalent to calling array.sum()
+    /// let sum = array.registered_reduce("atomic_array_registered_sum").block().expect("array has length > 0"); // equivalent to calling array.sum()
     /// assert_eq!(array.len()*num_pes,sum);
     ///```
     #[must_use = "this function is lazy and does nothing unless awaited. Either await the returned future, or call 'spawn()' or 'block()' on it "]

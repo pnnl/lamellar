@@ -748,7 +748,7 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     /// a handle for it.
     ///
     /// The transfer cannot be tracked individually and is not counted in the runtime's request
-    /// counters, but [`wait_all`][crate::LamellarEnv::wait_all] flushes the communication
+    /// counters, but [`wait_all`][crate::ActiveMessaging::wait_all] flushes the communication
     /// layer: once it returns, every earlier unmanaged put from this PE has completed. Until
     /// then the destination must not be read.
     ///
@@ -805,12 +805,12 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     /// use lamellar::memregion::prelude::*;
     ///
     /// #[AmData]
-    /// struct MemRegionAm{
+    /// struct OneSidedMemoryRegionPutBufferAm{
     ///     mem_region: OneSidedMemoryRegion<usize>,
     /// }
     ///
     /// #[am]
-    /// impl LamellarAm for MemRegionAm{
+    /// impl LamellarAm for OneSidedMemoryRegionPutBufferAm{
     ///     async fn exec(self){
     ///         let temp_buffer: OneSidedMemoryRegion<usize> = lamellar::world.alloc_one_sided_mem_region(10);
     ///         unsafe{ for elem in temp_buffer.as_mut_slice(){ *elem = lamellar::current_pe}}
@@ -825,7 +825,7 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     /// let mem_region: OneSidedMemoryRegion<usize> = world.alloc_one_sided_mem_region(num_pes*10);
     /// unsafe{ for elem in mem_region.as_mut_slice(){*elem = num_pes};}
     ///
-    /// let _ = world.spawn_am_all(MemRegionAm{mem_region: mem_region.clone()});
+    /// let _ = world.spawn_am_all(OneSidedMemoryRegionPutBufferAm{mem_region: mem_region.clone()});
     ///
     /// unsafe {
     ///     for (i,elem) in mem_region.iter().enumerate(){
@@ -854,7 +854,7 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     /// [`OneSidedMemoryRegion<T>`], [`SharedMemoryRegion<T>`], and slices thereof.
     ///
     /// The transfer cannot be tracked individually and is not counted in the runtime's request
-    /// counters, but [`wait_all`][crate::LamellarEnv::wait_all] flushes the communication
+    /// counters, but [`wait_all`][crate::ActiveMessaging::wait_all] flushes the communication
     /// layer: once it returns, every earlier unmanaged put from this PE has completed. Until
     /// then the source must stay valid and unmodified (some backends have copied it by the
     /// time this call returns, others have not) and the destination must not be read.
@@ -952,7 +952,7 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     #[doc(alias("One-sided", "onesided"))]
     /// Fetches a single element from this memory region into the calling PE.
     ///
-    /// Returns an [`RdmaGetHandle`] representing the in-flight transfer. The value is
+    /// Returns an `RdmaGetHandle` representing the in-flight transfer. The value is
     /// not available until the handle is driven to completion via `.await`, `spawn()`,
     /// or `block()`.
     ///
@@ -988,7 +988,7 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     #[doc(alias("One-sided", "onesided"))]
     /// Fetches a contiguous slice of `len` elements from this memory region into the calling PE.
     ///
-    /// Returns an [`RdmaGetBufferHandle`] whose `block()` / `.await` resolves to a `Vec<T>`
+    /// Returns an `RdmaGetBufferHandle` whose `block()` / `.await` resolves to a `Vec<T>`
     /// containing the fetched data.
     ///
     /// # Safety
@@ -1024,7 +1024,7 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     #[doc(alias("One-sided", "onesided"))]
     /// Fetches data from this memory region into a caller-supplied [`LamellarBuffer`].
     ///
-    /// Returns an [`RdmaGetIntoBufferHandle`] whose `block()` / `.await` resolves to `()`;
+    /// Returns an `RdmaGetIntoBufferHandle` whose `block()` / `.await` resolves to `()`;
     /// the fetched data is available through the `LamellarBuffer` after completion.
     ///
     /// Use [`LamellarBuffer::from_vec`] to wrap a `Vec<T>` as the destination, or
@@ -1069,8 +1069,8 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     /// tracking the transfer in the runtime's completion bookkeeping.
     ///
     /// The caller is entirely responsible for ensuring the transfer is complete before
-    /// reading the buffer. [`wait_all`][crate::LamellarEnv::wait_all] and
-    /// [`barrier`][crate::LamellarEnv::barrier] do **not** track unmanaged operations.
+    /// reading the buffer. [`wait_all`][crate::ActiveMessaging::wait_all] and
+    /// [`barrier`][crate::ActiveMessaging::barrier] do **not** track unmanaged operations.
     ///
     /// # Safety
     /// This call is always unsafe because:
@@ -1148,12 +1148,12 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     /// use lamellar::memregion::prelude::*;
     ///
     /// #[AmData]
-    /// struct MemRegionAm{
+    /// struct OneSidedMemoryRegionDataLocalAm{
     ///     mem_region: OneSidedMemoryRegion<usize>,
     /// }
     ///
     /// #[am]
-    /// impl LamellarAm for MemRegionAm{
+    /// impl LamellarAm for OneSidedMemoryRegionDataLocalAm{
     ///     async fn exec(self){
     ///         println!("PE{}, memregion is local {}",lamellar::num_pes,self.mem_region.data_local());
     ///     }
@@ -1166,7 +1166,7 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     /// let mem_region: OneSidedMemoryRegion<usize> = world.alloc_one_sided_mem_region(num_pes*10);
     /// unsafe{ for elem in mem_region.as_mut_slice(){*elem = num_pes};}
     ///
-    /// let _ = world.exec_am_all(MemRegionAm{mem_region: mem_region.clone()}).block();
+    /// let _ = world.exec_am_all(OneSidedMemoryRegionDataLocalAm{mem_region: mem_region.clone()}).block();
     ///```
     pub fn data_local(&self) -> bool {
         if self.pe == self.mr.inner.my_id.1 {

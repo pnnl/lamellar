@@ -311,15 +311,15 @@ impl LamellarWorld {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug, Clone)]
-    /// struct MyAm { val: usize }
+    /// struct LamellarWorldSpawnAmAllAm { val: usize }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for LamellarWorldSpawnAmAllAm {
     ///     async fn exec(self) -> usize { lamellar::current_pe }
     /// }
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
-    /// let handle = world.spawn_am_all(MyAm { val: world.my_pe() });
+    /// let handle = world.spawn_am_all(LamellarWorldSpawnAmAllAm { val: world.my_pe() });
     /// let results = handle.block();
     ///```
     pub fn spawn_am_all<F>(&self, am: F) -> MultiAmHandle<F::Output>
@@ -344,15 +344,15 @@ impl LamellarWorld {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug, Clone)]
-    /// struct MyAm { val: usize }
+    /// struct LamellarWorldSpawnAmPeAm { val: usize }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm {
+    /// impl LamellarAM for LamellarWorldSpawnAmPeAm {
     ///     async fn exec(self) -> usize { lamellar::current_pe }
     /// }
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
-    /// let handle = world.spawn_am_pe(0, MyAm { val: world.my_pe() });
+    /// let handle = world.spawn_am_pe(0, LamellarWorldSpawnAmPeAm { val: world.my_pe() });
     /// let result = handle.block();
     ///```
     #[track_caller]
@@ -378,15 +378,15 @@ impl LamellarWorld {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmLocalData(Debug, Clone)]
-    /// struct MyLocalAm { val: usize }
+    /// struct LamellarWorldSpawnAmLocalLocalAm { val: usize }
     ///
     /// #[lamellar::local_am]
-    /// impl LamellarAM for MyLocalAm {
+    /// impl LamellarAM for LamellarWorldSpawnAmLocalLocalAm {
     ///     async fn exec(self) -> usize { self.val * 2 }
     /// }
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
-    /// let handle = world.spawn_am_local(MyLocalAm { val: 21 });
+    /// let handle = world.spawn_am_local(LamellarWorldSpawnAmLocalLocalAm { val: 21 });
     /// let result = handle.block();
     /// assert_eq!(result, 42);
     ///```

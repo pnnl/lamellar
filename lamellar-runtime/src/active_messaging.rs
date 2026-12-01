@@ -79,11 +79,11 @@
 //!```
 //! # use lamellar::active_messaging::prelude::*;
 //! # #[AmData(Debug,Clone)]
-//! # struct HelloWorld {
+//! # struct HelloWorldLaunchAm {
 //! #    original_pe: usize, //this will contain the ID of the PE this data originated from
 //! # }
 //! # #[lamellar::am]
-//! # impl LamellarAM for HelloWorld {
+//! # impl LamellarAM for HelloWorldLaunchAm {
 //! #     async fn exec(self) {
 //! #         println!(
 //! #             "Hello World, I'm from PE {:?}",
@@ -96,7 +96,7 @@
 //!     let my_pe = world.my_pe();
 //!     //Send a Hello World Active Message to all pes
 //!     let request = world.exec_am_all(
-//!         HelloWorld {
+//!         HelloWorldLaunchAm {
 //!             original_pe: my_pe,
 //!         }
 //!     );
@@ -104,7 +104,7 @@
 //!     request.block();
 //! }
 //!```
-//! In this example we simply send a `HelloWorld` from every PE to every other PE using `exec_am_all` (please see the [ActiveMessaging] trait documentation for further details).
+//! In this example we simply send a `HelloWorldLaunchAm` from every PE to every other PE using `exec_am_all` (please see the [ActiveMessaging] trait documentation for further details).
 //! `exec_am_all` returns a `Future` which we can use to await the completion of our operation.
 //!
 //! Sample output for the above example on a 2 PE system may look something like (exact ordering is nondeterministic due to asynchronous behavior)
@@ -128,11 +128,11 @@
 //!```
 //! # use lamellar::active_messaging::prelude::*;
 //! # #[AmData(Debug,Clone)]
-//! # struct HelloWorld {
+//! # struct HelloWorldDslAm {
 //! #    original_pe: usize, //this will contain the ID of the PE this data originated from
 //! # }
 //! #[lamellar::am]
-//! impl LamellarAM for HelloWorld {
+//! impl LamellarAM for HelloWorldDslAm {
 //!     async fn exec(self) {
 //!         println!(
 //!             "Hello World on PE {:?} of {:?}, I'm from PE {:?}",
@@ -147,7 +147,7 @@
 //! #     let my_pe = world.my_pe();
 //! #     //Send a Hello World Active Message to all pes
 //! #     let request = world.exec_am_all(
-//! #         HelloWorld {
+//! #         HelloWorldDslAm {
 //! #             original_pe: my_pe,
 //! #         }
 //! #     );
@@ -171,11 +171,11 @@
 //!```
 //! # use lamellar::active_messaging::prelude::*;
 //! # #[AmData(Debug,Clone)]
-//! # struct HelloWorld {
+//! # struct HelloWorldReturnDataAm {
 //! #    original_pe: usize, //this will contain the ID of the PE this data originated from
 //! # }
 //! #[lamellar::am]
-//! impl LamellarAM for HelloWorld {
+//! impl LamellarAM for HelloWorldReturnDataAm {
 //!     async fn exec(self) -> usize { //specify we are returning a usize
 //!         println!(
 //!             "Hello World on PE {:?} of {:?}, I'm from PE {:?}",
@@ -191,7 +191,7 @@
 //! #     let my_pe = world.my_pe();
 //! #     //Send a Hello World Active Message to all pes
 //! #     let request = world.exec_am_all(
-//! #         HelloWorld {
+//! #         HelloWorldReturnDataAm {
 //! #             original_pe: my_pe,
 //! #         }
 //! #     );
@@ -203,11 +203,11 @@
 //!```
 //! # use lamellar::active_messaging::prelude::*;
 //! # #[AmData(Debug,Clone)]
-//! # struct HelloWorld {
+//! # struct HelloWorldAwaitResultAm {
 //! #    original_pe: usize, //this will contain the ID of the PE this data originated from
 //! # }
 //! # #[lamellar::am]
-//! # impl LamellarAM for HelloWorld {
+//! # impl LamellarAM for HelloWorldAwaitResultAm {
 //! #     async fn exec(self) -> usize { //specify we are returning a usize
 //! #         println!(
 //! #             "Hello World on PE {:?} of {:?}, I'm from PE {:?}",
@@ -223,7 +223,7 @@
 //!     let my_pe = world.my_pe();
 //!     //Send a Hello World Active Message to all pes
 //!     let request = world.exec_am_all(
-//!         HelloWorld {
+//!         HelloWorldAwaitResultAm {
 //!             original_pe: my_pe,
 //!         }
 //!     );
@@ -263,35 +263,35 @@
 //!     }
 //! }
 //!```
-//! With that defined we can now modify our original Active Message to return this new `ReturnAm` type.
+//! With that defined we can now modify our original Active Message to return this new `ReturnAm` type (named `CallbackReturnAm` in the example below, so every example in this crate registers a unique active message).
 //! The main change is that we need to explicitly tell the macro we are returning an active message and we provide the name of the active message we are returning
 //!```
 //! # use lamellar::active_messaging::prelude::*;
 //! # #[lamellar::AmData(Debug,Clone)]
-//! # struct ReturnAm{
+//! # struct CallbackReturnAm{
 //! #     original_pe: usize,
 //! #     remote_pe: usize,
 //! # }
 //! # #[lamellar::am]
-//! # impl LamellarAM for ReturnAm{
+//! # impl LamellarAM for CallbackReturnAm{
 //! #     async fn exec(self) {
 //! #         println!("initiated on PE {} visited PE {} finishing on PE {}",self.original_pe,self.remote_pe,lamellar::current_pe);
 //! #     }
 //! # }
 //! # #[lamellar::AmData(Debug,Clone)]
-//! # struct HelloWorld {
+//! # struct HelloWorldCallbackAm {
 //! #    original_pe: usize, //this will contain the ID of the PE this data originated from
 //! # }
-//! #[lamellar::am(return_am = "ReturnAm")] //we explicitly tell the macro we are returning an AM
-//! impl LamellarAM for HelloWorld {
-//!     async fn exec(self) -> ReturnAm { //we want to return an instance of an AM
+//! #[lamellar::am(return_am = "CallbackReturnAm")] //we explicitly tell the macro we are returning an AM
+//! impl LamellarAM for HelloWorldCallbackAm {
+//!     async fn exec(self) -> CallbackReturnAm { //we want to return an instance of an AM
 //!         println!(
 //!             "Hello World on PE {:?} of {:?}, I'm from PE {:?}",
 //!             lamellar::current_pe,
 //!             lamellar::num_pes,
 //!             self.original_pe,
 //!         );
-//!         ReturnAm{ //simply return an instance of the AM
+//!         CallbackReturnAm{ //simply return an instance of the AM
 //!             original_pe: self.original_pe,
 //!             remote_pe: lamellar::current_pe,
 //!         }
@@ -302,7 +302,7 @@
 //! #     let my_pe = world.my_pe();
 //! #     //Send a Hello World Active Message to all pes
 //! #     let request = world.exec_am_all(
-//! #         HelloWorld {
+//! #         HelloWorldCallbackAm {
 //! #             original_pe: my_pe,
 //! #         }
 //! #     );
@@ -329,54 +329,54 @@
 //!
 //! ## Returning Active Messages which return data
 //! Lamellar does support returning an Active Message which then returns some data.
-//! First we need to update `ReturnAm` to actually return some data
+//! First we need to update `ReturnAm` (named `DataReturnAm` below) to actually return some data
 //!```
 //! # use lamellar::active_messaging::prelude::*;
 //! # #[lamellar::AmData(Debug,Clone)]
-//! # struct ReturnAm{
+//! # struct DataReturnAm{
 //! #     original_pe: usize,
 //! #     remote_pe: usize,
 //! # }
 //!
 //! #[lamellar::am]
-//! impl LamellarAM for ReturnAm{
+//! impl LamellarAM for DataReturnAm{
 //!     async fn exec(self) -> (usize,usize) {
 //!         println!("initiated on PE {} visited PE {} finishing on PE {}",self.original_pe,self.remote_pe,lamellar::current_pe);
 //!         (self.original_pe,self.remote_pe)
 //!     }
 //! }
 //!```
-//! Next we need to make an additional change to the `HelloWorld` am to specify that our returned am will return data itself.
+//! Next we need to make an additional change to the `HelloWorld` am (named `HelloWorldDataCallbackAm` below) to specify that our returned am will return data itself.
 //! we do this in the argument to the [am] procedural macro
 //!```
 //! # use lamellar::active_messaging::prelude::*;
 //! # #[AmData(Debug,Clone)]
-//! # struct ReturnAm{
+//! # struct DataCallbackReturnAm{
 //! #     original_pe: usize,
 //! #     remote_pe: usize,
 //! # }
 //! # #[lamellar::am]
-//! # impl LamellarAM for ReturnAm{
+//! # impl LamellarAM for DataCallbackReturnAm{
 //! #     async fn exec(self) -> (usize,usize) {
 //! #         println!("initiated on PE {} visited PE {} finishing on PE {}",self.original_pe,self.remote_pe,lamellar::current_pe);
 //! #         (self.original_pe,self.remote_pe)
 //! #     }
 //! # }
 //! # #[AmData(Debug,Clone)]
-//! # struct HelloWorld {
+//! # struct HelloWorldDataCallbackAm {
 //! #    original_pe: usize, //this will contain the ID of the PE this data originated from
 //! # }
 //!
-//! #[lamellar::am(return_am = "ReturnAm -> (usize,usize)")] //we explicitly tell the macro we are returning an AM which itself returns data
-//! impl LamellarAM for HelloWorld {
-//!     async fn exec(self) -> ReturnAm { //returning an instance of an AM
+//! #[lamellar::am(return_am = "DataCallbackReturnAm -> (usize,usize)")] //we explicitly tell the macro we are returning an AM which itself returns data
+//! impl LamellarAM for HelloWorldDataCallbackAm {
+//!     async fn exec(self) -> DataCallbackReturnAm { //returning an instance of an AM
 //!         println!(
 //!             "Hello World on PE {:?} of {:?}, I'm from PE {:?}",
 //!             lamellar::current_pe,
 //!             lamellar::num_pes,
 //!             self.original_pe,
 //!         );
-//!         ReturnAm{ //simply return an instance of the AM
+//!         DataCallbackReturnAm{ //simply return an instance of the AM
 //!             original_pe: self.original_pe,
 //!             remote_pe: lamellar::current_pe,
 //!         }
@@ -387,7 +387,7 @@
 //! #     let my_pe = world.my_pe();
 //! #     //Send a Hello World Active Message to all pes
 //! #     let request = world.exec_am_all(
-//! #         HelloWorld {
+//! #         HelloWorldDataCallbackAm {
 //! #             original_pe: my_pe,
 //! #         }
 //! #     );
@@ -496,22 +496,22 @@
 //! ```
 //! use lamellar::active_messaging::prelude::*;
 //! #[AmData(Debug,Clone)]
-//! struct Am1 {
+//! struct GenericGroupAm1 {
 //!    foo: usize,
 //! }
 //! #[lamellar::am]
-//! impl LamellarAM for Am1{
+//! impl LamellarAM for GenericGroupAm1{
 //!     async fn exec(self) {
 //!         println!("in am1 {:?} on PE{:?}",self.foo,  lamellar::current_pe);
 //!     }
 //! }
 //!
 //! #[AmData(Debug,Clone)]
-//! struct Am2 {
+//! struct GenericGroupAm2 {
 //!    bar: String,
 //! }
 //! #[lamellar::am]
-//! impl LamellarAM for Am2{
+//! impl LamellarAM for GenericGroupAm2{
 //!     async fn exec(self) {
 //!         println!("in am2 {:?} on PE{:?}",self.bar,lamellar::current_pe);
 //!     }
@@ -522,8 +522,8 @@
 //!     let my_pe = world.my_pe();
 //!     let num_pes = world.num_pes();
 //!
-//!     let am1 = Am1{foo: 1};
-//!     let am2 = Am2{bar: "hello".to_string()};
+//!     let am1 = GenericGroupAm1{foo: 1};
+//!     let am2 = GenericGroupAm2{bar: "hello".to_string()};
 //!     //create a new AMGroup
 //!     let mut am_group = AmGroup::new(&world);
 //!     // add the AMs to the group
@@ -560,11 +560,11 @@
 //! use lamellar::darc::prelude::*;
 //! use std::sync::atomic::AtomicUsize;
 //! #[AmData(Debug,Clone,AmGroup)]
-//! struct ExampleAm {
+//! struct TypedAmGroupExampleAm {
 //!    cnt: Darc<AtomicUsize>,
 //! }
 //! #[lamellar::am(AmGroup)]
-//! impl LamellarAM for ExampleAm{
+//! impl LamellarAM for TypedAmGroupExampleAm{
 //!     async fn exec(self) -> usize{
 //!         self.cnt.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 //!     }
@@ -577,8 +577,8 @@
 //!     let darc = Darc::new(&world,AtomicUsize::new(0)).block().expect("PE in world team");
 //!
 //!     if my_pe == 0 { // we only want to run this on PE0 for sake of illustration
-//!         let mut am_group = typed_am_group!{ExampleAm,&world};
-//!         let am = ExampleAm{cnt: darc.clone()};
+//!         let mut am_group = typed_am_group!{TypedAmGroupExampleAm,&world};
+//!         let am = TypedAmGroupExampleAm{cnt: darc.clone()};
 //!         // add the AMs to the group
 //!         // we can specify individual PEs to execute on or all PEs
 //!         am_group.add_am_pe(0,am.clone());
@@ -690,14 +690,14 @@ pub use handle::*;
 /// use lamellar::darc::prelude::*;
 ///
 /// #[AmData(Debug,Clone)]
-/// struct HelloWorld {
+/// struct AmDataHelloAm {
 ///    original_pe: usize,
 ///    #[AmGroup(static)]
 ///    msg: Darc<String>,
 /// }
 ///
 /// #[lamellar::am]
-/// impl LamellarAM for HelloWorld {
+/// impl LamellarAM for AmDataHelloAm {
 ///     async fn exec(self) {
 ///         println!(
 ///             "{:?}  on PE {:?} of {:?} using thread {:?}, received from PE {:?}",
@@ -715,7 +715,7 @@ pub use handle::*;
 ///     world.barrier();
 ///     let msg = Darc::<String>::new(&world, "Hello World".to_string()).block().unwrap();
 ///     //Send a Hello World Active Message to all pes
-///     let request = world.exec_am_all(HelloWorld {
+///     let request = world.exec_am_all(AmDataHelloAm {
 ///         original_pe: my_pe,
 ///         msg: msg,
 ///     });
@@ -743,12 +743,12 @@ pub use lamellar_impl::AmData;
 /// use std::sync::{Arc, Mutex};
 ///
 /// #[AmLocalData(Debug,Clone)]
-/// struct HelloWorld {
+/// struct AmLocalDataHelloAm {
 ///     original_pe: Arc<Mutex<usize>>, //This would not be allowed in a non-local AM as Arc<Mutex<<>> is not (de)serializable
 /// }
 ///
 /// #[lamellar::local_am]
-/// impl LamellarAM for HelloWorld {
+/// impl LamellarAM for AmLocalDataHelloAm {
 ///     async fn exec(self) {
 ///         println!(
 ///             "Hello World  on PE {:?} of {:?} using thread {:?}, received from PE {:?}",
@@ -764,7 +764,7 @@ pub use lamellar_impl::AmData;
 ///     let my_pe = Arc::new(Mutex::new(world.my_pe()));
 ///     world.barrier();
 ///
-///     let request = world.exec_am_local(HelloWorld {
+///     let request = world.exec_am_local(AmLocalDataHelloAm {
 ///         original_pe: my_pe,
 ///     });
 ///
@@ -804,14 +804,14 @@ pub use lamellar_impl::AmGroupData;
 /// use lamellar::darc::prelude::*;
 ///
 /// #[AmData(Debug,Clone)]
-/// struct HelloWorld {
+/// struct AmMacroHelloAm {
 ///    original_pe: usize,
 ///    #[AmGroup(static)]
 ///    msg: Darc<String>,
 /// }
 ///
 /// #[lamellar::am]
-/// impl LamellarAM for HelloWorld {
+/// impl LamellarAM for AmMacroHelloAm {
 ///     async fn exec(self) {
 ///         println!(
 ///             "{:?}  on PE {:?} of {:?} using thread {:?}, received from PE {:?}",
@@ -829,7 +829,7 @@ pub use lamellar_impl::AmGroupData;
 ///     world.barrier();
 ///     let msg = Darc::<String>::new(&world, "Hello World".to_string()).block().unwrap();
 ///     //Send a Hello World Active Message to all pes
-///     let request = world.exec_am_all(HelloWorld {
+///     let request = world.exec_am_all(AmMacroHelloAm {
 ///         original_pe: my_pe,
 ///         msg: msg,
 ///     });
@@ -853,12 +853,12 @@ pub use lamellar_impl::am;
 /// use std::sync::{Arc, Mutex};
 ///
 /// #[AmLocalData(Debug,Clone)]
-/// struct HelloWorld {
+/// struct LocalAmMacroHelloAm {
 ///     original_pe: Arc<Mutex<usize>>, //This would not be allowed in a non-local AM as Arc<Mutex<<>> is not (de)serializable
 /// }
 ///
 /// #[lamellar::local_am]
-/// impl LamellarAM for HelloWorld {
+/// impl LamellarAM for LocalAmMacroHelloAm {
 ///     async fn exec(self) {
 ///         println!(
 ///             "Hello World  on PE {:?} of {:?} using thread {:?}, received from PE {:?}",
@@ -874,7 +874,7 @@ pub use lamellar_impl::am;
 ///     let my_pe = Arc::new(Mutex::new(world.my_pe()));
 ///     world.barrier();
 ///
-///     let request = world.exec_am_local(HelloWorld {
+///     let request = world.exec_am_local(LocalAmMacroHelloAm {
 ///         original_pe: my_pe,
 ///     });
 ///
@@ -896,12 +896,12 @@ pub use lamellar_impl::local_am;
 /// use std::sync::atomic::AtomicUsize;
 ///
 /// #[AmData(Debug,Clone,AmGroup)]
-/// struct ExampleAm {
+/// struct TypedAmGroupMacroExampleAm {
 ///    cnt: Darc<AtomicUsize>,
 /// }
 ///
 /// #[lamellar::am(AmGroup)]
-/// impl LamellarAm for ExampleAm {
+/// impl LamellarAm for TypedAmGroupMacroExampleAm {
 ///     async fn exec(self) -> usize {
 ///         self.cnt.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
 ///     }
@@ -913,8 +913,8 @@ pub use lamellar_impl::local_am;
 ///     let num_pes = world.num_pes();
 ///
 ///     if my_pe == 0 { // we only want to run this on PE0 for sake of illustration
-///         let mut am_group = typed_am_group!{ExampleAm,&world};
-///         let am = ExampleAm{cnt: Darc::new(&world, AtomicUsize::new(0)).block().unwrap()};
+///         let mut am_group = typed_am_group!{TypedAmGroupMacroExampleAm,&world};
+///         let am = TypedAmGroupMacroExampleAm{cnt: Darc::new(&world, AtomicUsize::new(0)).block().unwrap()};
 ///         // add the AMs to the group
 ///         // we can specify individual PEs to execute on or all PEs
 ///         am_group.add_am_pe(0,am.clone());
@@ -1292,13 +1292,13 @@ pub trait ActiveMessaging {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug,Clone)]
-    /// struct MyAm{
+    /// struct ActiveMessagingExecAmAllAm{
     /// // can contain anything that impls Serialize, Deserialize, Sync, Send   
     ///     val: usize
     /// }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm{
+    /// impl LamellarAM for ActiveMessagingExecAmAllAm{
     ///     async fn exec(self) -> usize { //can return nothing or any type that impls Serialize, Deserialize, Sync, Send
     ///         //do some remote computation
     ///         println!("hello from PE{}",self.val);
@@ -1308,7 +1308,7 @@ pub trait ActiveMessaging {
     /// //----------------
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
-    /// let request = world.exec_am_all(MyAm{val: world.my_pe()}); //launch am on all pes
+    /// let request = world.exec_am_all(ActiveMessagingExecAmAllAm{val: world.my_pe()}); //launch am on all pes
     /// let results = request.block(); //block until am has executed and retrieve the data
     /// for i in 0..world.num_pes(){
     ///     assert_eq!(i,results[i]);
@@ -1339,13 +1339,13 @@ pub trait ActiveMessaging {
     /// use lamellar::active_messaging::prelude::*;
     ///
     /// #[lamellar::AmData(Debug,Clone)]
-    /// struct MyAm{
+    /// struct ActiveMessagingExecAmPeAm{
     /// // can contain anything that impls Serialize, Deserialize, Sync, Send   
     ///     val: usize
     /// }
     ///
     /// #[lamellar::am]
-    /// impl LamellarAM for MyAm{
+    /// impl LamellarAM for ActiveMessagingExecAmPeAm{
     ///     async fn exec(self) -> usize { //can return nothing or any type that impls Serialize, Deserialize, Sync, Send
     ///         //do some remote computation
     ///         println!("hello from PE{}",self.val);
@@ -1355,7 +1355,7 @@ pub trait ActiveMessaging {
     /// //----------------
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
-    /// let request = world.exec_am_pe(world.num_pes()-1, MyAm{val: world.my_pe()}); //launch am on a specific pe
+    /// let request = world.exec_am_pe(world.num_pes()-1, ActiveMessagingExecAmPeAm{val: world.my_pe()}); //launch am on a specific pe
     /// let result = request.block(); //block until am has executed
     /// assert_eq!(world.num_pes()-1,result);
     ///```
@@ -1386,13 +1386,13 @@ pub trait ActiveMessaging {
     /// use std::sync::Arc;
     ///
     /// #[lamellar::AmLocalData(Debug,Clone)]
-    /// struct MyAm{
+    /// struct ActiveMessagingExecAmLocalAm{
     /// // can contain anything that impls Sync, Send  
     ///     val: Arc<Mutex<f32>>,
     /// }
     ///
     /// #[lamellar::local_am]
-    /// impl LamellarAM for MyAm{
+    /// impl LamellarAM for ActiveMessagingExecAmLocalAm{
     ///     async fn exec(self) -> usize { //can return nothing or any type that impls Serialize, Deserialize, Sync, Send
     ///         //do some  computation
     ///         let mut val = self.val.lock();
@@ -1403,7 +1403,7 @@ pub trait ActiveMessaging {
     /// //----------------
     ///
     /// let world = lamellar::LamellarWorldBuilder::new().build();
-    /// let request = world.exec_am_local(MyAm{val: Arc::new(Mutex::new(0.0))}); //launch am locally
+    /// let request = world.exec_am_local(ActiveMessagingExecAmLocalAm{val: Arc::new(Mutex::new(0.0))}); //launch am locally
     /// let result = request.block(); //block until am has executed
     /// assert_eq!(world.my_pe(),result);
     ///```
@@ -1425,13 +1425,13 @@ pub trait ActiveMessaging {
     /// # use lamellar::active_messaging::prelude::*;
     /// #
     /// # #[lamellar::AmData(Debug,Clone)]
-    /// # struct MyAm{
+    /// # struct ActiveMessagingWaitAllAm{
     /// # // can contain anything that impls Sync, Send  
     /// #     val: usize,
     /// # }
     ///
     /// # #[lamellar::am]
-    /// # impl LamellarAM for MyAm{
+    /// # impl LamellarAM for ActiveMessagingWaitAllAm{
     /// #     async fn exec(self) -> usize { //can return nothing or any type that impls Serialize, Deserialize, Sync, Send
     /// #         //do some remote computation
     /// #          println!("hello from PE{}",self.val);
@@ -1440,7 +1440,7 @@ pub trait ActiveMessaging {
     /// # }
     /// #
     /// # let world = lamellar::LamellarWorldBuilder::new().build();
-    /// let _ = world.spawn_am_all(MyAm{val: world.my_pe()});
+    /// let _ = world.spawn_am_all(ActiveMessagingWaitAllAm{val: world.my_pe()});
     /// world.wait_all(); //block until the previous am has finished
     ///```
     fn wait_all(&self);
@@ -1459,13 +1459,13 @@ pub trait ActiveMessaging {
     /// # use lamellar::active_messaging::prelude::*;
     /// #
     /// # #[lamellar::AmData(Debug,Clone)]
-    /// # struct MyAm{
+    /// # struct ActiveMessagingAwaitAllAm{
     /// # // can contain anything that impls Sync, Send  
     /// #     val: usize,
     /// # }
     ///
     /// # #[lamellar::am]
-    /// # impl LamellarAM for MyAm{
+    /// # impl LamellarAM for ActiveMessagingAwaitAllAm{
     /// #     async fn exec(self) -> usize { //can return nothing or any type that impls Serialize, Deserialize, Sync, Send
     /// #         //do some remote computation
     /// #          println!("hello from PE{}",self.val);
@@ -1476,7 +1476,7 @@ pub trait ActiveMessaging {
     /// # let world = lamellar::LamellarWorldBuilder::new().build();
     /// let world_clone = world.clone();
     /// world.block_on(async move {
-    ///     let _ = world_clone.spawn_am_all(MyAm{val: world_clone.my_pe()});
+    ///     let _ = world_clone.spawn_am_all(ActiveMessagingAwaitAllAm{val: world_clone.my_pe()});
     ///     world_clone.await_all().await; //block until the previous am has finished
     /// });
     ///```
@@ -1537,13 +1537,13 @@ pub trait ActiveMessaging {
     /// # use lamellar::active_messaging::prelude::*;
     /// use std::io::Read;
     /// # #[lamellar::AmData(Debug,Clone)]
-    /// # struct MyAm{
+    /// # struct ActiveMessagingSpawnAm{
     /// # // can contain anything that impls Sync, Send  
     /// #     val: usize,
     /// # }
     /// #
     /// # #[lamellar::am]
-    /// # impl LamellarAM for MyAm{
+    /// # impl LamellarAM for ActiveMessagingSpawnAm{
     /// #     async fn exec(self) -> usize { //can return nothing or any type that impls Serialize, Deserialize, Sync, Send
     /// #         //do some remote computation
     /// #          println!("hello from PE{}",self.val);
@@ -1553,7 +1553,7 @@ pub trait ActiveMessaging {
     /// #
     /// # let world = lamellar::LamellarWorldBuilder::new().build();
     /// # let num_pes = world.num_pes();
-    /// let request = world.spawn_am_all(MyAm{val: world.my_pe()}); //launch am on all pes
+    /// let request = world.spawn_am_all(ActiveMessagingSpawnAm{val: world.my_pe()}); //launch am on all pes
     /// let _result = request.block(); //block until am has executed
     /// // you can also directly pass an async block
     /// let world_clone = world.clone();
@@ -1562,9 +1562,9 @@ pub trait ActiveMessaging {
     ///     let mut buf = vec![0u8;1000];
     ///     for pe in 0..num_pes{
     ///         let data = file.read(&mut buf).unwrap();
-    ///         let _ = world_clone.spawn_am_pe(pe,MyAm{val: data});
+    ///         let _ = world_clone.spawn_am_pe(pe,ActiveMessagingSpawnAm{val: data});
     ///     }
-    ///     let _ = world_clone.spawn_am_all(MyAm{val: buf[0] as usize});
+    ///     let _ = world_clone.spawn_am_all(ActiveMessagingSpawnAm{val: buf[0] as usize});
     ///     world_clone.await_all().await;
     /// });
     /// // we can then await the result of the future at some other point
@@ -1589,13 +1589,13 @@ pub trait ActiveMessaging {
     /// # use lamellar::active_messaging::prelude::*;
     /// use std::io::Read;
     /// # #[lamellar::AmData(Debug,Clone)]
-    /// # struct MyAm{
+    /// # struct ActiveMessagingBlockOnAm{
     /// # // can contain anything that impls Sync, Send  
     /// #     val: usize,
     /// # }
     /// #
     /// # #[lamellar::am]
-    /// # impl LamellarAM for MyAm{
+    /// # impl LamellarAM for ActiveMessagingBlockOnAm{
     /// #     async fn exec(self) -> usize { //can return nothing or any type that impls Serialize, Deserialize, Sync, Send
     /// #         //do some remote computation
     /// #          println!("hello from PE{}",self.val);
@@ -1605,7 +1605,7 @@ pub trait ActiveMessaging {
     /// #
     /// # let world = lamellar::LamellarWorldBuilder::new().build();
     /// # let num_pes = world.num_pes();
-    /// let request = world.spawn_am_all(MyAm{val: world.my_pe()}); //launch am on all pes
+    /// let request = world.spawn_am_all(ActiveMessagingBlockOnAm{val: world.my_pe()}); //launch am on all pes
     /// let _result = request.block(); //block until am has executed
     /// // you can also directly pass an async block
     /// let world_clone = world.clone();
@@ -1614,9 +1614,9 @@ pub trait ActiveMessaging {
     ///     let mut buf = vec![0u8;1000];
     ///     for pe in 0..num_pes{
     ///         let data = file.read(&mut buf).unwrap();
-    ///         world_clone.exec_am_pe(pe,MyAm{val: data}).await;
+    ///         world_clone.exec_am_pe(pe,ActiveMessagingBlockOnAm{val: data}).await;
     ///     }
-    ///     world_clone.exec_am_all(MyAm{val: buf[0] as usize}).await;
+    ///     world_clone.exec_am_all(ActiveMessagingBlockOnAm{val: buf[0] as usize}).await;
     /// });
     ///```
     fn block_on<F: Future>(&self, f: F) -> F::Output;
@@ -1653,13 +1653,13 @@ pub trait ActiveMessaging {
     ///```
     /// # use lamellar::active_messaging::prelude::*;
     /// # #[lamellar::AmData(Debug,Clone)]
-    /// # struct MyAm{
+    /// # struct ActiveMessagingBlockOnAllAm{
     /// # // can contain anything that impls Sync, Send  
     /// #     val: usize,
     /// # }
     /// #
     /// # #[lamellar::am]
-    /// # impl LamellarAM for MyAm{
+    /// # impl LamellarAM for ActiveMessagingBlockOnAllAm{
     /// #     async fn exec(self) -> usize { //can return nothing or any type that impls Serialize, Deserialize, Sync, Send
     /// #         //do some remote computation
     /// #          println!("hello from PE{}",self.val);
@@ -1671,7 +1671,7 @@ pub trait ActiveMessaging {
     /// # let num_pes = world.num_pes();
     ///
     /// let futures = (0..num_pes).map(|(pe)|{
-    ///     world.spawn_am_pe(pe, MyAm{val: world.my_pe()})
+    ///     world.spawn_am_pe(pe, ActiveMessagingBlockOnAllAm{val: world.my_pe()})
     /// }).collect::<Vec<_>>();
     /// let results = world.block_on_all(futures);
     ///```

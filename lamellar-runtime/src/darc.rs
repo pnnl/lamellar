@@ -44,8 +44,8 @@
 //!     world.barrier(); //at this point all updates will have been performed
 //!     assert_eq!(darc_counter.load(Ordering::SeqCst),num_pes+my_pe); //NOTE: the value of darc_counter will be different on each PE
 //! }
+//!```
 #![deny(unsafe_op_in_unsafe_fn)]
-///```
 use core::marker::PhantomData;
 use futures_util::future::join_all;
 use serde::{Deserialize, Deserializer};
@@ -235,12 +235,12 @@ unsafe impl<T> Sync for DarcInner<T> {} //we cant create DarcInners without goin
 /// use std::sync::Arc;
 ///
 /// #[lamellar::AmData(Clone)]
-/// struct DarcAm {
+/// struct DarcExampleAm {
 ///     counter: Darc<AtomicUsize>, //each pe has a local atomicusize
 /// }
 ///
 /// #[lamellar::am]
-/// impl LamellarAm for DarcAm {
+/// impl LamellarAm for DarcExampleAm {
 ///     async fn exec(self) {
 ///         self.counter.fetch_add(1, Ordering::SeqCst); //this only updates atomic on the executing pe
 ///     }
@@ -251,7 +251,7 @@ unsafe impl<T> Sync for DarcInner<T> {} //we cant create DarcInners without goin
 ///     let my_pe = world.my_pe();
 ///     let num_pes = world.num_pes();
 ///     let darc_counter = Darc::new(&world, AtomicUsize::new(0)).block().unwrap();
-///     let _ = world.spawn_am_all(DarcAm {counter: darc_counter.clone()});
+///     let _ = world.spawn_am_all(DarcExampleAm {counter: darc_counter.clone()});
 ///     darc_counter.fetch_add(my_pe, Ordering::SeqCst);
 ///     world.wait_all(); // wait for my active message to return
 ///     world.barrier(); //at this point all updates will have been performed
@@ -326,12 +326,12 @@ impl<'de, T: 'static> Deserialize<'de> for Darc<T> {
 /// use std::sync::Arc;
 ///
 /// #[lamellar::AmData(Clone)]
-/// struct DarcAm {
+/// struct WeakDarcAm {
 ///     counter: Darc<AtomicUsize>, //each pe has a local atomicusize
 /// }
 ///
 /// #[lamellar::am]
-/// impl LamellarAm for DarcAm {
+/// impl LamellarAm for WeakDarcAm {
 ///     async fn exec(self) {
 ///         self.counter.fetch_add(1, Ordering::SeqCst); //this only updates atomic on the executing pe
 ///     }
@@ -1562,7 +1562,7 @@ impl<T: Send + Sync> Darc<T> {
     }
 
     #[doc(alias = "Collective")]
-    /// Converts this Darc into a [LocalRwDarc][crate::darc::local_rw_darc::LocalRwDarc]
+    /// Converts this Darc into a [LocalRwDarc]
     ///
     /// This returns a handle (which is Future) thats needs to be `awaited` or `blocked` on to perform the operation.
     /// Awaiting/blocking on the handle is a blocking collective call amongst all PEs in the Darc's team, only returning once every PE in the team has completed the call.
@@ -1599,7 +1599,7 @@ impl<T: Send + Sync> Darc<T> {
     }
 
     #[doc(alias = "Collective")]
-    /// Converts this Darc into a [GlobalRwDarc][crate::darc::global_rw_darc::GlobalRwDarc]
+    /// Converts this Darc into a [GlobalRwDarc]
     ///
     /// This returns a handle (which is Future) thats needs to be `awaited` or `blocked` on to perform the operation.
     /// Awaiting/blocking on the handle is a blocking collective call amongst all PEs in the Darc's team, only returning once every PE in the team has completed the call.

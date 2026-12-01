@@ -18,7 +18,7 @@ use crate::{
 ///
 /// Implementors include [`Vec<T>`], [`OneSidedMemoryRegion<T>`][crate::memregion::OneSidedMemoryRegion],
 /// [`SharedMemoryRegion<T>`][crate::memregion::SharedMemoryRegion], and internal
-/// [`CommSlice<T>`][crate::lamellae::CommSlice].
+/// `CommSlice<T>`.
 pub trait AsLamellarBuffer<T: Remote>: Send + 'static {
     /// Returns a shared slice of the backing data.
     fn as_slice(&self) -> &[T];

@@ -166,14 +166,14 @@ use std::sync::atomic::Ordering;
 ///     Debug,         // any addition traits you want derived
 ///     Clone,
 /// )]
-/// struct Custom {
+/// struct CustomArrayElement {
 ///     int: usize,
 ///     float: f32,
 /// }
 ///
 /// // We need to impl various arithmetic ops if we want to be able to
 /// // perform remote arithmetic operations with this type
-/// impl std::ops::AddAssign for Custom {
+/// impl std::ops::AddAssign for CustomArrayElement {
 ///     fn add_assign(&mut self, other: Self) {
 ///         *self = Self {
 ///             int: self.int + other.int,
@@ -182,7 +182,7 @@ use std::sync::atomic::Ordering;
 ///     }
 /// }
 ///
-/// impl std::ops::SubAssign for Custom {
+/// impl std::ops::SubAssign for CustomArrayElement {
 ///     fn sub_assign(&mut self, other: Self) {
 ///         *self = Self {
 ///             int: self.int - other.int,
@@ -191,7 +191,7 @@ use std::sync::atomic::Ordering;
 ///     }
 /// }
 ///
-/// impl std::ops::Sub for Custom {
+/// impl std::ops::Sub for CustomArrayElement {
 ///     type Output = Self;
 ///     fn sub(self, other: Self) -> Self {
 ///         Self {
@@ -201,7 +201,7 @@ use std::sync::atomic::Ordering;
 ///     }
 /// }
 ///
-/// impl std::ops::MulAssign for Custom {
+/// impl std::ops::MulAssign for CustomArrayElement {
 ///     fn mul_assign(&mut self, other: Self) {
 ///         *self = Self {
 ///             int: self.int * other.int,
@@ -210,7 +210,7 @@ use std::sync::atomic::Ordering;
 ///     }
 /// }
 ///
-/// impl std::ops::DivAssign for Custom {
+/// impl std::ops::DivAssign for CustomArrayElement {
 ///     fn div_assign(&mut self, other: Self) {
 ///         *self = Self {
 ///             int: self.int / other.int,
@@ -218,19 +218,19 @@ use std::sync::atomic::Ordering;
 ///         }
 ///     }
 /// }
-/// impl std::ops::ShlAssign for Custom {
+/// impl std::ops::ShlAssign for CustomArrayElement {
 ///     fn shl_assign(&mut self, other: Self){
 ///         self.int <<= other.int;
 ///     }
 /// }
 ///
-/// impl std::ops::ShrAssign for Custom {
+/// impl std::ops::ShrAssign for CustomArrayElement {
 ///     fn shr_assign(&mut self, other: Self){
 ///         self.int >>= other.int;
 ///     }
 /// }
 ///
-/// impl std::ops::RemAssign for Custom {
+/// impl std::ops::RemAssign for CustomArrayElement {
 ///     fn rem_assign(&mut self, other: Self) {
 ///        self.int %= other.int;
 ///    }
@@ -244,7 +244,7 @@ use std::sync::atomic::Ordering;
 ///     let world = LamellarWorldBuilder::new().build(); // the world
 ///
 ///     let array =  // the atomic distributed array
-///         AtomicArray::<Custom>::new(&world,3,Distribution::Block).block();
+///         AtomicArray::<CustomArrayElement>::new(&world,3,Distribution::Block).block();
 ///
 ///     println!();
 ///     println!("initialize a length-3 array:\n");  // print the entries
@@ -260,7 +260,7 @@ use std::sync::atomic::Ordering;
 ///
 ///         println!();
 ///         println!("add (1, 0.01) to the first entry:\n");
-///         let val = Custom{int: 1, float: 0.01};
+///         let val = CustomArrayElement{int: 1, float: 0.01};
 ///         array.add(0, val ).await;
 ///         let _ = array.dist_iter().enumerate().for_each(|(i,entry)| println!("entry {:?}: {:?}", i, entry ) );
 ///         array.wait_all();
@@ -269,8 +269,8 @@ use std::sync::atomic::Ordering;
 ///         println!("batch compare/exchange:");
 ///         let indices = vec![0,1,2,];
 ///         let current = val;
-///         let new = Custom{int: 1, float: 0.0};
-///         let epsilon = Custom{int: 0, float: 0.01};
+///         let new = CustomArrayElement{int: 1, float: 0.0};
+///         let epsilon = CustomArrayElement{int: 0, float: 0.01};
 ///         let _results = array.batch_compare_exchange_epsilon(indices,current,new,epsilon).await;
 ///         println!();
 ///         println!("(1) the updated array");
@@ -288,27 +288,27 @@ use std::sync::atomic::Ordering;
 ///     //
 ///     // initialize a length-3 array:
 ///     //
-///     // entry 1: Custom { int: 0, float: 0.0 }
-///     // entry 0: Custom { int: 0, float: 0.0 }
-///     // entry 2: Custom { int: 0, float: 0.0 }
+///     // entry 1: CustomArrayElement { int: 0, float: 0.0 }
+///     // entry 0: CustomArrayElement { int: 0, float: 0.0 }
+///     // entry 2: CustomArrayElement { int: 0, float: 0.0 }
 ///     //
 ///     // add (1, 0.01) to the first entry:
 ///     //
-///     // entry 0: Custom { int: 1, float: 0.01 }
-///     // entry 2: Custom { int: 0, float: 0.0 }
-///     // entry 1: Custom { int: 0, float: 0.0 }
+///     // entry 0: CustomArrayElement { int: 1, float: 0.01 }
+///     // entry 2: CustomArrayElement { int: 0, float: 0.0 }
+///     // entry 1: CustomArrayElement { int: 0, float: 0.0 }
 ///     //
 ///     // batch compare/exchange:
 ///     //
 ///     // (1) the updatd array
-///     // entry 0: Custom { int: 1, float: 0.0 }
-///     // entry 1: Custom { int: 0, float: 0.0 }
-///     // entry 2: Custom { int: 0, float: 0.0 }
+///     // entry 0: CustomArrayElement { int: 1, float: 0.0 }
+///     // entry 1: CustomArrayElement { int: 0, float: 0.0 }
+///     // entry 2: CustomArrayElement { int: 0, float: 0.0 }
 ///     //
 ///     // (2) the return values
-///     // entry 0: Ok(Custom { int: 1, float: 0.01 })
-///     // entry 1: Err(Custom { int: 0, float: 0.0 })
-///     // entry 2: Err(Custom { int: 0, float: 0.0 })
+///     // entry 0: Ok(CustomArrayElement { int: 1, float: 0.01 })
+///     // entry 1: Err(CustomArrayElement { int: 0, float: 0.0 })
+///     // entry 2: Err(CustomArrayElement { int: 0, float: 0.0 })
 /// }
 /// ```
 pub use lamellar_impl::ArrayOps;
@@ -2304,7 +2304,7 @@ where
     /// use lamellar::array::prelude::*;
     /// use rand::Rng;
     ///
-    /// register_reduction!(my_sum, |a,b| a+b, usize);
+    /// register_reduction!(array_reduce_registered_sum, |a,b| a+b, usize);
     ///
     /// let world = LamellarWorldBuilder::new().build();
     /// let num_pes = world.num_pes();
@@ -2315,7 +2315,7 @@ where
     ///     let _ = array_clone.add(index,1).spawn(); //randomly at one to an element in the array.
     /// }).block();
     /// let array = array.into_read_only().block(); //only returns once there is a single reference remaining on each PE
-    /// let sum = array.registered_reduce("my_sum").block().expect("array len > 0"); // equivalent to calling array.sum()
+    /// let sum = array.registered_reduce("array_reduce_registered_sum").block().expect("array len > 0"); // equivalent to calling array.sum()
     /// assert_eq!(array.len()*num_pes,sum);
     ///```
     fn registered_reduce(&self, reduction: &str) -> Self::Handle;

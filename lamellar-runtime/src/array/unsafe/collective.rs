@@ -38,7 +38,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// sum is computed across all PEs and every PE receives the result.
-    /// Returns an [`ArrayCollectiveAllReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -72,7 +72,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// maximum is computed across all PEs and every PE receives the result.
-    /// Returns an [`ArrayCollectiveAllReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -106,7 +106,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// minimum is computed across all PEs and every PE receives the result.
-    /// Returns an [`ArrayCollectiveAllReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -140,7 +140,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// product is computed across all PEs and every PE receives the result.
-    /// Returns an [`ArrayCollectiveAllReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -174,7 +174,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// bitwise AND is computed across all PEs and every PE receives the result.
-    /// Returns an [`ArrayCollectiveAllReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -212,7 +212,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// bitwise XOR is computed across all PEs and every PE receives the result.
-    /// Returns an [`ArrayCollectiveAllReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -250,7 +250,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// bitwise OR is computed across all PEs and every PE receives the result.
-    /// Returns an [`ArrayCollectiveAllReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -286,7 +286,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`sum_all`](UnsafeArray::sum_all) but places the result into a caller-supplied
     /// [`LamellarBuffer`] instead of allocating one internally.
-    /// Returns an [`ArrayCollectiveAllReduceIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -328,7 +328,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`max_all`](UnsafeArray::max_all) but places the result into a caller-supplied
     /// [`LamellarBuffer`] instead of allocating one internally.
-    /// Returns an [`ArrayCollectiveAllReduceIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -370,7 +370,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`min_all`](UnsafeArray::min_all) but places the result into a caller-supplied
     /// [`LamellarBuffer`] instead of allocating one internally.
-    /// Returns an [`ArrayCollectiveAllReduceIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -412,7 +412,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`prod_all`](UnsafeArray::prod_all) but places the result into a caller-supplied
     /// [`LamellarBuffer`] instead of allocating one internally.
-    /// Returns an [`ArrayCollectiveAllReduceIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -454,7 +454,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`bit_and_all`](UnsafeArray::bit_and_all) but places the result into a caller-supplied
     /// [`LamellarBuffer`] instead of allocating one internally.
-    /// Returns an [`ArrayCollectiveAllReduceIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -496,7 +496,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`bit_xor_all`](UnsafeArray::bit_xor_all) but places the result into a caller-supplied
     /// [`LamellarBuffer`] instead of allocating one internally.
-    /// Returns an [`ArrayCollectiveAllReduceIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -538,7 +538,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`bit_or_all`](UnsafeArray::bit_or_all) but places the result into a caller-supplied
     /// [`LamellarBuffer`] instead of allocating one internally.
-    /// Returns an [`ArrayCollectiveAllReduceIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -581,7 +581,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// All-reduce sum in place, using `src_and_dst` as both input and output on every PE.
     ///
     /// Each PE provides elements via `src_and_dst`; the global sum overwrites the same buffer.
-    /// Returns an [`ArrayCollectiveAllReduceInPlaceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceInPlaceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -620,7 +620,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// All-reduce max in place, using `src_and_dst` as both input and output on every PE.
     ///
     /// Each PE provides elements via `src_and_dst`; the global max overwrites the same buffer.
-    /// Returns an [`ArrayCollectiveAllReduceInPlaceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceInPlaceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -659,7 +659,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// All-reduce min in place, using `src_and_dst` as both input and output on every PE.
     ///
     /// Each PE provides elements via `src_and_dst`; the global min overwrites the same buffer.
-    /// Returns an [`ArrayCollectiveAllReduceInPlaceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceInPlaceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -698,7 +698,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// All-reduce product in place, using `src_and_dst` as both input and output on every PE.
     ///
     /// Each PE provides elements via `src_and_dst`; the global product overwrites the same buffer.
-    /// Returns an [`ArrayCollectiveAllReduceInPlaceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceInPlaceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -737,7 +737,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// All-reduce bitwise AND in place, using `src_and_dst` as both input and output on every PE.
     ///
     /// Each PE provides elements via `src_and_dst`; the global bitwise AND overwrites the same buffer.
-    /// Returns an [`ArrayCollectiveAllReduceInPlaceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceInPlaceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -776,7 +776,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// All-reduce bitwise XOR in place, using `src_and_dst` as both input and output on every PE.
     ///
     /// Each PE provides elements via `src_and_dst`; the global bitwise XOR overwrites the same buffer.
-    /// Returns an [`ArrayCollectiveAllReduceInPlaceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceInPlaceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -815,7 +815,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// All-reduce bitwise OR in place, using `src_and_dst` as both input and output on every PE.
     ///
     /// Each PE provides elements via `src_and_dst`; the global bitwise OR overwrites the same buffer.
-    /// Returns an [`ArrayCollectiveAllReduceInPlaceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllReduceInPlaceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -857,7 +857,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// sum is computed and the result is stored on the designated root PE `pe`.
-    /// Returns an [`ArrayCollectiveReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -897,7 +897,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// maximum is computed and the result is stored on the designated root PE `pe`.
-    /// Returns an [`ArrayCollectiveReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -937,7 +937,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// minimum is computed and the result is stored on the designated root PE `pe`.
-    /// Returns an [`ArrayCollectiveReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -977,7 +977,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// product is computed and the result is stored on the designated root PE `pe`.
-    /// Returns an [`ArrayCollectiveReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1017,7 +1017,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// bitwise OR is computed and the result is stored on the designated root PE `pe`.
-    /// Returns an [`ArrayCollectiveReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1057,7 +1057,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// bitwise AND is computed and the result is stored on the designated root PE `pe`.
-    /// Returns an [`ArrayCollectiveReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1097,7 +1097,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// bitwise XOR is computed and the result is stored on the designated root PE `pe`.
-    /// Returns an [`ArrayCollectiveReduceHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1139,7 +1139,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`sum_at_pe`](UnsafeArray::sum_at_pe) but the caller supplies the destination buffer via
     /// `dst: RootOrLamellarBuffer` instead of having the runtime allocate one. The root PE is encoded
-    /// in the `dst` value. Returns an [`ArrayCollectiveReduceIntoBufferHandle`] that must be
+    /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
     /// # Safety
@@ -1182,7 +1182,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`max_at_pe`](UnsafeArray::max_at_pe) but the caller supplies the destination buffer via
     /// `dst: RootOrLamellarBuffer` instead of having the runtime allocate one. The root PE is encoded
-    /// in the `dst` value. Returns an [`ArrayCollectiveReduceIntoBufferHandle`] that must be
+    /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
     /// # Safety
@@ -1225,7 +1225,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`min_at_pe`](UnsafeArray::min_at_pe) but the caller supplies the destination buffer via
     /// `dst: RootOrLamellarBuffer` instead of having the runtime allocate one. The root PE is encoded
-    /// in the `dst` value. Returns an [`ArrayCollectiveReduceIntoBufferHandle`] that must be
+    /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
     /// # Safety
@@ -1268,7 +1268,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`prod_at_pe`](UnsafeArray::prod_at_pe) but the caller supplies the destination buffer via
     /// `dst: RootOrLamellarBuffer` instead of having the runtime allocate one. The root PE is encoded
-    /// in the `dst` value. Returns an [`ArrayCollectiveReduceIntoBufferHandle`] that must be
+    /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
     /// # Safety
@@ -1311,7 +1311,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`bit_or_at_pe`](UnsafeArray::bit_or_at_pe) but the caller supplies the destination buffer via
     /// `dst: RootOrLamellarBuffer` instead of having the runtime allocate one. The root PE is encoded
-    /// in the `dst` value. Returns an [`ArrayCollectiveReduceIntoBufferHandle`] that must be
+    /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
     /// # Safety
@@ -1354,7 +1354,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`bit_and_at_pe`](UnsafeArray::bit_and_at_pe) but the caller supplies the destination buffer via
     /// `dst: RootOrLamellarBuffer` instead of having the runtime allocate one. The root PE is encoded
-    /// in the `dst` value. Returns an [`ArrayCollectiveReduceIntoBufferHandle`] that must be
+    /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
     /// # Safety
@@ -1397,7 +1397,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`bit_xor_at_pe`](UnsafeArray::bit_xor_at_pe) but the caller supplies the destination buffer via
     /// `dst: RootOrLamellarBuffer` instead of having the runtime allocate one. The root PE is encoded
-    /// in the `dst` value. Returns an [`ArrayCollectiveReduceIntoBufferHandle`] that must be
+    /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
     /// # Safety
@@ -1549,7 +1549,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The gathered
     /// data from all PEs is concatenated and every PE receives the full result.
-    /// Returns an [`ArrayCollectiveAllGatherHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllGatherHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1583,7 +1583,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`gather_all`](UnsafeArray::gather_all) but places the concatenated result into the
     /// caller-supplied [`LamellarBuffer`] instead of allocating one internally.
-    /// Returns an [`ArrayCollectiveAllGatherIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllGatherIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1627,7 +1627,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The gathered
     /// data is concatenated and delivered only to the designated root PE `pe`.
-    /// Returns an [`ArrayCollectiveGatherHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveGatherHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1667,7 +1667,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`gather_at_pe`](UnsafeArray::gather_at_pe) but places the concatenated result into the
     /// caller-supplied `dst: RootOrLamellarBuffer`. The root PE is encoded in the `dst` value.
-    /// Returns an [`ArrayCollectiveGatherIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveGatherIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1710,7 +1710,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// Each PE sends `len` elements from its local segment beginning at `index` to every other PE,
     /// and receives one segment per PE. The result on each PE is the concatenation of segments
     /// received from all PEs.
-    /// Returns an [`ArrayCollectiveAllToAllHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllToAllHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1744,7 +1744,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`alltoall`](UnsafeArray::alltoall) but places the received data into the caller-supplied
     /// [`LamellarBuffer`] instead of allocating one internally.
-    /// Returns an [`ArrayCollectiveAllToAllIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveAllToAllIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1788,7 +1788,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// `src_or_root_pe: BroadcastInput` encodes both the root PE index and, on the root, the source
     /// buffer. All non-root PEs receive the broadcast data into their local array segment.
-    /// Returns an [`ArrayCollectiveBroadcastHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveBroadcastHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1827,7 +1827,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// Like [`broadcast_from_pe`](UnsafeArray::broadcast_from_pe) but places received data into the
     /// caller-supplied `dst: RootSrcOrLamellarBuffer`. On the root PE `dst` encodes both the source
     /// data and the destination; on non-root PEs it is the destination buffer.
-    /// Returns an [`ArrayCollectiveBroadcastIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveBroadcastIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1867,7 +1867,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// `src_or_root_pe: ScatterInput` encodes the root PE index and, on the root, the source buffer
     /// containing `num_pes * len` elements. Each PE receives its disjoint `len`-element segment.
-    /// Returns an [`ArrayCollectiveScatterHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveScatterHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1906,7 +1906,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// Like [`scatter_from_pe`](UnsafeArray::scatter_from_pe) but places the received `len`-element
     /// segment into the caller-supplied [`LamellarBuffer`] instead of writing into the local array.
     /// `src_or_root_pe: ScatterInput` encodes the root PE.
-    /// Returns an [`ArrayCollectiveScatterIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveScatterIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1951,7 +1951,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// sum is computed and the result is split into disjoint segments, one per PE, each PE receiving
     /// its own segment.
-    /// Returns an [`ArrayCollectiveReduceScatterHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -1990,7 +1990,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// maximum is computed and the result is split into disjoint segments, one per PE, each PE receiving
     /// its own segment.
-    /// Returns an [`ArrayCollectiveReduceScatterHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2029,7 +2029,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// minimum is computed and the result is split into disjoint segments, one per PE, each PE receiving
     /// its own segment.
-    /// Returns an [`ArrayCollectiveReduceScatterHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2068,7 +2068,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// product is computed and the result is split into disjoint segments, one per PE, each PE receiving
     /// its own segment.
-    /// Returns an [`ArrayCollectiveReduceScatterHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2107,7 +2107,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// bitwise AND is computed and the result is split into disjoint segments, one per PE, each PE receiving
     /// its own segment.
-    /// Returns an [`ArrayCollectiveReduceScatterHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2146,7 +2146,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// bitwise XOR is computed and the result is split into disjoint segments, one per PE, each PE receiving
     /// its own segment.
-    /// Returns an [`ArrayCollectiveReduceScatterHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2185,7 +2185,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// Each PE contributes `len` elements from its local segment beginning at `index`. The global
     /// bitwise OR is computed and the result is split into disjoint segments, one per PE, each PE receiving
     /// its own segment.
-    /// Returns an [`ArrayCollectiveReduceScatterHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2225,7 +2225,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`sum_scatter`](UnsafeArray::sum_scatter) but places the received result segment into
     /// the caller-supplied [`LamellarBuffer`] instead of writing into the local array.
-    /// Returns an [`ArrayCollectiveReduceScatterIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2269,7 +2269,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`max_scatter`](UnsafeArray::max_scatter) but places the received result segment into
     /// the caller-supplied [`LamellarBuffer`] instead of writing into the local array.
-    /// Returns an [`ArrayCollectiveReduceScatterIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2313,7 +2313,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`min_scatter`](UnsafeArray::min_scatter) but places the received result segment into
     /// the caller-supplied [`LamellarBuffer`] instead of writing into the local array.
-    /// Returns an [`ArrayCollectiveReduceScatterIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2357,7 +2357,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`prod_scatter`](UnsafeArray::prod_scatter) but places the received result segment into
     /// the caller-supplied [`LamellarBuffer`] instead of writing into the local array.
-    /// Returns an [`ArrayCollectiveReduceScatterIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2401,7 +2401,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`bit_and_scatter`](UnsafeArray::bit_and_scatter) but places the received result segment into
     /// the caller-supplied [`LamellarBuffer`] instead of writing into the local array.
-    /// Returns an [`ArrayCollectiveReduceScatterIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2448,7 +2448,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`bit_xor_scatter`](UnsafeArray::bit_xor_scatter) but places the received result segment into
     /// the caller-supplied [`LamellarBuffer`] instead of writing into the local array.
-    /// Returns an [`ArrayCollectiveReduceScatterIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
@@ -2495,7 +2495,7 @@ impl<T: Dist> UnsafeArray<T> {
     ///
     /// Like [`bit_or_scatter`](UnsafeArray::bit_or_scatter) but places the received result segment into
     /// the caller-supplied [`LamellarBuffer`] instead of writing into the local array.
-    /// Returns an [`ArrayCollectiveReduceScatterIntoBufferHandle`] that must be `spawn()`ed or `block()`ed.
+    /// Returns an `ArrayCollectiveReduceScatterIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
