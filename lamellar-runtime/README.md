@@ -540,6 +540,7 @@ All other branches are active feature branches and may or may not be in a workin
 
 NEWS
 ----
+* December 2026: Release candidate -- v1.0.0-rc.1
 * July 2026: Alpha release -- v0.8.0
 * November 2024: Alpha release -- v0.7.1
 * November 2023: Alpha release -- v0.6.1
@@ -603,6 +604,19 @@ Note: we do an explicit build instead of `cargo run --examples` as they are inte
 
 HISTORY
 -------
+- version 1.0.0
+  - breaking changes since 0.8: lamellae (backend) and cargo feature names renamed (see the last item), `LamellarWorld::MB_sent` removed, the `Local*Ops` traits are no longer public, several environment variables removed or renamed, edition 2024 with a minimum Rust version of 1.100
+  - new optimized lamellae: `ucx` (per-endpoint remote-completion tracking, several UCX workers per PE), `libfabric` and the single-node `shmem`; the former `ucx`, `libfabric`/`libfabric-sys` and `shmem` backends remain as `ucx-basic`, `libfabric-safe-basic`, `libfabric-basic` and `shmem-dist-emu`
+  - new `NetworkAtomicArray`: atomic operations applied by the network device (or by the provider in software) with a per-backend description of which operations are native, emulated, or unsupported (`print_network_atomic_avail`)
+  - array collectives (`all_reduce`, `broadcast`, `alltoall`, `gather`, `scatter`, ...) on all backends, and `sum_fast` / `prod_fast` for floating point reductions that may reassociate 
+  - CPU placement: the cores of a node are split evenly between its PEs, starting at the NUMA domain of the network adapter (`LAMELLAR_NIC_NEAR`, default `rotate`); launchers start PEs unbound and block-mapped. The runtime binds the whole process (the PMIx, UCX and libfabric helper threads too) to its PE's share before the network backend starts, so start-up memory is allocated on the PE's own NUMA node
+  - `LamellarWorldBuilder` gained `with_heap_size`, `with_blocking_call_warning` and `with_shmem_external`; the environment variables follow one boolean and one size rule (`4G`, `512M`, ...)
+  - a panic on any PE now ends the whole job promptly (exit status 101, `LAMELLAR_PANIC_ABORT=0` to turn it off) instead of leaving the other PEs waiting; `srun` launches pass `--kill-on-bad-exit=1`
+  - the async_std executor was migrated to smol
+  - fixes for hangs and lost updates: the `smol` executor no longer starts a thread for every blocking call, collectives on `shmem` and `rofi_c` and the remote-completion wait of `ucx` keep serving messages under the single-thread executor, and blocking small writes and atomics on `libfabric` now wait until the target has applied them
+  - the atomic local-data accessors (`at`, `get_mut`, `len`, `iter`, `sub_data`, `as_slice`) are documented
+  - the vendored PMIx is built without zlib and ships its help files
+  - backend and feature names, 0.8.x -> 1.0 (the `LAMELLAR_BACKEND` value and the `enable-<name>` feature are the same name): `ucx` -> `ucx-basic`, `ucx-opt` -> `ucx`, `libfabric` -> `libfabric-safe-basic`, `libfabric-sys` -> `libfabric-basic`, `libfabric-sys-opt` -> `libfabric`, `shmem` -> `shmem-dist-emu`, `shmem-opt` -> `shmem`; `rofi_c` and `local` are unchanged
 - version 0.8.0
   - new UCX lamellae backend (`enable-ucx`, now `enable-ucx-basic`), including sub-team allocation, on-node fastpath, and UCC-based network-accelerated collectives
   - new libfabric lamellae backends (standard/`-sys`/`-async` variants) with network-accelerated collectives (allreduce, gather, scatter, alltoall, broadcast)
