@@ -56,7 +56,6 @@ macro_rules! benchmark_report {
             "global_completion_secs" => $times.3.as_secs_f64(),
             "global_mups" => ($cli.total_updates($world.num_pes()) as f64 / 1_000_000.0)
                 / $times.3.as_secs_f64().max(f64::MIN_POSITIVE),
-            "mb_sent_total" => $world.MB_sent(),
         });
     };
     // Randperm schema, including its permutation correctness check.
@@ -88,7 +87,6 @@ macro_rules! benchmark_report {
                 let count = $cli.total_table_size($world.num_pes());
                 $times.3 == count * count.saturating_sub(1) / 2
             },
-            "mb_sent_total" => $world.MB_sent(),
         });
     };
     // Triangle Count schema for single, buffered, and AM-group variants.
@@ -110,7 +108,6 @@ macro_rules! benchmark_report {
             "issue_time_secs" => $times.0.as_secs_f64(),
             "local_completion_secs" => $times.1.as_secs_f64(),
             "global_completion_secs" => $times.2.as_secs_f64(),
-            "mb_sent_total" => $world.MB_sent(),
         });
     };
     ($world:expr, { $($key:expr => $value:expr),* $(,)? }) => {{
