@@ -222,7 +222,12 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
                 s.contains(addr)
             }
             MemregionRdmaInputInner::Owned(v) => std::ptr::from_ref::<T>(v) as usize == *addr,
-            MemregionRdmaInputInner::ArcVec((_v, r)) => r.contains(addr),
+            MemregionRdmaInputInner::ArcVec((v, r)) => {
+                // `r` is a range of element indices into `v`; compare the address with the bytes that range covers
+                let start = v[r.clone()].as_ptr() as usize;
+                let end = start + r.len() * std::mem::size_of::<T>();
+                (*addr >= start) && (*addr < end)
+            }
         }
     }
 
@@ -266,7 +271,8 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
                     panic!("range out of bounds")
                 }
             }
-            MemregionRdmaInputInner::ArcVec((v, _r)) => {
+            MemregionRdmaInputInner::ArcVec((v, r)) => {
+                // `range` is relative to the current sub-range `r` (like the other variants), not to the whole vector
                 let start = match range.start_bound() {
                     std::ops::Bound::Included(b) => *b,
                     std::ops::Bound::Excluded(b) => *b + 1,
@@ -275,9 +281,10 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
                 let end = match range.end_bound() {
                     std::ops::Bound::Included(b) => *b + 1,
                     std::ops::Bound::Excluded(b) => *b,
-                    std::ops::Bound::Unbounded => v.len(),
+                    std::ops::Bound::Unbounded => r.len(),
                 };
-                MemregionRdmaInputInner::ArcVec((v.clone(), start..end))
+                assert!(start <= end && end <= r.len(), "range out of bounds");
+                MemregionRdmaInputInner::ArcVec((v.clone(), (r.start + start)..(r.start + end)))
             }
         }
     }
@@ -400,5 +407,54 @@ impl<T: Remote> TeamFrom<MemregionRdmaInputInner<T>> for LamellarMemoryRegion<T>
                 mem_region.into()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn arc_vec(len: usize) -> MemregionRdmaInputInner<usize> {
+        MemregionRdmaInputInner::ArcVec((Arc::new((0..len).collect()), 0..len))
+    }
+
+    #[test]
+    fn arc_vec_sub_region_is_relative_to_the_current_range() {
+        let whole = arc_vec(10);
+        let outer = whole.sub_region(2..8); // elements 2..8
+        assert_eq!(outer.len(), 6);
+        let inner = outer.sub_region(1..3); // elements 3..5 of the whole vector
+        assert_eq!(inner.len(), 2);
+        // the first element of `inner` is element 3 of the vector, and its address is one element after `outer`'s start
+        assert_eq!(unsafe { *inner.as_ptr() }, 3);
+        assert_eq!(
+            inner.as_ptr() as usize,
+            outer.as_ptr() as usize + std::mem::size_of::<usize>()
+        );
+        // an unbounded end stops at the end of the current range, not at the end of the vector
+        let tail = outer.sub_region(4..);
+        assert_eq!(tail.len(), 2);
+        assert_eq!(unsafe { *tail.as_ptr() }, 6);
+    }
+
+    #[test]
+    #[should_panic(expected = "range out of bounds")]
+    fn arc_vec_sub_region_past_the_current_range_panics() {
+        let outer = arc_vec(10).sub_region(2..8);
+        let _ = outer.sub_region(3..7);
+    }
+
+    #[test]
+    fn arc_vec_contains_compares_addresses_with_the_bytes_of_the_range() {
+        let whole = arc_vec(10);
+        let sub = whole.sub_region(2..5);
+        let start = sub.as_ptr() as usize;
+        let size = std::mem::size_of::<usize>();
+        assert!(sub.contains(&start));
+        assert!(sub.contains(&(start + 3 * size - 1)));
+        assert!(!sub.contains(&(start + 3 * size)));
+        assert!(!sub.contains(&(start - 1)));
+        // an index that happens to fall inside the element-index range is not an address inside the buffer
+        assert!(!sub.contains(&3));
     }
 }
