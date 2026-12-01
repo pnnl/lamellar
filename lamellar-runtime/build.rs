@@ -80,9 +80,9 @@ fn main() {
         println!("cargo::rustc-link-search=native={}", lib_path.display());
         println!("cargo::rustc-link-arg=-Wl,-rpath,{}", lib_path.display());
         lib_paths.push(lib_path.display().to_string());
-    } else {
-        println!("cargo::warning=DEP_PMINATIVE_ROOT not set; skipping PMI native lib path");
     }
+    // DEP_PMINATIVE_ROOT is only exported when a backend that links the native PMI
+    // library is enabled; without it there is simply no extra link path to add.
     // println!("cargo::warning={:?}", env::vars());
 
     let out_dir = env::var("OUT_DIR").unwrap_or_else(|_| ".".to_string());

@@ -2,6 +2,9 @@
 #![warn(unreachable_pub)]
 #![doc(test(attr(deny(unused_must_use))))]
 #![cfg_attr(docsrs, feature(doc_cfg))]
+// The zerocopy derives (e.g. on `Msg`) generate identifiers containing uncommon characters;
+// rustdoc reports them, and this lint can only be allowed at crate level.
+#![allow(uncommon_codepoints)]
 
 //! Lamellar is an investigation of the applicability of the Rust systems programming language for HPC as an alternative to C and C++, with a focus on PGAS approaches.
 //!
