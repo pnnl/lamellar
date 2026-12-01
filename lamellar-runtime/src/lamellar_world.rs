@@ -786,7 +786,13 @@ impl LamellarWorldBuilder {
         if !single_node {
             // ask the process manager which PEs share this node, once, for every network backend: the executor threads of
             // co-located PEs must not all pin to the same cores, and no backend should have to remember to say so
-            crate::scheduler::placement::record_node_pes_from_pmi();
+            let pmi_rank = crate::scheduler::placement::record_node_pes_from_pmi();
+            // place the process on its share of the node now, before the backend allocates and registers anything: memory is
+            // first touched where the thread runs, and the threads the fabric starts inherit the mask. (The process manager's own
+            // threads, started by the PMI session above, are included: every thread that exists is rebound.)
+            if let Some(pe) = pmi_rank {
+                crate::scheduler::placement::bind_existing_threads_to_share(pe);
+            }
         }
         let mut lamellae_builder = create_lamellae(self.primary_lamellae, max_num_threads);
         trace!("lamellae created");
@@ -798,6 +804,8 @@ impl LamellarWorldBuilder {
             // the single-node backends keep every PE on this node, and have no network adapter to be placed near
             crate::scheduler::placement::record_node_pes((0..num_pes).collect());
             crate::scheduler::placement::record_single_node_backend();
+            // they only learn which PE they are here, so they are placed after their fabric exists
+            crate::scheduler::placement::bind_existing_threads_to_share(my_pe);
         }
         trace!("lamellae fabric initited");
         // println!("{:?}: init_fabric", timer.elapsed());

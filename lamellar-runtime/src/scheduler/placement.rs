@@ -37,8 +37,10 @@ pub(crate) fn record_node_pes(mut pes: Vec<usize>) {
 /// every network backend, before the backend starts any threads of its own, through the process's one PMI session
 /// (`crate::pmi_session`), which the backends then share. If the process manager cannot be reached the peers stay unknown, and
 /// `must_not_pin` keeps unbound PEs from piling onto the same cores.
+///
+/// Returns this PE's own rank from the same PMI session, so the caller can place the process before the backend allocates anything.
 #[cfg(feature = "pmi")]
-pub(crate) fn record_node_pes_from_pmi() {
+pub(crate) fn record_node_pes_from_pmi() -> Option<usize> {
     match crate::pmi_session::get() {
         Ok(pmi) => {
             record_node_pes(
@@ -47,19 +49,23 @@ pub(crate) fn record_node_pes_from_pmi() {
                     .map(|pe| pe as usize)
                     .collect(),
             );
+            Some(pmi.rank())
         }
         Err(error) => {
             tracing::warn!(
                 "placement: could not ask the process manager which PEs share this node (PMI error {})",
                 error.c_err()
             );
+            None
         }
     }
 }
 
 /// Without the `pmi` feature there is no process manager to ask: the node's PEs stay unknown.
 #[cfg(not(feature = "pmi"))]
-pub(crate) fn record_node_pes_from_pmi() {}
+pub(crate) fn record_node_pes_from_pmi() -> Option<usize> {
+    None
+}
 
 /// This PE's rank among the PEs on its node, and how many PEs the node has. `(0, 1)` when nothing was recorded.
 fn node_rank_and_size(my_pe: usize) -> (usize, usize) {
@@ -517,6 +523,46 @@ pub(crate) fn pin_current_thread_if_shared(my_pe: usize) {
         core_affinity::set_for_current(*core);
     }
 }
+
+/// Confines every thread the process has so far to this PE's share of the node (the cores `core_ids_for` hands out).
+///
+/// The process manager and the network libraries start helper threads while the fabric is brought up (PMIx, UCX and libfabric
+/// progress threads, ...), before the executor pins anything. An unbound PE's helpers would otherwise keep the mask of the whole node
+/// and wander over the cores of the other PEs. Giving them the PE's share is what a launcher binding does, with the runtime's own
+/// split of the node. The executor threads are pinned to individual cores of the share afterwards, and a thread started later
+/// inherits the mask of the thread that starts it.
+///
+/// Does nothing when placement has nothing safe to do (`core_ids_for` is empty), and a PE the launcher already confined keeps the
+/// cores it was given.
+#[cfg(target_os = "linux")]
+pub(crate) fn bind_existing_threads_to_share(my_pe: usize) {
+    let share = core_ids_for(my_pe);
+    if share.is_empty() {
+        return;
+    }
+    // SAFETY: an all-zero cpu_set_t is the empty set; CPU_SET only writes inside it, for ids below CPU_SETSIZE.
+    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    for core in &share {
+        if core.id < libc::CPU_SETSIZE as usize {
+            unsafe { libc::CPU_SET(core.id, &mut set) };
+        }
+    }
+    let Ok(dir) = std::fs::read_dir("/proc/self/task") else {
+        return;
+    };
+    for entry in dir.flatten() {
+        if let Ok(tid) = entry.file_name().to_string_lossy().parse::<libc::pid_t>() {
+            // SAFETY: `set` is a valid cpu_set_t of the size passed; a failing call (a thread that just exited) is ignored.
+            unsafe {
+                libc::sched_setaffinity(tid, std::mem::size_of::<libc::cpu_set_t>(), &set);
+            }
+        }
+    }
+    report_threads(my_pe, "helper threads bound to the PE's share");
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn bind_existing_threads_to_share(_my_pe: usize) {}
 
 #[cfg(test)]
 mod tests {
