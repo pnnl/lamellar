@@ -340,6 +340,12 @@ impl UcxWorld {
 
         Self::warmup_peer_puts(&worker, &extra_shards, &exchange_buffer, my_pe, num_pes);
         Self::warmup_peer_atomics(&worker, &extra_shards, &exchange_buffer, my_pe, num_pes);
+        // With software atomics (`UCX_ATOMIC_MODE=cpu`, or devices whose atomics UCX treats as coherent) the TARGET applies the
+        // warm-up atomics, so a PE that has finished its own and entered the next blocking PMI fence can no longer serve a peer's
+        // atomic, and that peer spins in `warmup_flush_all` forever. Keep progressing until every PE has finished its warm-up.
+        if crate::lamellae::ucx_atomic_domain() != crate::lamellae::AtomicDomain::DeviceOnly {
+            Self::progress_through_barrier(&worker, &extra_shards, &my_pmi);
+        }
 
         let barrier_buffer = Self::initial_alloc(
             false,
@@ -490,6 +496,26 @@ impl UcxWorld {
             }
             Self::warmup_flush_all(worker, extra, shard);
         }
+    }
+
+    /// A PMI barrier that keeps this PE's workers progressing until it completes. The barrier blocks, so it runs on a helper thread
+    /// while this one progresses every shard, as `warmup_flush_all` does: a peer's operation that needs this PE's progress (software
+    /// atomics) can then complete while the peers are still arriving.
+    fn progress_through_barrier(worker: &Arc<Worker>, extra: &Arc<Vec<Shard>>, pmi: &Arc<dyn Pmi>) {
+        std::thread::scope(|scope| {
+            let barrier = scope.spawn(|| pmi.barrier(false));
+            while !barrier.is_finished() {
+                worker.try_progress(32);
+                for s in extra.iter() {
+                    s.worker.try_progress(32);
+                }
+                std::thread::yield_now();
+            }
+            barrier
+                .join()
+                .expect("PMI barrier thread panicked after the UCX warm-up")
+                .expect("PMI barrier failed after the UCX warm-up");
+        });
     }
 
     // Mirrors warmup_peer_puts above, but for the AMO path: UCX wires up a lane the first
