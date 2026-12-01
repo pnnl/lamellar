@@ -919,6 +919,9 @@ run_op_and_array_hpc() {
   fi
   local v
   for v in ${fwd[@]+"${fwd[@]}"}; do cmd+=(-x "$v"); done   # anything after the launch options is handed to prterun verbatim
+  # RANDPERF_LAUNCH_EXTRA: more prterun options (word-split), e.g. a manual placement "--map-by ppr:16:node:PE=4 --bind-to core"
+  # shellcheck disable=SC2206
+  [[ -n "${RANDPERF_LAUNCH_EXTRA:-}" ]] && cmd+=(${RANDPERF_LAUNCH_EXTRA})
 
   echo "running: ${cmd[*]}" >&2
 
