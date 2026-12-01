@@ -60,7 +60,7 @@ case "$name" in
     if [ "${SHMEM_SKIP_STATIC:-0}" = 1 ]; then
       static=OFF
     else
-      static_backend="$backend"
+      case "$backend" in ucx*) static_backend=ucx ;; libfabric*) static_backend=libfabric ;; esac   # build-static.sh takes the family
       static_prefix="$root/target/stage/$static_backend-static"
       echo "== static library for $static_backend -> $static_prefix"
       "$root/tools/build-static.sh" "$static_backend" "$static_prefix"

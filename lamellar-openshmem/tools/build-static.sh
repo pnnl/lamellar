@@ -54,7 +54,7 @@ cargo install --path "$root/wrappers" --root "$prefix" --force --features bundle
 
 echo "== install the bundled PRRTE -> $prefix/prrte"
 # prrte-sys installs PRRTE into its build-script output directory; the newest one is this build's
-prrte_src="$(ls -dt "$tdir"/wrappers/release/build/prrte-sys-*/out 2>/dev/null | while read -r d; do [ -x "$d/bin/prterun" ] && { echo "$d"; break; }; done)"
+prrte_src="$({ ls -dt "$tdir"/wrappers/release/build/prrte-sys*/*/out "$tdir"/wrappers/release/build/prrte-sys-*/out 2>/dev/null || true; } | while read -r d; do [ -x "$d/bin/prterun" ] && { echo "$d"; break; }; done)"
 [ -n "$prrte_src" ] || { echo "tools/build-static.sh: the wrappers build did not install PRRTE under $tdir/wrappers" >&2; exit 1; }
 [ -x "$prrte_src/bin/prterun" ] || { echo "tools/build-static.sh: no prterun in $prrte_src/bin" >&2; exit 1; }
 rm -rf "$prefix/prrte"
@@ -62,7 +62,7 @@ mkdir -p "$prefix/prrte"
 # prte and its tools are static (system libraries only), so bin/ and share/ are the whole runtime tree
 cp -a "$prrte_src/bin" "$prrte_src/share" "$prefix/prrte/"
 # the help text of PMIx (prterun embeds it): prterun --prefix <dir> makes PMIx look in <dir>/share/pmix
-pmix_share="$(ls -dt "$tdir"/wrappers/release/build/pmix-sys-*/out/share/pmix 2>/dev/null | while read -r d; do [ -f "$d/help-cli.txt" ] && { echo "$d"; break; }; done)"
+pmix_share="$({ ls -dt "$tdir"/wrappers/release/build/pmix-sys*/*/out/share/pmix "$tdir"/wrappers/release/build/pmix-sys-*/out/share/pmix 2>/dev/null || true; } | while read -r d; do [ -f "$d/help-cli.txt" ] && { echo "$d"; break; }; done)"
 if [ -n "$pmix_share" ]; then cp -a "$pmix_share" "$prefix/prrte/share/"; else echo "tools/build-static.sh: warning: no PMIx help files found; PMIx messages will not be readable" >&2; fi
 
 case "$family" in
@@ -70,7 +70,7 @@ case "$family" in
     echo "== merge the vendored UCX and UCC archives into libshmem.a"
     bdir="$tdir/$triple/release/build"
     # the newest build-script output directory that holds the archives (older ones can linger in a reused target dir)
-    newest() { ls -dt "$bdir"/$1-*/out/lib 2>/dev/null | while read -r d; do [ -f "$d/$2" ] && { echo "$d"; break; }; done; }
+    newest() { { ls -dt "$bdir"/$1-*/out/lib "$bdir"/$1/*/out/lib 2>/dev/null || true; } | while read -r d; do [ -f "$d/$2" ] && { echo "$d"; break; }; done; }
     ucx_lib="$(newest lamellar-ucx-sys libucp.a)"; ucc_lib="$(newest lamellar-ucc-sys libucc.a)"
     [ -n "$ucx_lib" ] && [ -n "$ucc_lib" ] || { echo "tools/build-static.sh: UCX/UCC archives not found under $bdir" >&2; exit 1; }
     work="$(mktemp -d "$tdir/merge.XXXXXX")"
@@ -85,7 +85,7 @@ case "$family" in
     # cargo does not put into the Rust static library; PMIx and ROFI itself are already inside libshmem.a
     echo "== add ROFI's libpmi_simple.a to libshmem.a"
     bdir="$tdir/$triple/release/build"
-    pmi_simple="$(ls -dt "$bdir"/rofisys-*/out/lib/libpmi_simple.a 2>/dev/null | head -n 1)"
+    pmi_simple="$({ ls -dt "$bdir"/rofisys-*/out/lib/libpmi_simple.a "$bdir"/rofisys/*/out/lib/libpmi_simple.a 2>/dev/null || true; } | head -n 1)"
     [ -n "$pmi_simple" ] || { echo "tools/build-static.sh: libpmi_simple.a not found under $bdir" >&2; exit 1; }
     work="$(mktemp -d "$tdir/merge.XXXXXX")"
     ${LD:-ld} -r -o "$work/pmi_simple.o" --whole-archive "$pmi_simple" --no-whole-archive
