@@ -3426,6 +3426,18 @@ impl LibfabricAlloc {
             .and_then(|base| base.map(|addr| CommAllocAddr(addr + offset_bytes)))
     }
 
+    /// `same_node_addr` for atomics: a same-node peer's word is updated directly with CPU atomics, which is only coherent with the
+    /// provider's remote atomics when the provider applies them on the target CPU (`ofi_rxm` and the software providers). With a
+    /// provider whose atomics run in the NIC the operation takes the provider's path instead, like every remote one.
+    #[cfg(feature = "enable-on-node-shmem")]
+    fn same_node_atomic_addr(&self, pe: usize, offset_bytes: usize) -> Option<CommAllocAddr> {
+        if crate::lamellae::libfabric_atomic_domain().is_cpu_coherent() {
+            self.same_node_addr(pe, offset_bytes)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn contains(&self, addr: &usize) -> bool {
         trace!(target: "libfabric-sys",
             "Checking if address {:x} is contained in allocation range {:x}-{:x}",
@@ -4035,7 +4047,7 @@ impl LibfabricAlloc {
         #[cfg(feature = "enable-on-node-shmem")]
         {
             let offset_bytes = offset * std::mem::size_of::<T>();
-            if let Some(addr) = self.same_node_addr(pe, offset_bytes) {
+            if let Some(addr) = self.same_node_atomic_addr(pe, offset_bytes) {
                 crate::lamellae::comm::atomic::net_atomic_op(op, &addr);
                 return;
             }
@@ -4099,7 +4111,7 @@ impl LibfabricAlloc {
         #[cfg(feature = "enable-on-node-shmem")]
         {
             let offset_bytes = offset * std::mem::size_of::<T>();
-            if let Some(addr) = self.same_node_addr(pe, offset_bytes) {
+            if let Some(addr) = self.same_node_atomic_addr(pe, offset_bytes) {
                 crate::lamellae::comm::atomic::net_atomic_fetch_op(op, &addr, result.as_mut_ptr());
                 return;
             }
@@ -4167,7 +4179,7 @@ impl LibfabricAlloc {
         #[cfg(feature = "enable-on-node-shmem")]
         {
             let offset_bytes = offset * std::mem::size_of::<T>();
-            if let Some(addr) = self.same_node_addr(pe, offset_bytes) {
+            if let Some(addr) = self.same_node_atomic_addr(pe, offset_bytes) {
                 result[0] = match crate::lamellae::comm::atomic::net_atomic_compare_exchange(
                     unsafe { *current },
                     unsafe { *new },
@@ -4226,7 +4238,7 @@ impl LibfabricAlloc {
         #[cfg(feature = "enable-on-node-shmem")]
         {
             let offset_bytes = offset * std::mem::size_of::<T>();
-            if let Some(addr) = self.same_node_addr(pe, offset_bytes) {
+            if let Some(addr) = self.same_node_atomic_addr(pe, offset_bytes) {
                 crate::lamellae::comm::atomic::net_atomic_op(op, &addr);
                 return Ticket::new_done();
             }
@@ -4311,7 +4323,7 @@ impl LibfabricAlloc {
         #[cfg(feature = "enable-on-node-shmem")]
         {
             let offset_bytes = offset * std::mem::size_of::<T>();
-            if let Some(addr) = self.same_node_addr(pe, offset_bytes) {
+            if let Some(addr) = self.same_node_atomic_addr(pe, offset_bytes) {
                 crate::lamellae::comm::atomic::net_atomic_fetch_op(op, &addr, result.as_mut_ptr());
                 return Ticket::new_done();
             }
@@ -4406,7 +4418,7 @@ impl LibfabricAlloc {
         #[cfg(feature = "enable-on-node-shmem")]
         {
             let offset_bytes = offset * std::mem::size_of::<T>();
-            if let Some(addr) = self.same_node_addr(pe, offset_bytes) {
+            if let Some(addr) = self.same_node_atomic_addr(pe, offset_bytes) {
                 result[0] = match crate::lamellae::comm::atomic::net_atomic_compare_exchange(
                     unsafe { *current },
                     unsafe { *new },
