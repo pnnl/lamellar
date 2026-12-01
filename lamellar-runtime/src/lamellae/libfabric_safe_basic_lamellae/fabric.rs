@@ -2586,6 +2586,35 @@ impl LibfabricSafeBasicAlloc {
             .and_then(|base| base.map(|addr| CommAllocAddr(addr + offset_bytes)))
     }
 
+    /// `same_node_addr` for atomics: a same-node peer's word is updated directly with CPU atomics, which is only coherent with the
+    /// provider's remote atomics when the provider applies them on the target CPU (`ofi_rxm` and the software providers). With a
+    /// provider whose atomics run in the NIC the operation takes the provider's path instead, like every remote one. Only the
+    /// integer types the CPU atomics cover take the shortcut (the provider additionally offers 128-bit and float atomics).
+    #[cfg(feature = "enable-on-node-shmem")]
+    fn same_node_atomic_addr<T: 'static>(
+        &self,
+        pe: usize,
+        offset_bytes: usize,
+    ) -> Option<CommAllocAddr> {
+        use std::any::TypeId;
+        let id = TypeId::of::<T>();
+        let cpu_type = id == TypeId::of::<u8>()
+            || id == TypeId::of::<u16>()
+            || id == TypeId::of::<u32>()
+            || id == TypeId::of::<u64>()
+            || id == TypeId::of::<usize>()
+            || id == TypeId::of::<i8>()
+            || id == TypeId::of::<i16>()
+            || id == TypeId::of::<i32>()
+            || id == TypeId::of::<i64>()
+            || id == TypeId::of::<isize>();
+        if cpu_type && crate::lamellae::libfabric_atomic_domain().is_cpu_coherent() {
+            self.same_node_addr(pe, offset_bytes)
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn contains(&self, addr: &usize) -> bool {
         trace!(target: "libfabric",
             "Checking if address {:x} is contained in allocation range {:x}-{:x}",
@@ -2924,6 +2953,14 @@ impl LibfabricSafeBasicAlloc {
         op: &mut LamellarAtomicOp<T>,
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
+        #[cfg(feature = "enable-on-node-shmem")]
+        {
+            let offset_bytes = offset * std::mem::size_of::<T>();
+            if let Some(addr) = self.same_node_atomic_addr::<T>(pe, offset_bytes) {
+                crate::lamellae::comm::atomic::net_atomic_op(op, &addr);
+                return Ok(());
+            }
+        }
         unsafe {
             if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u8>() {
                 self.typed_atomic_op::<T, u8>(pe, offset, op, blocking)
@@ -3017,6 +3054,14 @@ impl LibfabricSafeBasicAlloc {
         result: &mut [T],
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
+        #[cfg(feature = "enable-on-node-shmem")]
+        {
+            let offset_bytes = offset * std::mem::size_of::<T>();
+            if let Some(addr) = self.same_node_atomic_addr::<T>(pe, offset_bytes) {
+                crate::lamellae::comm::atomic::net_atomic_fetch_op(op, &addr, result.as_mut_ptr());
+                return Ok(());
+            }
+        }
         unsafe {
             if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u8>() {
                 self.typed_atomic_fetch_op::<T, u8>(pe, offset, op, result, blocking)
@@ -3128,6 +3173,20 @@ impl LibfabricSafeBasicAlloc {
         result: &mut [T],
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
+        #[cfg(feature = "enable-on-node-shmem")]
+        {
+            let offset_bytes = offset * std::mem::size_of::<T>();
+            if let Some(addr) = self.same_node_atomic_addr::<T>(pe, offset_bytes) {
+                // SAFETY: `current` and `new` point to valid values of `T` (fn contract of the typed paths).
+                let (current, new) = unsafe { (*current, *new) };
+                result[0] = match crate::lamellae::comm::atomic::net_atomic_compare_exchange(
+                    current, new, &addr,
+                ) {
+                    Ok(old) | Err(old) => old,
+                };
+                return Ok(());
+            }
+        }
         unsafe {
             if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u8>() {
                 self.typed_atomic_compare_exchange_op::<T, u8>(

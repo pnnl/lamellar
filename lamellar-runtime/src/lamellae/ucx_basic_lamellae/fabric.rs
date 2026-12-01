@@ -1423,6 +1423,35 @@ impl UcxBasicAlloc {
             .get(pe)
             .and_then(|base| base.map(|addr| CommAllocAddr(addr + offset_bytes)))
     }
+    /// `same_node_addr` for atomics: a same-node peer's word is updated directly with CPU atomics, which is only coherent with UCX's
+    /// remote atomics when UCX applies them on the target CPU (`UCX_ATOMIC_MODE=cpu`, or devices whose atomics are coherent with the
+    /// CPU). With device-only atomics the operation goes through UCX like every remote one.
+    #[cfg(feature = "enable-on-node-shmem")]
+    fn same_node_atomic_addr(&self, pe: usize, offset_bytes: usize) -> Option<CommAllocAddr> {
+        if crate::lamellae::ucx_atomic_domain().is_cpu_coherent() {
+            self.same_node_addr(pe, offset_bytes)
+        } else {
+            None
+        }
+    }
+    /// True when an atomic on every PE of `pes` is applied directly with CPU atomics (see `same_node_atomic_addr`) and so
+    /// produces no UCX request: the futures for such operations must not wait with a worker flush.
+    #[inline]
+    pub(crate) fn direct_atomic_ops(&self, pes: &[usize]) -> bool {
+        #[cfg(feature = "enable-on-node-shmem")]
+        {
+            !pes.is_empty()
+                && crate::lamellae::ucx_atomic_domain().is_cpu_coherent()
+                && pes
+                    .iter()
+                    .all(|pe| self.same_node_bases.get(*pe).is_some_and(|b| b.is_some()))
+        }
+        #[cfg(not(feature = "enable-on-node-shmem"))]
+        {
+            let _ = pes;
+            false
+        }
+    }
     #[cfg(feature = "enable-on-node-shmem")]
     fn shifted_same_node_bases(&self, offset: usize) -> Arc<Vec<Option<usize>>> {
         Arc::new(
@@ -1912,6 +1941,23 @@ impl UcxBasicAlloc {
         op: &mut AtomicOp<T>,
         managed: bool,
     ) -> Option<UcxBasicRequest> {
+        #[cfg(feature = "enable-on-node-shmem")]
+        if matches!(
+            op,
+            AtomicOp::Write(_)
+                | AtomicOp::Sum(_)
+                | AtomicOp::Sub(_)
+                | AtomicOp::BitAnd(_)
+                | AtomicOp::BitOr(_)
+                | AtomicOp::BitXor(_)
+        ) {
+            let offset_bytes = offset * std::mem::size_of::<T>();
+            if let Some(addr) = self.same_node_atomic_addr(pe, offset_bytes) {
+                // a CPU atomic completes synchronously: there is no request to wait for
+                crate::lamellae::comm::atomic::net_atomic_op(op, &addr);
+                return None;
+            }
+        }
         let offset = offset * std::mem::size_of::<T>();
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(&pe) {
@@ -1968,6 +2014,23 @@ impl UcxBasicAlloc {
         op: &mut AtomicOp<T>,
         result: &mut [T],
     ) -> Option<UcxBasicRequest> {
+        #[cfg(feature = "enable-on-node-shmem")]
+        if matches!(
+            op,
+            AtomicOp::Read(_)
+                | AtomicOp::Write(_)
+                | AtomicOp::FetchSum(_)
+                | AtomicOp::FetchSub(_)
+                | AtomicOp::FetchBitAnd(_)
+                | AtomicOp::FetchBitOr(_)
+                | AtomicOp::FetchBitXor(_)
+        ) {
+            let offset_bytes = offset * std::mem::size_of::<T>();
+            if let Some(addr) = self.same_node_atomic_addr(pe, offset_bytes) {
+                crate::lamellae::comm::atomic::net_atomic_fetch_op(op, &addr, result.as_mut_ptr());
+                return None;
+            }
+        }
         let offset = offset * std::mem::size_of::<T>();
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let req = match op {
@@ -2038,6 +2101,22 @@ impl UcxBasicAlloc {
         compare: *const T,
         result: &mut [T],
     ) -> Option<UcxBasicRequest> {
+        #[cfg(feature = "enable-on-node-shmem")]
+        {
+            let offset_bytes = offset * std::mem::size_of::<T>();
+            if let Some(addr) = self.same_node_atomic_addr(pe, offset_bytes) {
+                // SAFETY: `compare` points to the caller's current value, valid for a read of one `T`.
+                let current = unsafe { *compare };
+                // `result[0]` is pre-initialised to `new`, and receives the old value (the UCX contract)
+                let new = result[0];
+                result[0] = match crate::lamellae::comm::atomic::net_atomic_compare_exchange(
+                    current, new, &addr,
+                ) {
+                    Ok(old) | Err(old) => old,
+                };
+                return None;
+            }
+        }
         let offset = offset * std::mem::size_of::<T>();
         debug_assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let (remote_addr, rkey) = if let Some(remote_info) = self.remote_keys.get(&pe) {

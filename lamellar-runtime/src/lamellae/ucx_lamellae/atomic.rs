@@ -47,15 +47,19 @@ impl<T: Remote + Send + 'static> UcxAtomicFuture<T> {
             self.op, self.offset
         );
         for pe in &self.remote_pes {
-            self.request =
-                UcxAlloc::inner_atomic_op(&self.alloc, *pe, self.offset, false, &mut self.op, true);
+            // a same-node CPU atomic yields no request: keep the request of an earlier remote PE
+            if let Some(req) =
+                UcxAlloc::inner_atomic_op(&self.alloc, *pe, self.offset, false, &mut self.op, true)
+            {
+                self.request = Some(req);
+            }
         }
     }
     pub(crate) fn block(mut self) {
         self.exec_op();
         if let Some(request) = self.request.take() {
             request.wait().expect("Failed to wait for UcxRequest");
-        } else {
+        } else if !self.alloc.direct_atomic_ops(&self.remote_pes) {
             self.alloc.wait_rma();
         }
         self.spawned = true;
@@ -99,7 +103,7 @@ impl<T: Remote + Send + 'static> Future for UcxAtomicFuture<T> {
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic op failed: {:?}", e),
             }
-        } else {
+        } else if !this.alloc.direct_atomic_ops(this.remote_pes.as_slice()) {
             match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
@@ -147,7 +151,7 @@ impl<T: Remote + Send + 'static> UcxAtomicFetchFuture<T> {
         self.exec_op();
         if let Some(request) = self.request.take() {
             request.wait().expect("Failed to wait for UcxRequest");
-        } else {
+        } else if !self.alloc.direct_atomic_ops(&[self.remote_pe]) {
             self.alloc.wait_rma();
         }
         *self.result
@@ -191,7 +195,7 @@ impl<T: Remote + Send + 'static> Future for UcxAtomicFetchFuture<T> {
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic fetch op failed: {:?}", e),
             }
-        } else {
+        } else if !this.alloc.direct_atomic_ops(std::slice::from_ref(&*this.remote_pe)) {
             match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
@@ -239,7 +243,7 @@ impl<T: Remote + Send + PartialEq + 'static> UcxAtomicCompareExchangeFuture<T> {
         self.exec_op();
         if let Some(request) = self.request.take() {
             request.wait().expect("Failed to wait for UcxRequest");
-        } else {
+        } else if !self.alloc.direct_atomic_ops(&[self.remote_pe]) {
             self.alloc.wait_rma();
         }
         compare_exchange_result(*self.result, *self.current)
@@ -283,7 +287,7 @@ impl<T: Remote + Send + PartialEq + 'static> Future for UcxAtomicCompareExchange
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic compare exchange failed: {:?}", e),
             }
-        } else {
+        } else if !this.alloc.direct_atomic_ops(std::slice::from_ref(&*this.remote_pe)) {
             match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
