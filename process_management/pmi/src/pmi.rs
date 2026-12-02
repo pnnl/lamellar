@@ -290,6 +290,31 @@ impl Backend {
         Self::first_compiled()
     }
 
+    /// A short name for messages: `PMIx`, `PMI-2` or `PMI-1`.
+    pub fn name(self) -> &'static str {
+        match self {
+            #[cfg(feature = "with-pmi1")]
+            Backend::Pmi1 => "PMI-1",
+            #[cfg(feature = "with-pmi2")]
+            Backend::Pmi2 => "PMI-2",
+            #[cfg(feature = "with-pmix")]
+            Backend::Pmix => "PMIx",
+        }
+    }
+
+    /// The names of the backends compiled into this build, in the order they are tried when the environment gives no hint.
+    pub fn compiled() -> Vec<&'static str> {
+        #[allow(unused_mut)]
+        let mut names = Vec::new();
+        #[cfg(feature = "with-pmix")]
+        names.push(Backend::Pmix.name());
+        #[cfg(feature = "with-pmi2")]
+        names.push(Backend::Pmi2.name());
+        #[cfg(feature = "with-pmi1")]
+        names.push(Backend::Pmi1.name());
+        names
+    }
+
     /// The first compiled-in backend in the order PMIx, PMI-2, PMI-1.
     fn first_compiled() -> Backend {
         #[cfg(feature = "with-pmix")]
