@@ -32,29 +32,31 @@ rand = { version = "0.9.2", features = ["small_rng"] }
 serde = { version = "1.0", features = ["derive"] }
 
 
-[patch.crates-io]
+# The crates below are published on crates.io, so the build uses those. To build them from this checkout
+# instead (while editing one of them, say), uncomment this section.
+# [patch.crates-io]
 
 # lamellar and all of its sub-crates come from this repository (they are siblings of lamellar-benchmarks/).
 
-lamellar = { path = "../../lamellar-runtime" }
-pmi = { path = "../../process_management/pmi" }
-pmi-sys = { path = "../../process_management/pmi-sys" }
-pmi2-sys = { path = "../../process_management/pmi2-sys" }
-pmi-mpich-src = { path = "../../process_management/pmi-mpich-src" }
-pmix-sys = { path = "../../process_management/pmix-sys" }
-prrte-sys = { path = "../../process_management/prrte-sys" }
-openpmix-src = { path = "../../process_management/openpmix-src" }
-prrte-src = { path = "../../process_management/prrte-src" }
-hpc_launch = { path = "../../process_management/hpc_launch" }
-hpc_launch_impl = { path = "../../process_management/hpc_launch_impl" }
-hpc_launch_codegen = { path = "../../process_management/hpc_launch_codegen" }
-rofisys = { path = "../../communication_frameworks/rofi-sys" }
-lamellar-libfabric = { path = "../../communication_frameworks/libfabric" }
-lamellar-libfabric-sys = { path = "../../communication_frameworks/libfabric-sys" }
-lamellar-libfabric-src = { path = "../../communication_frameworks/libfabric-src" }
-lamellar-ucx-sys = { path = "../../communication_frameworks/lamellar-ucx-sys" }
-lamellar-xpmem-sys = { path = "../../communication_frameworks/lamellar-xpmem-sys" }
-lamellar-ucc-sys = { path = "../../communication_frameworks/lamellar-ucc-sys" }
+# lamellar = { path = "../../lamellar-runtime" }
+# pmi = { path = "../../process_management/pmi" }
+# pmi-sys = { path = "../../process_management/pmi-sys" }
+# pmi2-sys = { path = "../../process_management/pmi2-sys" }
+# pmi-mpich-src = { path = "../../process_management/pmi-mpich-src" }
+# pmix-sys = { path = "../../process_management/pmix-sys" }
+# prrte-sys = { path = "../../process_management/prrte-sys" }
+# openpmix-src = { path = "../../process_management/openpmix-src" }
+# prrte-src = { path = "../../process_management/prrte-src" }
+# hpc_launch = { path = "../../process_management/hpc_launch" }
+# hpc_launch_impl = { path = "../../process_management/hpc_launch_impl" }
+# hpc_launch_codegen = { path = "../../process_management/hpc_launch_codegen" }
+# rofisys = { path = "../../communication_frameworks/rofi-sys" }
+# lamellar-libfabric = { path = "../../communication_frameworks/libfabric" }
+# lamellar-libfabric-sys = { path = "../../communication_frameworks/libfabric-sys" }
+# lamellar-libfabric-src = { path = "../../communication_frameworks/libfabric-src" }
+# lamellar-ucx-sys = { path = "../../communication_frameworks/lamellar-ucx-sys" }
+# lamellar-xpmem-sys = { path = "../../communication_frameworks/lamellar-xpmem-sys" }
+# lamellar-ucc-sys = { path = "../../communication_frameworks/lamellar-ucc-sys" }
 
 
 [profile.release]

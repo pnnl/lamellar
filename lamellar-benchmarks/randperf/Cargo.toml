@@ -11,10 +11,11 @@ exclude = ["ompi-src", "shmem-shim", "sos-src"]
 resolver = "3"
 
 [workspace.dependencies]
-# Lamellar, its -sys / -src crates and lamellar-openshmem come from this repository (siblings of lamellar-benchmarks/).
+# Lamellar and lamellar-openshmem come from this repository (siblings of lamellar-benchmarks/); the -sys, -src and launcher crates
+# (hpc_launch, rofisys, pmix-sys, ...) come from crates.io.
 # Features are chosen per crate (randperf-lamellar/Cargo.toml).
 lamellar = { path = "../../lamellar-runtime" }
-hpc_launch = { path = "../../process_management/hpc_launch" }
+hpc_launch = { version = "0.1.0" }
 shmem-shim = { path = "openshmem-rs/shmem-shim", version = "0.1.0" }
 libevent-sys = { version = "0.4", features = [
     "bundled",
@@ -35,24 +36,26 @@ paste = { version = "1" }
 anyhow = "1"
 
 # [patch] is only honored at the workspace root, so it lives here.
-[patch.crates-io]
-pmi = { path = "../../process_management/pmi" }
-pmi-sys = { path = "../../process_management/pmi-sys" }
-pmi2-sys = { path = "../../process_management/pmi2-sys" }
-pmi-mpich-src = { path = "../../process_management/pmi-mpich-src" }
-pmix-sys = { path = "../../process_management/pmix-sys" }
-prrte-sys = { path = "../../process_management/prrte-sys" }
-hpc_launch = { path = "../../process_management/hpc_launch" }
-hpc_launch_codegen = { path = "../../process_management/hpc_launch_codegen" }
-openpmix-src = { path = "../../process_management/openpmix-src" }
-prrte-src = { path = "../../process_management/prrte-src" }
-rofisys = { path = "../../communication_frameworks/rofi-sys" }
-lamellar-libfabric = { path = "../../communication_frameworks/libfabric" }
-lamellar-libfabric-sys = { path = "../../communication_frameworks/libfabric-sys" }
-lamellar-libfabric-src = { path = "../../communication_frameworks/libfabric-src" }
-lamellar-ucx-sys = { path = "../../communication_frameworks/lamellar-ucx-sys" }
-lamellar-xpmem-sys = { path = "../../communication_frameworks/lamellar-xpmem-sys" }
-lamellar-ucc-sys = { path = "../../communication_frameworks/lamellar-ucc-sys" }
+# The crates below are published on crates.io, so the build uses those. To build them from this checkout
+# instead (while editing one of them, say), uncomment this section.
+# [patch.crates-io]
+# pmi = { path = "../../process_management/pmi" }
+# pmi-sys = { path = "../../process_management/pmi-sys" }
+# pmi2-sys = { path = "../../process_management/pmi2-sys" }
+# pmi-mpich-src = { path = "../../process_management/pmi-mpich-src" }
+# pmix-sys = { path = "../../process_management/pmix-sys" }
+# prrte-sys = { path = "../../process_management/prrte-sys" }
+# hpc_launch = { path = "../../process_management/hpc_launch" }
+# hpc_launch_codegen = { path = "../../process_management/hpc_launch_codegen" }
+# openpmix-src = { path = "../../process_management/openpmix-src" }
+# prrte-src = { path = "../../process_management/prrte-src" }
+# rofisys = { path = "../../communication_frameworks/rofi-sys" }
+# lamellar-libfabric = { path = "../../communication_frameworks/libfabric" }
+# lamellar-libfabric-sys = { path = "../../communication_frameworks/libfabric-sys" }
+# lamellar-libfabric-src = { path = "../../communication_frameworks/libfabric-src" }
+# lamellar-ucx-sys = { path = "../../communication_frameworks/lamellar-ucx-sys" }
+# lamellar-xpmem-sys = { path = "../../communication_frameworks/lamellar-xpmem-sys" }
+# lamellar-ucc-sys = { path = "../../communication_frameworks/lamellar-ucc-sys" }
 
 [profile.release]
 opt-level = 3

@@ -15,11 +15,13 @@ bundled-prrte = ["dep:prrte-sys"]
 prrte-sys = { version = "0.1.2", features = ["prrte-src", "vendored-libevent", "vendored-pmix"], optional = true }
 
 # Resolve the PRRTE/PMIx crates from this monorepo, as the shim does (only used with bundled-prrte).
-[patch.crates-io]
-prrte-sys = { path = "../../process_management/prrte-sys" }
-prrte-src = { path = "../../process_management/prrte-src" }
-pmix-sys = { path = "../../process_management/pmix-sys" }
-openpmix-src = { path = "../../process_management/openpmix-src" }
+# The crates below are published on crates.io, so the build uses those. To build them from this checkout
+# instead (while editing one of them, say), uncomment this section.
+# [patch.crates-io]
+# prrte-sys = { path = "../../process_management/prrte-sys" }
+# prrte-src = { path = "../../process_management/prrte-src" }
+# pmix-sys = { path = "../../process_management/pmix-sys" }
+# openpmix-src = { path = "../../process_management/openpmix-src" }
 
 [lib]
 name = "shmem_wrappers"
