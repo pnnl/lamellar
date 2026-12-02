@@ -18,6 +18,8 @@ description = "Lamellar is an asynchronous tasking runtime for HPC systems devel
 readme = "README.md"
 repository = "https://github.com/pnnl/lamellar"
 license-file = "LICENSE"
+# The published crate is the library source plus what builds it: examples and tests live in the repository only
+include = ["/src/**/*", "/build.rs", "/README.md", "/LICENSE", "/DISCLAIMER"]
 keywords = ["hpc", "runtime", "pgas", "distributed", "asynchronous"]
 categories = ["asynchronous", "concurrency", "network-programming", "science"]
 
