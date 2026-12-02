@@ -113,7 +113,8 @@ pub fn resolve_pe_defaults(
 /// than re-execute itself under `prterun`/`srun`.
 ///
 /// True when `own_env_var` (the variable the launcher this crate would use sets on its children: `PRTE_LAUNCHED` or
-/// `SLURM_LOCALID`) is set, or when a per-task rank variable of another launcher is: `FLUX_TASK_RANK` (`flux run`),
+/// `SLURM_STEP_ID`) is set, when this is a task of a multi-task `srun` step ([`in_slurm_step`]), or when a per-task
+/// rank variable of another launcher is: `FLUX_TASK_RANK` (`flux run`),
 /// `PMIX_RANK` (any PMIx launcher: `prterun`, Open MPI `mpirun`, `srun --mpi=pmix`, `flux run -o pmi=pmix`), `PMI_RANK`
 /// (PMI-1 and PMI-2: `srun`, `mpiexec`, Flux's default) or `OMPI_COMM_WORLD_RANK`. Those launchers already chose the
 /// number of processes and where they run, and provide the process-management service, so launching again from inside
@@ -129,6 +130,45 @@ pub fn already_launched(own_env_var: &str) -> bool {
         || OTHER_LAUNCHERS
             .iter()
             .any(|v| std::env::var_os(v).is_some())
+        || in_slurm_step()
+}
+
+/// Whether this process is one task of a multi-task `srun` step (a plain
+/// `srun -n 8 ./app`), as opposed to the batch script of an `sbatch` job or
+/// the shell of an `salloc` allocation.
+///
+/// A step task has `SLURM_STEP_ID` and `SLURM_NTASKS` (greater than 1). The
+/// batch script of an `sbatch` job has `SLURM_PROCID=0` and `SLURM_LOCALID=0`
+/// but neither of those two, so it is not mistaken for a launched PE.
+pub fn in_slurm_step() -> bool {
+    std::env::var_os("SLURM_STEP_ID").is_some()
+        && std::env::var("SLURM_NTASKS")
+            .ok()
+            .and_then(|s| s.parse::<u32>().ok())
+            .is_some_and(|n| n > 1)
+}
+
+/// Whether the generated `main` should re-execute itself under `srun` rather
+/// than `prterun`. Only consulted when a binary was built with both launchers.
+///
+/// Reads `launcher_env` (for example `LAMELLAR_LAUNCHER`): `srun` selects
+/// `srun`, `prterun` (or `prte`) selects `prterun`. Unset, empty or anything
+/// else gives `prterun`, the default (an unrecognised value also prints a
+/// warning).
+pub fn use_srun(launcher_env: &str) -> bool {
+    match std::env::var(launcher_env) {
+        Ok(v) => match v.trim().to_ascii_lowercase().as_str() {
+            "srun" | "slurm" => true,
+            "" | "prterun" | "prte" => false,
+            other => {
+                eprintln!(
+                    "{launcher_env}={other:?} is not a known launcher (expected `srun` or `prterun`); using prterun"
+                );
+                false
+            }
+        },
+        Err(_) => false,
+    }
 }
 
 /// Returns the current process's PE (rank) id, if known, without requiring
@@ -505,5 +545,62 @@ mod already_launched_tests {
             }
         }
         assert!(!already_launched("HPC_LAUNCH_TEST_OWN"));
+
+        // Slurm: a task of a multi-task srun step is launched, the batch script is not
+        // SAFETY: same single test as above, nothing else reads these here.
+        unsafe {
+            std::env::set_var("SLURM_PROCID", "0");
+            std::env::set_var("SLURM_LOCALID", "0");
+        }
+        assert!(
+            !already_launched("HPC_LAUNCH_TEST_OWN"),
+            "an sbatch batch script (PROCID/LOCALID only) is not a launched PE"
+        );
+        unsafe {
+            std::env::set_var("SLURM_STEP_ID", "0");
+            std::env::set_var("SLURM_NTASKS", "1");
+        }
+        assert!(
+            !already_launched("HPC_LAUNCH_TEST_OWN"),
+            "a single-task step still launches"
+        );
+        unsafe {
+            std::env::set_var("SLURM_NTASKS", "8");
+        }
+        assert!(already_launched("HPC_LAUNCH_TEST_OWN"));
+        for v in ["SLURM_PROCID", "SLURM_LOCALID", "SLURM_STEP_ID", "SLURM_NTASKS"] {
+            unsafe {
+                std::env::remove_var(v);
+            }
+        }
+        assert!(!already_launched("HPC_LAUNCH_TEST_OWN"));
+    }
+
+    #[test]
+    fn use_srun_reads_the_launcher_variable() {
+        use super::use_srun;
+        const VAR: &str = "HPC_LAUNCH_TEST_LAUNCHER";
+        // SAFETY: a variable of its own, only read by this test.
+        unsafe {
+            std::env::remove_var(VAR);
+        }
+        assert!(!use_srun(VAR), "prterun is the default");
+        for (value, srun) in [
+            ("srun", true),
+            ("SRUN", true),
+            ("slurm", true),
+            ("prterun", false),
+            ("prte", false),
+            ("", false),
+            ("bogus", false),
+        ] {
+            unsafe {
+                std::env::set_var(VAR, value);
+            }
+            assert_eq!(use_srun(VAR), srun, "{value:?}");
+        }
+        unsafe {
+            std::env::remove_var(VAR);
+        }
     }
 }

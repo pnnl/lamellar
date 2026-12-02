@@ -13,14 +13,13 @@ use syn::{ItemFn, parse_macro_input};
 compile_error!(
     "Either feature \"use-prterun\" or \"use-srun\" must be enabled for the lamellar_main proc macros."
 );
+/// With both features the generated `main` carries both launchers and picks at run time (`prterun` unless
+/// `<PREFIX>_LAUNCHER=srun`); with one, that launcher is fixed at compile time.
 #[cfg(all(feature = "use-prterun", feature = "use-srun"))]
-compile_error!(
-    "Only one of features \"use-prterun\" or \"use-srun\" can be enabled for the lamellar_main proc macros."
-);
-
-#[cfg(feature = "use-srun")]
+const LAUNCHER: Launcher = Launcher::Dynamic;
+#[cfg(all(feature = "use-srun", not(feature = "use-prterun")))]
 const LAUNCHER: Launcher = Launcher::Srun;
-#[cfg(not(feature = "use-srun"))]
+#[cfg(all(feature = "use-prterun", not(feature = "use-srun")))]
 const LAUNCHER: Launcher = Launcher::Prterun;
 
 /// Lamellar's launch settings. A literal `with_lamellae(Backend::..)` in `main` takes precedence over launch flags

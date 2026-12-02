@@ -16,6 +16,11 @@ use syn::{Attribute, ItemFn, parse_quote};
 pub enum Launcher {
     Prterun,
     Srun,
+    /// Both launchers are compiled in and the generated `main` picks at run
+    /// time: `prterun`, unless `{env_prefix}_LAUNCHER=srun` asks for `srun`
+    /// (see `hpc_launch::use_srun`). The caller must have both `prrte_sys`
+    /// and `srun` support available.
+    Dynamic,
 }
 
 /// An extra launch flag (beyond the generic ones) whose value is forwarded to
@@ -93,12 +98,38 @@ impl LaunchConfig {
     /// launched", tokens for the launcher program path)
     fn launcher_info(&self) -> (TokenStream, TokenStream) {
         let cp = &self.crate_path;
-        match self.launcher {
-            Launcher::Prterun => (
+        (
+            self.pick(
                 quote! {"PRTE_LAUNCHED"},
-                quote! {#cp::prrte_sys::prterun_path()},
+                quote! {"SLURM_STEP_ID"},
             ),
-            Launcher::Srun => (quote! {"SLURM_LOCALID"}, quote! {"srun"}),
+            self.pick(
+                quote! {#cp::prrte_sys::prterun_path()},
+                quote! {std::path::PathBuf::from("srun")},
+            ),
+        )
+    }
+
+    /// `let __use_srun: bool = ..;` for the run-time choice of launcher
+    /// ([`Launcher::Dynamic`]); nothing for a launcher fixed at compile time.
+    /// Must precede every use of the tokens from [`Self::pick`].
+    fn selection(&self) -> TokenStream {
+        let cp = &self.crate_path;
+        let var = self.env("LAUNCHER");
+        match self.launcher {
+            Launcher::Dynamic => quote! { let __use_srun: bool = #cp::use_srun(#var); },
+            _ => quote! {},
+        }
+    }
+
+    /// The tokens for the chosen launcher: `prterun` or `srun` as is when the
+    /// launcher is fixed at compile time, otherwise an `if __use_srun {..} else {..}`
+    /// between them.
+    fn pick(&self, prterun: TokenStream, srun: TokenStream) -> TokenStream {
+        match self.launcher {
+            Launcher::Prterun => prterun,
+            Launcher::Srun => srun,
+            Launcher::Dynamic => quote! { if __use_srun { #srun } else { #prterun } },
         }
     }
 
@@ -107,10 +138,10 @@ impl LaunchConfig {
     /// prefix. Not needed for srun.
     fn prefix_env_block(&self) -> TokenStream {
         let cp = &self.crate_path;
-        match self.launcher {
-            Launcher::Prterun => quote! { #cp::prrte_sys::apply_prefix_env(&mut launcher_cmd); },
-            Launcher::Srun => quote! {},
-        }
+        self.pick(
+            quote! { #cp::prrte_sys::apply_prefix_env(&mut launcher_cmd); },
+            quote! {},
+        )
     }
 }
 
@@ -152,6 +183,7 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
     let tool = cfg.tool_name;
     let (env_var, launcher_path) = cfg.launcher_info();
     let prefix_env_block = cfg.prefix_env_block();
+    let launcher_selection = cfg.selection();
 
     let nodes_env = cfg.env("NODES");
     let pes_env = cfg.env("PES");
@@ -175,17 +207,16 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
     );
     let help_header = format!("{tool} launch options (pass after `--`):");
 
-    let output_dir_block = match cfg.launcher {
-        Launcher::Srun => quote! {
-            if !output_dir.is_empty() {
-                let __dir = output_dir.trim_end_matches('/');
-                std::fs::create_dir_all(__dir)
-                    .expect(#msg_mkdir);
-                prterun_args.insert(0, format!("--error={}/pe_%t.err", __dir));
-                prterun_args.insert(0, format!("--output={}/pe_%t.out", __dir));
-            }
-        },
-        Launcher::Prterun => quote! {
+    let output_dir_srun = quote! {
+        if !output_dir.is_empty() {
+            let __dir = output_dir.trim_end_matches('/');
+            std::fs::create_dir_all(__dir)
+                .expect(#msg_mkdir);
+            prterun_args.insert(0, format!("--error={}/pe_%t.err", __dir));
+            prterun_args.insert(0, format!("--output={}/pe_%t.out", __dir));
+        }
+    };
+    let output_dir_prterun = quote! {
             if !output_dir.is_empty() {
                 let __dir = output_dir.trim_end_matches('/');
                 std::fs::create_dir_all(__dir)
@@ -199,11 +230,10 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                     format!("--output=file={}/hpc_launch", __dir),
                 );
             }
-        },
     };
+    let output_dir_block = cfg.pick(output_dir_prterun, output_dir_srun);
 
-    let pe_injection_block = match cfg.launcher {
-        Launcher::Srun => quote! {
+    let pe_injection_srun = quote! {
             if pes.is_some() || pes_per_node.is_some() {
                 if let Some(ppn) = pes_per_node {
                     if !has_flag(&prterun_args, &["--ntasks-per-node"]) {
@@ -229,8 +259,8 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                     prterun_args.push("--kill-on-bad-exit=1".to_string());
                 }
             }
-        },
-        Launcher::Prterun => quote! {
+    };
+    let pe_injection_prterun = quote! {
             if pes.is_some() || pes_per_node.is_some() {
                 if let Some(p) = pes {
                     if !has_flag(&prterun_args, &["--np", "-np"]) {
@@ -259,8 +289,8 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                     }
                 }
             }
-        },
     };
+    let pe_injection_block = cfg.pick(pe_injection_prterun, pe_injection_srun);
 
     // `--pes N` on its own says nothing about how the PEs spread over nodes. Left
     // unset, the thread count below assumes one PE per node (every PE gets all
@@ -270,21 +300,25 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
     // inside SLURM, else just this node -- so threads and `--map-by node:PE=`
     // are sized for that layout. Not done for srun: its `--ntasks-per-node`
     // would launch more than N tasks when N isn't a multiple of the node count.
+    let pes_per_node_prterun = quote! {
+        match (pes, pes_per_node, nodes) {
+            (Some(p), None, None) => {
+                let alloc_nodes: u32 = ["SLURM_JOB_NUM_NODES", "SLURM_NNODES"]
+                    .iter()
+                    .find_map(|v| std::env::var(v).ok().and_then(|s| s.parse().ok()))
+                    .unwrap_or(1)
+                    .max(1);
+                Some((p + alloc_nodes - 1) / alloc_nodes)
+            }
+            _ => pes_per_node,
+        }
+    };
     let pes_per_node_default_block = match cfg.launcher {
-        Launcher::Prterun => quote! {
-            let pes_per_node = match (pes, pes_per_node, nodes) {
-                (Some(p), None, None) => {
-                    let alloc_nodes: u32 = ["SLURM_JOB_NUM_NODES", "SLURM_NNODES"]
-                        .iter()
-                        .find_map(|v| std::env::var(v).ok().and_then(|s| s.parse().ok()))
-                        .unwrap_or(1)
-                        .max(1);
-                    Some((p + alloc_nodes - 1) / alloc_nodes)
-                }
-                _ => pes_per_node,
-            };
-        },
+        Launcher::Prterun => quote! { let pes_per_node = #pes_per_node_prterun; },
         Launcher::Srun => quote! {},
+        Launcher::Dynamic => quote! {
+            let pes_per_node = if __use_srun { pes_per_node } else { #pes_per_node_prterun };
+        },
     };
 
     let salloc_block = if cfg.with_salloc {
@@ -360,6 +394,7 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
     let binary_update_block = binary_update_block_tokens();
 
     quote! {
+        #launcher_selection
         let prte_launched = #cp::already_launched(#env_var);
         if !prte_launched {
             let mut args: Vec<String> = std::env::args().collect();
@@ -682,6 +717,7 @@ fn test_block(
     let cp = &cfg.crate_path;
     let (env_var, launcher_path) = cfg.launcher_info();
     let prefix_env_block = cfg.prefix_env_block();
+    let launcher_selection = cfg.selection();
     quote! {
         #test_attr #vis #sig {
         fn type_name_of_val<T: ?Sized>(_val: &T) -> &'static str {
@@ -696,6 +732,7 @@ fn test_block(
             .collect::<Vec<&str>>()
             .join("::");
 
+        #launcher_selection
         let prte_launched = #cp::already_launched(#env_var);
         if !prte_launched {
             // Collect command line arguments
@@ -970,7 +1007,7 @@ mod tests {
 
     fn cfgs() -> Vec<LaunchConfig> {
         let mut out = Vec::new();
-        for launcher in [Launcher::Prterun, Launcher::Srun] {
+        for launcher in [Launcher::Prterun, Launcher::Srun, Launcher::Dynamic] {
             for with_salloc in [false, true] {
                 let mut c = LaunchConfig::new(
                     "hpc_launch",
@@ -1074,7 +1111,46 @@ mod tests {
         );
         let t: ItemFn = syn::parse_quote! { fn my_test() {} };
         let s = expand_test(&cfg, &t).to_string();
-        assert!(s.contains("SLURM_LOCALID"));
+        assert!(s.contains("SLURM_STEP_ID"));
+        assert!(!s.contains("SLURM_LOCALID"));
         assert!(!s.contains("SRUN_LAUNCHED"));
+    }
+
+    #[test]
+    fn dynamic_launcher_carries_both_and_selects_at_run_time() {
+        let dynamic = LaunchConfig::new(
+            "hpc_launch",
+            "HPC_LAUNCH",
+            quote! {::hpc_launch},
+            Launcher::Dynamic,
+            false,
+        );
+        let s = launch_block(&dynamic, None).to_string();
+        // the choice reads <PREFIX>_LAUNCHER, ahead of the already-launched check
+        assert!(s.contains("use_srun"));
+        assert!(s.contains("HPC_LAUNCH_LAUNCHER"));
+        assert!(s.find("__use_srun").unwrap() < s.find("already_launched").unwrap());
+        // both launchers' markers, paths and flag translations are present
+        for needle in [
+            "PRTE_LAUNCHED",
+            "SLURM_STEP_ID",
+            "prterun_path",
+            "ntasks-per-node",
+            "--map-by",
+            "SLURM_JOB_NUM_NODES",
+        ] {
+            assert!(s.contains(needle), "missing {needle}");
+        }
+        // a fixed launcher has no run-time choice
+        for fixed in [Launcher::Prterun, Launcher::Srun] {
+            let cfg = LaunchConfig::new(
+                "hpc_launch",
+                "HPC_LAUNCH",
+                quote! {::hpc_launch},
+                fixed,
+                false,
+            );
+            assert!(!launch_block(&cfg, None).to_string().contains("__use_srun"));
+        }
     }
 }
