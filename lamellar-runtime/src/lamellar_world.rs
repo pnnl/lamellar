@@ -508,6 +508,20 @@ impl Drop for LamellarWorld {
     }
 }
 
+/// Whether `backend` talks to the process manager through a PMI client of its own, so Lamellar must not open a PMI session beside it.
+/// That is ROFI built without `rofi-pmix`: its bundled `simple_pmi.c` is a PMI-1 client.
+#[allow(unused_variables)]
+fn backend_has_own_pmi(backend: &Backend) -> bool {
+    #[cfg(all(feature = "enable-rofi-c", not(feature = "rofi-pmix")))]
+    {
+        matches!(backend, Backend::RofiC)
+    }
+    #[cfg(not(all(feature = "enable-rofi-c", not(feature = "rofi-pmix"))))]
+    {
+        false
+    }
+}
+
 /// An implementation of the Builder design pattern, used to construct an instance of a LamellarWorld.
 ///
 /// Allows for customizing the way the world is built.
@@ -786,7 +800,15 @@ impl LamellarWorldBuilder {
         if !single_node {
             // ask the process manager which PEs share this node, once, for every network backend: the executor threads of
             // co-located PEs must not all pin to the same cores, and no backend should have to remember to say so
-            let pmi_rank = crate::scheduler::placement::record_node_pes_from_pmi();
+            // A backend with a PMI client of its own (ROFI built without `rofi-pmix` speaks PMI-1 itself) must not share the process's
+            // PMI connection with a session of ours: two clients on one connection break each other. It, and a session the process
+            // manager refuses, get the node's PEs from the environment `srun` set up instead.
+            let pmi_rank = if backend_has_own_pmi(&self.primary_lamellae) {
+                None
+            } else {
+                crate::scheduler::placement::record_node_pes_from_pmi()
+            }
+            .or_else(crate::scheduler::placement::record_node_pes_from_slurm);
             // place the process on its share of the node now, before the backend allocates and registers anything: memory is
             // first touched where the thread runs, and the threads the fabric starts inherit the mask. (The process manager's own
             // threads, started by the PMI session above, are included: every thread that exists is rebound.)

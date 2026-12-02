@@ -67,6 +67,57 @@ pub(crate) fn record_node_pes_from_pmi() -> Option<usize> {
     None
 }
 
+/// The PEs on this node and this PE's own rank, from the environment `srun` gives each task: `SLURM_GTIDS` lists the global ids of the
+/// tasks on the node and `SLURM_PROCID` is this task's id. `None` unless they parse and `procid` is one of the listed tasks.
+fn parse_slurm_node_pes(gtids: &str, procid: &str) -> Option<(Vec<usize>, usize)> {
+    let me: usize = procid.trim().parse().ok()?;
+    let pes: Vec<usize> = gtids
+        .split(',')
+        .map(|s| s.trim().parse::<usize>())
+        .collect::<Result<_, _>>()
+        .ok()?;
+    pes.contains(&me).then_some((pes, me))
+}
+
+/// Which PEs share this node, read from the environment `srun` set up instead of asked of a process manager. Used when the PMI session
+/// is not used (a backend that has a PMI client of its own, which the session would collide with) or cannot be reached.
+///
+/// Only for a task started by `srun` itself: the tasks of a `prterun` or `mpirun` job run under a PMIx rank, and their `SLURM_*`
+/// variables (when present) belong to the launcher's daemons, not to them.
+///
+/// Returns this PE's own rank, like `record_node_pes_from_pmi`.
+pub(crate) fn record_node_pes_from_slurm() -> Option<usize> {
+    const OTHER_LAUNCHERS: [&str; 3] = ["PMIX_RANK", "OMPI_COMM_WORLD_RANK", "FLUX_TASK_RANK"];
+    if OTHER_LAUNCHERS
+        .iter()
+        .any(|v| std::env::var_os(v).is_some())
+        || !hpc_launch_in_slurm_step()
+    {
+        return None;
+    }
+    let gtids = std::env::var("SLURM_GTIDS").ok()?;
+    let procid = std::env::var("SLURM_PROCID").ok()?;
+    let (pes, me) = parse_slurm_node_pes(&gtids, &procid)?;
+    record_node_pes(pes);
+    Some(me)
+}
+
+/// Whether this process is a task of a multi-task `srun` step (see `hpc_launch::in_slurm_step`).
+fn hpc_launch_in_slurm_step() -> bool {
+    #[cfg(any(feature = "enable-lamellar-main", feature = "enable-lamellar-main-srun"))]
+    {
+        crate::in_slurm_step()
+    }
+    #[cfg(not(any(feature = "enable-lamellar-main", feature = "enable-lamellar-main-srun")))]
+    {
+        std::env::var_os("SLURM_STEP_ID").is_some()
+            && std::env::var("SLURM_NTASKS")
+                .ok()
+                .and_then(|s| s.parse::<u32>().ok())
+                .is_some_and(|n| n > 1)
+    }
+}
+
 /// This PE's rank among the PEs on its node, and how many PEs the node has. `(0, 1)` when nothing was recorded.
 fn node_rank_and_size(my_pe: usize) -> (usize, usize) {
     match NODE_PES.get() {
@@ -655,6 +706,31 @@ mod tests {
         assert!(!super::must_not_pin(true, 64, 64));
         // launcher-bound to its own cores: keep them, whether or not the peers are known
         assert!(!super::must_not_pin(false, 4, 64));
+    }
+
+    #[test]
+    fn slurm_gtids_give_the_node_s_pes_and_this_one() {
+        // `srun -N2 --ntasks-per-node=2`: the second node holds tasks 2 and 3
+        assert_eq!(
+            super::parse_slurm_node_pes("2,3", "3"),
+            Some((vec![2, 3], 3))
+        );
+        // a cyclic layout puts non-consecutive tasks on a node; they are taken as listed
+        assert_eq!(
+            super::parse_slurm_node_pes("1,3,5", "3"),
+            Some((vec![1, 3, 5], 3))
+        );
+        assert_eq!(super::parse_slurm_node_pes("0", "0"), Some((vec![0], 0)));
+        // whitespace is tolerated
+        assert_eq!(
+            super::parse_slurm_node_pes(" 0, 1 ", " 1 "),
+            Some((vec![0, 1], 1))
+        );
+        // not this task's node, or not numbers: no answer, so the caller leaves the peers unknown
+        assert_eq!(super::parse_slurm_node_pes("0,1", "2"), None);
+        assert_eq!(super::parse_slurm_node_pes("0,x", "0"), None);
+        assert_eq!(super::parse_slurm_node_pes("", "0"), None);
+        assert_eq!(super::parse_slurm_node_pes("0,1", "me"), None);
     }
 
     #[test]
