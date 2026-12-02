@@ -5,7 +5,7 @@ edition = "2024"
 
 [dependencies]
 lamellar = { workspace = true, features = ["with-salloc", "runtime-warnings-panic"] }
-#lamellar = { version = "0.8.0", features = ["runtime-warnings-panic", "with-salloc"] }
+#lamellar = { version = "0.9.0-rc.1", features = ["runtime-warnings-panic", "with-salloc"] }
 libfabric-sys = { workspace = true }
 lamellar-ucx-sys = { workspace = true }
 pmix-sys = { workspace = true }

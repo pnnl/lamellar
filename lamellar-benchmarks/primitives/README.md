@@ -137,7 +137,7 @@ Three different array sizes are tested:
 
 ## Dependencies
 
-- `lamellar = "0.7.1"` - The distributed runtime being benchmarked
+- `lamellar = "0.9.0-rc.1"` - The distributed runtime being benchmarked
 - `iai = "0.1"` - Instruction-level benchmarking framework
 - `rand = "0.8"` - Random number generation for test data
 - `criterion = "0.7"' - Statistical benchmarking framework
