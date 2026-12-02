@@ -246,6 +246,101 @@ pub fn numeric_job_id(id: &str) -> Option<usize> {
     None
 }
 
+/// A PMI backend compiled into this build.
+#[cfg(any(feature = "with-pmi1", feature = "with-pmi2", feature = "with-pmix"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Backend {
+    /// PMI-1 (`with-pmi1`).
+    #[cfg(feature = "with-pmi1")]
+    Pmi1,
+    /// PMI-2 (`with-pmi2`), the wire protocol of Slurm's `--mpi=pmi2` and Hydra.
+    #[cfg(feature = "with-pmi2")]
+    Pmi2,
+    /// PMIx (`with-pmix`), provided by `prterun`, `srun --mpi=pmix` and Open MPI's `mpirun`.
+    #[cfg(feature = "with-pmix")]
+    Pmix,
+}
+
+#[cfg(any(feature = "with-pmi1", feature = "with-pmi2", feature = "with-pmix"))]
+impl Backend {
+    /// The backend this process' launcher provides, among those compiled in.
+    ///
+    /// Looks at the environment the launcher gave the process: `PMIX_RANK`
+    /// means PMIx; `PMI_FD` or `PMI_RANK` (set by Slurm's `pmi2` plugin and by
+    /// Hydra) means PMI-2, or PMI-1 when only that is compiled in. When the
+    /// environment says nothing (a singleton, or a launcher with no PMI), the
+    /// first compiled-in backend in the order PMIx, PMI-2, PMI-1 is used, which
+    /// is what a build with a single backend always does.
+    pub fn detect() -> Backend {
+        Self::detect_with(|name| std::env::var_os(name).is_some())
+    }
+
+    /// [`Backend::detect`] with the environment lookup supplied by the caller.
+    pub fn detect_with(is_set: impl Fn(&str) -> bool) -> Backend {
+        #[cfg(feature = "with-pmix")]
+        if is_set("PMIX_RANK") {
+            return Backend::Pmix;
+        }
+        if is_set("PMI_FD") || is_set("PMI_RANK") {
+            #[cfg(feature = "with-pmi2")]
+            return Backend::Pmi2;
+            #[cfg(all(feature = "with-pmi1", not(feature = "with-pmi2")))]
+            return Backend::Pmi1;
+        }
+        Self::first_compiled()
+    }
+
+    /// The first compiled-in backend in the order PMIx, PMI-2, PMI-1.
+    fn first_compiled() -> Backend {
+        #[cfg(feature = "with-pmix")]
+        return Backend::Pmix;
+        #[cfg(all(feature = "with-pmi2", not(feature = "with-pmix")))]
+        return Backend::Pmi2;
+        #[cfg(all(feature = "with-pmi1", not(feature = "with-pmix"), not(feature = "with-pmi2")))]
+        return Backend::Pmi1;
+    }
+}
+
+/// Lets `PmiBuilder::init` hand back whichever backend was selected at run time.
+impl Pmi for Box<dyn Pmi> {
+    fn rank(&self) -> usize {
+        (**self).rank()
+    }
+    fn node(&self) -> usize {
+        (**self).node()
+    }
+    fn num_nodes(&self) -> usize {
+        (**self).num_nodes()
+    }
+    fn ranks_on_node(&self, node: usize) -> Vec<usize> {
+        (**self).ranks_on_node(node)
+    }
+    fn ranks(&self) -> &[usize] {
+        (**self).ranks()
+    }
+    fn node_map(&self) -> HashMap<usize, Vec<usize>> {
+        (**self).node_map()
+    }
+    fn job_id_str(&self) -> String {
+        (**self).job_id_str()
+    }
+    fn job_id(&self) -> usize {
+        (**self).job_id()
+    }
+    fn get(&self, key: &str, rank: &usize) -> Result<Vec<u8>, PmiError> {
+        (**self).get(key, rank)
+    }
+    fn put(&self, key: &str, value: &[u8]) -> Result<(), PmiError> {
+        (**self).put(key, value)
+    }
+    fn exchange(&self) -> Result<(), PmiError> {
+        (**self).exchange()
+    }
+    fn barrier(&self, collect_data: bool) -> Result<(), PmiError> {
+        (**self).barrier(collect_data)
+    }
+}
+
 /// Builder helpers for selecting and initializing a concrete PMI backend.
 ///
 /// Use `PmiBuilder::init()` to create the default enabled backend, or
@@ -253,10 +348,12 @@ pub fn numeric_job_id(id: &str) -> Option<usize> {
 pub struct PmiBuilder {}
 
 impl PmiBuilder {
-    /// Initialize and return the default enabled PMI backend.
+    /// Initialize and return the PMI backend that matches the launcher.
     ///
-    /// The concrete backend returned depends on enabled Cargo features
-    /// (`with-pmi1`, `with-pmi2`, `with-pmix`).
+    /// With one of `with-pmi1`, `with-pmi2` or `with-pmix` enabled, that backend
+    /// is used. With several enabled, [`Backend::detect`] picks one from the
+    /// environment the launcher set up (see there), so a single binary can run
+    /// under `prterun`/`srun --mpi=pmix` (PMIx) and under `srun --mpi=pmi2`.
     ///
     /// Example (runtime required; shown for documentation):
     ///
@@ -270,12 +367,15 @@ impl PmiBuilder {
     /// ```
     #[cfg(any(feature = "with-pmi1", feature = "with-pmi2", feature = "with-pmix"))]
     pub fn init() -> Result<impl Pmi, PmiError> {
-        #[cfg(not(any(feature = "with-pmi2", feature = "with-pmix")))]
-        return crate::pmi1::Pmi1::new();
-        #[cfg(all(not(feature = "with-pmix"), feature = "with-pmi2"))]
-        return crate::pmi2::Pmi2::new();
-        #[cfg(feature = "with-pmix")]
-        return crate::pmix::PmiX::new();
+        let pmi: Box<dyn Pmi> = match Backend::detect() {
+            #[cfg(feature = "with-pmi1")]
+            Backend::Pmi1 => Box::new(crate::pmi1::Pmi1::new()?),
+            #[cfg(feature = "with-pmi2")]
+            Backend::Pmi2 => Box::new(crate::pmi2::Pmi2::new()?),
+            #[cfg(feature = "with-pmix")]
+            Backend::Pmix => Box::new(crate::pmix::PmiX::new()?),
+        };
+        Ok(pmi)
     }
 
     #[cfg(feature = "with-pmi1")]
@@ -330,5 +430,30 @@ fn put_get() {
             )
             .unwrap();
         assert_eq!(res[0], (i + (pmi.rank() + 1) % pmi.ranks().len()) as u8);
+    }
+}
+
+#[cfg(all(test, feature = "with-pmix", feature = "with-pmi2"))]
+mod backend_detection_tests {
+    use super::Backend;
+
+    fn with_env(vars: &'static [&'static str]) -> Backend {
+        Backend::detect_with(|name| vars.contains(&name))
+    }
+
+    #[test]
+    fn picks_the_backend_the_launcher_provides() {
+        // prterun, srun --mpi=pmix, mpirun
+        assert_eq!(with_env(&["PMIX_RANK"]), Backend::Pmix);
+        // srun --mpi=pmi2, Hydra
+        assert_eq!(with_env(&["PMI_FD", "PMI_RANK"]), Backend::Pmi2);
+        assert_eq!(with_env(&["PMI_RANK"]), Backend::Pmi2);
+        // both present (a PMIx launcher that also exports legacy variables): PMIx wins
+        assert_eq!(with_env(&["PMIX_RANK", "PMI_RANK"]), Backend::Pmix);
+    }
+
+    #[test]
+    fn without_a_hint_the_first_compiled_backend_is_used() {
+        assert_eq!(with_env(&[]), Backend::Pmix);
     }
 }
