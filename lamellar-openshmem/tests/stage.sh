@@ -44,7 +44,7 @@ echo "== install $name -> $prefix"
 python3 "$root/include/gen_shmem_h.py" "$root/include/shmem.h"
 ( cd "$root" && cargo cinstall --release --prefix "$prefix" --libdir "$prefix/lib" --target-dir "$tdir" \
     ${features:+--features "$features"} ${SHIM_CARGOFLAGS:-} )
-cargo install --path "$root/wrappers" --root "$prefix" --force ${SHIM_CARGOFLAGS:-}
+cargo install --path "$root/lamellar-openshmem-tools" --root "$prefix" --force ${SHIM_CARGOFLAGS:-}
 case "$name" in
   ucx-shared) "$root/tools/copy-ucx.sh" "$tdir/$triple" "$prefix/lib" ;;
   libfabric-safe-basic|libfabric) "$root/tools/copy-libfabric.sh" "$tdir/$triple" "$prefix/lib" ;;

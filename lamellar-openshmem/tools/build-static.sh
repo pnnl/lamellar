@@ -49,7 +49,7 @@ python3 "$root/include/gen_shmem_h.py" "$root/include/shmem.h"
 ( cd "$root" && cargo cinstall --release --library-type staticlib --prefix "$prefix" --libdir "$prefix/lib" \
     --target-dir "$tdir" ${features:+--features "$features"} ${SHIM_CARGOFLAGS:-} )
 # the wrappers carry PRRTE (built against the vendored PMIx), so oshrun does not depend on whatever prterun is on PATH
-cargo install --path "$root/wrappers" --root "$prefix" --force --features bundled-prrte \
+cargo install --path "$root/lamellar-openshmem-tools" --root "$prefix" --force --features bundled-prrte \
     --target-dir "$tdir/wrappers" ${SHIM_CARGOFLAGS:-}
 
 echo "== install the bundled PRRTE -> $prefix/prrte"

@@ -42,7 +42,7 @@ cargo cinstall --help >/dev/null 2>&1 || { echo "tests/toolchain.sh needs cargo-
 echo "== install to $prefix"
 ( cd "$root" && cargo cinstall --release --prefix "$prefix" --libdir "$prefix/lib" --target-dir "$target" \
     ${SHIM_FEATURES:+--features "$SHIM_FEATURES"} ${SHIM_CARGOFLAGS:-} >/dev/null )
-cargo install --path "$root/wrappers" --root "$prefix" --force ${SHIM_CARGOFLAGS:-} >/dev/null 2>&1
+cargo install --path "$root/lamellar-openshmem-tools" --root "$prefix" --force ${SHIM_CARGOFLAGS:-} >/dev/null 2>&1
 # a libfabric.so build needs the library next to libshmem.so (cargo-c does not copy it)
 if [[ "$SHIM_FEATURES" == *libfabric*shared* ]]; then
   triple="$(rustc -vV | sed -n 's/^host: //p')"

@@ -26,7 +26,7 @@ echo "== install every backend -> $prefix"
 python3 "$root/include/gen_shmem_h.py" "$root/include/shmem.h"
 ( cd "$root" && cargo cinstall --release --prefix "$prefix" --libdir "$prefix/lib" --target-dir "$tdir" \
     --features "$features" ${SHIM_CARGOFLAGS:-} )
-cargo install --path "$root/wrappers" --root "$prefix" --force ${SHIM_CARGOFLAGS:-}
+cargo install --path "$root/lamellar-openshmem-tools" --root "$prefix" --force ${SHIM_CARGOFLAGS:-}
 "$root/tools/copy-libfabric.sh" "$tdir/$triple" "$prefix/lib"
 
 if [ "${SHMEM_SKIP_STATIC:-0}" != 1 ]; then

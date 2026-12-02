@@ -2,4 +2,4 @@ target/
 __pycache__/
 
 # The repository-wide .gitignore ignores every `bin` directory; the wrappers' binary sources live in one.
-!/wrappers/src/bin/
+!/lamellar-openshmem-tools/src/bin/

@@ -33,7 +33,7 @@ or missing something, the fix belongs in the runtime (see [Runtime changes](#run
 ```bash
 cargo install cargo-c                                              # once; provides `cargo cinstall`
 cargo cinstall --release --prefix $HOME/shmem --features ucx   # libshmem.so/.a, shmem.h, shmem.pc, CMake package
-cargo install --path wrappers --root $HOME/shmem                   # shmemcc, oshcc, shmemcxx, oshcxx, oshrun, shmemrun
+cargo install --path lamellar-openshmem-tools --root $HOME/shmem                   # shmemcc, oshcc, shmemcxx, oshcxx, oshrun, shmemrun
 export PATH=$HOME/shmem/bin:$PATH
 
 shmemcc hello.c -o hello
@@ -62,7 +62,7 @@ Installation is done with cargo:
 
 ```bash
 cargo cinstall --release --prefix <prefix> [--features <backend features>]   # the library
-cargo install --path wrappers --root <prefix>                                # the compiler wrappers and launcher
+cargo install --path lamellar-openshmem-tools --root <prefix>                                # the compiler wrappers and launcher
 ```
 
 `cargo cinstall` installs `lib/libshmem.so` (with its soname links), `lib/libshmem.a`, `include/shmem.h`,
@@ -204,7 +204,7 @@ legacy.
 | `SHMEM_SYMMETRIC_VA` | off | `1` (or a hex address) maps the symmetric heap at one virtual address that is the same on every PE (default `0x300000000000`) and registers it with the runtime, so raw pointer values can be compared or shipped between PEs. Works on `ucx-basic`, `ucx`, `libfabric`, `shmem` and (through the same registration code) `shmem-dist-emu`. The runtime pool shrinks to its own headroom in this mode. |
 | `LAMELLAR_SHMEM_EXTERNAL` | set to `1` by the shim for `shmem`, and for `shmem-dist-emu` when `SHMEM_SYMMETRIC_VA` is set | Enables the runtime's registration of caller memory on the single-node lamellae (the `.data/.bss` remap, the canonical heap). |
 | `SHMEM_REQUIRE_ALLOCATION` | off | `oshrun` refuses to run outside a Slurm allocation. |
-| `OSHRUN_LAUNCHER`, `OSHRUN_BIND` | | Launcher controls for the `srun-pmix` / `prterun` paths (see `wrappers/src/launch.rs`). |
+| `OSHRUN_LAUNCHER`, `OSHRUN_BIND` | | Launcher controls for the `srun-pmix` / `prterun` paths (see `lamellar-openshmem-tools/src/launch.rs`). |
 | `SHMEM_PREFIX`, `SHMEM_INCDIR`, `SHMEM_LIBDIR`, `OSHCC_*` | | Where the compiler wrappers look for the library, and which compiler they drive. |
 
 ## Supported features
@@ -438,7 +438,8 @@ src/        the shim: state.rs (init, heap, data segment, progress), rma.rs, amo
 include/    gen_shmem_h.py generates shmem.h (checked in)
 assets/     shmem.h as cargo-c installs it
 cmake/      the CMake package installed by cargo cinstall
-wrappers/   a separate small crate: shmemcc, oshcc, shmemcxx, oshcxx (compiler wrappers); oshrun, shmemrun (launcher)
+lamellar-openshmem-tools/   a separate small crate: shmemcc, oshcc, shmemcxx, oshcxx (compiler wrappers); oshrun, shmemrun (launcher);
+            lamellar-openshmem-install (builds and installs libshmem through cargo-c)
 tests/      CMakeLists.txt and c/, cxx/ programs; stage.sh (install a backend and build the tests); bench/ micro-benchmark
 tools/      build-static.sh (self-contained static libshmem.a), helpers that copy libfabric.so / UCX libraries next to
             libshmem.so, and one that builds the vendored PRRTE
