@@ -155,6 +155,31 @@ fn relocate_bundled_pmix(c: &mut Command) {
     }
 }
 
+/// Launch-environment settings the runtime needs from an external launcher (see `lamellar::launch_env`: only the
+/// self-launching `#[lamellar::main]` path sets them itself). `is_set` reports whether the user already chose a value.
+/// * `UCX_MEM_EVENTS=no` for libfabric and ROFI: UCX installs memory hooks at load time that conflict with libfabric's MR
+///   cache, and the runtime refuses to start when they are active (a library built with both UCX and libfabric has them).
+/// * `FI_OFI_RXM_USE_SRX=1` for libfabric: without a shared receive queue every PE keeps a private receive queue per
+///   connection, which grows with the number of PEs.
+pub fn fabric_env(backend: &str, is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    let libfabric = backend.starts_with("libfabric");
+    let rofi = matches!(backend, "rofi" | "rofi_c" | "rofi-c");
+    let mut v = Vec::new();
+    if (libfabric || rofi) && !is_set("UCX_MEM_EVENTS") {
+        v.push(("UCX_MEM_EVENTS", "no"));
+    }
+    if libfabric && !is_set("FI_OFI_RXM_USE_SRX") {
+        v.push(("FI_OFI_RXM_USE_SRX", "1"));
+    }
+    v
+}
+
+fn apply_fabric_env(c: &mut Command, backend: &str) {
+    for (k, v) in fabric_env(backend, |n| env::var_os(n).is_some()) {
+        c.env(k, v);
+    }
+}
+
 /// An id that differs between launches (so sequential runs never share shared-memory segments).
 fn unique_job_id(slurm_job_id: Option<&str>) -> u64 {
     let base = slurm_job_id
@@ -368,6 +393,7 @@ pub fn main() -> i32 {
             c.arg(format!("--ntasks={}", o.n))
                 .arg("--kill-on-bad-exit=1");
             srun_binding_args(&mut c);
+            apply_fabric_env(&mut c, &backend);
             c.args(&o.prog);
             exec(c, "srun")
         }
@@ -396,6 +422,7 @@ pub fn main() -> i32 {
                 };
                 let mut c = Command::new(prog);
                 relocate_bundled_pmix(&mut c);
+                apply_fabric_env(&mut c, &backend);
                 c.args(pre)
                     .args([
                         "-n",
@@ -426,6 +453,7 @@ pub fn main() -> i32 {
             };
             let mut c = Command::new("srun");
             relocate_bundled_pmix(&mut c);
+            apply_fabric_env(&mut c, &backend);
             c.args([
                 "--nodes=1",
                 "--ntasks=1",
@@ -497,6 +525,24 @@ mod tests {
             parse(&v(&["-np", "0", "p"]))
                 .unwrap_err()
                 .contains("positive integer")
+        );
+    }
+
+    #[test]
+    fn fabric_env_for_the_network_backends() {
+        let none = |_: &str| false;
+        assert_eq!(
+            fabric_env("libfabric", none),
+            vec![("UCX_MEM_EVENTS", "no"), ("FI_OFI_RXM_USE_SRX", "1")]
+        );
+        assert_eq!(fabric_env("libfabric-safe-basic", none).len(), 2);
+        assert_eq!(fabric_env("rofi_c", none), vec![("UCX_MEM_EVENTS", "no")]);
+        assert!(fabric_env("ucx", none).is_empty());
+        assert!(fabric_env("shmem", none).is_empty());
+        // a value the user already set is left alone
+        assert_eq!(
+            fabric_env("libfabric", |n| n == "UCX_MEM_EVENTS"),
+            vec![("FI_OFI_RXM_USE_SRX", "1")]
         );
     }
 
