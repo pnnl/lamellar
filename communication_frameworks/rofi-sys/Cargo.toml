@@ -49,7 +49,6 @@ cxi = []
 # client, so PMI-1 vs PMIx is the only choice.
 pmi1 = []
 pmix = ["pmix-sys"]
-vendored-hwloc = ["pmix-sys?/vendored-hwloc"]
 vendored-pmix = ["pmix-sys?/openpmix-src"]
 vendored-libevent = ["pmix-sys?/vendored-libevent"]
 debug = []
