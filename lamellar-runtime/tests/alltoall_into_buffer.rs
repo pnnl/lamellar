@@ -15,10 +15,10 @@ macro_rules! create_test {
                     .arg(stringify!($elem))
                     .arg(stringify!($len))
                     .arg("--")
-                    .arg("--map-by")
-                    .arg("node:PE=4")
-                    .arg("--np")
+                    .arg("--pes")
                     .arg(format!("{}", $num_pes))
+                    .arg("--threads-per-pe")
+                    .arg("4")
                     .arg("--timeout")
                     .arg("90")
                     .assert();

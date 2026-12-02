@@ -24,10 +24,10 @@ fn run_case(op: &str, dist: &str, elem: &str, num_pes: usize, len: usize) {
         .arg(elem)
         .arg(len.to_string())
         .arg("--")
-        .arg("--map-by")
-        .arg("node:PE=4")
-        .arg("--np")
+        .arg("--pes")
         .arg(num_pes.to_string())
+        .arg("--threads-per-pe")
+        .arg("4")
         .arg("--timeout")
         .arg("90")
         .assert();

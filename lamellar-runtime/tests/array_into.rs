@@ -13,10 +13,10 @@ macro_rules! create_test {
                     .arg(stringify!($array1))
                     .arg(stringify!($array2))
                     .arg("--")
-                    .arg("--map-by")
-                    .arg("node:PE=4")
-                    .arg("--np")
+                    .arg("--pes")
                     .arg("2")
+                    .arg("--threads-per-pe")
+                    .arg("4")
                     .arg("--timeout")
                     .arg("90")
                     .assert();
