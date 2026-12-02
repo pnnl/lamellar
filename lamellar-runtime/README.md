@@ -245,13 +245,13 @@ The default features also build PMIx, PRRTE, libevent and hwloc from source. The
 Lamellar is capable of running on single node workstations as well as distributed HPC systems.
 For a workstation, simply copy the following to the dependency section of you Cargo.toml file:
 
-``` lamellar = "1.0.0-rc.1" ```
+``` lamellar = "0.9.0-rc.1" ```
 
 If planning to use within a distributed HPC system copy the following to your Cargo.toml file:
 
-```lamellar = { version = "1.0.0-rc.1", features = ["enable-libfabric"]}``` # you can also use "enable-ucx", "enable-rofi-c" instead/in addition too
+```lamellar = { version = "0.9.0-rc.1", features = ["enable-libfabric"]}``` # you can also use "enable-ucx", "enable-rofi-c" instead/in addition too
 
-NOTE: on a Slurm cluster you can skip building PRRTE (the slowest of the bundled builds) with ```lamellar = { version = "1.0.0-rc.1", default-features = false, features = ["srun-launcher", "enable-libfabric"] }``` — jobs are then launched with `srun`. See [Choosing the launcher](#choosing-the-launcher-prterun-or-srun).
+NOTE: on a Slurm cluster you can skip building PRRTE (the slowest of the bundled builds) with ```lamellar = { version = "0.9.0-rc.1", default-features = false, features = ["srun-launcher", "enable-libfabric"] }``` — jobs are then launched with `srun`. See [Choosing the launcher](#choosing-the-launcher-prterun-or-srun).
 
 NOTE: as of Lamellar 0.6.1 It is no longer necessary to manually install Libfabric, the build process will now try to automatically build libfabric for you.
 If this process fails, it is still possible to pass in a manual libfabric installation via the OFI_DIR envrionment variable.
@@ -589,7 +589,7 @@ All other branches are active feature branches and may or may not be in a workin
 
 NEWS
 ----
-* December 2026: Release candidate -- v1.0.0-rc.1
+* December 2026: Release candidate -- v0.9.0-rc.1
 * July 2026: Alpha release -- v0.8.0
 * November 2024: Alpha release -- v0.7.1
 * November 2023: Alpha release -- v0.6.1
@@ -653,7 +653,7 @@ Note: we do an explicit build instead of `cargo run --examples` as they are inte
 
 HISTORY
 -------
-- version 1.0.0
+- version 0.9.0
   - breaking changes since 0.8: lamellae (backend) and cargo feature names renamed (see the last item), `LamellarWorld::MB_sent` removed, the `Local*Ops` traits are no longer public, several environment variables removed or renamed, edition 2024 with a minimum Rust version of 1.100
   - new optimized lamellae: `ucx` (per-endpoint remote-completion tracking, several UCX workers per PE), `libfabric` and the single-node `shmem`; the former `ucx`, `libfabric`/`libfabric-sys` and `shmem` backends remain as `ucx-basic`, `libfabric-safe-basic`, `libfabric-basic` and `shmem-dist-emu`
   - new `NetworkAtomicArray`: atomic operations applied by the network device (or by the provider in software) with a per-backend description of which operations are native, emulated, or unsupported (`print_network_atomic_avail`)
@@ -665,7 +665,7 @@ HISTORY
   - fixes for hangs and lost updates: the `smol` executor no longer starts a thread for every blocking call, collectives on `shmem` and `rofi_c` and the remote-completion wait of `ucx` keep serving messages under the single-thread executor, and blocking small writes and atomics on `libfabric` now wait until the target has applied them
   - the atomic local-data accessors (`at`, `get_mut`, `len`, `iter`, `sub_data`, `as_slice`) are documented
   - the vendored PMIx is built without zlib and ships its help files
-  - backend and feature names, 0.8.x -> 1.0 (the `LAMELLAR_BACKEND` value and the `enable-<name>` feature are the same name): `ucx` -> `ucx-basic`, `ucx-opt` -> `ucx`, `libfabric` -> `libfabric-safe-basic`, `libfabric-sys` -> `libfabric-basic`, `libfabric-sys-opt` -> `libfabric`, `shmem` -> `shmem-dist-emu`, `shmem-opt` -> `shmem`; `rofi_c` and `local` are unchanged
+  - backend and feature names, 0.8.x -> 0.9 (the `LAMELLAR_BACKEND` value and the `enable-<name>` feature are the same name): `ucx` -> `ucx-basic`, `ucx-opt` -> `ucx`, `libfabric` -> `libfabric-safe-basic`, `libfabric-sys` -> `libfabric-basic`, `libfabric-sys-opt` -> `libfabric`, `shmem` -> `shmem-dist-emu`, `shmem-opt` -> `shmem`; `rofi_c` and `local` are unchanged
 - version 0.8.0
   - new UCX lamellae backend (`enable-ucx`, now `enable-ucx-basic`), including sub-team allocation, on-node fastpath, and UCC-based network-accelerated collectives
   - new libfabric lamellae backends (standard/`-sys`/`-async` variants) with network-accelerated collectives (allreduce, gather, scatter, alltoall, broadcast)

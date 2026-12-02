@@ -1,7 +1,7 @@
 # cargo-features = ["codegen-backend"]
 [package]
 name = "lamellar"
-version = "1.0.0-rc.1"
+version = "0.9.0-rc.1"
 authors = [
     "Ryan D. Friese <ryan.friese@pnnl.gov>",
     "Roberto Gioiosa <roberto.gioiosa@pnnl.gov>",
@@ -25,7 +25,7 @@ categories = ["asynchronous", "concurrency", "network-programming", "science"]
 
 [dependencies]
 # --- local workspace crates ---
-lamellar-impl = { version = "=1.0.0-rc.1", path = "impl" }
+lamellar-impl = { version = "=0.9.0-rc.1", path = "impl" }
 mimalloc = { version = "0.1", optional = true, default-features = false }
 lamellar_main = { version = "0.1.1", path = "./lamellar_main", optional = true }
 lamellar-prof = { version = "0.2.1", path = "./lamellar-prof" }
