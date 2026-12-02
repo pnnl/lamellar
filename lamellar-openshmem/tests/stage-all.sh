@@ -46,9 +46,10 @@ for backend in shmem-dist-emu shmem ucx-basic ucx libfabric-safe-basic libfabric
     libfabric*) family=libfabric ;;
     *)          family="" ;;
   esac
-  if [ -n "$family" ]; then
-    [ "${SHMEM_SKIP_STATIC:-0}" = 1 ] && static=OFF || static_prefix="$root/target/stage/$family-static"
-  fi
+  # the shmem-dist-emu and shmem backends are part of both static families; the ordinary install's libshmem.a cannot be
+  # linked on its own (it was built with libfabric as a shared library), so use the ucx family for them
+  [ -n "$family" ] || family=ucx
+  [ "${SHMEM_SKIP_STATIC:-0}" = 1 ] && static=OFF || static_prefix="$root/target/stage/$family-static"
   cmake -S "$root/tests" -B "$root/target/tests-build/$backend" -DCMAKE_PREFIX_PATH="$prefix" -DSHMEM_BACKEND="$backend" \
         -DSHMEM_TEST_GLOBALS="$globals" -DSHMEM_TEST_STATIC="$static" ${static_prefix:+-DSHMEM_STATIC_PREFIX="$static_prefix"} \
         ${prrte:+-DSHMEM_PRRTE_DIR="$prrte"} "$@" >/dev/null
