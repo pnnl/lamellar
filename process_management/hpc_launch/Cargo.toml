@@ -2,7 +2,7 @@
 name = "hpc_launch"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.85"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
 description = "Launcher support for self-launching multi-process binaries (#[hpc_launch::main]), usable standalone."
 readme = "README.md"

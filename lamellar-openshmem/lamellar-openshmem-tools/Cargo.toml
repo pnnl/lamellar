@@ -2,6 +2,7 @@
 name = "lamellar-openshmem-tools"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 description = "Compiler wrappers (shmemcc, oshcc, shmemcxx, oshcxx), launcher (oshrun, shmemrun) and installer (lamellar-openshmem-install) for the Lamellar OpenSHMEM library"
 license-file = "LICENSE"
 readme = "README.md"

@@ -2,7 +2,7 @@
 name = "lamellar_main_impl"
 version = "0.1.0"
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.85"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
 description = "Proc-macro implementation for #[lamellar_main::main], not intended to be used directly (use lamellar_main instead)."
 readme = "README.md"

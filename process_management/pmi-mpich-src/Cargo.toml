@@ -2,7 +2,7 @@
 name = "pmi-mpich-src"
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.85"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
 description = "Vendored build of MPICH's PMI implementation, developed for use by the Lamellar runtime."
 readme = "README.md"

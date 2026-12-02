@@ -3,6 +3,7 @@ name = "lamellar-xpmem-sys"
 authors = ["Ryan Friese <ryan.friese@pnnl.gov>", "Polykarpos Thomadakis <polykarpos.thomadakis@pnnl.gov>"]
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
 description = "This system crate provides Rust language bindings (via the use of Bindgen) to the XPMEM user-space library."
 readme = "README.md"
 repository = "https://github.com/pnnl/lamellar"

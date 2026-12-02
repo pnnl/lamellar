@@ -2,7 +2,7 @@
 name = "openpmix-src"
 version = "0.1.2"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.85"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
 description = "Vendored build of OpenPMIx, developed for use by the Lamellar runtime."
 readme = "README.md"

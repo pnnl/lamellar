@@ -2,7 +2,7 @@
 name = "prrte-sys"
 version = "0.1.2"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.85"
 links = "prrte"
 build = "build.rs"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]

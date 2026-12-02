@@ -2,7 +2,7 @@
 name = "lamellar-libfabric-sys"
 version = "0.1.2"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.85"
 links = "ofi"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
 description = "Low-level FFI bindings for libfabric, developed for use by the Lamellar runtime."

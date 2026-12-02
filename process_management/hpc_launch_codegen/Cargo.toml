@@ -2,7 +2,7 @@
 name = "hpc_launch_codegen"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.85"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
 description = "Shared code generator behind #[hpc_launch::main] and #[lamellar::main]; not intended to be used directly."
 readme = "README.md"

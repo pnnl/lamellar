@@ -2,7 +2,7 @@
 name = "pmi-sys"
 version = "0.1.1"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.85"
 build = "build.rs"
 links = "pmi"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]

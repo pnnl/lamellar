@@ -2,7 +2,7 @@
 name = "pmi"
 version = "0.1.2"
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.85"
 links = "pminative"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
 description = "A unified interface over PMI1, PMI2, and PMIx process management, developed for use by the Lamellar runtime."
