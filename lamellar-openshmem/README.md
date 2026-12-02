@@ -1,6 +1,6 @@
 # lamellar-openshmem
 
-An OpenSHMEM 1.4 C API on top of the [Lamellar](../lamellar-runtime) runtime. Unmodified C/C++ OpenSHMEM programs
+An OpenSHMEM 1.4 C API on top of the [Lamellar](https://crates.io/crates/lamellar) runtime. Unmodified C/C++ OpenSHMEM programs
 build against a generated `shmem.h` and run on any Lamellar backend (libfabric, UCX, shared memory), including
 programs that use global/static data as remote targets.
 
@@ -25,6 +25,11 @@ or missing something, the fix belongs in the runtime (see [Runtime changes](#run
 
 ## Quick start
 
+> **`cargo install lamellar-openshmem` does not work**: the crate has no binary targets. It is a library
+> (`libshmem.so`, `libshmem.a`, and a Rust `rlib` that exports the C ABI); install it with `cargo cinstall` as
+> below. `cargo install lamellar-openshmem-wrappers` installs only the compiler wrappers and `oshrun`, which need an
+> installed `libshmem`.
+
 ```bash
 cargo install cargo-c                                              # once; provides `cargo cinstall`
 cargo cinstall --release --prefix $HOME/shmem --features ucx   # libshmem.so/.a, shmem.h, shmem.pc, CMake package
@@ -41,7 +46,7 @@ Pick the backend with the Cargo features at install time and `LAMELLAR_BACKEND` 
 
 Prerequisites: a Rust toolchain, a C compiler, Python 3 (it generates `include/shmem.h`, which is also checked in), and for
 the network backends the vendored libfabric/UCX/PMIx build dependencies already used by the Lamellar workspace (see
-`../NATIVE_DEPENDENCIES.md`). For installing and for the tests you also need [cargo-c](https://github.com/lu-zero/cargo-c)
+[`NATIVE_DEPENDENCIES.md`](https://github.com/pnnl/lamellar/blob/master/NATIVE_DEPENDENCIES.md)). For installing and for the tests you also need [cargo-c](https://github.com/lu-zero/cargo-c)
 and CMake 3.20 or newer. cargo-c needs a recent Rust and, to build, OpenSSL 3 headers (or
 `cargo install cargo-c --features vendored-openssl`).
 

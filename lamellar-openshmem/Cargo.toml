@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "OpenSHMEM 1.4 C API implemented on top of the Lamellar runtime"
 license-file = "../lamellar-runtime/LICENSE"
+readme = "README.md"
+authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
+repository = "https://github.com/pnnl/lamellar"
+keywords = ["openshmem", "shmem", "hpc", "pgas", "lamellar"]
+categories = ["science", "concurrency", "network-programming"]
 
 build = "build.rs"
 
