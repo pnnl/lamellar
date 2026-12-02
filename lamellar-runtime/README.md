@@ -395,8 +395,10 @@ LAMELLAR_LAUNCHER=srun salloc -N 2 ./app <app args> -- --nodes 2 --pes 8 --mpi=p
 
 **Launching with `srun` yourself.** A process that is a task of a multi-task Slurm step (`SLURM_STEP_ID` set and `SLURM_NTASKS` greater than 1) is treated as already launched, as are processes that have `PMIX_RANK`, `PMI_RANK`, `OMPI_COMM_WORLD_RANK` or `FLUX_TASK_RANK`. So this works with the default build, without `LAMELLAR_LAUNCHER`, and the binary does not start a launcher of its own:
 ```
-srun --mpi=pmi2 -N 2 -n 8 ./app <app args>
+srun --mpi=pmi2 --kill-on-bad-exit=1 -N 2 -n 8 ./app <app args>
 ```
+Always give `--kill-on-bad-exit=1` when you start the job with `srun` yourself. When a PE panics, the runtime exits that process with status 101 and relies on the launcher to end the others; `srun` does not do that by default, so the remaining PEs wait forever in a collective for the one that is gone (tested: a plain `srun` stayed hung until it was killed, with the flag the job ended at once). The launch path where the binary starts `srun` itself adds the flag for you.
+
 The batch script of an `sbatch` job and the shell of an `salloc` allocation are not steps, so a binary run there still launches itself. A single-task step (`srun -n1 ./app -- --pes 4`) is not treated as launched either, so it launches as well.
 
 **The PMI has to match the launcher.** The network backends (`ucx`, `ucx-basic`, `libfabric`, `libfabric-safe-basic`) take their rank from a PMI that the `pmi` crate selects. `prterun`, `srun --mpi=pmix` and Open MPI's `mpirun` provide **PMIx**; Slurm's `--mpi=pmi2` provides **PMI2**. These are different wire protocols: a PMI2 client refuses to start under `prterun` (`launcher not compatible with PMI2 client`), and a PMIx client under a Slurm that offers only `pmi2` or `none` fails with `Error initializing PMI`, as does any build launched with no PMI plugin (a plain `srun` on a site whose default is `--mpi=none`). `srun --mpi=list` shows what the site offers.
