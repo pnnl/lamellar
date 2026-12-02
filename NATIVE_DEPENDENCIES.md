@@ -28,7 +28,7 @@ To use a distributed transport, enable one feature in your application's
 ```toml
 [dependencies]
 lamellar = { version = "…", features = ["enable-libfabric"] }
-# Or: "enable-ucx", "enable-rofi-c", or "enable-rofi-c-pmix"
+# Or: "enable-ucx", "enable-rofi-c", or "rofi-pmix"
 ```
 
 ## Build prerequisites
@@ -63,18 +63,18 @@ regenerating or refreshing a vendored source archive.
 | `local`, `shmem` | None | None | N/A |
 | `enable-libfabric`, `enable-libfabric-sys` | libfabric / OFI | PMI-1, PMI-2, or PMIx (PMIx by default) | libfabric and the selected PMI implementation |
 | `enable-ucx` | UCX and UCC | PMI-1, PMI-2, or PMIx (PMIx by default) | UCX, UCC, and the selected PMI implementation |
-| `enable-rofi-c`, `enable-rofi-c-shared` | ROFI and libfabric / OFI | ROFI's own PMI-1 client (`simple_pmi.c`); no PMIx | ROFI and libfabric |
-| `enable-rofi-c-pmix`, `enable-rofi-c-shared-pmix` | ROFI and libfabric / OFI | PMIx (only; not selectable) | ROFI, libfabric, and PMIx |
-| `enable-rofi-c-cxi`, `enable-rofi-c-cxi-pmix`, `enable-rofi-c-shared-cxi`, `enable-rofi-c-shared-cxi-pmix` | As the matching rows above, with ROFI built for the CXI provider | As the matching rows above | As the matching rows above (the libfabric must have the CXI provider) |
+| `enable-rofi-c` | ROFI and libfabric / OFI | ROFI's own PMI-1 client (`simple_pmi.c`); no PMIx | ROFI and libfabric |
+| `enable-rofi-c` + `rofi-pmix` | ROFI and libfabric / OFI | PMIx (only; not selectable) | ROFI, libfabric, and PMIx |
+| `rofi-shared` | As `enable-rofi-c`, with ROFI and libfabric linked as shared libraries | As `enable-rofi-c` | As `enable-rofi-c` |
+| `rofi-cxi` | As `enable-rofi-c`, with ROFI built for the CXI provider | As `enable-rofi-c` | As `enable-rofi-c` (the libfabric must have the CXI provider) |
 
-The `enable-rofi-rust` feature currently does not activate a native dependency
-by itself.
+`rofi-pmix`, `rofi-shared` and `rofi-cxi` each switch ROFI on by themselves (they include `enable-rofi-c`) and combine freely, for example `--features rofi-pmix,rofi-cxi`.
 
-`enable-rofi-c`/`enable-rofi-c-shared` build ROFI against its own bundled
+`enable-rofi-c` builds ROFI against its own bundled
 PMI-1 client — no PMIx, and nothing routed through Lamellar's `pmi`
 process-management abstraction, so there's nothing to vendor beyond ROFI and
-libfabric themselves. Layer `enable-rofi-c-pmix`/`enable-rofi-c-shared-pmix`
-on top to switch ROFI's process management to PMIx instead: this turns on
+libfabric themselves. Add `rofi-pmix`
+to switch ROFI's process management to PMIx instead: this turns on
 `rofi-sys`'s own `pmix` Cargo feature, which passes ROFI's C-library
 `configure` step a `--with-pmix` pointing at `pmix-sys` (see [rofi-sys's
 README](communication_frameworks/rofi-sys/README.md)). ROFI has no PMI-2
@@ -83,7 +83,7 @@ client, so PMI-1/PMIx are the only two options.
 `rofi-sys` itself separates using PMIx from vendoring it: `pmix` just turns
 on PMIx support, and a separate `vendored-pmix` feature
 (`pmix-sys?/openpmix-src`) is what vendors it. Lamellar's own
-`enable-rofi-c-pmix`/`enable-rofi-c-shared-pmix` features only turn on
+`rofi-pmix` feature only turns on
 `rofisys/pmix` — vendoring is left to Lamellar's top-level `vendored-pmix`
 feature (on by default, and already wired to `rofisys?/vendored-pmix`).
 Drop `vendored-pmix` and set `PMIX_LIB_DIR`/`PMIX_INCLUDE_DIR` to link a
@@ -93,11 +93,10 @@ depend on `rofisys` yourself.
 ## Choosing the ROFI fabric (verbs or CXI)
 
 ROFI compiles the libfabric provider it talks to into the library: `verbs` (InfiniBand/RoCE) or `cxi` (HPE
-Slingshot). Each uses different `fi_info` hints and code paths, so it is a build-time choice for the `enable-rofi-c*`
+Slingshot). Each uses different `fi_info` hints and code paths, so it is a build-time choice for the ROFI
 backends. The provider is picked in this order:
 
-1. The `rofi-cxi` Cargo feature (or one of the `enable-rofi-c-*cxi*` aliases, e.g. `enable-rofi-c-cxi-pmix`) forces
-   `cxi`.
+1. The `rofi-cxi` Cargo feature forces `cxi`.
 2. The build-time variable `ROFI_OFI_PROVIDER=verbs|cxi|auto` forces that provider (`auto` is the default).
 3. Auto-detection: `cxi` if the libfabric being built against has `rdma/fi_cxi_ext.h` (libfabric installs it exactly
    when it was built with the CXI provider), otherwise `verbs`. If that libfabric also has verbs, **cxi is still the
@@ -105,11 +104,11 @@ backends. The provider is picked in this order:
 
 ```bash
 # Slingshot system, libfabric in /usr (auto-detected as cxi):
-OFI_DIR=/usr cargo build --features enable-rofi-c-pmix
+OFI_DIR=/usr cargo build --features rofi-pmix
 # the same, stated explicitly (no notice):
-OFI_DIR=/usr cargo build --features enable-rofi-c-cxi-pmix
+OFI_DIR=/usr cargo build --features rofi-pmix,rofi-cxi
 # a machine with both providers, but you want verbs:
-OFI_DIR=/usr ROFI_OFI_PROVIDER=verbs cargo build --features enable-rofi-c-pmix
+OFI_DIR=/usr ROFI_OFI_PROVIDER=verbs cargo build --features rofi-pmix
 ```
 
 At run time `LAMELLAR_ROFI_PROVIDER` defaults to the provider ROFI was built for, so nothing needs to be set; it (and
@@ -130,6 +129,9 @@ provider that matches your cluster's launcher:
 | `with-pmi2` | `libpmi2` | `PMI2_LIB_DIR`, `PMI2_INCLUDE_DIR` | MPICH `libpmi` 5.0.0 |
 | `with-pmix` (default) | `libpmix` | `PMIX_LIB_DIR`, `PMIX_INCLUDE_DIR` | OpenPMIx 5.0.9 |
 | `enable-lamellar-main` (default) | `libprrte`, `prterun` | `PRRTE_LIB_DIR`, `PRRTE_INCLUDE_DIR`, `PRRTE_BIN_DIR` | PRRTE 3.0.14 |
+| `enable-lamellar-main-srun` (via `srun-launcher`) | None: `srun` is the launcher, and PRRTE is not built or linked | — | — |
+
+**No PRRTE needed (Slurm):** `--no-default-features --features srun-launcher,<backend>` builds without PRRTE (`srun-launcher` is the default feature set with `srun` as the only launcher; the PMI still has to match your Slurm plugin). See "Choosing the launcher" in the `lamellar` README.
 
 The default feature set pairs `with-pmix` with a separate `vendored-pmi`
 feature to vendor it, rather than a single combined switch — same effect,
@@ -137,9 +139,8 @@ just decomposed so vendoring can be dropped independently of picking PMIx.
 The same generic `vendored-pmi` toggle pairs with whichever of `with-pmi1`/
 `with-pmi2`/`with-pmix` is selected. The `pmi` sub-crate's own per-backend
 aliases (`with-pmi1-vendored`, `with-pmi2-vendored`, `with-pmix-vendored`)
-aren't all re-exposed at the `lamellar` crate level — only
-`with-pmix-vendored` is. Use `with-pmi1`/`with-pmi2` + `vendored-pmi`
-instead of guessing at a `with-pmi1-vendored`-style name.
+aren't re-exposed at the `lamellar` crate level. Use `with-pmi1`/`with-pmi2`/
+`with-pmix` + `vendored-pmi` instead of guessing at a `with-pmi1-vendored`-style name.
 
 PMIx and PRRTE also need libevent and hwloc. The default features vendor
 libevent (`vendored-libevent`), and `vendored-pmix` vendors hwloc as part of
@@ -232,7 +233,7 @@ interfere. The libfabric versions the bindings are tested with are 1.22 and 2.3 
 applies to `PMIX_LIB_DIR`, `ROFI_DIR`, `UCX_DIR` and `UCC_DIR` installs, which also fall back to their shared library
 when the static archive is missing or not built with `-fPIC`.
 
-`enable-rofi-c-pmix`/`enable-rofi-c-shared-pmix` vendor PMIx only through
+`rofi-pmix` vendors PMIx only through
 Lamellar's `vendored-pmix` feature (on by default) — drop it and set
 `PMIX_LIB_DIR`/`PMIX_INCLUDE_DIR` to link a system PMIx for ROFI too; see
 the note in the backend dependencies table above.

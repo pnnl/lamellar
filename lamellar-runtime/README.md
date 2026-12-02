@@ -78,7 +78,7 @@ reference implementation for debugging and for measuring what the optimizations 
     - `shmem-dist-emu` uses the same command-queue active-message path as the network backends, so it behaves as much like a distributed run as one node allows; select it with `LAMELLAR_BACKEND=shmem-dist-emu`. It is never the default.
     - Both are always compiled in (no feature).
 - `rofi_c` - used for multi-PE (multi system, multi-process) distributed development, based on the Rust OpenFabrics Interface Transport Layer (ROFI) (<https://github.com/pnnl/lamellar/tree/master/communication_frameworks/rofi>).
-    - Enabled by adding ```features = ["enable-rofi-c"]``` (or `enable-rofi-c-shared` / `enable-rofi-rust`) to the lamellar entry in your `Cargo.toml` file. This builds against ROFI's default PMI-1 backend; add `enable-rofi-c-pmix` (or `enable-rofi-c-shared-pmix`) instead to use ROFI's PMIx backend (ROFI has no PMI-2 client, so PMI-1/PMIx are the only choices).
+    - Enabled by adding ```features = ["enable-rofi-c"]``` to the lamellar entry in your `Cargo.toml` file. This builds against ROFI's default PMI-1 backend; add the `rofi-pmix` feature to use ROFI's PMIx backend instead (ROFI has no PMI-2 client, so PMI-1/PMIx are the only choices), `rofi-shared` to link ROFI and libfabric as shared libraries, and `rofi-cxi` to build for the CXI (Slingshot) provider. The modifiers each switch ROFI on by themselves and combine freely.
 - `libfabric`, `libfabric-basic`, `libfabric-safe-basic` - used for multi-PE distributed development directly against [libfabric](https://ofiwg.github.io/libfabric/).
     - Enabled by adding ```features = ["enable-libfabric"]``` (or `enable-libfabric-basic`, `enable-libfabric-safe-basic`) to the lamellar entry in your `Cargo.toml` file
     - `libfabric` uses the raw `lamellar-libfabric-sys` bindings with a recycled staging-block pool and targets the verbs provider; `libfabric-basic` uses the same bindings without the staging pool; `libfabric-safe-basic` goes through the safe `lamellar-libfabric` wrapper. A tuned `libfabric-safe` variant is planned.
@@ -100,17 +100,21 @@ The distributed backends above depend on native C libraries (PMIx, PRRTE, libfab
 
 For the full breakdown of required packages, backend-by-backend native library tables, and system-install env vars, see [NATIVE_DEPENDENCIES.md](https://github.com/pnnl/lamellar/blob/master/NATIVE_DEPENDENCIES.md) in the parent `lamellar` repo (also mirrored at `NATIVE_DEPENDENCIES.md` in this directory).
 
-**By default on Linux, lamellar vendors PMIx/PRRTE/libevent/hwloc from source** — every native dependency pulled in by the default feature set (`with-pmix-vendored`, `enable-lamellar-main`) is built from source, including hwloc, which the vendored PMIx build (`openpmix-src`) compiles from its bundled source and shares with PRRTE. This is what you want on clusters/containers where you don't control what's installed, or where installed versions are outdated/incompatible. To use a system hwloc instead, set `HWLOC_DIR` (see below).
+**By default on Linux, lamellar vendors PMIx/PRRTE/libevent/hwloc from source** — every native dependency pulled in by the default feature set (`with-pmix`, `vendored-deps`, `enable-lamellar-main`) is built from source, including hwloc, which the vendored PMIx build (`openpmix-src`) compiles from its bundled source and shares with PRRTE. This is what you want on clusters/containers where you don't control what's installed, or where installed versions are outdated/incompatible. To use a system hwloc instead, set `HWLOC_DIR` (see below).
+
+> **Slurm site, and you do not want PRRTE built?** Build with `--no-default-features --features srun-launcher,<backend features>`. That is the default feature set with `srun` as the only launcher: PRRTE is neither built nor linked, so the slowest vendored build disappears, and the job is started with `srun` (or inside `salloc`/`sbatch`). Pick the PMI to match your Slurm plugin (`srun --mpi=list`); see [Choosing the launcher](#choosing-the-launcher-prterun-or-srun).
 
 The relevant feature flags:
 - `with-pmix` (**enabled by default**) - selects PMIx as the backend for the `pmi` abstraction crate (used by `enable-libfabric`/`enable-ucx`), via `pmi/with-pmix`. Just a backend selection — doesn't vendor anything by itself, see `vendored-pmi` below.
 - `vendored-pmi` (**enabled by default**) - builds `pmi`'s PMIx (and PMI/PMI2, if those backends are selected instead/as well) from source, via `pmi/vendored`. Without it, `pmi`'s backend links a system install.
-- `with-pmix-vendored` - convenience alias equal to `with-pmix` + `vendored-pmi` together (matches `pmi`'s own feature name).
-- `enable-lamellar-main` (**enabled by default**) - builds PRRTE from source (via `prrte-sys/prrte-src`) for the `#[lamellar::main]` launcher, and pulls in `pmix-sys` as PRRTE's PMIx dependency. PRRTE reuses whichever hwloc `pmix-sys` built or linked.
+- `vendored-deps` (**enabled by default**) - shorthand for `vendored-pmi` + `vendored-libevent` + `vendored-pmix`, everything the default set builds from source. Use `--no-default-features` to link system copies instead.
+- `enable-lamellar-main` (**enabled by default**) - builds PRRTE from source (via `prrte-sys/prrte-src`) for the `#[lamellar::main]` launcher, and pulls in `pmix-sys` as PRRTE's PMIx dependency. PRRTE reuses whichever hwloc `pmix-sys` built or linked. The launcher carries both `prterun` and `srun` support and picks at run time (see [Choosing the launcher](#choosing-the-launcher-prterun-or-srun)).
+- `enable-lamellar-main-srun` - the same `#[lamellar::main]` with `srun` as the only launcher; PRRTE is not built.
 - `vendored-pmix` (**enabled by default**) - builds PMIx from source (via `pmix-sys/openpmix-src`) for whichever of `enable-lamellar-main` / `enable-rofi-c(-shared)` pulled `pmix-sys` in. Without it, a system PMIx is linked instead — useful on clusters where PMIx is already installed and version-matched to the system Slurm/PRRTE. **Note:** `pmix-sys` is a single shared crate — `vendored-pmi` above requests vendoring for it too (independently, for the `pmi`-crate use case), so both toggles need to be off to get a fully system-linked PMIx.
 - `vendored-libevent` (**enabled by default**) - builds libevent from source for PRRTE (and, when PMIx is also vendored, for PMIx too), via `prrte-sys/vendored-libevent` and `pmix-sys/vendored-libevent`. Without it, a system libevent is linked instead.
-- `enable-rofi-c` / `enable-rofi-c-shared` - build ROFI against its default PMI-1 backend; no `pmix-sys` involved. Add `enable-rofi-c-pmix` / `enable-rofi-c-shared-pmix` on top to switch ROFI to its PMIx backend instead — pulls in `pmix-sys`, with vendoring controlled by the same `vendored-pmix`/`vendored-libevent` toggles above.
-- `system-pmix-launcher` - convenience alias for the default feature set minus `vendored-pmi`/`vendored-pmix`/`vendored-libevent`, for clusters with a system-installed, version-matched PMIx/PRRTE (and libevent) — see the recipe below.
+- `enable-rofi-c` - builds ROFI against its default PMI-1 backend; no `pmix-sys` involved. `rofi-pmix` switches ROFI to its PMIx backend instead — pulls in `pmix-sys`, with vendoring controlled by the same `vendored-pmix`/`vendored-libevent` toggles above. `rofi-shared` links ROFI and libfabric as shared libraries, and `rofi-cxi` builds ROFI for the CXI provider.
+- `srun-launcher` - convenience alias for the default feature set with `srun` as the only launcher in place of PRRTE (use it with `--no-default-features`). PRRTE is not built or linked; `#[lamellar::main]` launches with `srun`. See [Choosing the launcher](#choosing-the-launcher-prterun-or-srun).
+- `system-pmix-launcher` - convenience alias for the default feature set minus `vendored-deps` (and `with-pmi2`, which has no system copy to find), for clusters with a system-installed, version-matched PMIx/PRRTE (and libevent) — see the recipe below.
 
 To link against system libraries instead, disable default features and select only what you need, e.g.:
 ```toml
@@ -153,7 +157,7 @@ See each `-sys`/`-src` crate's README (`pmix-sys`, `prrte-sys`, `openpmix-src`, 
 **In the default configuration you do not need this.** The vendored native libraries (PMIx, PRRTE, libevent, hwloc, libfabric, UCX, UCC) are built as static archives and linked into your binary, so there is nothing to locate at run time.
 
 You only need to act when your binary links **shared** native libraries, for example:
-- `enable-rofi-c-shared` / `enable-rofi-c-shared-pmix`, or the `shared` feature of `libfabric-sys` or `lamellar-ucx-sys`
+- `rofi-shared`, or the `shared` feature of `libfabric-sys` or `lamellar-ucx-sys`
 - system installs found through `OFI_DIR`, `UCX_DIR`, `UCC_DIR`, `ROFI_DIR`, `PMIX_LIB_DIR`, etc. whose `.so` files are not in a default linker path
 
 Cargo does not pass a dependency's `rustc-link-arg` (where the rpaths are set) on to your crate's binary, so such a binary will fail to start with `error while loading shared libraries` unless the library directories are found some other way. You have two options:
@@ -235,7 +239,7 @@ Caveats:
 
 ### "Vendored" libraries are a separate question
 
-The default features also build PMIx, PRRTE, libevent and hwloc from source. These provide the `#[lamellar::main]` launcher, not the network transport. If your cluster already has version-matched PMIx/PRRTE, you can skip building them with `--no-default-features --features system-pmix-launcher,<backend-feature>` (see "Vendored Dependencies"). If unsure, keep the defaults: slower to build but self-contained. `--no-default-features` *alone* removes the launcher, which is not what you want for running the examples.
+The default features also build PMIx, PRRTE, libevent and hwloc from source. These provide the `#[lamellar::main]` launcher, not the network transport. If your cluster already has version-matched PMIx/PRRTE, you can skip building them with `--no-default-features --features system-pmix-launcher,<backend-feature>` (see "Vendored Dependencies"). If your cluster runs Slurm and you would rather not build PRRTE at all, use `--no-default-features --features srun-launcher,<backend-feature>`: `srun` is then the launcher. If unsure, keep the defaults: slower to build but self-contained. `--no-default-features` *alone* removes the launcher, which is not what you want for running the examples.
 
 # Using Lamellar 
 Lamellar is capable of running on single node workstations as well as distributed HPC systems.
@@ -246,6 +250,8 @@ For a workstation, simply copy the following to the dependency section of you Ca
 If planning to use within a distributed HPC system copy the following to your Cargo.toml file:
 
 ```lamellar = { version = "1.0.0-rc.1", features = ["enable-libfabric"]}``` # you can also use "enable-ucx", "enable-rofi-c" instead/in addition too
+
+NOTE: on a Slurm cluster you can skip building PRRTE (the slowest of the bundled builds) with ```lamellar = { version = "1.0.0-rc.1", default-features = false, features = ["srun-launcher", "enable-libfabric"] }``` — jobs are then launched with `srun`. See [Choosing the launcher](#choosing-the-launcher-prterun-or-srun).
 
 NOTE: as of Lamellar 0.6.1 It is no longer necessary to manually install Libfabric, the build process will now try to automatically build libfabric for you.
 If this process fails, it is still possible to pass in a manual libfabric installation via the OFI_DIR envrionment variable.
@@ -292,7 +298,7 @@ We do **not** recommend using the default `debug` profile (i.e. building without
 # Running Lamellar Applications
 A Lamellar application's `main` function must be annotated with `#[lamellar::main]` (see examples above), which is responsible for launching the requested number of PEs. You still construct the world yourself (e.g. via `LamellarWorldBuilder`) inside `main`.
 
-The generated `main` detects whether it's already running as a launched PE (e.g. under PRRTE/srun); if not, it re-executes itself under a launcher (`prterun` by default, or `srun` with the `use-srun` feature) using the arguments given after the launcher-args separator described below. This means a single `cargo run`/binary invocation transparently becomes a multi-PE job — you no long need to invoke launcher commands manually
+The generated `main` detects whether it's already running as a launched PE (e.g. under PRRTE/srun); if not, it re-executes itself under a launcher (`prterun` by default, or `srun` with `LAMELLAR_LAUNCHER=srun`, see [Choosing the launcher](#choosing-the-launcher-prterun-or-srun)) using the arguments given after the launcher-args separator described below. This means a single `cargo run`/binary invocation transparently becomes a multi-PE job — you no long need to invoke launcher commands manually
 
 Before launching, `#[lamellar::main]` also patches the binary's `RPATH`/`RUNPATH` (via `readelf`/`patchelf`) with the build-output library directories found on `LD_LIBRARY_PATH`, so launched PEs can find dependencies like libfabric/UCX/rofi without you having to export `LD_LIBRARY_PATH` yourself. If this patching fails for some reason (e.g. `patchelf`/`readelf` unavailable), fall back to sourcing the generated `lamellar_env.sh` before running. `build.rs` writes it to the `out/` directory of the `lamellar` build script (`target/<profile>/build/lamellar-*/out/`, nothing is written to your source tree); build with `LAMELLAR_ENV_SCRIPT_DIR=<dir>` set to also get a copy in `<dir>`:
 ```
@@ -372,6 +378,47 @@ cargo run --profile release-dev --example load_store_test -- AtomicArray Block f
 1. Allocate compute nodes on the cluster (this allows us to reuse nodes for subsequent runs without paying an allocation overhead):
     - ```salloc -N 2```
 2. run your application the same way as above (`cargo run ... -- <app args> -- <launcher args>`) — `#[lamellar::main]` handles invoking `prterun`/`srun` across the allocated nodes; select the distributed backend via `--lamellae <backend>` or setting `LAMELLAR_BACKEND` (e.g. `rofi_c`, `libfabric`, `ucx`).
+
+### Choosing the launcher (`prterun` or `srun`)
+
+`#[lamellar::main]` is a convenience for starting the job; the runtime itself does not depend on it. The launcher only has to give each PE a rank and a PMI service for the backend to bootstrap from.
+
+**Default: `prterun`.** The default features (`enable-lamellar-main`) vendor and build PRRTE, and the binary re-executes itself under its `prterun`. That works with or without a scheduler, and inside a Slurm allocation it uses the allocation's nodes. Run the binary directly inside an `salloc`/`sbatch` allocation:
+```
+salloc -N 2 ./app <app args> -- --nodes 2 --pes 8
+```
+
+**Selecting `srun`.** The same binary can launch with `srun` instead (no rebuild). Set `LAMELLAR_LAUNCHER=srun`; `LAMELLAR_LAUNCHER=prterun` (or unset) keeps the default. With `srun` the launch flags are translated to `--ntasks[-per-node]`, `--cpus-per-task`, `--cpu-bind=none` and `--kill-on-bad-exit=1` (so one PE's panic ends the whole job, which `srun` does not do by default), and anything else after the second `--` goes to `srun` unchanged (for example `--mpi=pmi2`).
+```
+LAMELLAR_LAUNCHER=srun salloc -N 2 ./app <app args> -- --nodes 2 --pes 8 --mpi=pmi2
+```
+
+**Launching with `srun` yourself.** A process that is a task of a multi-task Slurm step (`SLURM_STEP_ID` set and `SLURM_NTASKS` greater than 1) is treated as already launched, as are processes that have `PMIX_RANK`, `PMI_RANK`, `OMPI_COMM_WORLD_RANK` or `FLUX_TASK_RANK`. So this works with the default build, without `LAMELLAR_LAUNCHER`, and the binary does not start a launcher of its own:
+```
+srun --mpi=pmi2 -N 2 -n 8 ./app <app args>
+```
+The batch script of an `sbatch` job and the shell of an `salloc` allocation are not steps, so a binary run there still launches itself. A single-task step (`srun -n1 ./app -- --pes 4`) is not treated as launched either, so it launches as well.
+
+**The PMI has to match the launcher.** The network backends (`ucx`, `ucx-basic`, `libfabric`, `libfabric-safe-basic`) take their rank from a PMI that the `pmi` crate selects. `prterun`, `srun --mpi=pmix` and Open MPI's `mpirun` provide **PMIx**; Slurm's `--mpi=pmi2` provides **PMI2**. These are different wire protocols: a PMI2 client refuses to start under `prterun` (`launcher not compatible with PMI2 client`), and a PMIx client under a Slurm that offers only `pmi2` or `none` fails with `Error initializing PMI`, as does any build launched with no PMI plugin (a plain `srun` on a site whose default is `--mpi=none`). `srun --mpi=list` shows what the site offers.
+
+The default features compile in both PMIx (`with-pmix`) and PMI2 (`with-pmi2`), so the same binary runs under `prterun` and under Slurm's PMI2. When more than one PMI is compiled in, the backend is chosen at start-up from what the launcher set up, with no rebuild:
+
+| The process has | Backend used |
+|---|---|
+| `PMIX_RANK` (`prterun`, `srun --mpi=pmix`, `mpirun`) | PMIx |
+| `PMI_FD` or `PMI_RANK` (`srun --mpi=pmi2`, Hydra) | PMI2 (PMI1 if that is the only legacy one built) |
+| neither | the first one compiled in, in the order PMIx, PMI2, PMI1 |
+
+To build one PMI only (a smaller build), use `--no-default-features` and list the features you want. `system-pmix-launcher` (a system PMIx) leaves PMI2 out; add `with-pmi2,vendored-pmi` to it if you want PMI2 too.
+
+**Leaving PRRTE out of the build.** To drop the vendored PRRTE build entirely, enable `enable-lamellar-main-srun` instead of `enable-lamellar-main` (that needs `--no-default-features`, because the default features include `enable-lamellar-main`). The binary then launches with `srun` only, and `LAMELLAR_LAUNCHER` has nothing to choose between. `srun-launcher` is the default feature set with this change (PMIx and PMI2 both built); for a single PMI list the features yourself:
+```
+cargo build --profile release-dev --no-default-features --features srun-launcher,<backend features>
+cargo build --profile release-dev --no-default-features \
+    --features with-pmi2,vendored-pmi,enable-xpmem,enable-lamellar-main-srun,<backend features>
+```
+
+**Without `#[lamellar::main]`.** You can write your own `main`, build the world yourself, and start the PEs with any launcher that provides a rank and a PMI (`srun`, `prterun`, `mpirun`, `flux run`). Build without `enable-lamellar-main` (`--no-default-features`) to skip the PRRTE build.
 
 ### Auto-allocation (`--nodes`, requires the `with-salloc` feature)
 
@@ -561,7 +608,7 @@ BUILD REQUIREMENTS
 
 Optional:
 Lamellar requires the following dependencies if wanting to run in a distributed HPC environment:
-the rofi lamellae is enabled by adding "enable-rofi-c" (or "enable-rofi-c-shared"/"enable-rofi-rust") to features either in cargo.toml or the command line when building. i.e. cargo build --features enable-rofi-c
+the rofi lamellae is enabled by adding "enable-rofi-c" to features either in cargo.toml or the command line when building. i.e. cargo build --features enable-rofi-c
 Rofi can either be built from source and then setting the ROFI_DIR environment variable to the Rofi install directory, or by letting the rofi-sys crate build it automatically. Similarly, the `enable-ucx`/`enable-libfabric*` features enable the UCX/libfabric backends, each with their own `-sys` crate that can build its dependency automatically.
 
 * [libfabric](https://github.com/ofiwg/libfabric) 

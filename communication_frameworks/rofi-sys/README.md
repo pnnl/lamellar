@@ -87,7 +87,7 @@ nodes.
 ROFI is compiled for one libfabric provider, `verbs` (default) or `cxi` (HPE Slingshot), chosen when its `configure` runs
 (`--with-ofi-provider`). `rofi-sys` makes that choice, in this order:
 
-1. the `cxi` feature (Lamellar exposes it as `rofi-cxi` and the `enable-rofi-c-*cxi*` features);
+1. the `cxi` feature (Lamellar exposes it as `rofi-cxi`);
 2. the `ROFI_OFI_PROVIDER` environment variable: `verbs`, `cxi` or `auto`;
 3. auto-detection: `cxi` if the libfabric being built against installs `rdma/fi_cxi_ext.h`, else `verbs`. When both
    providers are available, cxi is the default and the build prints how to get verbs (`ROFI_OFI_PROVIDER=verbs`).

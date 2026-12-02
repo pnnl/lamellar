@@ -125,7 +125,7 @@ The runtime renamed its backends, so these labels no longer equal the `LAMELLAR_
 | Lamellar | libfabric-sys-opt | `libfabric-sys-opt` | — |
 | Lamellar | UCX | `ucx` | — |
 | Lamellar | UCX (optimised lamellae) | `ucx-opt` | — |
-| Lamellar | rofi_c (ROFI over libfabric, PMIx) | `rofi-c` (= `lamellar/enable-rofi-c-pmix`) | — |
+| Lamellar | rofi_c (ROFI over libfabric, PMIx) | `rofi-c` (= `lamellar/rofi-pmix`) | — |
 | Lamellar | single node | `shmem-opt` (`shmem` is always there) | — |
 | lamellar-openshmem | ucx, ucx-opt, shmem-opt | — | `lamellar-openshmem-ucx` |
 | lamellar-openshmem | libfabric, libfabric-sys, libfabric-sys-opt, rofi_c, shmem-opt | — | `lamellar-openshmem-libfabric` |
