@@ -3,9 +3,15 @@ name = "lamellar-openshmem-tools"
 version = "0.1.0"
 edition = "2021"
 description = "Compiler wrappers (shmemcc, oshcc, shmemcxx, oshcxx), launcher (oshrun, shmemrun) and installer (lamellar-openshmem-install) for the Lamellar OpenSHMEM library"
-license-file = "../../lamellar-runtime/LICENSE"
+license-file = "LICENSE"
 readme = "README.md"
-authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
+authors = [
+    "Ryan D. Friese <ryan.friese@pnnl.gov>",
+    "Roberto Gioiosa <roberto.gioiosa@pnnl.gov>",
+    "Joseph Cottam <joseph.cottam@pnnl.gov>",
+    "Greg Roek <gregory.roek@pnnl.gov>",
+    "Erdal Mutlu <erdal.mutlu@pnnl.gov>",
+]
 repository = "https://github.com/pnnl/lamellar"
 keywords = ["openshmem", "shmem", "hpc", "pgas", "lamellar"]
 categories = ["science", "concurrency", "network-programming"]

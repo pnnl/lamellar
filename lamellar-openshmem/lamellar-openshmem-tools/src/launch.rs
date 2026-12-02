@@ -138,6 +138,23 @@ fn prterun() -> Option<(OsString, Vec<OsString>)> {
     in_path("prterun").then(|| ("prterun".into(), Vec::new()))
 }
 
+/// Point PMIx at the bundled tree (`<prefix>/prrte/share/pmix`). The PRRTE and PMIx build bakes in the directory it was built in,
+/// which is gone once the install finishes; PMIx then cannot find its help files and prints "Sorry! You were supposed to get
+/// help about ..." instead of the real message. `--prefix` only relocates PRRTE itself, so PMIx needs this variable too (it
+/// reaches the ranks through the environment). The same helper silences PMIx's "no compression library" notice, which is expected
+/// for the bundled build. Values the user already set win.
+fn relocate_bundled_pmix(c: &mut Command) {
+    if let Some(dir) = bundled_prrte() {
+        if env::var_os("PMIX_PREFIX").is_none() {
+            c.env("PMIX_PREFIX", dir);
+        }
+        // The vendored PMIx is built without zlib on purpose (no -lz dependency), which PMIx otherwise announces on every launch.
+        if env::var_os("PMIX_MCA_pcompress_base_silence_warning").is_none() {
+            c.env("PMIX_MCA_pcompress_base_silence_warning", "1");
+        }
+    }
+}
+
 /// An id that differs between launches (so sequential runs never share shared-memory segments).
 fn unique_job_id(slurm_job_id: Option<&str>) -> u64 {
     let base = slurm_job_id
@@ -378,6 +395,7 @@ pub fn main() -> i32 {
                     return 1;
                 };
                 let mut c = Command::new(prog);
+                relocate_bundled_pmix(&mut c);
                 c.args(pre)
                     .args([
                         "-n",
@@ -407,6 +425,7 @@ pub fn main() -> i32 {
                 return 1;
             };
             let mut c = Command::new("srun");
+            relocate_bundled_pmix(&mut c);
             c.args([
                 "--nodes=1",
                 "--ntasks=1",

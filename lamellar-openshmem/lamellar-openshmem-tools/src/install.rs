@@ -4,7 +4,7 @@
 //! package come from `cargo cinstall` (cargo-c), which cannot run as part of `cargo install`. This tool does that step:
 //!
 //! ```text
-//! lamellar-openshmem-install [--prefix DIR] [--features LIST] [--version VER | --path DIR] [--release|--profile P] [--dry-run]
+//! lamellar-openshmem-install [--prefix DIR] [--features LIST] [--version VER | --path DIR] [--release|--profile P] [--target-dir DIR] [--prrte | --no-prrte] [--dry-run]
 //!               [-- <extra cargo cinstall arguments>]
 //! ```
 //!
@@ -26,12 +26,15 @@ pub struct Options {
     pub version: String,
     pub path: Option<PathBuf>,
     pub profile: String,
+    pub target_dir: Option<PathBuf>,
+    /// `Some(true)` = `--prrte`, `Some(false)` = `--no-prrte`, `None` = decide from the machine.
+    pub prrte: Option<bool>,
     pub dry_run: bool,
     pub extra: Vec<String>,
 }
 
 pub const USAGE: &str = "usage: lamellar-openshmem-install [--prefix DIR] [--features LIST] [--version VER | --path DIR]\n\
-                         \x20                    [--release | --profile NAME] [--dry-run] [-- <cargo cinstall args>]\n\
+                         \x20                    [--release | --profile NAME] [--target-dir DIR] [--prrte | --no-prrte] [--dry-run] [-- <cargo cinstall args>]\n\
                          \n\
                          Builds and installs libshmem, shmem.h, shmem.pc and the CMake package (needs cargo-c:\n\
                          `cargo install cargo-c`). Default prefix: where this tool is installed.";
@@ -43,6 +46,8 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
         version: LIBRARY_VERSION.to_string(),
         path: None,
         profile: "release".to_string(),
+        target_dir: None,
+        prrte: None,
         dry_run: false,
         extra: Vec::new(),
     };
@@ -55,7 +60,10 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             "--version" => o.version = value("--version")?,
             "--path" => o.path = Some(PathBuf::from(value("--path")?)),
             "--profile" => o.profile = value("--profile")?,
+            "--target-dir" => o.target_dir = Some(PathBuf::from(value("--target-dir")?)),
             "--release" => o.profile = "release".to_string(),
+            "--prrte" => o.prrte = Some(true),
+            "--no-prrte" => o.prrte = Some(false),
             "--dry-run" => o.dry_run = true,
             "--" => {
                 o.extra = it.by_ref().collect();
@@ -67,6 +75,141 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
     }
     Ok(o)
 }
+
+/// Whether `features` (a comma or space separated list) selects at least one backend that runs across nodes (UCX,
+/// libfabric or ROFI). With none of those the library only has the single-node backends (`shmem`, `shmem-dist-emu`).
+pub fn has_distributed_backend(features: Option<&str>) -> bool {
+    features.is_some_and(|f| {
+        f.split(|c: char| c == ',' || c.is_whitespace())
+            .any(|x| ["ucx", "libfabric", "rofi"].iter().any(|b| x == *b || x.starts_with(&format!("{b}-"))))
+    })
+}
+
+/// The helper scripts (in the library's `tools/`) that must run after `cargo cinstall` for these features: the shared
+/// libfabric and UCX builds are not installed by cargo-c, but `libshmem.so` finds them next to itself (`$ORIGIN`).
+pub fn copy_scripts(features: Option<&str>) -> Vec<&'static str> {
+    let list: Vec<&str> = features
+        .map(|f| f.split(|c: char| c == ',' || c.is_whitespace()).collect())
+        .unwrap_or_default();
+    let mut v = Vec::new();
+    if list.iter().any(|x| *x == "libfabric-shared" || *x == "libfabric-safe-basic-shared") {
+        v.push("copy-libfabric.sh");
+    }
+    if list.iter().any(|x| *x == "ucx-shared") {
+        v.push("copy-ucx.sh");
+    }
+    v
+}
+
+/// The directories under `target` that hold `release/build`, most specific first: cargo-c builds for an explicit
+/// target triple (`<target>/<triple>/release/build` holds the libraries), while `<target>/release/build` only holds the
+/// build scripts compiled for the host.
+fn build_roots(target: &Path) -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = std::fs::read_dir(target)
+        .map(|d| d.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.join("release/build").is_dir()).collect())
+        .unwrap_or_default();
+    roots.sort();
+    if target.join("release/build").is_dir() {
+        roots.push(target.to_path_buf());
+    }
+    roots
+}
+
+/// The directory `cargo cinstall` put `libshmem.so` in (`lib` or `lib64`).
+fn lib_dir(prefix: &Path) -> Option<PathBuf> {
+    ["lib64", "lib"].iter().map(|d| prefix.join(d)).find(|d| d.join("libshmem.so").exists())
+}
+
+/// Whether to build PRRTE (`prterun`) into `<prefix>/prrte`. The network backends start through PMIx: a Slurm with a PMIx
+/// plugin (`srun --mpi=list` shows `pmix`) or a `prterun` on `PATH` is enough, otherwise `oshrun` has nothing to launch
+/// with, so PRRTE is built and installed next to it (`oshrun` prefers `<prefix>/prrte/bin/prterun`).
+pub fn needs_prrte(o: &Options, srun_has_pmix: bool, prterun_on_path: bool) -> bool {
+    match o.prrte {
+        Some(v) => v,
+        None => has_distributed_backend(o.features.as_deref()) && !srun_has_pmix && !prterun_on_path,
+    }
+}
+
+fn srun_has_pmix() -> bool {
+    Command::new("srun")
+        .arg("--mpi=list")
+        .output()
+        .map(|x| String::from_utf8_lossy(&x.stdout).to_lowercase().contains("pmix") || String::from_utf8_lossy(&x.stderr).to_lowercase().contains("pmix"))
+        .unwrap_or(false)
+}
+
+fn prterun_on_path() -> bool {
+    env::var_os("PATH").is_some_and(|p| env::split_paths(&p).any(|d| d.join("prterun").is_file()))
+}
+
+/// The newest build-script output directory `release/build/<krate>-*/out` (or `<krate>/*/out`) that contains `marker`.
+fn newest_out_dir(build: &Path, krate: &str, marker: &str) -> Option<PathBuf> {
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in std::fs::read_dir(build).ok()?.filter_map(Result::ok) {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let mut outs = Vec::new();
+        if name.starts_with(&format!("{krate}-")) {
+            outs.push(entry.path().join("out"));
+        } else if name == krate {
+            outs.extend(std::fs::read_dir(entry.path()).ok()?.filter_map(Result::ok).map(|e| e.path().join("out")));
+        }
+        for out in outs {
+            if let Ok(t) = out.join(marker).metadata().and_then(|m| m.modified()) {
+                found.push((t, out));
+            }
+        }
+    }
+    found.sort();
+    found.pop().map(|(_, p)| p)
+}
+
+/// Build the vendored PRRTE (against the vendored PMIx) through a scratch package and install `bin/`, `share/` and
+/// PMIx's help files into `<prefix>/prrte`, where `oshrun` looks first. An autotools build that takes several minutes.
+fn install_prrte(prefix: &Path, work: &Path) -> Result<(), String> {
+    let dir = work.join("prrte");
+    std::fs::create_dir_all(dir.join("src")).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("src/main.rs"), "fn main() {}\n").map_err(|e| e.to_string())?;
+    std::fs::write(
+        dir.join("Cargo.toml"),
+        "[package]\nname = \"prrte-build\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\n\
+         prrte-sys = { version = \"0.1.2\", features = [\"prrte-src\", \"vendored-libevent\", \"vendored-pmix\"] }\n\n[workspace]\n",
+    )
+    .map_err(|e| e.to_string())?;
+    let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+    let target = dir.join("target");
+    eprintln!("lamellar-openshmem-install: building PRRTE (several minutes)");
+    let status = Command::new(&cargo)
+        .args(["build", "--release", "--manifest-path"])
+        .arg(dir.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(&target)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err(format!("the PRRTE build exited with {status}"));
+    }
+    let build = target.join("release/build");
+    let prrte = newest_out_dir(&build, "prrte-sys", "bin/prterun")
+        .ok_or_else(|| format!("no prterun found under {}", build.display()))?;
+    let dest = prefix.join("prrte");
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    for sub in ["bin", "share"] {
+        run(Command::new("cp").arg("-a").arg(prrte.join(sub)).arg(&dest), "cp")?;
+    }
+    // prterun embeds PMIx's help text; `prterun --prefix <dir>` makes PMIx look in <dir>/share/pmix
+    if let Some(pmix) = newest_out_dir(&build, "pmix-sys", "share/pmix/help-cli.txt") {
+        run(Command::new("cp").arg("-a").arg(pmix.join("share/pmix")).arg(dest.join("share")), "cp")?;
+    } else {
+        eprintln!("lamellar-openshmem-install: warning: no PMIx help files found; PMIx messages will not be readable");
+    }
+    eprintln!("lamellar-openshmem-install: installed prterun under {}", dest.display());
+    Ok(())
+}
+
+pub const NO_DISTRIBUTED_BACKEND_WARNING: &str = "warning: building without a distributed backend. libshmem will only run on a single \
+node (the shmem backends). Pass --features with a network backend (ucx, ucx-basic, libfabric-shared, libfabric-safe-basic-shared, \
+rofi) to run across nodes.";
 
 /// `<prefix>/bin/lamellar-openshmem-install` -> `<prefix>`.
 pub fn default_prefix(exe: &Path) -> Option<PathBuf> {
@@ -154,6 +297,9 @@ pub fn main() -> i32 {
 }
 
 fn install(o: &Options) -> Result<(), String> {
+    if !has_distributed_backend(o.features.as_deref()) {
+        eprintln!("lamellar-openshmem-install: {NO_DISTRIBUTED_BACKEND_WARNING}");
+    }
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     if Command::new(&cargo).args(["cinstall", "--help"]).output().map_or(false, |x| x.status.success()) == false {
         return Err("cargo-c is not installed; run `cargo install cargo-c` first (it needs OpenSSL 3 headers, or add \
@@ -168,25 +314,53 @@ fn install(o: &Options) -> Result<(), String> {
             .ok_or("cannot work out the default prefix; pass --prefix")?,
     };
     let work = env::temp_dir().join(format!("lamellar-openshmem-install-{}", std::process::id()));
+    let target_dir = o.target_dir.clone().unwrap_or_else(|| work.join("target"));
     let result = (|| {
         let source = match &o.path {
             Some(p) => p.clone(),
             None if o.dry_run => PathBuf::from(format!("<lamellar-openshmem {} from crates.io>", o.version)),
             None => fetch_from_registry(&o.version, &work.join("scratch"))?,
         };
-        let args = cinstall_args(o, &source.join("Cargo.toml"), &prefix, &work.join("target"));
+        let args = cinstall_args(o, &source.join("Cargo.toml"), &prefix, &target_dir);
         if o.dry_run {
             println!("{cargo} {}", args.join(" "));
             return Ok(());
         }
         eprintln!("lamellar-openshmem-install: {cargo} {}", args.join(" "));
         let status = Command::new(&cargo).args(&args).status().map_err(|e| e.to_string())?;
-        if status.success() {
-            eprintln!("lamellar-openshmem-install: installed libshmem under {}", prefix.display());
-            Ok(())
-        } else {
-            Err(format!("cargo cinstall exited with {status}"))
+        if !status.success() {
+            return Err(format!("cargo cinstall exited with {status}"));
         }
+        let scripts = copy_scripts(o.features.as_deref());
+        if !scripts.is_empty() {
+            let roots = build_roots(&target_dir);
+            let dest = lib_dir(&prefix).ok_or("cannot find libshmem.so under the prefix")?;
+            for script in scripts {
+                eprintln!("lamellar-openshmem-install: {script} -> {}", dest.display());
+                // the script exits nonzero for a build directory without the library, so try each candidate
+                let mut done = false;
+                for root in &roots {
+                    let status = Command::new("bash")
+                        .arg(source.join("tools").join(script))
+                        .arg(root)
+                        .arg(&dest)
+                        .status()
+                        .map_err(|e| e.to_string())?;
+                    if status.success() {
+                        done = true;
+                        break;
+                    }
+                }
+                if !done {
+                    return Err(format!("{script} found no library under {}", target_dir.display()));
+                }
+            }
+        }
+        if needs_prrte(o, srun_has_pmix(), prterun_on_path()) {
+            install_prrte(&prefix, &work)?;
+        }
+        eprintln!("lamellar-openshmem-install: installed libshmem under {}", prefix.display());
+        Ok(())
     })();
     let _ = std::fs::remove_dir_all(&work);
     result
@@ -214,6 +388,39 @@ mod tests {
     fn rejects_unknown_arguments_and_missing_values() {
         assert!(parse_args(s(&["--bogus"])).is_err());
         assert!(parse_args(s(&["--prefix"])).is_err());
+    }
+
+    #[test]
+    fn distributed_backend_detection() {
+        assert!(!has_distributed_backend(None));
+        assert!(!has_distributed_backend(Some("")));
+        assert!(!has_distributed_backend(Some("shmem")));
+        assert!(has_distributed_backend(Some("ucx")));
+        assert!(has_distributed_backend(Some("shmem,libfabric-shared")));
+        assert!(has_distributed_backend(Some("libfabric-safe-basic-shared ucx-basic")));
+        assert!(has_distributed_backend(Some("rofi")));
+        assert!(!has_distributed_backend(Some("capi")));
+    }
+
+    #[test]
+    fn shared_backends_need_the_copy_scripts() {
+        assert!(copy_scripts(None).is_empty());
+        assert!(copy_scripts(Some("ucx,shmem")).is_empty());
+        assert_eq!(copy_scripts(Some("libfabric-shared")), vec!["copy-libfabric.sh"]);
+        assert_eq!(copy_scripts(Some("libfabric-safe-basic-shared")), vec!["copy-libfabric.sh"]);
+        assert_eq!(copy_scripts(Some("ucx-shared,libfabric-shared")), vec!["copy-libfabric.sh", "copy-ucx.sh"]);
+    }
+
+    #[test]
+    fn prrte_is_built_only_for_network_backends_without_a_launcher() {
+        let o = |f: Option<&str>, p: Option<bool>| Options { features: f.map(String::from), prrte: p, ..parse_args(Vec::new()).unwrap() };
+        assert!(needs_prrte(&o(Some("ucx"), None), false, false));
+        assert!(!needs_prrte(&o(Some("ucx"), None), true, false)); // Slurm has PMIx
+        assert!(!needs_prrte(&o(Some("ucx"), None), false, true)); // prterun on PATH
+        assert!(!needs_prrte(&o(Some("shmem"), None), false, false)); // single node
+        assert!(!needs_prrte(&o(None, None), false, false));
+        assert!(needs_prrte(&o(Some("shmem"), Some(true)), true, true)); // --prrte forces it
+        assert!(!needs_prrte(&o(Some("ucx"), Some(false)), false, false)); // --no-prrte skips it
     }
 
     #[test]

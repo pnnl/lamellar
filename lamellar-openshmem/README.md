@@ -4,6 +4,9 @@ An OpenSHMEM 1.4 C API on top of the [Lamellar](https://crates.io/crates/lamella
 build against a generated `shmem.h` and run on any Lamellar backend (libfabric, UCX, shared memory), including
 programs that use global/static data as remote targets.
 
+This crate is versioned on its own (not with `lamellar`): version 0.1.0 builds against `lamellar` 0.9.0-rc.1, the version in
+`Cargo.toml`.
+
 The design rule for this crate is that **the shim stays thin**: it maps SHMEM calls onto runtime operations
 (RMA, atomics, collectives, progress) and holds as little logic of its own as possible. Where the runtime is slow
 or missing something, the fix belongs in the runtime (see [Runtime changes](#runtime-changes)).
@@ -85,7 +88,10 @@ Notes:
 * The libfabric backends build libfabric as `libfabric.so`, and `libshmem.so` finds it through its `$ORIGIN` runpath, so it has
   to be copied next to `libshmem.so`: `tools/copy-libfabric.sh <target-dir>/<target-triple> <prefix>/lib` after installing.
   (`ucx-shared`, which builds UCX as shared libraries, has the equivalent `tools/copy-ucx.sh`.) The other backends are
-  self-contained.
+  self-contained. `lamellar-openshmem-install` runs the right script for you.
+* The network backends start through PMIx. If neither Slurm (`srun --mpi=list` shows `pmix`) nor a `prterun` on `PATH` provides it,
+  `lamellar-openshmem-install` also builds PRRTE into `<prefix>/prrte`, which `oshrun` uses first (`--prrte` forces this,
+  `--no-prrte` skips it). Without a network backend in `--features` it warns that the library is single-node only.
 * `make` has a few conveniences (`make wrappers`, `make header`, `make check`); installing is not one of them.
 * Multi-node runs of the network backends need either Slurm with PMIx support or `prterun`; `make prrte` builds the vendored
   PRRTE once into `target/fab/prrte` for clusters without it.
