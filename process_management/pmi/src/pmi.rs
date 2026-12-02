@@ -400,18 +400,11 @@ impl PmiBuilder {
     }
 }
 
+// One test, one PMI session: a process opens PMI once (PMI2 cannot be initialised twice in a process, and a world is one session),
+// but the tests of a crate run as threads of one process, so initialising and exchanging data must not be split over two tests.
+// Needs a launcher that provides a PMI (`srun --mpi=pmi2`, `prterun`, ...); run it with one.
 #[test]
-fn init() {
-    let pmi = PmiBuilder::init().unwrap();
-    println!(
-        "Hello world from ranks : {}/{}",
-        pmi.rank(),
-        pmi.ranks().len()
-    );
-}
-
-#[test]
-fn put_get() {
+fn init_and_put_get() {
     let pmi = PmiBuilder::init().unwrap();
     println!(
         "Hello world from rank : {}/{}",
