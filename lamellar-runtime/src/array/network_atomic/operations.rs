@@ -1311,8 +1311,10 @@ fn nic_batch_warning(lamellae: &str) {
         format!(
             "Operations executed on behalf of a `NetworkAtomicArray` (batched operations, or operations without a \
              native single-element path) with the `{lamellae}` lamellae (device atomics) are issued as individual \
-             blocking NIC atomics, including loopback to the local PE, to stay coherent with NIC atomics. This is \
-             much slower than the owner-side batch path of `AtomicArray`."
+             NIC atomics, including loopback to the local PE, so that they stay coherent with NIC atomics. For \
+             individual element updates, `AtomicArray` is likely faster when most of the traffic stays on the node \
+             and `NetworkAtomicArray` is likely faster when most of it goes off node. If you can batch operations \
+             from the owner side, the batched API of `AtomicArray` is likely the best option."
         )
     });
 }
