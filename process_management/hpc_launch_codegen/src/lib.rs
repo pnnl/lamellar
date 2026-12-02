@@ -207,6 +207,35 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
     );
     let help_header = format!("{tool} launch options (pass after `--`):");
 
+    // PRRTE takes its slot count from the Slurm step it runs in, so a single-task `srun` step offers it one slot and it
+    // refuses to start more PEs ("not enough slots"), an error that blames PRRTE for what is the way it was started.
+    let msg_single_task_step = match cfg.launcher {
+        Launcher::Dynamic => {
+            let var = cfg.env("LAUNCHER");
+            format!(
+                "{tool}: this is a single-task `srun` step, so prterun sees one slot and cannot start {{}} PEs (\"not enough slots\"). Run the binary directly inside an `salloc`/`sbatch` allocation without `srun`, or start it with srun by setting {var}=srun."
+            )
+        }
+        _ => format!(
+            "{tool}: this is a single-task `srun` step, so prterun sees one slot and cannot start {{}} PEs (\"not enough slots\"). Run the binary directly inside an `salloc`/`sbatch` allocation, without `srun` around it."
+        ),
+    };
+    let single_task_step_hint = cfg.pick(
+        quote! {
+            let __single_task_step = std::env::var_os("SLURM_STEP_ID").is_some()
+                && std::env::var("SLURM_NTASKS")
+                    .ok()
+                    .and_then(|s| s.parse::<u32>().ok())
+                    == Some(1);
+            if __single_task_step {
+                if let Some(p) = pes.filter(|p| *p > 1) {
+                    eprintln!(#msg_single_task_step, p);
+                }
+            }
+        },
+        quote! {},
+    );
+
     let output_dir_srun = quote! {
         if !output_dir.is_empty() {
             let __dir = output_dir.trim_end_matches('/');
@@ -588,6 +617,8 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
             #pe_injection_block
 
             #binary_update_block
+
+            #single_task_step_hint
 
             // rust-gdb wrapping goes immediately before the executable itself, not
             // mixed in with prterun's own launcher flags (--np/--map-by/etc. above) --
@@ -1114,6 +1145,41 @@ mod tests {
         assert!(s.contains("SLURM_STEP_ID"));
         assert!(!s.contains("SLURM_LOCALID"));
         assert!(!s.contains("SRUN_LAUNCHED"));
+    }
+
+    #[test]
+    fn prterun_hints_when_started_in_a_single_task_srun_step() {
+        let make = |launcher| {
+            LaunchConfig::new(
+                "hpc_launch",
+                "HPC_LAUNCH",
+                quote! {::hpc_launch},
+                launcher,
+                false,
+            )
+        };
+        for launcher in [Launcher::Prterun, Launcher::Dynamic] {
+            let s = launch_block(&make(launcher), None).to_string();
+            assert!(s.contains("single-task `srun` step"), "{launcher:?}");
+            assert!(s.contains("not enough slots"), "{launcher:?}");
+        }
+        // only the version that can switch to srun says how
+        assert!(
+            launch_block(&make(Launcher::Dynamic), None)
+                .to_string()
+                .contains("HPC_LAUNCH_LAUNCHER=srun")
+        );
+        assert!(
+            !launch_block(&make(Launcher::Prterun), None)
+                .to_string()
+                .contains("HPC_LAUNCH_LAUNCHER=srun")
+        );
+        // srun itself has no such limit
+        assert!(
+            !launch_block(&make(Launcher::Srun), None)
+                .to_string()
+                .contains("single-task `srun` step")
+        );
     }
 
     #[test]
