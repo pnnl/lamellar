@@ -90,7 +90,7 @@ fn runtime_barrier_for(set: &ActiveSet) -> bool {
 }
 
 /// Barrier including a quiet, as `shmem_barrier` requires.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_barrier(
     start: c_int,
     logstride: c_int,
@@ -108,7 +108,7 @@ pub unsafe extern "C" fn shmem_barrier(
 }
 
 /// Sync without the completion guarantee of a barrier (orders only prior local loads/stores).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_sync(
     start: c_int,
     logstride: c_int,
@@ -155,11 +155,11 @@ unsafe fn wait_cond<T: PartialOrd + Copy>(ivar: *const T, cmp: c_int, v: T) {
 
 macro_rules! wait_types {
     ($( $name:ident : $t:ty ),* $(,)?) => { $( paste::paste! {
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _wait_until>](ivar: *mut $t, cmp: c_int, v: $t) {
             wait_cond(ivar, cmp, v)
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _test>](ivar: *mut $t, cmp: c_int, v: $t) -> c_int {
             let cur = std::ptr::read_volatile(ivar);
             let r = cmp_ok(cur, cmp, v);
@@ -178,7 +178,7 @@ wait_types! {
 /// Legacy `shmem_TYPE_wait(ivar, v)`: wait until `*ivar != v`.
 macro_rules! wait_legacy {
     ($( $name:ident : $t:ty ),* $(,)?) => { $( paste::paste! {
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _wait>](ivar: *mut $t, v: $t) {
             wait_cond(ivar, CMP_NE, v)
         }

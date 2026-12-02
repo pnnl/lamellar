@@ -1,7 +1,7 @@
 [package]
 name = "lamellar-openshmem"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "OpenSHMEM 1.4 C API implemented on top of the Lamellar runtime"
 license-file = "LICENSE"
 readme = "README.md"

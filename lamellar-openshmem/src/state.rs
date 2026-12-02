@@ -290,13 +290,13 @@ fn init_inner(requested: c_int) -> c_int {
     PROVIDED_LEVEL.load(Ordering::SeqCst)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_init() {
     init_inner(0);
 }
 
 /// Thread levels from the spec: SINGLE=0, FUNNELED=1, SERIALIZED=2, MULTIPLE=3.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_init_thread(requested: c_int, provided: *mut c_int) -> c_int {
     let level = init_inner(requested);
     if !provided.is_null() {
@@ -305,19 +305,19 @@ pub unsafe extern "C" fn shmem_init_thread(requested: c_int, provided: *mut c_in
     0
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn start_pes(_npes: c_int) {
     init_inner(0);
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_query_thread(provided: *mut c_int) {
     if !provided.is_null() {
         unsafe { *provided = PROVIDED_LEVEL.load(Ordering::SeqCst) };
     }
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_finalize() {
     static FINALIZED: AtomicBool = AtomicBool::new(false);
     if let Some(s) = STATE.get() {
@@ -346,47 +346,47 @@ pub extern "C" fn shmem_finalize() {
     }
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_global_exit(status: c_int) {
     std::process::exit(status);
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_my_pe() -> c_int {
     state().my_pe as c_int
 }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_n_pes() -> c_int {
     state().num_pes as c_int
 }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn _my_pe() -> c_int {
     shmem_my_pe()
 }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn _num_pes() -> c_int {
     shmem_n_pes()
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_pe_accessible(pe: c_int) -> c_int {
     (pe >= 0 && (pe as usize) < state().num_pes) as c_int
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_addr_accessible(addr: *const u8, pe: c_int) -> c_int {
     (shmem_pe_accessible(pe) != 0
         && (crate::heap::offset_of(addr).is_some() || crate::heap::data_off(addr).is_some()))
         as c_int
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_info_get_version(major: *mut c_int, minor: *mut c_int) {
     *major = 1;
     *minor = 4;
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_info_get_name(name: *mut c_char) {
     const N: &[u8] = b"Lamellar OpenSHMEM\0";
     std::ptr::copy_nonoverlapping(N.as_ptr() as *const c_char, name, N.len());
@@ -396,24 +396,24 @@ pub unsafe extern "C" fn shmem_info_get_name(name: *mut c_char) {
 
 /// All prior puts/AMOs issued by this PE are complete and visible: waits on the whole team, which also loops over
 /// active-message counters and polls the scheduler.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_quiet() {
     state().team.wait_all();
 }
 
 /// Phase A: fence is implemented as quiet (stronger than required).
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_fence() {
     shmem_quiet();
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_barrier_all() {
     shmem_quiet();
     state().team.barrier();
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_sync_all() {
     state().team.barrier();
 }

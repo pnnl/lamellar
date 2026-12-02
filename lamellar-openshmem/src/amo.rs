@@ -126,94 +126,94 @@ macro_rules! amo_types {
     ($( $name:ident : $t:ty ),* $(,)?) => { $( paste::paste! {
         const [<SZ_ $name:upper>]: u8 = std::mem::size_of::<$t>() as u8;
 
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch>](src: *const $t, pe: c_int) -> $t {
             amo(pe as usize, src as *mut u8, [<SZ_ $name:upper>], OP_FETCH, 0, 0) as $t
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_set>](dst: *mut $t, v: $t, pe: c_int) {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_SET, v as u64, 0);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_swap>](dst: *mut $t, v: $t, pe: c_int) -> $t {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_SWAP, v as u64, 0) as $t
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_compare_swap>](dst: *mut $t, cond: $t, v: $t, pe: c_int) -> $t {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_CSWAP, cond as u64, v as u64) as $t
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_add>](dst: *mut $t, v: $t, pe: c_int) -> $t {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_ADD, v as u64, 0) as $t
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_add>](dst: *mut $t, v: $t, pe: c_int) {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_ADD, v as u64, 0);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_inc>](dst: *mut $t, pe: c_int) -> $t {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_ADD, 1, 0) as $t
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_inc>](dst: *mut $t, pe: c_int) {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_ADD, 1, 0);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_and>](dst: *mut $t, v: $t, pe: c_int) -> $t {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_AND, v as u64, 0) as $t
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_and>](dst: *mut $t, v: $t, pe: c_int) {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_AND, v as u64, 0);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_or>](dst: *mut $t, v: $t, pe: c_int) -> $t {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_OR, v as u64, 0) as $t
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_or>](dst: *mut $t, v: $t, pe: c_int) {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_OR, v as u64, 0);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_xor>](dst: *mut $t, v: $t, pe: c_int) -> $t {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_XOR, v as u64, 0) as $t
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_xor>](dst: *mut $t, v: $t, pe: c_int) {
             amo(pe as usize, dst as *mut u8, [<SZ_ $name:upper>], OP_XOR, v as u64, 0);
         }
 
         // Non-blocking fetching forms complete eagerly, which is conforming (they must
         // complete by the next quiet).
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_nbi>](out: *mut $t, src: *const $t, pe: c_int) {
             *out = [<shmem_ $name _atomic_fetch>](src, pe);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_swap_nbi>](out: *mut $t, dst: *mut $t, v: $t, pe: c_int) {
             *out = [<shmem_ $name _atomic_swap>](dst, v, pe);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_compare_swap_nbi>](out: *mut $t, dst: *mut $t, cond: $t, v: $t, pe: c_int) {
             *out = [<shmem_ $name _atomic_compare_swap>](dst, cond, v, pe);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_add_nbi>](out: *mut $t, dst: *mut $t, v: $t, pe: c_int) {
             *out = [<shmem_ $name _atomic_fetch_add>](dst, v, pe);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_inc_nbi>](out: *mut $t, dst: *mut $t, pe: c_int) {
             *out = [<shmem_ $name _atomic_fetch_inc>](dst, pe);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_and_nbi>](out: *mut $t, dst: *mut $t, v: $t, pe: c_int) {
             *out = [<shmem_ $name _atomic_fetch_and>](dst, v, pe);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_or_nbi>](out: *mut $t, dst: *mut $t, v: $t, pe: c_int) {
             *out = [<shmem_ $name _atomic_fetch_or>](dst, v, pe);
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _atomic_fetch_xor_nbi>](out: *mut $t, dst: *mut $t, v: $t, pe: c_int) {
             *out = [<shmem_ $name _atomic_fetch_xor>](dst, v, pe);
         }
@@ -229,21 +229,21 @@ amo_types! {
 /// Pre-1.4 names for int/long/longlong.
 macro_rules! amo_legacy {
     ($( $name:ident : $t:ty ),* $(,)?) => { $( paste::paste! {
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _fadd>](d: *mut $t, v: $t, pe: c_int) -> $t { [<shmem_ $name _atomic_fetch_add>](d, v, pe) }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _finc>](d: *mut $t, pe: c_int) -> $t { [<shmem_ $name _atomic_fetch_inc>](d, pe) }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _add>](d: *mut $t, v: $t, pe: c_int) { [<shmem_ $name _atomic_add>](d, v, pe) }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _inc>](d: *mut $t, pe: c_int) { [<shmem_ $name _atomic_inc>](d, pe) }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _cswap>](d: *mut $t, c: $t, v: $t, pe: c_int) -> $t { [<shmem_ $name _atomic_compare_swap>](d, c, v, pe) }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _swap>](d: *mut $t, v: $t, pe: c_int) -> $t { [<shmem_ $name _atomic_swap>](d, v, pe) }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _fetch>](s: *const $t, pe: c_int) -> $t { [<shmem_ $name _atomic_fetch>](s, pe) }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _set>](d: *mut $t, v: $t, pe: c_int) { [<shmem_ $name _atomic_set>](d, v, pe) }
     } )* };
 }
@@ -255,7 +255,7 @@ amo_legacy! { int: i32, long: std::os::raw::c_long, longlong: i64 }
 
 const LOCK_OWNER_PE: usize = 0;
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_set_lock(lock: *mut c_long) {
     let me = state().my_pe as u64 + 1;
     let mut spins = 0u32;
@@ -270,13 +270,13 @@ pub unsafe extern "C" fn shmem_set_lock(lock: *mut c_long) {
 }
 
 /// Returns 0 if the lock was acquired, nonzero if it is held.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_test_lock(lock: *mut c_long) -> c_int {
     let me = state().my_pe as u64 + 1;
     (amo(LOCK_OWNER_PE, lock as *mut u8, 8, OP_CSWAP, 0, me) != 0) as c_int
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_clear_lock(lock: *mut c_long) {
     // Stores from the critical section must be visible before the lock is released.
     shmem_quiet();

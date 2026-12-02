@@ -24,7 +24,7 @@ impl HeapAlloc {
     pub fn alloc(&mut self, size: usize, align: usize) -> Option<usize> {
         let align = align.max(16).next_power_of_two();
         let size = size.max(1).checked_add(align - 1)? & !(align - 1);
-        let (&off, &len) = self.free.iter().find(|(&o, &l)| {
+        let (&off, &len) = self.free.iter().find(|&(&o, &l)| {
             let a = (o + align - 1) & !(align - 1);
             a - o + size <= l
         })?;
@@ -82,12 +82,12 @@ pub(crate) fn ptr_at(off: usize) -> *mut u8 {
     (state().base + off) as *mut u8
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_malloc(size: usize) -> *mut c_void {
     shmem_align(16, size)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_align(alignment: usize, size: usize) -> *mut c_void {
     // Collective: sync so PEs agree the call happened (spec requires a barrier on exit).
     let r = state()
@@ -99,7 +99,7 @@ pub extern "C" fn shmem_align(alignment: usize, size: usize) -> *mut c_void {
     r
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_calloc(count: usize, size: usize) -> *mut c_void {
     let Some(n) = count.checked_mul(size) else {
         return std::ptr::null_mut();
@@ -112,7 +112,7 @@ pub unsafe extern "C" fn shmem_calloc(count: usize, size: usize) -> *mut c_void 
     p
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_free(ptr: *mut c_void) {
     if ptr.is_null() {
         return;
@@ -123,7 +123,7 @@ pub unsafe extern "C" fn shmem_free(ptr: *mut c_void) {
     state().team.barrier();
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_realloc(ptr: *mut c_void, size: usize) -> *mut c_void {
     if ptr.is_null() {
         return shmem_malloc(size);
@@ -143,26 +143,26 @@ pub unsafe extern "C" fn shmem_realloc(ptr: *mut c_void, size: usize) -> *mut c_
     new
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmalloc(size: usize) -> *mut c_void {
     shmem_malloc(size)
 }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shfree(ptr: *mut c_void) {
     shmem_free(ptr)
 }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shrealloc(ptr: *mut c_void, size: usize) -> *mut c_void {
     shmem_realloc(ptr, size)
 }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmemalign(alignment: usize, size: usize) -> *mut c_void {
     shmem_align(alignment, size)
 }
 
 /// shmem_ptr: direct load/store address for a remote symmetric object. Only the
 /// calling PE itself is directly addressable in Phase A.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn shmem_ptr(dest: *const c_void, pe: std::os::raw::c_int) -> *mut c_void {
     if pe as usize == state().my_pe && offset_of(dest as *const u8).is_some() {
         dest as *mut c_void

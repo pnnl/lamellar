@@ -121,20 +121,20 @@ pub(crate) unsafe fn get_bytes(dest: *mut u8, src: *const u8, n: usize, pe: usiz
     get_off(sym_off("get", src), dest, n, pe)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_putmem(dest: *mut c_void, src: *const c_void, n: usize, pe: c_int) {
     put_bytes(dest as *mut u8, src as *const u8, n, pe as usize)
 }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_getmem(dest: *mut c_void, src: *const c_void, n: usize, pe: c_int) {
     get_bytes(dest as *mut u8, src as *const u8, n, pe as usize)
 }
 // Non-blocking: initiated here, complete by the next shmem_quiet / fence / barrier.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_putmem_nbi(d: *mut c_void, s: *const c_void, n: usize, pe: c_int) {
     put_nbi_bytes(d as *mut u8, s as *const u8, n, pe as usize)
 }
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_getmem_nbi(d: *mut c_void, s: *const c_void, n: usize, pe: c_int) {
     get_nbi_bytes(d as *mut u8, s as *const u8, n, pe as usize)
 }
@@ -142,34 +142,34 @@ pub unsafe extern "C" fn shmem_getmem_nbi(d: *mut c_void, s: *const c_void, n: u
 /// Typed and sized RMA families. `$sz` is bytes per element.
 macro_rules! rma_types {
     ($( $name:ident : $t:ty ),* $(,)?) => { $( paste::paste! {
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _put>](d: *mut $t, s: *const $t, n: usize, pe: c_int) {
             put_bytes(d as *mut u8, s as *const u8, n * std::mem::size_of::<$t>(), pe as usize)
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _get>](d: *mut $t, s: *const $t, n: usize, pe: c_int) {
             get_bytes(d as *mut u8, s as *const u8, n * std::mem::size_of::<$t>(), pe as usize)
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _put_nbi>](d: *mut $t, s: *const $t, n: usize, pe: c_int) {
             put_nbi_bytes(d as *mut u8, s as *const u8, n * std::mem::size_of::<$t>(), pe as usize)
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _get_nbi>](d: *mut $t, s: *const $t, n: usize, pe: c_int) {
             get_nbi_bytes(d as *mut u8, s as *const u8, n * std::mem::size_of::<$t>(), pe as usize)
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _p>](d: *mut $t, v: $t, pe: c_int) {
             put_bytes(d as *mut u8, &v as *const $t as *const u8, std::mem::size_of::<$t>(), pe as usize)
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _g>](s: *const $t, pe: c_int) -> $t {
             let mut v = std::mem::MaybeUninit::<$t>::uninit();
             get_bytes(v.as_mut_ptr() as *mut u8, s as *const u8, std::mem::size_of::<$t>(), pe as usize);
             v.assume_init()
         }
         /// Strided put: element i of `s` (stride `sst`) -> element i of `d` (stride `dst`).
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _iput>](
             d: *mut $t, s: *const $t, dst: isize, sst: isize, n: usize, pe: c_int,
         ) {
@@ -177,7 +177,7 @@ macro_rules! rma_types {
                 [<shmem_ $name _p>](d.offset(i * dst), *s.offset(i * sst), pe);
             }
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _iget>](
             d: *mut $t, s: *const $t, dst: isize, sst: isize, n: usize, pe: c_int,
         ) {
@@ -200,19 +200,19 @@ rma_types! {
 /// Sized (bit-width) families: shmem_put8/16/32/64/128 (counts are elements).
 macro_rules! rma_sized {
     ($( $bits:literal : $bytes:literal ),*) => { $( paste::paste! {
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_put $bits>](d: *mut c_void, s: *const c_void, n: usize, pe: c_int) {
             put_bytes(d as *mut u8, s as *const u8, n * $bytes, pe as usize)
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_get $bits>](d: *mut c_void, s: *const c_void, n: usize, pe: c_int) {
             get_bytes(d as *mut u8, s as *const u8, n * $bytes, pe as usize)
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_put $bits _nbi>](d: *mut c_void, s: *const c_void, n: usize, pe: c_int) {
             put_nbi_bytes(d as *mut u8, s as *const u8, n * $bytes, pe as usize)
         }
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_get $bits _nbi>](d: *mut c_void, s: *const c_void, n: usize, pe: c_int) {
             get_nbi_bytes(d as *mut u8, s as *const u8, n * $bytes, pe as usize)
         }

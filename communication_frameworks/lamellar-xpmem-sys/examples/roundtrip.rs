@@ -46,8 +46,10 @@ fn main() {
 }
 
 unsafe fn libc_pagesize() -> usize {
-    extern "C" {
-        fn getpagesize() -> i32;
+    unsafe {
+        unsafe extern "C" {
+            fn getpagesize() -> i32;
+        }
+        getpagesize() as usize
     }
-    getpagesize() as usize
 }

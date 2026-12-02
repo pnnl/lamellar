@@ -55,7 +55,7 @@ unsafe fn stage(set: &ActiveSet, source: *const c_void, nbytes: usize) -> Option
     Some(s.red_off)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_broadcast64(
     target: *mut c_void,
     source: *const c_void,
@@ -69,7 +69,7 @@ pub unsafe extern "C" fn shmem_broadcast64(
     bcast(target, source, nlong * 8, root, start, logstride, size)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_broadcast32(
     target: *mut c_void,
     source: *const c_void,
@@ -139,7 +139,7 @@ unsafe fn bcast(
     barrier_locked(&mut st, &set);
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_fcollect64(
     target: *mut c_void,
     source: *const c_void,
@@ -152,7 +152,7 @@ pub unsafe extern "C" fn shmem_fcollect64(
     fcollect(target, source, nlong * 8, start, logstride, size)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_fcollect32(
     target: *mut c_void,
     source: *const c_void,
@@ -200,7 +200,7 @@ unsafe fn fcollect(
     barrier_locked(&mut st, &set);
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_collect64(
     target: *mut c_void,
     source: *const c_void,
@@ -213,7 +213,7 @@ pub unsafe extern "C" fn shmem_collect64(
     collect(target, source, nlong * 8, start, logstride, size)
 }
 
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn shmem_collect32(
     target: *mut c_void,
     source: *const c_void,
@@ -338,7 +338,7 @@ macro_rules! rop {
 
 macro_rules! to_all {
     ($name:ident $t:ty : $op:ident $f:expr) => { paste::paste! {
-        #[no_mangle]
+        #[unsafe(no_mangle)]
         pub unsafe extern "C" fn [<shmem_ $name _ $op _to_all>](
             dest: *mut $t, source: *const $t, nreduce: c_int,
             start: c_int, logstride: c_int, size: c_int, _pwrk: *mut $t, _psync: *mut c_long,
