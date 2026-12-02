@@ -52,9 +52,9 @@ shmem = ["lamellar/with-pmix", "lamellar/vendored-pmi"]
 libfabric = ["lamellar/enable-libfabric", "lamellar/with-pmix", "lamellar/vendored-pmi"]
 libfabric-shared = ["libfabric", "dep:ofi-sys-shared"]
 # ROFI (the C library, built from rofi-sys) on libfabric/verbs. Select it at run time with LAMELLAR_BACKEND=rofi_c.
-# ROFI is told to use PMIx (enable-rofi-c-pmix) so that it bootstraps under prterun/oshrun like the other backends;
+# ROFI is told to use PMIx (rofi-pmix) so that it bootstraps under prterun/oshrun like the other backends;
 # the PMIx and libevent it links are the vendored ones (this crate builds lamellar with default-features = false).
-rofi = ["lamellar/enable-rofi-c-pmix", "lamellar/with-pmix", "lamellar/vendored-pmi", "lamellar/vendored-pmix", "lamellar/vendored-libevent"]
+rofi = ["lamellar/rofi-pmix", "lamellar/with-pmix", "lamellar/vendored-pmi", "lamellar/vendored-pmix", "lamellar/vendored-libevent"]
 
 [profile.release]
 lto = true

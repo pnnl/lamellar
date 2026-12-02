@@ -29,6 +29,6 @@ libfabric-sys-opt = ["lamellar/enable-libfabric"]
 ucx = ["lamellar/enable-ucx-basic"]
 ucx-opt = ["lamellar/enable-ucx"]
 shmem-opt = []
-rofi-c = ["lamellar/enable-rofi-c-pmix"]
+rofi-c = ["lamellar/rofi-pmix"]
 
 

@@ -23,7 +23,7 @@ fn main() {
     }
 
     println!("cargo::rerun-if-env-changed=DEP_ROFI_ROOT");
-    #[cfg(feature = "enable-rofi-c-shared")]
+    #[cfg(feature = "rofi-shared")]
     {
         if let Ok(rofi_lib_dir) = env::var("DEP_ROFI_ROOT") {
             let lib_path = PathBuf::from(rofi_lib_dir).join("lib");
@@ -111,11 +111,7 @@ fn main() {
     // Link system libraries required by libfabric/ROFI providers
     // Some providers reference libnuma and libuuid symbols (e.g. uuid_unparse, numa_*).
     // Ensure the linker includes those libraries when building with these features.
-    #[cfg(any(
-        feature = "enable-rofi-c",
-        feature = "enable-rofi-c-shared",
-        feature = "enable-libfabric-safe-basic"
-    ))]
+    #[cfg(any(feature = "enable-rofi-c", feature = "enable-libfabric-safe-basic"))]
     {
         println!("cargo::rustc-link-lib=dylib=numa");
         println!("cargo::rustc-link-lib=dylib=uuid");

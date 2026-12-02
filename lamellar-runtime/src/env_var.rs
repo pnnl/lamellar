@@ -81,7 +81,7 @@
 //!   directly into its active message instead of being allocated from the RDMAable memory pool and fetched via a GET, default: 524288
 //! - `LAMELLAR_ROFI_PROVIDER` - the provider for the rofi backend (only used with the rofi backend), default: the provider ROFI
 //!   was built for. That is "cxi" when libfabric has the CXI provider (rdma/fi_cxi_ext.h is installed), the `rofi-cxi` feature is
-//!   on (e.g. `enable-rofi-c-cxi-pmix`) or `ROFI_OFI_PROVIDER=cxi` was set at build time, otherwise "verbs". The build itself is
+//!   on (e.g. `rofi-cxi`) or `ROFI_OFI_PROVIDER=cxi` was set at build time, otherwise "verbs". The build itself is
 //!   not changed by this setting
 //! - `LAMELLAR_ROFI_DOMAIN` - the domain for the rofi backend (only used with the rofi backend), default: ""
 //! - `LAMELLAR_ON_NODE_SHM_BACKING` - how the same-node segments of the UCX/libfabric backends (and the `shmem-dist-emu` backend) are
@@ -322,7 +322,7 @@ fn default_scalar_inline_threshold() -> usize {
 // script); LAMELLAR_ROFI_PROVIDER overrides it at run time.
 fn default_rofi_provider() -> String {
     cfg_select! {
-        any(feature = "enable-rofi-c", feature = "enable-rofi-c-shared") => { rofisys::OFI_PROVIDER.to_owned() }
+        feature = "enable-rofi-c" => { rofisys::OFI_PROVIDER.to_owned() }
         _ => { "verbs".to_owned() }
     }
 }

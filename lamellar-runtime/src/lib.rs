@@ -208,7 +208,7 @@
 //! # Running Lamellar Applications
 //! A Lamellar application's `main` function must be annotated with `#[lamellar::main]` (see examples above), which is responsible for launching the requested number of PEs. You still construct the world yourself (e.g. via `LamellarWorldBuilder`) inside `main`.
 //!
-//! The generated `main` detects whether it's already running as a launched PE (e.g. under PRRTE/srun); if not, it re-executes itself under a launcher (`prterun` by default, or `srun` with the `use-srun` feature). A single `cargo run`/binary invocation transparently becomes a multi-PE job -- no separate `lamellar_run.sh` step is needed.
+//! The generated `main` detects whether it's already running as a launched PE (e.g. under PRRTE/srun); if not, it re-executes itself under a launcher (`prterun` by default, or `srun` with `LAMELLAR_LAUNCHER=srun`). A single `cargo run`/binary invocation transparently becomes a multi-PE job -- no separate `lamellar_run.sh` step is needed.
 //! ## local / shmem (single system, one or many processes)
 //! 1. directly launch the executable
 //!     - ```cargo run --release```
@@ -319,17 +319,17 @@ pub use lamellar_prof::init_prof_bt;
 pub use lamellar_prof::prof;
 pub use lamellar_prof::prof_all;
 
-#[cfg(feature = "enable-lamellar-main")]
+#[cfg(any(feature = "enable-lamellar-main", feature = "enable-lamellar-main-srun"))]
 pub use lamellar_main::main;
 #[cfg(feature = "enable-lamellar-main")]
 pub use lamellar_main::prrte_sys;
-#[cfg(feature = "enable-lamellar-main")]
+#[cfg(any(feature = "enable-lamellar-main", feature = "enable-lamellar-main-srun"))]
 pub use lamellar_main::test;
-#[cfg(feature = "enable-lamellar-main")]
+#[cfg(any(feature = "enable-lamellar-main", feature = "enable-lamellar-main-srun"))]
 pub use lamellar_main::{
     already_launched, cores_per_package, default_threads_per_pe, explicit_cores_per_pe,
-    generic_help_text, init_tracing_from_env, numa_domain_count, package_count, pe_id,
-    resolve_pe_defaults,
+    generic_help_text, in_slurm_step, init_tracing_from_env, numa_domain_count, package_count,
+    pe_id, resolve_pe_defaults, use_srun,
 };
 
 pub use ::inventory;

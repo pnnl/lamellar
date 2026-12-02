@@ -19,7 +19,7 @@ lamellar = { version = "1.0.0-rc.1", features = [
     "enable-ucx-basic",
     "enable-ucx",
     "enable-libfabric-safe-basic",
-    "enable-rofi-c-pmix",
+    "rofi-pmix",
     "enable-libfabric-basic",
     "enable-libfabric",
     "with-salloc",

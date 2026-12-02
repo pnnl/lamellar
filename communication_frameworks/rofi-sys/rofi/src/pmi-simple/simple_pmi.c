@@ -149,7 +149,7 @@ int PMI_Init( int *spawned )
 			     "(PMIX_VERSION/PMIX_RANK/PRTE_LAUNCHED set) but no "
 			     "PMI_FD/PMI_PORT is set; this PMI-1 client cannot join "
 			     "that job. Refusing singleton fallback. If you are using "
-			     "lamellar's enable-rofi-c feature, try enable-rofi-c-pmix "
+			     "lamellar's enable-rofi-c feature, try rofi-pmix "
 			     "instead.\n" );
 	    return PMI_FAIL;
 	}
