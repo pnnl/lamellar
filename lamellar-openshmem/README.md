@@ -27,7 +27,7 @@ or missing something, the fix belongs in the runtime (see [Runtime changes](#run
 
 > **`cargo install lamellar-openshmem` does not work**: the crate has no binary targets. It is a library
 > (`libshmem.so`, `libshmem.a`, and a Rust `rlib` that exports the C ABI); install it with `cargo cinstall` as
-> below. `cargo install lamellar-openshmem-wrappers` installs only the compiler wrappers and `oshrun`, which need an
+> below. `cargo install lamellar-openshmem-tools` installs only the compiler wrappers and `oshrun`, which need an
 > installed `libshmem`.
 
 ```bash
@@ -38,6 +38,14 @@ export PATH=$HOME/shmem/bin:$PATH
 
 shmemcc hello.c -o hello
 LAMELLAR_BACKEND=ucx oshrun -N 2 --pes-per-node 4 ./hello      # inside a Slurm allocation
+```
+
+Without a checkout, the same install works from crates.io in two steps (the second runs `cargo cinstall` for you and
+needs cargo-c):
+
+```bash
+cargo install lamellar-openshmem-tools --root $HOME/shmem
+$HOME/shmem/bin/lamellar-openshmem-install --features ucx      # prefix defaults to $HOME/shmem
 ```
 
 Pick the backend with the Cargo features at install time and `LAMELLAR_BACKEND` at run time (see [Backends](#backends)).

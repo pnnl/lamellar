@@ -1,8 +1,8 @@
 [package]
-name = "lamellar-openshmem-wrappers"
+name = "lamellar-openshmem-tools"
 version = "0.1.0"
 edition = "2021"
-description = "Compiler wrappers (shmemcc, oshcc, shmemcxx, oshcxx) and launcher (oshrun, shmemrun) for the Lamellar OpenSHMEM library"
+description = "Compiler wrappers (shmemcc, oshcc, shmemcxx, oshcxx), launcher (oshrun, shmemrun) and installer (lamellar-openshmem-install) for the Lamellar OpenSHMEM library"
 license-file = "../../lamellar-runtime/LICENSE"
 readme = "README.md"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
@@ -57,5 +57,9 @@ path = "src/bin/oshrun.rs"
 [[bin]]
 name = "shmemrun"
 path = "src/bin/shmemrun.rs"
+
+[[bin]]
+name = "lamellar-openshmem-install"
+path = "src/bin/lamellar-openshmem-install.rs"
 
 [workspace]
