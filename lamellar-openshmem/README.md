@@ -4,7 +4,7 @@ An OpenSHMEM 1.4 C API on top of the [Lamellar](https://crates.io/crates/lamella
 build against a generated `shmem.h` and run on any Lamellar backend (libfabric, UCX, shared memory), including
 programs that use global/static data as remote targets.
 
-This crate is versioned on its own (not with `lamellar`): version 0.2.0 builds against `lamellar` 0.9.0, the version in
+This crate is versioned on its own (not with `lamellar`): version 0.2.1 builds against `lamellar` 0.9.1, the version in
 `Cargo.toml`.
 
 The design rule for this crate is that **the shim stays thin**: it maps SHMEM calls onto runtime operations

@@ -1,6 +1,6 @@
 [package]
 name = "lamellar-openshmem-tools"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.85"
 description = "Compiler wrappers (shmemcc, oshcc, shmemcxx, oshcxx), launcher (oshrun, shmemrun) and installer (lamellar-openshmem-install) for the Lamellar OpenSHMEM library"

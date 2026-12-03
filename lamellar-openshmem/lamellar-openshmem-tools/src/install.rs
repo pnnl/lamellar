@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The `lamellar-openshmem` version these wrappers install by default.
-pub const LIBRARY_VERSION: &str = "0.2.0";
+pub const LIBRARY_VERSION: &str = "0.2.1";
 
 #[derive(Debug, PartialEq)]
 pub struct Options {

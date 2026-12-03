@@ -608,6 +608,7 @@ All other branches are active feature branches and may or may not be in a workin
 
 NEWS
 ----
+* December 2026: Patch release -- v0.9.1
 * December 2026: Release -- v0.9.0
 * December 2026: Release candidate -- v0.9.0-rc.1
 * July 2026: Alpha release -- v0.8.0
@@ -673,6 +674,8 @@ Note: we do an explicit build instead of `cargo run --examples` as they are inte
 
 HISTORY
 -------
+- version 0.9.1
+  - external memory registrations (`try_register_external_shared_mem_region`, used by `lamellar-openshmem` with `SHMEM_SYMMETRIC_VA`) now take part in the runtime collectives on the `ucx`, `ucx-basic`, `libfabric`, `libfabric-basic` and `libfabric-safe-basic` lamellae; before, a reduction, broadcast or all-gather on such a region panicked with "UCC team not initialized" / "No multicast group"
 - version 0.9.0
   - breaking changes since 0.8: lamellae (backend) and cargo feature names renamed (see the last item), `LamellarWorld::MB_sent` removed, the `Local*Ops` traits are no longer public, several environment variables removed or renamed, edition 2024 with a minimum Rust version of 1.100
   - new optimized lamellae: `ucx` (per-endpoint remote-completion tracking, several UCX workers per PE), `libfabric` and the single-node `shmem`; the former `ucx`, `libfabric`/`libfabric-sys` and `shmem` backends remain as `ucx-basic`, `libfabric-safe-basic`, `libfabric-basic` and `shmem-dist-emu`
