@@ -4,7 +4,7 @@ An OpenSHMEM 1.4 C API on top of the [Lamellar](https://crates.io/crates/lamella
 build against a generated `shmem.h` and run on any Lamellar backend (libfabric, UCX, shared memory), including
 programs that use global/static data as remote targets.
 
-This crate is versioned on its own (not with `lamellar`): version 0.1.0 builds against `lamellar` 0.9.0, the version in
+This crate is versioned on its own (not with `lamellar`): version 0.2.0 builds against `lamellar` 0.9.0, the version in
 `Cargo.toml`.
 
 The design rule for this crate is that **the shim stays thin**: it maps SHMEM calls onto runtime operations
@@ -75,18 +75,21 @@ cargo install --path lamellar-openshmem-tools --root <prefix>                   
 Backends are Cargo features. `lamellar-openshmem-install --list-features` prints the ones that `--features` accepts, read from the
 library the install would build:
 
-| Run-time backend | Cargo features |
-|---|---|
-| `shmem-dist-emu` | none (default) |
-| `shmem` | `shmem` |
-| `ucx-basic` | `ucx-basic` |
-| `ucx` | `ucx` |
-| `libfabric-safe-basic` | `libfabric-safe-basic-shared` |
-| `libfabric` | `libfabric-shared` |
+| Cargo feature | Backends it builds (`LAMELLAR_BACKEND`) | Notes |
+|---|---|---|
+| none (default) | `shmem-dist-emu`, `shmem` | single node; no PMIx and no network libraries, started by `oshrun` without a launcher service |
+| `ucx` | `ucx-basic`, `ucx` | both UCX backends |
+| `ucx-shared` | `ucx-basic`, `ucx` | the same, with UCX as shared libraries copied next to `libshmem.so` |
+| `libfabric` | `libfabric-safe-basic`, `libfabric-basic`, `libfabric` | all three libfabric backends, libfabric linked statically (builds `libshmem.a`) |
+| `libfabric-shared` | the same three | libfabric as `libfabric.so`, which `libshmem.so` needs; copied next to it |
+| `rofi` | `rofi_c` | the ROFI C library over libfabric/verbs |
+
+A transport feature always builds every backend of that transport; there is no way to pick one of them. Features combine
+(`--features ucx,libfabric-shared`).
 
 Notes:
 
-* The libfabric backends build libfabric as `libfabric.so`, and `libshmem.so` finds it through its `$ORIGIN` runpath, so it has
+* The `libfabric-shared` feature builds libfabric as `libfabric.so`, and `libshmem.so` finds it through its `$ORIGIN` runpath, so it has
   to be copied next to `libshmem.so`: `tools/copy-libfabric.sh <target-dir>/<target-triple> <prefix>/lib` after installing.
   (`ucx-shared`, which builds UCX as shared libraries, has the equivalent `tools/copy-ucx.sh`.) The other backends are
   self-contained. `lamellar-openshmem-install` runs the right script for you.

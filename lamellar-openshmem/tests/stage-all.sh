@@ -7,7 +7,7 @@
 # The backends are additive cargo features and are chosen at run time with LAMELLAR_BACKEND, so one build serves all of them
 # (tests/stage.sh stages one backend at a time; prefer this script). Result: the library, header, pkg-config file, CMake package
 # and wrappers in target/stage/all, static families in target/stage/{ucx,libfabric}-static, and the built tests in
-# target/tests-build/<backend> for shmem-dist-emu, shmem, ucx-basic, ucx, libfabric-safe-basic and libfabric. Then, inside a
+# target/tests-build/<backend> for shmem-dist-emu, shmem, ucx-basic, ucx, libfabric-safe-basic, libfabric-basic and libfabric. Then, inside a
 # Slurm allocation:
 #
 #   ctest --test-dir target/tests-build/<backend> -L single-node --output-on-failure
@@ -16,7 +16,7 @@
 # Needs cargo-c and CMake >= 3.20; the multi-node tests need prterun (`make prrte`). Compiling is fine on a login node.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
-features="ucx-basic ucx libfabric-safe-basic-shared libfabric-shared shmem"
+features="ucx libfabric-shared"
 prefix="$root/target/stage/all"
 tdir="$root/target/build/all"      # crabtime (a build dependency of lamellar) needs an ancestor directory named `target`
 triple="$(rustc -vV | sed -n 's/^host: //p')"
@@ -37,7 +37,7 @@ if [ "${SHMEM_SKIP_STATIC:-0}" != 1 ]; then
 fi
 
 prrte=""; [ -x "$root/target/fab/prrte/bin/prterun" ] && prrte="$root/target/fab/prrte/bin"
-for backend in shmem-dist-emu shmem ucx-basic ucx libfabric-safe-basic libfabric; do
+for backend in shmem-dist-emu shmem ucx-basic ucx libfabric-safe-basic libfabric-basic libfabric; do
   echo "== build the tests for $backend"
   globals=ON; [ "$backend" = shmem-dist-emu ] && globals=OFF   # the shmem-dist-emu backend cannot register the data segment
   static=ON; static_prefix=""

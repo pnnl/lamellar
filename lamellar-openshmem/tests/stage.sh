@@ -25,12 +25,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 name="${1:?usage: tests/stage.sh <backend> [extra cmake arguments]}"; shift
 case "$name" in
   shmem-dist-emu)       features=""; backend=shmem-dist-emu ;;
-  shmem)                features="shmem"; backend=shmem ;;
-  ucx-basic)            features="ucx-basic"; backend=ucx-basic ;;
-  ucx)                  features="ucx"; backend=ucx ;;
+  shmem)                features=""; backend=shmem ;;
+  ucx-basic|ucx)        features="ucx"; backend="$name" ;;
   ucx-shared)           features="ucx-shared"; backend=ucx-basic ;;
-  libfabric-safe-basic) features="libfabric-safe-basic-shared"; backend=libfabric-safe-basic ;;
-  libfabric)            features="libfabric-shared"; backend=libfabric ;;
+  libfabric-safe-basic|libfabric-basic|libfabric) features="libfabric-shared"; backend="$name" ;;
   *) echo "tests/stage.sh: unknown backend '$name' (see the header of this script)" >&2; exit 2 ;;
 esac
 cargo cinstall --help >/dev/null 2>&1 || { echo "tests/stage.sh needs cargo-c: cargo install cargo-c" >&2; exit 2; }
@@ -47,7 +45,7 @@ python3 "$root/include/gen_shmem_h.py" "$root/include/shmem.h"
 cargo install --path "$root/lamellar-openshmem-tools" --root "$prefix" --force ${SHIM_CARGOFLAGS:-}
 case "$name" in
   ucx-shared) "$root/tools/copy-ucx.sh" "$tdir/$triple" "$prefix/lib" ;;
-  libfabric-safe-basic|libfabric) "$root/tools/copy-libfabric.sh" "$tdir/$triple" "$prefix/lib" ;;
+  libfabric-safe-basic|libfabric-basic|libfabric) "$root/tools/copy-libfabric.sh" "$tdir/$triple" "$prefix/lib" ;;
 esac
 
 echo "== build the tests"
@@ -56,7 +54,7 @@ globals=ON; [ "$name" = shmem-dist-emu ] && globals=OFF    # the shmem-dist-emu 
 # *-shared features); SHMEM_SKIP_STATIC=1 skips it and the static test
 static=ON; static_prefix=""
 case "$name" in
-  ucx-basic|ucx|ucx-shared|libfabric-safe-basic|libfabric)
+  ucx-basic|ucx|ucx-shared|libfabric-safe-basic|libfabric-basic|libfabric)
     if [ "${SHMEM_SKIP_STATIC:-0}" = 1 ]; then
       static=OFF
     else

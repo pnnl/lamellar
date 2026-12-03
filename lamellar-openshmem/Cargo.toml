@@ -1,6 +1,6 @@
 [package]
 name = "lamellar-openshmem"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "OpenSHMEM 1.4 C API implemented on top of the Lamellar runtime"
@@ -43,28 +43,28 @@ ucx-sys-shared = { package = "lamellar-ucx-sys", version = "0.1.2", features = [
 default = []
 # Required by `cargo cinstall` (cargo-c); gates nothing.
 capi = []
-# Backend selection is additive and forwarded to lamellar; pick at build time,
-# then choose at run time with LAMELLAR_BACKEND.
-libfabric-safe-basic = ["lamellar/enable-libfabric-safe-basic", "lamellar/with-pmix", "lamellar/vendored-pmi"]
-# libfabric as libfabric.so: required to build the libshmem.so cdylib (the static vendored objects
-# carry versioned symbols that cannot be linked into a shared library).
-libfabric-safe-basic-shared = ["libfabric-safe-basic", "dep:ofi-shared"]
-ucx-basic = ["lamellar/enable-ucx-basic", "lamellar/with-pmix", "lamellar/vendored-pmi"]
-# UCX as shared libraries: the libucp.so family can then be shared with other UCX clients in the same process tree
+# A transport feature builds every backend of that transport and forwards to lamellar; pick one (or several) at build time, then
+# choose the backend at run time with LAMELLAR_BACKEND. With no feature only the single-node backends are built (`shmem-dist-emu` and
+# `shmem`, which need no PMIx and no network libraries; oshrun starts them without a launcher service).
+#
+# ucx: both UCX backends (LAMELLAR_BACKEND=ucx-basic and LAMELLAR_BACKEND=ucx, the optimized one: ticketed completion,
+# per-endpoint epoch flush, worker sharding).
+ucx = ["lamellar/enable-ucx-basic", "lamellar/enable-ucx", "lamellar/with-pmix", "lamellar/vendored-pmi"]
+# ucx with UCX as shared libraries: the libucp.so family can then be shared with other UCX clients in the same process tree
 # (for example to run Open MPI's OSHMEM on the very same UCX build) and copied next to libshmem.so.
-ucx-shared = ["ucx-basic", "dep:ucx-sys-shared"]
-# The runtime's optimized UCX lamellae (ticketed completion, per-endpoint epoch flush, worker sharding). Select it at
-# run time with LAMELLAR_BACKEND=ucx. Can be combined with ucx-shared (which also builds ucx-basic).
-ucx = ["lamellar/enable-ucx", "lamellar/with-pmix", "lamellar/vendored-pmi"]
-# The runtime's optimized shared-memory lamellae (single node). Select it at run time with LAMELLAR_BACKEND=shmem;
-# the shim turns on the runtime's external-memory registration for it (globals as remote targets).
-# with-pmix/vendored-pmi give the single-node lamellae a PMIx client, so under prterun they get their rank, size and job id
-# from it (without it every process would be PE 0); oshrun/srun launches still work through LAMELLAR_PE_ID/NUM_PES/JOB_ID.
-shmem = ["lamellar/with-pmix", "lamellar/vendored-pmi"]
-# The runtime's optimized libfabric lamellae (raw libfabric-sys calls). Select it at run time with
-# LAMELLAR_BACKEND=libfabric. The -shared form builds libfabric as libfabric.so, which the libshmem.so cdylib needs.
-libfabric = ["lamellar/enable-libfabric", "lamellar/with-pmix", "lamellar/vendored-pmi"]
-libfabric-shared = ["libfabric", "dep:ofi-sys-shared"]
+ucx-shared = ["ucx", "dep:ucx-sys-shared"]
+# libfabric: all three libfabric backends (LAMELLAR_BACKEND=libfabric-safe-basic, libfabric-basic and libfabric, the optimized one with
+# raw libfabric-sys calls).
+libfabric = [
+    "lamellar/enable-libfabric-safe-basic",
+    "lamellar/enable-libfabric-basic",
+    "lamellar/enable-libfabric",
+    "lamellar/with-pmix",
+    "lamellar/vendored-pmi",
+]
+# libfabric as libfabric.so: required to build the libshmem.so cdylib (the static vendored objects carry versioned symbols that cannot
+# be linked into a shared library). The installer copies the .so next to libshmem.so.
+libfabric-shared = ["libfabric", "dep:ofi-shared", "dep:ofi-sys-shared"]
 # ROFI (the C library, built from rofi-sys) on libfabric/verbs. Select it at run time with LAMELLAR_BACKEND=rofi_c.
 # ROFI is told to use PMIx (rofi-pmix) so that it bootstraps under prterun/oshrun like the other backends;
 # the PMIx and libevent it links are the vendored ones (this crate builds lamellar with default-features = false).

@@ -16,11 +16,8 @@ prefix="$tmp/prefix"
 target="${SHIM_TARGET:-target}"
 SHIM_FEATURES="${SHIM_FEATURES:-}"
 case "$SHIM_FEATURES" in   # the run-time backend that goes with the cargo features
-  *libfabric-safe-basic*) backend_default=libfabric-safe-basic ;;
   *libfabric*)         backend_default=libfabric ;;
-  *ucx-basic*|*ucx-shared*) backend_default=ucx-basic ;;
   *ucx*)               backend_default=ucx ;;
-  *shmem*)             backend_default=shmem ;;
   *)                   backend_default=shmem-dist-emu ;;
 esac
 [[ "$SHIM_FEATURES" == *libfabric* || "$SHIM_FEATURES" == *ucx* ]] && [ -x "$root/target/fab/prrte/bin/prterun" ] && export PATH="$root/target/fab/prrte/bin:$PATH"

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The `lamellar-openshmem` version these wrappers install by default.
-pub const LIBRARY_VERSION: &str = "0.1.0";
+pub const LIBRARY_VERSION: &str = "0.2.0";
 
 #[derive(Debug, PartialEq)]
 pub struct Options {
@@ -99,7 +99,7 @@ pub fn copy_scripts(features: Option<&str>) -> Vec<&'static str> {
         .map(|f| f.split(|c: char| c == ',' || c.is_whitespace()).collect())
         .unwrap_or_default();
     let mut v = Vec::new();
-    if list.iter().any(|x| *x == "libfabric-shared" || *x == "libfabric-safe-basic-shared") {
+    if list.iter().any(|x| *x == "libfabric-shared") {
         v.push("copy-libfabric.sh");
     }
     if list.iter().any(|x| *x == "ucx-shared") {
@@ -190,13 +190,10 @@ pub fn parse_features(manifest: &str) -> Vec<Feature> {
 /// `Cargo.toml`). `None` for a feature this tool does not know.
 pub fn describe_feature(name: &str) -> Option<&'static str> {
     Some(match name {
-        "shmem" => "the single-node `shmem` backend, with a PMIx client so each process gets its rank under prterun (LAMELLAR_BACKEND=shmem)",
-        "ucx-basic" => "the basic UCX backend (LAMELLAR_BACKEND=ucx-basic)",
-        "ucx" => "the optimized UCX backend (LAMELLAR_BACKEND=ucx); independent of ucx-basic",
-        "ucx-shared" => "ucx-basic with UCX built as shared libraries, copied next to libshmem.so by the installer; add `ucx` for the optimized backend too",
-        "libfabric-safe-basic" => "the safe basic libfabric backend (LAMELLAR_BACKEND=libfabric-safe-basic)",
-        "libfabric-safe-basic-shared" => "libfabric-safe-basic with libfabric as libfabric.so, which the libshmem.so library needs; the installer copies it next to libshmem.so",
-        "libfabric" => "the optimized libfabric backend (LAMELLAR_BACKEND=libfabric); independent of libfabric-safe-basic",
+        "ucx" => "both UCX backends (LAMELLAR_BACKEND=ucx-basic or ucx, the optimized one)",
+        "ucx-shared" => "ucx with UCX built as shared libraries, which the installer copies next to libshmem.so",
+        "libfabric" => "all three libfabric backends (LAMELLAR_BACKEND=libfabric-safe-basic, libfabric-basic or libfabric, the optimized one); \
+                        static libfabric, so only libshmem.a links (use libfabric-shared for libshmem.so)",
         "libfabric-shared" => "libfabric with libfabric as libfabric.so, which the libshmem.so library needs; the installer copies it next to libshmem.so",
         "rofi" => "the ROFI backend on libfabric/verbs with PMIx (LAMELLAR_BACKEND=rofi_c)",
         "capi" => "needed by `cargo cinstall` (cargo-c); builds nothing extra",
@@ -213,9 +210,9 @@ pub fn format_features(manifest: &str, origin: &str) -> String {
         .unwrap_or("?");
     let mut text = format!(
         "Features of lamellar-openshmem {version} ({origin}).\n\
-         Give them to --features as a comma separated list. The backends are independent: each feature builds only its own\n\
-         backend, and LAMELLAR_BACKEND picks one of the built ones at run time. Without any feature only the single-node\n\
-         backend `shmem-dist-emu` is built (and `shmem` needs its feature to get its rank under prterun).\n\n"
+         Give them to --features as a comma separated list. A transport feature builds every backend of that transport, and\n\
+         LAMELLAR_BACKEND picks one of the built ones at run time. Without any feature only the single-node\n\
+         backends `shmem-dist-emu` and `shmem` are built; they need no network libraries and no launcher service.\n\n"
     );
     for f in parse_features(manifest) {
         if f.name == "default" {
@@ -343,7 +340,7 @@ fn install_prrte(prefix: &Path, work: &Path) -> Result<(), String> {
 }
 
 pub const NO_DISTRIBUTED_BACKEND_WARNING: &str = "warning: building without a distributed backend. libshmem will only run on a single \
-node (the shmem backends). Pass --features with a network backend (ucx, ucx-basic, libfabric-shared, libfabric-safe-basic-shared, \
+node (the shmem backends). Pass --features with a network backend (ucx, ucx-shared, libfabric, libfabric-shared, \
 rofi) to run across nodes.";
 
 /// `<prefix>/bin/lamellar-openshmem-install` -> `<prefix>`.
@@ -535,7 +532,7 @@ mod tests {
         assert!(!has_distributed_backend(Some("shmem")));
         assert!(has_distributed_backend(Some("ucx")));
         assert!(has_distributed_backend(Some("shmem,libfabric-shared")));
-        assert!(has_distributed_backend(Some("libfabric-safe-basic-shared ucx-basic")));
+        assert!(has_distributed_backend(Some("libfabric-shared ucx")));
         assert!(has_distributed_backend(Some("rofi")));
         assert!(!has_distributed_backend(Some("capi")));
     }
@@ -545,7 +542,7 @@ mod tests {
         assert!(copy_scripts(None).is_empty());
         assert!(copy_scripts(Some("ucx,shmem")).is_empty());
         assert_eq!(copy_scripts(Some("libfabric-shared")), vec!["copy-libfabric.sh"]);
-        assert_eq!(copy_scripts(Some("libfabric-safe-basic-shared")), vec!["copy-libfabric.sh"]);
+        assert!(copy_scripts(Some("libfabric")).is_empty()); // the static build has no shared library to copy
         assert_eq!(copy_scripts(Some("ucx-shared,libfabric-shared")), vec!["copy-libfabric.sh", "copy-ucx.sh"]);
     }
 
@@ -580,8 +577,8 @@ mod tests {
 
     #[test]
     fn known_features_are_described_when_the_manifest_has_no_comments() {
-        let text = format_features("[package]\nversion = \"0.1.0\"\n[features]\nucx = [\"lamellar/enable-ucx\"]\nmystery = []\n", "t");
-        assert!(text.contains("the optimized UCX backend"));
+        let text = format_features("[package]\nversion = \"0.2.0\"\n[features]\nucx = [\"lamellar/enable-ucx\"]\nmystery = []\n", "t");
+        assert!(text.contains("both UCX backends"));
         assert!(text.contains("  mystery\n\n"), "an unknown feature is listed without a description");
         assert!(describe_feature("libfabric-shared").is_some() && describe_feature("nope").is_none());
     }

@@ -33,8 +33,8 @@ name="${1:?usage: tools/build-static.sh <backend> [prefix]}"
 prefix="${2:-$root/target/stage/$name-static}"
 case "$name" in
   shmem)                            family=shmem;     features="shmem" ;;
-  ucx)                              family=ucx;       features="ucx-basic ucx shmem" ;;
-  libfabric)                        family=libfabric; features="libfabric-safe-basic libfabric shmem" ;;
+  ucx)                              family=ucx;       features="ucx" ;;
+  libfabric)                        family=libfabric; features="libfabric" ;;
   rofi|rofi_c)                      family=rofi;      features="rofi shmem" ;;
   *) echo "tools/build-static.sh: unknown backend '$name' (see the header of this script)" >&2; exit 2 ;;
 esac
