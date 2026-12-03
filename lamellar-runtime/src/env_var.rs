@@ -85,10 +85,10 @@
 //!   not changed by this setting
 //! - `LAMELLAR_ROFI_DOMAIN` - the domain for the rofi backend (only used with the rofi backend), default: ""
 //! - `LAMELLAR_ON_NODE_SHM_BACKING` - how the same-node segments of the UCX/libfabric backends (and the `shmem-dist-emu` backend) are
-//!   backed, default: `xpmem` when lamellar was built with the `enable-xpmem` feature (on by default) and `/dev/xpmem` is usable on the
-//!   node, otherwise `posix` for each segment that fits (the segment size times the PEs of the node within three quarters of the
-//!   `/dev/shm` capacity) and `memfd` for the rest. The `shmem` backend's symmetric heap uses `tmpfs` unless this is `xpmem`
-//!   (measured slower than tmpfs for bulk remote reads)
+//!   backed, default: `posix` for each segment that fits (the segment size times the PEs of the node within three quarters of the
+//!   `/dev/shm` capacity) and `memfd` for the rest; with the opt-in `enable-xpmem` feature, `xpmem` instead when `/dev/xpmem` is usable
+//!   on the node. The `shmem` backend's symmetric heap uses `tmpfs` unless this is `xpmem` (measured slower than tmpfs for bulk
+//!   remote reads)
 //!     - possible values
 //!         - `xpmem` -- every PE exports its own anonymous memory with xpmem and its same-node peers attach it
 //!         - `memfd` -- anonymous in-memory files, mapped by the peers through `/proc/<pid>/fd` (not limited by the size of `/dev/shm`)

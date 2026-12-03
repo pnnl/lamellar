@@ -140,7 +140,7 @@ default = [
     "with-pmi2",
     "vendored-deps",
     "enable-lamellar-main",
-    "enable-xpmem",
+    "enable-on-node-shmem",
 ]
 
 # --- launcher (lamellar_main / hpc_launch) ---
@@ -206,7 +206,7 @@ vendored-deps = ["vendored-pmi", "vendored-libevent", "vendored-pmix"]
 # Kept in sync with `default` by hand — if `default`'s core set changes, update both. It leaves out `with-pmi2`:
 # that backend has no system copy to find (it needs PMI2_LIB_DIR/PMI2_INCLUDE_DIR), so add `with-pmi2,vendored-pmi`
 # yourself if you want PMI2 as well.
-system-pmix-launcher = ["with-pmix", "enable-lamellar-main", "enable-xpmem"]
+system-pmix-launcher = ["with-pmix", "enable-lamellar-main", "enable-on-node-shmem"]
 
 # The default feature set with `srun` as the launcher in place of the vendored PRRTE's `prterun` (PMIx and PMI2
 # both compiled in; the one matching the launcher is chosen at start-up):
@@ -216,7 +216,7 @@ srun-launcher = [
     "with-pmix",
     "with-pmi2",
     "vendored-deps",
-    "enable-xpmem",
+    "enable-on-node-shmem",
     "enable-lamellar-main-srun",
 ]
 
@@ -239,6 +239,9 @@ rofi-cxi = ["enable-rofi-c", "rofisys/cxi"]
 enable-libfabric-safe-basic = ["libfabric", "pmi", "dep:memmap2", "dep:page_size"]
 enable-libfabric-basic = ["libfabric-sys", "pmi", "dep:memmap2", "dep:page_size"]
 enable-libfabric = ["libfabric-sys", "pmi", "dep:memmap2", "dep:page_size"]
+# Opt-in: same-node segments through xpmem (anonymous, huge-page-eligible owner memory that peers attach) when `/dev/xpmem` is
+# usable. Not a default feature: without it the on-node path (`enable-on-node-shmem`, on by default) uses posix segments where
+# they fit in `/dev/shm` and memfd segments otherwise, which measured about as fast.
 enable-xpmem = ["enable-on-node-shmem", "dep:lamellar-xpmem-sys"]
 enable-ucx-basic = [
     "dep:lamellar-ucx-sys",
@@ -261,6 +264,7 @@ tokio-executor = ["dep:tokio"]
 disable-runtime-warnings = []
 runtime-warnings-panic = []
 enable-stats = []
+# The same-node shared-memory fast path of the UCX/libfabric backends (on by default); `LAMELLAR_ON_NODE_SHM_BACKING=off` turns it off at run time.
 enable-on-node-shmem = []
 slurm-test = []
 enable-prof = [

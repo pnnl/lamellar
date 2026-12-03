@@ -40,9 +40,11 @@ use crate::{
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
 
+#[cfg(feature = "enable-xpmem")]
+use crate::lamellae::shmem_utils::attach_xpmem_peers;
 #[cfg(feature = "enable-on-node-shmem")]
 use crate::lamellae::shmem_utils::{
-    ShmemSegment, attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem,
+    ShmemSegment, attach_shmem_segment, create_xpmem_segment, use_xpmem,
 };
 
 use parking_lot::{Mutex, RwLock};
@@ -1571,6 +1573,8 @@ impl Ofi {
         };
 
         #[cfg(feature = "enable-on-node-shmem")]
+        // the two bases are only changed after the key exchange, by the xpmem attach
+        #[cfg_attr(not(feature = "enable-xpmem"), allow(unused_mut))]
         let (mem, mem_base_ptr, mut same_node_bases, mut same_node_segments, token) = if self
             .disable_on_node_shmem
         {

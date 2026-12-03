@@ -417,7 +417,7 @@ To build one PMI only (a smaller build), use `--no-default-features` and list th
 ```
 cargo build --profile release-dev --no-default-features --features srun-launcher,<backend features>
 cargo build --profile release-dev --no-default-features \
-    --features with-pmi2,vendored-pmi,enable-xpmem,enable-lamellar-main-srun,<backend features>
+    --features with-pmi2,vendored-pmi,enable-on-node-shmem,enable-lamellar-main-srun,<backend features>
 ```
 
 **Without `#[lamellar::main]`.** You can write your own `main`, build the world yourself, and start the PEs with any launcher that provides a rank and a PMI (`srun`, `prterun`, `mpirun`, `flux run`). Build without `enable-lamellar-main` (`--no-default-features`) to skip the PRRTE build.
