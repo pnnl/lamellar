@@ -1,5 +1,7 @@
 /target
 /*.rs
+!/run_examples.rs
+!/run_tests_on_nodes.rs
 /*_lamellae*
 Cargo.lock
 **/*.rs.bk

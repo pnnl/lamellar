@@ -220,6 +220,25 @@ cargo run   --profile release-dev --features <backend-feature> --example <exampl
 
 For instance `--features enable-libfabric --example hello_world_am` with `--lamellae libfabric`. The executable lands in `target/release-dev/examples/<example-name>`. Distributed runs need an allocation first (see "Running Lamellar Applications"). The first build is slow because it compiles the bundled native libraries; later builds are incremental.
 
+### Running every example or test as Slurm jobs (maintainer scripts)
+
+Three scripts in `lamellar-runtime/` run the whole example or test set across backends and configurations, one Slurm allocation per group, and collect each run's output in a results directory:
+
+| Script | What it does |
+|---|---|
+| `run_examples.rs` | Runs the examples across lamellae, executors, batchers and command-queue settings, with resume support and a summary of failures. Run it with [`rust-script`](https://rust-script.org): `rust-script run_examples.rs --help`. |
+| `run_tests_on_nodes.rs` | Runs the integration tests (`cargo test`) one test and backend configuration per `salloc` allocation. `rust-script run_tests_on_nodes.rs --plan` lists what would run (add `--skip-build` to skip the build). |
+| `run_examples.sh` | The original shell version of the example runner. |
+
+**Caveats.** These scripts have only been used on a single Slurm cluster and are not general tools. They assume `salloc` is available, that compute nodes can see the build directory (a shared file system), and a node layout (core counts, allocation sizes) like that cluster's, and the lists of tests and backends inside them are the project's own. Expect to modify them before they run unchanged on another system. The `.sh` version in particular still has paths from that cluster. The two `.rs` scripts take the site-specific Slurm settings from the environment instead:
+
+| Variable | Meaning |
+|---|---|
+| `LAMELLAR_SLURM_PARTITION` | partition passed to `salloc` as `-p <value>` (unset: the cluster's default partition) |
+| `LAMELLAR_SLURM_EXCLUDE` | nodes to avoid, passed as `--exclude=<value>` (unset: none) |
+| `LAMELLAR_RESULTS_DIR` | base directory for `run_examples.rs` results (default `lamellar_results` in the working directory) |
+| `LAMELLAR_TEST_RESULTS_DIR` | results directory of `run_tests_on_nodes.rs` (default `test_results/nodes`) |
+
 ### Using a system install of a native library (example: libfabric)
 
 Each native library (libfabric, UCX, UCC, ROFI, PMIx, ...) is either built from bundled source (the default) or taken from an existing install. For most of them, pointing an environment variable at the install prefix (the directory containing `lib/` and `include/`) is all it takes; the table in "Using a system install per dependency" lists the variable for each. For libfabric:
