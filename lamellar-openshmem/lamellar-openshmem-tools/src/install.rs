@@ -30,14 +30,19 @@ pub struct Options {
     /// `Some(true)` = `--prrte`, `Some(false)` = `--no-prrte`, `None` = decide from the machine.
     pub prrte: Option<bool>,
     pub dry_run: bool,
+    /// `--list-features`: print the features of the library and exit.
+    pub list_features: bool,
     pub extra: Vec<String>,
 }
 
 pub const USAGE: &str = "usage: lamellar-openshmem-install [--prefix DIR] [--features LIST] [--version VER | --path DIR]\n\
-                         \x20                    [--release | --profile NAME] [--target-dir DIR] [--prrte | --no-prrte] [--dry-run] [-- <cargo cinstall args>]\n\
+                         \x20                    [--release | --profile NAME] [--target-dir DIR] [--prrte | --no-prrte] [--dry-run] [--list-features]\n\
+                         \x20                    [-- <cargo cinstall args>]\n\
                          \n\
                          Builds and installs libshmem, shmem.h, shmem.pc and the CMake package (needs cargo-c:\n\
-                         `cargo install cargo-c`). Default prefix: where this tool is installed.";
+                         `cargo install cargo-c`). Default prefix: where this tool is installed.\n\
+                         --list-features prints the features that --features accepts (read from the library's Cargo.toml, for the\n\
+                         --version or --path given) and exits.";
 
 pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, String> {
     let mut o = Options {
@@ -49,6 +54,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
         target_dir: None,
         prrte: None,
         dry_run: false,
+        list_features: false,
         extra: Vec::new(),
     };
     let mut it = args.into_iter();
@@ -65,6 +71,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
             "--prrte" => o.prrte = Some(true),
             "--no-prrte" => o.prrte = Some(false),
             "--dry-run" => o.dry_run = true,
+            "--list-features" => o.list_features = true,
             "--" => {
                 o.extra = it.by_ref().collect();
                 break;
@@ -118,6 +125,134 @@ fn build_roots(target: &Path) -> Vec<PathBuf> {
 /// The directory `cargo cinstall` put `libshmem.so` in (`lib` or `lib64`).
 fn lib_dir(prefix: &Path) -> Option<PathBuf> {
     ["lib64", "lib"].iter().map(|d| prefix.join(d)).find(|d| d.join("libshmem.so").exists())
+}
+
+/// One entry of the `[features]` table of the library's `Cargo.toml`.
+#[derive(Debug, PartialEq)]
+pub struct Feature {
+    pub name: String,
+    /// What the feature switches on (other features, `dep:` entries, `crate/feature` entries).
+    pub enables: Vec<String>,
+    /// The comment lines directly above it in the manifest.
+    pub doc: Vec<String>,
+}
+
+/// The features of a `Cargo.toml`, in file order, each with the comment block directly above it (a blank line ends a block).
+pub fn parse_features(manifest: &str) -> Vec<Feature> {
+    fn items(array: &str) -> Vec<String> {
+        let inner = array.split(']').next().unwrap_or("").trim_start_matches('[');
+        inner.split(',').map(|x| x.trim().trim_matches('"').to_string()).filter(|x| !x.is_empty()).collect()
+    }
+    let mut out = Vec::new();
+    let mut in_features = false;
+    let mut doc: Vec<String> = Vec::new();
+    let mut open: Option<(String, String, Vec<String>)> = None; // an array that continues on the next lines
+    for line in manifest.lines() {
+        let t = line.trim();
+        if let Some((name, text, d)) = open.as_mut() {
+            let code = t.split('#').next().unwrap_or("").trim(); // an array element may carry a trailing comment
+            text.push_str(code);
+            if code.contains(']') {
+                out.push(Feature { name: name.clone(), enables: items(text), doc: std::mem::take(d) });
+                open = None;
+            }
+            continue;
+        }
+        if t.starts_with('[') && t.ends_with(']') {
+            in_features = t == "[features]";
+            doc.clear();
+            continue;
+        }
+        if !in_features {
+            continue;
+        }
+        if let Some(comment) = t.strip_prefix('#') {
+            doc.push(comment.trim().to_string());
+        } else if t.is_empty() {
+            doc.clear();
+        } else if let Some((name, rhs)) = t.split_once('=') {
+            let (name, rhs) = (name.trim().to_string(), rhs.split('#').next().unwrap_or("").trim());
+            if rhs.starts_with('[') {
+                if rhs.contains(']') {
+                    out.push(Feature { name, enables: items(rhs), doc: std::mem::take(&mut doc) });
+                } else {
+                    open = Some((name, rhs.to_string(), std::mem::take(&mut doc)));
+                }
+            } else {
+                doc.clear();
+            }
+        }
+    }
+    out
+}
+
+/// A one-line description of a known feature, for manifests that carry no comments (cargo strips them from the published
+/// `Cargo.toml`). `None` for a feature this tool does not know.
+pub fn describe_feature(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "shmem" => "the single-node `shmem` backend, with a PMIx client so each process gets its rank under prterun (LAMELLAR_BACKEND=shmem)",
+        "ucx-basic" => "the basic UCX backend (LAMELLAR_BACKEND=ucx-basic)",
+        "ucx" => "the optimized UCX backend (LAMELLAR_BACKEND=ucx); independent of ucx-basic",
+        "ucx-shared" => "ucx-basic with UCX built as shared libraries, copied next to libshmem.so by the installer; add `ucx` for the optimized backend too",
+        "libfabric-safe-basic" => "the safe basic libfabric backend (LAMELLAR_BACKEND=libfabric-safe-basic)",
+        "libfabric-safe-basic-shared" => "libfabric-safe-basic with libfabric as libfabric.so, which the libshmem.so library needs; the installer copies it next to libshmem.so",
+        "libfabric" => "the optimized libfabric backend (LAMELLAR_BACKEND=libfabric); independent of libfabric-safe-basic",
+        "libfabric-shared" => "libfabric with libfabric as libfabric.so, which the libshmem.so library needs; the installer copies it next to libshmem.so",
+        "rofi" => "the ROFI backend on libfabric/verbs with PMIx (LAMELLAR_BACKEND=rofi_c)",
+        "capi" => "needed by `cargo cinstall` (cargo-c); builds nothing extra",
+        _ => return None,
+    })
+}
+
+/// The text `--list-features` prints for a library manifest.
+pub fn format_features(manifest: &str, origin: &str) -> String {
+    let version = manifest
+        .lines()
+        .skip_while(|l| l.trim() != "[package]")
+        .find_map(|l| l.trim().strip_prefix("version").and_then(|r| r.split('"').nth(1)))
+        .unwrap_or("?");
+    let mut text = format!(
+        "Features of lamellar-openshmem {version} ({origin}).\n\
+         Give them to --features as a comma separated list. The backends are independent: each feature builds only its own\n\
+         backend, and LAMELLAR_BACKEND picks one of the built ones at run time. Without any feature only the single-node\n\
+         backend `shmem-dist-emu` is built (and `shmem` needs its feature to get its rank under prterun).\n\n"
+    );
+    for f in parse_features(manifest) {
+        if f.name == "default" {
+            text.push_str(&format!("  default = {}\n\n", if f.enables.is_empty() { "(none)".to_string() } else { f.enables.join(", ") }));
+            continue;
+        }
+        text.push_str(&format!("  {}\n", f.name));
+        if !f.enables.is_empty() {
+            text.push_str(&format!("      enables: {}\n", f.enables.join(", ")));
+        }
+        for d in &f.doc {
+            text.push_str(&format!("      {d}\n"));
+        }
+        if f.doc.is_empty() {
+            if let Some(d) = describe_feature(&f.name) {
+                text.push_str(&format!("      {d}\n"));
+            }
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// `--list-features`: read the manifest of the library the install would build and print its features.
+fn list_features(o: &Options) -> Result<(), String> {
+    let work = env::temp_dir().join(format!("lamellar-openshmem-install-{}", std::process::id()));
+    let result = (|| {
+        let (source, origin) = match &o.path {
+            Some(p) => (p.clone(), p.display().to_string()),
+            None => (fetch_from_registry(&o.version, &work.join("scratch"))?, format!("{} from crates.io", o.version)),
+        };
+        let manifest = std::fs::read_to_string(source.join("Cargo.toml")).map_err(|e| format!("cannot read the library's Cargo.toml: {e}"))?;
+        print!("{}", format_features(&manifest, &origin));
+        Ok(())
+    })();
+    let _ = std::fs::remove_dir_all(&work);
+    result
 }
 
 /// Whether to build PRRTE (`prterun`) into `<prefix>/prrte`. The network backends start through PMIx: a Slurm with a PMIx
@@ -297,6 +432,9 @@ pub fn main() -> i32 {
 }
 
 fn install(o: &Options) -> Result<(), String> {
+    if o.list_features {
+        return list_features(o);
+    }
     if !has_distributed_backend(o.features.as_deref()) {
         eprintln!("lamellar-openshmem-install: {NO_DISTRIBUTED_BACKEND_WARNING}");
     }
@@ -421,6 +559,37 @@ mod tests {
         assert!(!needs_prrte(&o(None, None), false, false));
         assert!(needs_prrte(&o(Some("shmem"), Some(true)), true, true)); // --prrte forces it
         assert!(!needs_prrte(&o(Some("ucx"), Some(false)), false, false)); // --no-prrte skips it
+    }
+
+    #[test]
+    fn features_are_read_with_their_comments_and_multiline_arrays() {
+        let manifest = "[package]\nname = \"x\"\nversion = \"1.2.3\"\n\n[dependencies]\nfoo = \"1\"\n\n[features]\ndefault = []\n# Backend A.\n# More about A.\na = [\"dep:foo\", \"foo/bar\"]\n\nb = [\n    \"a\",\n    \"foo/baz\", # trailing\n]\nnot-a-list = true\n\n[profile.release]\nlto = true\n";
+        let f = parse_features(manifest);
+        assert_eq!(f.len(), 3);
+        assert_eq!(f[0], Feature { name: "default".into(), enables: vec![], doc: vec![] });
+        assert_eq!(f[1].name, "a");
+        assert_eq!(f[1].enables, vec!["dep:foo", "foo/bar"]);
+        assert_eq!(f[1].doc, vec!["Backend A.", "More about A."]);
+        assert_eq!(f[2].name, "b");
+        assert_eq!(f[2].enables, vec!["a", "foo/baz"]);
+        assert!(f[2].doc.is_empty(), "a blank line ends a comment block");
+        let text = format_features(manifest, "from the test");
+        assert!(text.starts_with("Features of lamellar-openshmem 1.2.3 (from the test)."));
+        assert!(text.contains("default = (none)") && text.contains("enables: dep:foo, foo/bar") && text.contains("More about A."));
+    }
+
+    #[test]
+    fn known_features_are_described_when_the_manifest_has_no_comments() {
+        let text = format_features("[package]\nversion = \"0.1.0\"\n[features]\nucx = [\"lamellar/enable-ucx\"]\nmystery = []\n", "t");
+        assert!(text.contains("the optimized UCX backend"));
+        assert!(text.contains("  mystery\n\n"), "an unknown feature is listed without a description");
+        assert!(describe_feature("libfabric-shared").is_some() && describe_feature("nope").is_none());
+    }
+
+    #[test]
+    fn list_features_is_a_flag() {
+        assert!(parse_args(s(&["--list-features"])).unwrap().list_features);
+        assert!(!parse_args(Vec::new()).unwrap().list_features);
     }
 
     #[test]

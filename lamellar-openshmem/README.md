@@ -72,7 +72,8 @@ cargo install --path lamellar-openshmem-tools --root <prefix>                   
 `lib/pkgconfig/shmem.pc` and the CMake package `share/cmake/LamellarShmem/LamellarShmemConfig.cmake`. The wrappers go to
 `<prefix>/bin`.
 
-Backends are Cargo features:
+Backends are Cargo features. `lamellar-openshmem-install --list-features` prints the ones that `--features` accepts, read from the
+library the install would build:
 
 | Run-time backend | Cargo features |
 |---|---|
