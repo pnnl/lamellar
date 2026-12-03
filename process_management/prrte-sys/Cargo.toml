@@ -1,6 +1,6 @@
 [package]
 name = "prrte-sys"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.85"
 links = "prrte"
@@ -36,9 +36,9 @@ vendored-prrte = [
 ]
 
 [dependencies]
-pmix-sys = { version = "0.1.2", optional = true }
+pmix-sys = { version = "0.1.3", optional = true }
 libevent-sys = { version = "0.4.0", default-features = false, features = ["threading", "pkgconfig", "buildtime_bindgen"], optional = true }
 
 [build-dependencies]
-prrte-src = { version = "0.1.2", optional = true }
+prrte-src = { version = "0.1.3", optional = true }
 bindgen = "0.72.1"

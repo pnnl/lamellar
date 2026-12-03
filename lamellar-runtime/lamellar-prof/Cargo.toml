@@ -1,6 +1,6 @@
 [package]
 name = "lamellar-prof"
-version = "0.2.1"
+version = "0.2.2"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
 edition.workspace = true
 rust-version = "1.85"

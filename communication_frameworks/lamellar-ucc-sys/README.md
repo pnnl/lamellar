@@ -36,7 +36,7 @@ if let Ok(lamellar_ucc_lib_dir) = env::var("DEP_UCC_ROOT") {
 Add `lamellar-ucc-sys` as a dependency when you want Lamellar to target UCX collectives explicitly:
 
 ```toml
-lamellar-ucc-sys = 0.1.1
+lamellar-ucc-sys = 0.1.2
 ```
 
 Downstream crates consume `lamellar_ucc_sys` for low-level collective calls on and rely on the `build.rs` output to know where the headers and libraries live.

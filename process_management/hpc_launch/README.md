@@ -36,7 +36,7 @@ Add it to your `Cargo.toml`, enabling exactly one launcher backend:
 
 ```toml
 [dependencies]
-hpc_launch = { version = "0.1.0", features = ["use-prterun"] }
+hpc_launch = { version = "0.1.1", features = ["use-prterun"] }
 ```
 
 (use `features = ["use-srun"]` instead if you're launching via SLURM's `srun`).

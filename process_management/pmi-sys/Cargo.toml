@@ -1,6 +1,6 @@
 [package]
 name = "pmi-sys"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.85"
 build = "build.rs"
@@ -19,5 +19,5 @@ vendored = ["pmi-mpich-src"]
 [dependencies]
 
 [build-dependencies]
-pmi-mpich-src = { version = "0.1.1", optional = true }
+pmi-mpich-src = { version = "0.1.2", optional = true }
 bindgen = "0.72.1"

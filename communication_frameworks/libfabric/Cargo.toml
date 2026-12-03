@@ -1,6 +1,6 @@
 [package]
 name = "lamellar-libfabric"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.88"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
@@ -15,7 +15,7 @@ categories = ["external-ffi-bindings", "network-programming"]
 name = "libfabric"
 
 [dependencies]
-libfabric-sys = { package = "lamellar-libfabric-sys", version = "0.1.2" }
+libfabric-sys = { package = "lamellar-libfabric-sys", version = "0.1.3" }
 tokio = { version = "1.38", optional = true, features = [
     "net",
     "rt",

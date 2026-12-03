@@ -172,7 +172,7 @@ fn install_prrte(prefix: &Path, work: &Path) -> Result<(), String> {
     std::fs::write(
         dir.join("Cargo.toml"),
         "[package]\nname = \"prrte-build\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[dependencies]\n\
-         prrte-sys = { version = \"0.1.2\", features = [\"prrte-src\", \"vendored-libevent\", \"vendored-pmix\"] }\n\n[workspace]\n",
+         prrte-sys = { version = \"0.1.3\", features = [\"prrte-src\", \"vendored-libevent\", \"vendored-pmix\"] }\n\n[workspace]\n",
     )
     .map_err(|e| e.to_string())?;
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());

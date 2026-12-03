@@ -30,7 +30,7 @@ if let Ok(lamellar_ucx_lib_dir) = env::var("DEP_UCX_ROOT") {
 Add `lamellar-ucx-sys` as a dependency when you want Lamellar to target UCX transports explicitly:
 
 ```toml
-lamellar-ucx-sys = 0.1.1
+lamellar-ucx-sys = 0.1.2
 ```
 
 Downstream crates consume `lamellar_ucx_sys` for low-level fabric configuration (PE initialization, tag matching, etc.) and rely on the `build.rs` output to know where the headers and libraries live.

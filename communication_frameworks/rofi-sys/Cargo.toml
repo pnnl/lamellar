@@ -1,6 +1,6 @@
 [package]
 name = "rofisys"
-version = "0.5.1"
+version = "0.5.2"
 authors = [
     " Mark V Raugas <mark.raugas@pnnl.gov>",
     "Ryan D. Friese <ryan.friese@pnnl.gov>",
@@ -21,8 +21,8 @@ links = "rofi"
 # pmix-sys = { path = "../../process_management/pmix-sys", features = [
 #     "vendored",
 # ] }
-libfabric-sys = { package = "lamellar-libfabric-sys", version = "0.1.2" }
-pmix-sys = { version = "0.1.2", optional = true }
+libfabric-sys = { package = "lamellar-libfabric-sys", version = "0.1.3" }
+pmix-sys = { version = "0.1.3", optional = true }
 
 [build-dependencies]
 bindgen = "0.72.1"

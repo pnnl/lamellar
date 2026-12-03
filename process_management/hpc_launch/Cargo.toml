@@ -1,6 +1,6 @@
 [package]
 name = "hpc_launch"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.85"
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
@@ -12,14 +12,14 @@ keywords = ["hpc", "runtime", "launcher", "distributed", "prterun"]
 categories = ["asynchronous", "concurrency", "network-programming", "science"]
 
 [dependencies]
-hpc_launch_impl = { version = "0.1.0", path = "../hpc_launch_impl" }
+hpc_launch_impl = { version = "0.1.1", path = "../hpc_launch_impl" }
 tracing = "0.1.41"
 tracing-subscriber = { version = "0.3", features = [
     "env-filter",
     "fmt",
     "registry",
 ] }
-prrte-sys = { version = "0.1.2", optional = true }
+prrte-sys = { version = "0.1.3", optional = true }
 
 [features]
 default = ["use-prterun"]

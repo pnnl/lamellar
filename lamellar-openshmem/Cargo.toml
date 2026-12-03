@@ -26,18 +26,18 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 [dependencies]
 # From crates.io. To build the shim against a checkout of the runtime, add a [patch.crates-io] entry
 # `lamellar = { path = "../lamellar-runtime" }` (see the commented block below).
-lamellar = { version = "0.9.0-rc.1", default-features = false, features = [] }
+lamellar = { version = "0.9.0", default-features = false, features = [] }
 paste = "1.0"
 libc = "0.2"
 parking_lot = "0.12"
 # Only present to switch on lamellar-libfabric's `shared` feature (feature unification applies it
 # to the copy lamellar uses), so libfabric builds as libfabric.so instead of static objects.
-ofi-shared = { package = "lamellar-libfabric", version = "0.1.1", features = ["shared"], optional = true }
+ofi-shared = { package = "lamellar-libfabric", version = "0.1.2", features = ["shared"], optional = true }
 # The optimized libfabric lamellae use lamellar-libfabric-sys directly (not lamellar-libfabric), so the shared build has
 # to switch on that crate's own `shared` feature.
-ofi-sys-shared = { package = "lamellar-libfabric-sys", version = "0.1.2", features = ["shared"], optional = true }
+ofi-sys-shared = { package = "lamellar-libfabric-sys", version = "0.1.3", features = ["shared"], optional = true }
 # Likewise for lamellar-ucx-sys: UCX as libucp.so/libuct.so/libucs.so/libucm.so instead of static archives.
-ucx-sys-shared = { package = "lamellar-ucx-sys", version = "0.1.1", features = ["shared"], optional = true }
+ucx-sys-shared = { package = "lamellar-ucx-sys", version = "0.1.2", features = ["shared"], optional = true }
 
 [features]
 default = []
