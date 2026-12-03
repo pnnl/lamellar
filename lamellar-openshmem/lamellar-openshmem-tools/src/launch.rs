@@ -138,15 +138,18 @@ fn prterun() -> Option<(OsString, Vec<OsString>)> {
     in_path("prterun").then(|| ("prterun".into(), Vec::new()))
 }
 
-/// Point PMIx at the bundled tree (`<prefix>/prrte/share/pmix`). The PRRTE and PMIx build bakes in the directory it was built in,
-/// which is gone once the install finishes; PMIx then cannot find its help files and prints "Sorry! You were supposed to get
-/// help about ..." instead of the real message. `--prefix` only relocates PRRTE itself, so PMIx needs this variable too (it
-/// reaches the ranks through the environment). The same helper silences PMIx's "no compression library" notice, which is expected
+/// Point PMIx and PRRTE at the bundled tree (`<prefix>/prrte/share/{pmix,prte}`). The PRRTE and PMIx build bakes in the directory it
+/// was built in, which is gone once the install finishes; they then cannot find their help files and print "Sorry! You were
+/// supposed to get help about ..." instead of the real message. `--prefix` does not relocate that lookup, so `PMIX_PREFIX` and
+/// `PRTE_PREFIX` are set too (PMIx reaches the ranks through the environment). The same helper silences PMIx's "no compression library" notice, which is expected
 /// for the bundled build. Values the user already set win.
 fn relocate_bundled_pmix(c: &mut Command) {
     if let Some(dir) = bundled_prrte() {
         if env::var_os("PMIX_PREFIX").is_none() {
-            c.env("PMIX_PREFIX", dir);
+            c.env("PMIX_PREFIX", &dir);
+        }
+        if env::var_os("PRTE_PREFIX").is_none() {
+            c.env("PRTE_PREFIX", &dir);
         }
         // The vendored PMIx is built without zlib on purpose (no -lz dependency), which PMIx otherwise announces on every launch.
         if env::var_os("PMIX_MCA_pcompress_base_silence_warning").is_none() {
@@ -319,8 +322,10 @@ pub fn main() -> i32 {
             return 1;
         };
         let mut c = Command::new(prog);
+        relocate_bundled_pmix(&mut c);
+        apply_fabric_env(&mut c, &backend);
         c.args(pre)
-            .args(["-n", &o.n.to_string(), "--oversubscribe", "--bind-to"])
+            .args(["-n", &o.n.to_string(), "--map-by", ":oversubscribe", "--bind-to"])
             .arg(bind_policy().unwrap_or_else(|| "none".into()))
             .args(&o.prog);
         return exec(c, "prterun");
@@ -461,7 +466,7 @@ pub fn main() -> i32 {
             ])
             .arg(prog)
             .args(pre)
-            .args(["-n", &o.n.to_string(), "--oversubscribe", "--bind-to", &bind])
+            .args(["-n", &o.n.to_string(), "--map-by", ":oversubscribe", "--bind-to", &bind])
             .args(&o.prog);
             exec(c, "srun")
         }
