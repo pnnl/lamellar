@@ -32,7 +32,8 @@
 //! - `LAMELLAR_NIC_NEAR` - where the PEs that share a node run, when the launcher leaves them unbound. Default (unset): `rotate` on the
 //!   network backends, the node's cores split evenly among its PEs with PE 0's share starting at the NUMA domain of the network adapter
 //!   instead of at core 0 (which can be on the far socket); the single-node backends (`local`, `shmem`, `shmem-dist-emu`) have no adapter
-//!   and use the plain even split
+//!   and use the plain even split. A PE that is alone on its node takes the NUMA domain of the adapter (more domains only if its
+//!   executor has more threads than that domain has cores) and not the whole node, so it does not migrate across sockets
 //!     - possible values
 //!         - `rotate` -- the default above, on any backend
 //!         - `0`, `off`, `false`, `no`, `none` -- the plain even split from core 0

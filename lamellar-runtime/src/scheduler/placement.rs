@@ -13,6 +13,11 @@
 //! (read from `/sys/class/infiniband/*/device/numa_node`; `LAMELLAR_NIC_NUMA=<n>` names it instead), not at core 0, which can be on
 //! the far socket. That is the default (`LAMELLAR_NIC_NEAR=rotate`); the single-node backends have no adapter and keep the plain
 //! split, and `LAMELLAR_NIC_NEAR=0` restores the plain split everywhere. The other values, below, are for experiments.
+//!
+//! A PE that is alone on its node (an unbound launch, one PE per node) is not left to wander over every core of the node: on the
+//! network backends it is confined to the NUMA domain of the adapter, plus the next-nearest domains only if its executor has more
+//! threads than that domain has cores (see [`lone_share`]). Its helper threads (PMIx, UCX, libfabric progress threads) get the same
+//! mask, so the PE no longer migrates across sockets and its memory is first-touched next to the adapter.
 
 use core_affinity::CoreId;
 use std::sync::OnceLock;
@@ -320,6 +325,20 @@ pub(crate) fn numa_nodes_by_distance(distances: &[usize]) -> Vec<usize> {
     nodes
 }
 
+/// The cores of a PE that is alone on its node: the NUMA domain nearest the adapter and, only while the executor's `threads` do not
+/// fit in the cores gathered so far, the next-nearest domains. `domains` is nearest first; domains without an allowed core are
+/// skipped. Empty when there is no core at all.
+pub(crate) fn lone_share(domains: &[Vec<usize>], threads: usize) -> Vec<usize> {
+    let mut cores: Vec<usize> = Vec::new();
+    for domain in domains.iter().filter(|d| !d.is_empty()) {
+        if !cores.is_empty() && cores.len() >= threads {
+            break;
+        }
+        cores.extend_from_slice(domain);
+    }
+    cores
+}
+
 /// The `rank`-th block of `width` cores out of `ranked` (nearest first); empty when the node has no such block.
 pub(crate) fn near_slice(ranked: &[usize], rank: usize, width: usize) -> Vec<usize> {
     let width = width.max(1);
@@ -356,8 +375,8 @@ fn nic_numa_node() -> Option<usize> {
     })
 }
 
-/// The allowed cores ordered by distance from the adapter (its own NUMA node first). `None` when the topology cannot be read.
-fn cores_nearest_nic(allowed: &[usize]) -> Option<Vec<usize>> {
+/// The allowed cores of each NUMA node, nearest the adapter first (with each node's distance). `None` when the topology cannot be read.
+fn domains_nearest_nic(allowed: &[usize]) -> Option<Vec<(usize, Vec<usize>)>> {
     let nic = nic_numa_node()?;
     let distances: Vec<usize> = read_sys(&format!("/sys/devices/system/node/node{nic}/distance"))?
         .split_whitespace()
@@ -378,6 +397,12 @@ fn cores_nearest_nic(allowed: &[usize]) -> Option<Vec<usize>> {
             ));
         }
     }
+    (!per_node.is_empty()).then_some(per_node)
+}
+
+/// The allowed cores ordered by distance from the adapter (its own NUMA node first). `None` when the topology cannot be read.
+fn cores_nearest_nic(allowed: &[usize]) -> Option<Vec<usize>> {
+    let per_node = domains_nearest_nic(allowed)?;
     let ranked: Vec<usize> = if nic_near_mode() == Some(NicNear::Spread) {
         spread_order(&per_node)
     } else if nic_near_mode() == Some(NicNear::SpreadNode) {
@@ -518,10 +543,27 @@ pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
         }
         return Vec::new();
     }
+    // A PE alone on its node and not confined by its launcher: the adapter's NUMA domain, not the whole node (see `lone_share`).
+    let lone_pe_share: Option<Vec<usize>> =
+        if size <= 1 && allowed.len() >= job && nic_near_mode() == Some(NicNear::Rotate) {
+            domains_nearest_nic(&allowed)
+                .map(|per_node| {
+                    lone_share(
+                        &per_node.into_iter().map(|(_, c)| c).collect::<Vec<_>>(),
+                        threads_per_pe(),
+                    )
+                })
+                .filter(|share| !share.is_empty())
+        } else {
+            None
+        };
     // a PE the launcher confined to fewer cores than the job owns keeps them, NIC-near or not
-    let (policy, chosen): (&str, Vec<usize>) = if nic_near_mode() == Some(NicNear::Rotate)
-        && allowed.len() >= job
-    {
+    let (policy, chosen): (&str, Vec<usize>) = if let Some(share) = lone_pe_share {
+        (
+            "nic-domain (a PE alone on its node: the adapter's NUMA domain, more only if the executor needs it)",
+            share,
+        )
+    } else if nic_near_mode() == Some(NicNear::Rotate) && allowed.len() >= job {
         match cores_rotated_to_nic(&allowed) {
             Some(rotated) => (
                 "nic-rotate (even split starting at the adapter's NUMA domain)",
@@ -617,10 +659,34 @@ pub(crate) fn bind_existing_threads_to_share(_my_pe: usize) {}
 
 #[cfg(test)]
 mod tests {
-    use super::core_slice;
+    use super::{core_slice, lone_share};
 
     fn cores(n: usize) -> Vec<usize> {
         (0..n).collect()
+    }
+
+    #[test]
+    fn a_lone_pe_takes_the_adapters_domain_and_more_only_when_its_threads_need_it() {
+        let domains = vec![
+            (0..8).collect::<Vec<usize>>(),
+            (8..16).collect(),
+            (16..24).collect(),
+        ];
+        // one executor thread, or as many threads as the first domain has cores: the adapter's domain only
+        assert_eq!(lone_share(&domains, 1), (0..8).collect::<Vec<_>>());
+        assert_eq!(lone_share(&domains, 8), (0..8).collect::<Vec<_>>());
+        // one more thread than that domain has cores: the next domain too
+        assert_eq!(lone_share(&domains, 9), (0..16).collect::<Vec<_>>());
+        // more threads than the node has cores: the whole node, as before
+        assert_eq!(lone_share(&domains, 100), (0..24).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_lone_pe_skips_domains_without_allowed_cores() {
+        let domains = vec![Vec::new(), vec![8, 9], vec![16, 17]];
+        assert_eq!(lone_share(&domains, 1), vec![8, 9]);
+        assert!(lone_share(&[Vec::new(), Vec::new()], 4).is_empty());
+        assert!(lone_share(&[], 4).is_empty());
     }
 
     #[test]
