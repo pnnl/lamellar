@@ -1851,6 +1851,8 @@ impl Ofi {
             len,
             ref_cnts: [AtomicUsize::new(0), AtomicUsize::new(0)],
         }));
+        // registration is collective over every PE, so the world group serves the collectives of this range too
+        let mcast_group = self.cached_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
         let alloc = LibfabricBasicAlloc::new(
             self.clone(),
             mem,
@@ -1863,7 +1865,7 @@ impl Ofi {
             len,
             0, // no padding: the ref count is not stored in this memory
             self.alloc_manager.clone(),
-            None, // no multicast group: external ranges are only targets of RMA/atomics
+            Some(mcast_group),
         )
         .map_err(|e| AllocError::FabricAllocationError(e))?;
         self.alloc_manager.insert(alloc.clone());

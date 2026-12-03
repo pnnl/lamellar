@@ -827,7 +827,7 @@ impl UcxBasicWorld {
             buffer_keys.clone(),
             self.mem_handles.clone(),
             self.remote_keys.clone(),
-            None, // no UCC team: external ranges are only targets of RMA/atomics
+            self.ucc_world_team.clone(), // registration is collective over every PE, so the world team serves its collectives too
         )?;
         self.mem_handles.lock().unwrap().push(alloc.clone());
         self.remote_keys
