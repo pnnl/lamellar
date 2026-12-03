@@ -1309,12 +1309,12 @@ pub(crate) fn warn_once(key: String, msg: impl FnOnce() -> String) {
 fn nic_batch_warning(lamellae: &str) {
     warn_once("nic-batch".to_string(), || {
         format!(
-            "Operations executed on behalf of a `NetworkAtomicArray` (batched operations, or operations without a \
-             native single-element path) with the `{lamellae}` lamellae (device atomics) are issued as individual \
-             NIC atomics, including loopback to the local PE, so that they stay coherent with NIC atomics. For \
-             individual element updates, `AtomicArray` is likely faster when most of the traffic stays on the node \
-             and `NetworkAtomicArray` is likely faster when most of it goes off node. If you can batch operations \
-             from the owner side, the batched API of `AtomicArray` is likely the best option."
+            "Batched operations on a `NetworkAtomicArray` with the `{lamellae}` lamellae (device atomics) are \
+             executed as individual NIC atomics, including loopback to the local PE, so that they stay coherent \
+             with NIC atomics. For individual element updates, `AtomicArray` is likely faster when most of the \
+             traffic stays on the node and `NetworkAtomicArray` is likely faster when most of it goes off node. If \
+             you can batch operations from the owner side, the batched API of `AtomicArray` is likely the best \
+             option."
         )
     });
 }
@@ -1561,10 +1561,7 @@ macro_rules! ImplNetworkAtomicOps {
                     _ => None,
                 };
                 let out = match native {
-                    Some(out) => {
-                        nic_batch_warning(lamellae);
-                        out
-                    }
+                    Some(out) => out,
                     None => {
                         if !sup.cas {
                             nic_unsupported_panic(lamellae, &format!("{kind:?}"), std::any::type_name::<T>());
@@ -1608,7 +1605,6 @@ macro_rules! ImplNetworkAtomicOps {
                 if !data.array.op_support.cas {
                     nic_unsupported_panic(&data.nic_lamellae_name(), "compare_exchange", std::any::type_name::<T>());
                 }
-                nic_batch_warning(&data.nic_lamellae_name());
                 let mr = &data.array.array.mem_region;
                 // SAFETY: the caller guarantees `current` and `val` points to a valid, aligned `$t` (`T` is `$t`, selected by its `TypeId`).
                 let (current_t, val_t) = unsafe { (current.cast::<$t>().read(), val.cast::<$t>().read()) };
@@ -1630,7 +1626,6 @@ macro_rules! ImplNetworkAtomicOps {
                 if !data.array.op_support.cas {
                     nic_unsupported_panic(&data.nic_lamellae_name(), "compare_exchange_epsilon", std::any::type_name::<T>());
                 }
-                nic_batch_warning(&data.nic_lamellae_name());
                 let mr = &data.array.array.mem_region;
                 // SAFETY: the caller guarantees `current`, `epsilon` and `val` points to a valid, aligned `$t` (`T` is `$t`, selected by its `TypeId`).
                 let (current_t, epsilon_t, val_t) =
@@ -1732,6 +1727,15 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         (self.array.array.world_pe(inner.data.my_pe), start + i)
     }
 
+    /// Counts one more element of the batch being executed through NIC atomics, and warns when it is the second: a
+    /// batch of one element, and the single-element accessors, are the NIC path doing what it is meant to.
+    fn warn_nic_batch(&self, seen: &std::cell::Cell<usize>) {
+        seen.set(seen.get() + 1);
+        if seen.get() == 2 {
+            nic_batch_warning(&self.nic_lamellae_name());
+        }
+    }
+
     fn inner_op<A: NetworkAtomicOps<T, A>>(
         &self,
         idx_vals: impl Iterator<Item = (usize, T)>,
@@ -1743,11 +1747,13 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
             .as_slice::<A>()
             .expect("Slice to be equivalent of underlying Network atomic type");
         let nic = self.use_nic();
+        let seen = std::cell::Cell::new(0usize);
         let op = |a: &A, i: usize, val: *const T, res: *mut T| {
             // SAFETY: the callers pass pointers to live locals of type `T` (`val`, and `res` valid for writes) and a local
             // element index `i` in range for `a`'s slice, as the `NetworkAtomicOps` contract requires.
             unsafe {
                 if nic {
+                    self.warn_nic_batch(&seen);
                     A::nic_local(self, i, kind, val, res)
                 } else {
                     op(a, val, res)
@@ -1780,12 +1786,14 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
             .as_slice::<A>()
             .expect("Slice to be equivalent of underlying Network atomic type");
         let nic = self.use_nic();
+        let seen = std::cell::Cell::new(0usize);
         idx_vals
             .map(|(i, val)| {
                 let mut res = val;
                 // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
                 let success = unsafe {
                     if nic {
+                        self.warn_nic_batch(&seen);
                         A::nic_compare_exchange(
                             self,
                             i,
@@ -1815,12 +1823,14 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
             .as_slice::<A>()
             .expect("Slice to be equivalent of underlying Network atomic type");
         let nic = self.use_nic();
+        let seen = std::cell::Cell::new(0usize);
         idx_vals
             .map(|(i, val)| {
                 let mut res = val;
                 // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
                 let success = unsafe {
                     if nic {
+                        self.warn_nic_batch(&seen);
                         A::nic_compare_exchange_epsilon(
                             self,
                             i,
