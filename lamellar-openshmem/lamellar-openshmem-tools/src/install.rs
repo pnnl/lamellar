@@ -412,6 +412,10 @@ fn fetch_from_registry(version: &str, scratch: &Path) -> Result<PathBuf, String>
 }
 
 pub fn main() -> i32 {
+    if env::args().skip(1).take_while(|a| a != "--").any(|a| a == "-h" || a == "--help") {
+        println!("{USAGE}");
+        return 0;
+    }
     let opts = match parse_args(env::args().skip(1)) {
         Ok(o) => o,
         Err(m) => {
@@ -428,12 +432,63 @@ pub fn main() -> i32 {
     }
 }
 
+/// The oldest Rust that can build the library (its `rust-version`, which is `lamellar`'s).
+pub const MIN_RUST: (u32, u32) = (1, 95);
+
+/// `(major, minor)` of `rustc --version` output such as `rustc 1.91.1 (ed61e7d7e 2025-11-07)`.
+pub fn parse_rustc_version(text: &str) -> Option<(u32, u32)> {
+    let v = text.split_whitespace().nth(1)?;
+    let mut parts = v.split(|c: char| c == '.' || c == '-');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+/// Whether some directory that holds libclang (which bindgen needs to build libfabric's bindings) can be found.
+fn libclang_present() -> bool {
+    let has = |dir: &Path| {
+        std::fs::read_dir(dir).map_or(false, |d| {
+            d.filter_map(Result::ok).any(|e| {
+                let n = e.file_name().to_string_lossy().to_string();
+                n.starts_with("libclang") && n.contains(".so")
+            })
+        })
+    };
+    if let Some(dir) = env::var_os("LIBCLANG_PATH") {
+        return has(Path::new(&dir));
+    }
+    let mut dirs: Vec<PathBuf> = ["/usr/lib64", "/usr/lib", "/usr/lib/x86_64-linux-gnu", "/usr/local/lib"].iter().map(PathBuf::from).collect();
+    for base in ["/usr/lib", "/usr/lib64"] {
+        if let Ok(d) = std::fs::read_dir(base) {
+            for e in d.filter_map(Result::ok) {
+                if e.file_name().to_string_lossy().starts_with("llvm") {
+                    dirs.push(e.path().join("lib"));
+                }
+            }
+        }
+    }
+    dirs.iter().any(|d| has(d))
+}
+
 fn install(o: &Options) -> Result<(), String> {
     if o.list_features {
         return list_features(o);
     }
     if !has_distributed_backend(o.features.as_deref()) {
         eprintln!("lamellar-openshmem-install: {NO_DISTRIBUTED_BACKEND_WARNING}");
+    }
+    let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    if let Some(found) = Command::new(&rustc).arg("--version").output().ok().and_then(|x| parse_rustc_version(&String::from_utf8_lossy(&x.stdout))) {
+        if found < MIN_RUST {
+            return Err(format!(
+                "the library needs Rust {}.{} or newer and this is {}.{}; update it (`rustup update`) or choose a newer toolchain, then run this again",
+                MIN_RUST.0, MIN_RUST.1, found.0, found.1
+            ));
+        }
+    }
+    if o.features.as_deref().map_or(false, |f| f.contains("libfabric") || f.contains("rofi")) && !libclang_present() {
+        eprintln!(
+            "lamellar-openshmem-install: warning: libclang was not found. Building libfabric's bindings needs it (bindgen): install your \
+             distribution's libclang package, or set LIBCLANG_PATH to the directory that holds libclang.so"
+        );
     }
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     if Command::new(&cargo).args(["cinstall", "--help"]).output().map_or(false, |x| x.status.success()) == false {
@@ -581,6 +636,16 @@ mod tests {
         assert!(text.contains("both UCX backends"));
         assert!(text.contains("  mystery\n\n"), "an unknown feature is listed without a description");
         assert!(describe_feature("libfabric-shared").is_some() && describe_feature("nope").is_none());
+    }
+
+    #[test]
+    fn rustc_versions_are_read_and_compared() {
+        assert_eq!(parse_rustc_version("rustc 1.91.1 (ed61e7d7e 2025-11-07)"), Some((1, 91)));
+        assert_eq!(parse_rustc_version("rustc 1.100.0-nightly (abc 2026-01-01)"), Some((1, 100)));
+        assert_eq!(parse_rustc_version("garbage"), None);
+        assert!(parse_rustc_version("rustc 1.94.0 (x)").unwrap() < MIN_RUST);
+        assert!(parse_rustc_version("rustc 1.95.0 (x)").unwrap() >= MIN_RUST);
+        assert!(parse_rustc_version("rustc 1.100.0 (x)").unwrap() >= MIN_RUST, "1.100 is newer than 1.95, not older");
     }
 
     #[test]

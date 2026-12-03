@@ -55,10 +55,11 @@ Pick the backend with the Cargo features at install time and `LAMELLAR_BACKEND` 
 
 ## Building and installing
 
-Prerequisites: a Rust toolchain, a C compiler, Python 3 (it generates `include/shmem.h`, which is also checked in), and for
+Prerequisites: Rust 1.95 or newer (`rustup update`; `lamellar-openshmem-install` checks this first), a C compiler, Python 3 (it generates `include/shmem.h`, which is also checked in), and for
 the network backends the vendored libfabric/UCX/PMIx build dependencies already used by the Lamellar workspace (see
 [`NATIVE_DEPENDENCIES.md`](https://github.com/pnnl/lamellar/blob/master/NATIVE_DEPENDENCIES.md)). For installing and for the tests you also need [cargo-c](https://github.com/lu-zero/cargo-c)
-and CMake 3.20 or newer. cargo-c needs a recent Rust and, to build, OpenSSL 3 headers (or
+and CMake 3.20 or newer. The libfabric and ROFI backends also need libclang (your distribution's package, or `LIBCLANG_PATH`
+set to the directory that holds `libclang.so`) because their bindings are generated at build time. cargo-c needs a recent Rust and, to build, OpenSSL 3 headers (or
 `cargo install cargo-c --features vendored-openssl`).
 
 Installation is done with cargo:
