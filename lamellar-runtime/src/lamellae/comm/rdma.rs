@@ -43,7 +43,6 @@ use crate::{
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
 };
 
-use enum_dispatch::enum_dispatch;
 use pin_project::pin_project;
 use std::{
     pin::Pin,
@@ -482,7 +481,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for RdmaGetIntoBufferHandle<T, B>
 // Note that offsets and lengths are with respect to number of elements, not bytes
 // the internal lamellae implementations will convert to bytes as needed
 // e.g. offset of 1 for a type T of size 8 bytes means an offset of 8 bytes
-#[enum_dispatch]
+#[whichever::dispatchable]
 pub(crate) trait CommAllocRdma {
     fn put<T: Remote>(
         &self,
