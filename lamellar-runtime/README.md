@@ -7,6 +7,8 @@ Lamellar is an investigation of the applicability of the Rust systems programmin
 2024. This checkout pins Rust 1.100.0 for development in the repository-root
 `rust-toolchain.toml`, which rustup selects automatically.
 
+**New in 0.9: OpenSHMEM on Lamellar.** The [`lamellar-openshmem`](https://crates.io/crates/lamellar-openshmem) crate implements most of the OpenSHMEM 1.4 C API on top of this runtime, so unmodified C and C++ OpenSHMEM programs run on Lamellar's UCX, libfabric and shared-memory backends. `lamellar-openshmem-tools` installs it (`cargo install lamellar-openshmem-tools`, then `lamellar-openshmem-install --features ucx`) and provides the `shmemcc` compiler wrappers and the `oshrun` launcher. See the [`lamellar-openshmem` README](https://github.com/pnnl/lamellar/tree/master/lamellar-openshmem).
+
 # Some Nomenclature
 Through out this readme and API documentation (https://docs.rs/lamellar/latest/lamellar/) there are a few terms we end up reusing a lot, those terms and brief descriptions are provided below:
 - `PE` - a processing element, typically a multi threaded process, for those familiar with MPI, it corresponds to a Rank.
@@ -182,7 +184,7 @@ fn main() {
 
 If you come from C/C++/MPI, the mapping is roughly: `Cargo.toml` is the Makefile/CMakeLists, `cargo` is `make` + a package manager, a *feature* is a `--enable-xxx` configure flag, and an *environment variable* like `OFI_DIR` is the same idea as autotools' `--with-libfabric=<prefix>`.
 
-**Install Rust** (once, no root needed): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`, then restart your shell. You also need a C compiler, `make`, `cmake`, `perl`, and clang/libclang (see [NATIVE_DEPENDENCIES.md](NATIVE_DEPENDENCIES.md)).
+**Install Rust** (once, no root needed): `curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh`, then restart your shell. You also need a C compiler, `make`, `cmake`, `perl`, and clang/libclang (see [NATIVE_DEPENDENCIES.md](https://github.com/pnnl/lamellar/blob/master/NATIVE_DEPENDENCIES.md)).
 
 **You do not edit any `Cargo.toml` to build the examples in a clone.** The snippets like `lamellar = { version = "...", features = [...] }` elsewhere in this README are for *your own application's* `Cargo.toml`, when you depend on Lamellar from your own project. Inside `lamellar-runtime/`, the same choices are made on the command line:
 
@@ -608,9 +610,9 @@ All other branches are active feature branches and may or may not be in a workin
 
 NEWS
 ----
-* December 2026: Patch release -- v0.9.1
-* December 2026: Release -- v0.9.0
-* December 2026: Release candidate -- v0.9.0-rc.1
+* December 2026: Patch beta release -- v0.9.1 (with `lamellar-openshmem` 0.2.1)
+* December 2026: Beta release -- v0.9.0: OpenSHMEM on Lamellar (`lamellar-openshmem`), new optimized lamellae, `NetworkAtomicArray`
+* December 2026: Beta release candidate -- v0.9.0-rc.1
 * July 2026: Alpha release -- v0.8.0
 * November 2024: Alpha release -- v0.7.1
 * November 2023: Alpha release -- v0.6.1
@@ -677,18 +679,19 @@ HISTORY
 - version 0.9.1
   - external memory registrations (`try_register_external_shared_mem_region`, used by `lamellar-openshmem` with `SHMEM_SYMMETRIC_VA`) now take part in the runtime collectives on the `ucx`, `ucx-basic`, `libfabric`, `libfabric-basic` and `libfabric-safe-basic` lamellae; before, a reduction, broadcast or all-gather on such a region panicked with "UCC team not initialized" / "No multicast group"
 - version 0.9.0
-  - breaking changes since 0.8: lamellae (backend) and cargo feature names renamed (see the last item), `LamellarWorld::MB_sent` removed, the `Local*Ops` traits are no longer public, several environment variables removed or renamed, edition 2024 with a minimum Rust version of 1.95
+  - **OpenSHMEM on Lamellar:** new crates `lamellar-openshmem` (most of the OpenSHMEM 1.4 C API on the Lamellar runtime: unmodified C/C++ programs run on the UCX, libfabric and shared-memory backends, including programs that use global and static data as remote targets) and `lamellar-openshmem-tools` (compiler wrappers, the `oshrun` launcher and the `lamellar-openshmem-install` installer). The runtime gained registration of external memory (`try_register_external_shared_mem_region`) for it, and the collectives and atomics it maps onto
+  - breaking changes since 0.8: lamellae (backend) and cargo feature names renamed (see the last item), `LamellarWorld::MB_sent` removed, the `Local*Ops` traits are no longer public, `ExecutorType::AsyncStd` is now `ExecutorType::Smol`, `AtomicArray::NetworkAtomicArray` is no longer an enum variant, the `libfabric-async` backend is removed, `LAMELLAR_DISABLE_ON_NODE_SHMEM` is replaced by `LAMELLAR_ON_NODE_SHM_BACKING=off`, `lamellar::serialize` and its relatives use `postcard` instead of `bincode`, edition 2024 with a minimum Rust version of 1.95
   - new optimized lamellae: `ucx` (per-endpoint remote-completion tracking, several UCX workers per PE), `libfabric` and the single-node `shmem`; the former `ucx`, `libfabric`/`libfabric-sys` and `shmem` backends remain as `ucx-basic`, `libfabric-safe-basic`, `libfabric-basic` and `shmem-dist-emu`
-  - new `NetworkAtomicArray`: atomic operations applied by the network device (or by the provider in software) with a per-backend description of which operations are native, emulated, or unsupported (`print_network_atomic_avail`)
+  - `NetworkAtomicArray` is now its own array type (in 0.8 it was a variant of `AtomicArray`): atomic operations applied by the network device (or by the provider in software) with a per-backend description of which operations are native, emulated, or unsupported (`print_network_atomic_avail`)
   - array collectives (`all_reduce`, `broadcast`, `alltoall`, `gather`, `scatter`, ...) on all backends, and `sum_fast` / `prod_fast` for floating point reductions that may reassociate 
   - CPU placement: the cores of a node are split evenly between its PEs, starting at the NUMA domain of the network adapter (`LAMELLAR_NIC_NEAR`, default `rotate`); launchers start PEs unbound and block-mapped. The runtime binds the whole process (the PMIx, UCX and libfabric helper threads too) to its PE's share before the network backend starts, so start-up memory is allocated on the PE's own NUMA node
   - `LamellarWorldBuilder` gained `with_heap_size`, `with_blocking_call_warning` and `with_shmem_external`; the environment variables follow one boolean and one size rule (`4G`, `512M`, ...)
   - a panic on any PE now ends the whole job promptly (exit status 101, `LAMELLAR_PANIC_ABORT=0` to turn it off) instead of leaving the other PEs waiting; `srun` launches pass `--kill-on-bad-exit=1`
   - the async_std executor was migrated to smol
-  - fixes for hangs and lost updates: the `smol` executor no longer starts a thread for every blocking call, collectives on `shmem` and `rofi_c` and the remote-completion wait of `ucx` keep serving messages under the single-thread executor, and blocking small writes and atomics on `libfabric` now wait until the target has applied them
+  - fixes for hangs and lost updates: collectives on `shmem` and `rofi_c` and the remote-completion wait of `ucx` keep serving messages under the single-thread executor, and blocking small writes and atomics on `libfabric` now wait until the target has applied them
   - the atomic local-data accessors (`at`, `get_mut`, `len`, `iter`, `sub_data`, `as_slice`) are documented
   - the vendored PMIx is built without zlib and ships its help files
-  - backend and feature names, 0.8.x -> 0.9 (the `LAMELLAR_BACKEND` value and the `enable-<name>` feature are the same name): `ucx` -> `ucx-basic`, `ucx-opt` -> `ucx`, `libfabric` -> `libfabric-safe-basic`, `libfabric-sys` -> `libfabric-basic`, `libfabric-sys-opt` -> `libfabric`, `shmem` -> `shmem-dist-emu`, `shmem-opt` -> `shmem`; `rofi_c` and `local` are unchanged
+  - backend and feature names, 0.8 -> 0.9 (the `LAMELLAR_BACKEND` value and the `enable-<name>` feature are the same name): the 0.8 backends `ucx`, `libfabric`, `libfabric-sys` and `shmem` are now `ucx-basic`, `libfabric-safe-basic`, `libfabric-basic` and `shmem-dist-emu`, and `libfabric-async` is removed; `rofi_c` and `local` are unchanged. The names `ucx`, `libfabric` and `shmem` now belong to the new optimized backends, so selecting them by name gives a different backend than in 0.8
 - version 0.8.0
   - new UCX lamellae backend (`enable-ucx`, now `enable-ucx-basic`), including sub-team allocation, on-node fastpath, and UCC-based network-accelerated collectives
   - new libfabric lamellae backends (standard/`-sys`/`-async` variants) with network-accelerated collectives (allreduce, gather, scatter, alltoall, broadcast)

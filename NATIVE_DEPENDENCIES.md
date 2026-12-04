@@ -5,7 +5,7 @@ communication and process-management libraries. This guide lists the packages
 needed to build an application, and explains when Lamellar builds a bundled
 copy instead of using a system installation.
 
-For an ordinary single-node application using the `local` or `shmem` backend,
+For an ordinary single-node application using the `local`, `shmem` or `shmem-dist-emu` backend,
 no transport library is needed.
 
 ## Quick start
@@ -15,8 +15,9 @@ and Clang with the `libclang` development library (used by `bindgen`). Package
 names vary by distribution; on Linux, the relevant packages are commonly named
 `clang`, `libclang-dev`, `gcc`/`build-essential`, `make`, `cmake`, and `perl`.
 
-The default Lamellar feature set (`with-pmix`, `vendored-pmi`,
-`enable-lamellar-main`, `vendored-libevent`, `vendored-pmix`) builds the
+The default Lamellar feature set (`with-pmix`, `with-pmi2`, `vendored-deps`,
+`enable-lamellar-main`, `enable-on-node-shmem`; `vendored-deps` switches on `vendored-pmi`,
+`vendored-libevent` and `vendored-pmix`) builds the
 required PMIx/PRRTE launch stack — PMIx, PRRTE, libevent, and hwloc — from
 vendored sources. hwloc is built by the vendored PMIx build (`openpmix-src`)
 from its bundled source and reused by PRRTE; set `HWLOC_DIR` to link a system
@@ -28,14 +29,15 @@ To use a distributed transport, enable one feature in your application's
 ```toml
 [dependencies]
 lamellar = { version = "…", features = ["enable-libfabric"] }
-# Or: "enable-ucx", "enable-rofi-c", or "rofi-pmix"
+# Or: "enable-ucx", "enable-rofi-c", or "rofi-pmix"; the simpler variants are
+# "enable-ucx-basic", "enable-libfabric-basic" and "enable-libfabric-safe-basic"
 ```
 
 ## Build prerequisites
 
 | Requirement | Needed for | Notes |
 | --- | --- | --- |
-| Rust (`rustc`, Cargo) | Every build | Rust 1.100 or newer; the checkout pins 1.100.0 in `rust-toolchain.toml`. Runtime, supporting crates, and benchmarks use edition 2024. Standalone tutorials are not yet migrated. |
+| Rust (`rustc`, Cargo) | Every build | Rust 1.95 or newer for `lamellar` (the supporting crates declare their own, lower, minimums); the checkout pins 1.100.0 for development in `rust-toolchain.toml`. Runtime, supporting crates, and benchmarks use edition 2024. Standalone tutorials are not yet migrated. |
 | C compiler and linker | Native bindings and all vendored libraries | A standard GCC or Clang toolchain is sufficient. |
 | GNU Make | Any vendored native library | Runs the generated Makefiles after configuration. |
 | CMake | Default vendored libevent build | The transitive `libevent-sys` bundled build uses CMake. |
@@ -60,9 +62,9 @@ regenerating or refreshing a vendored source archive.
 
 | Lamellar feature | Native transport libraries | Process-management layer | Bundled when a system prefix is not provided |
 | --- | --- | --- | --- |
-| `local`, `shmem` | None | None | N/A |
-| `enable-libfabric`, `enable-libfabric-sys` | libfabric / OFI | PMI-1, PMI-2, or PMIx (PMIx by default) | libfabric and the selected PMI implementation |
-| `enable-ucx` | UCX and UCC | PMI-1, PMI-2, or PMIx (PMIx by default) | UCX, UCC, and the selected PMI implementation |
+| `local`, `shmem`, `shmem-dist-emu` | None (`enable-xpmem` is an opt-in extra: it builds `lamellar-xpmem-sys` and needs the XPMEM kernel module at run time) | None | N/A |
+| `enable-libfabric`, `enable-libfabric-basic`, `enable-libfabric-safe-basic` | libfabric / OFI | PMI-1, PMI-2, or PMIx (PMIx by default) | libfabric and the selected PMI implementation |
+| `enable-ucx`, `enable-ucx-basic` | UCX and UCC | PMI-1, PMI-2, or PMIx (PMIx by default) | UCX, UCC, and the selected PMI implementation |
 | `enable-rofi-c` | ROFI and libfabric / OFI | ROFI's own PMI-1 client (`simple_pmi.c`); no PMIx | ROFI and libfabric |
 | `enable-rofi-c` + `rofi-pmix` | ROFI and libfabric / OFI | PMIx (only; not selectable) | ROFI, libfabric, and PMIx |
 | `rofi-shared` | As `enable-rofi-c`, with ROFI and libfabric linked as shared libraries | As `enable-rofi-c` | As `enable-rofi-c` |
@@ -126,7 +128,7 @@ provider that matches your cluster's launcher:
 | Feature | Native library | System-library variables | Vendored source |
 | --- | --- | --- | --- |
 | `with-pmi1` | `libpmi` | `PMI_LIB_DIR`, `PMI_INCLUDE_DIR` | MPICH `libpmi` 5.0.0 |
-| `with-pmi2` | `libpmi2` | `PMI2_LIB_DIR`, `PMI2_INCLUDE_DIR` | MPICH `libpmi` 5.0.0 |
+| `with-pmi2` (default) | `libpmi2` | `PMI2_LIB_DIR`, `PMI2_INCLUDE_DIR` | MPICH `libpmi` 5.0.0 |
 | `with-pmix` (default) | `libpmix` | `PMIX_LIB_DIR`, `PMIX_INCLUDE_DIR` | OpenPMIx 5.0.9 |
 | `enable-lamellar-main` (default) | `libprrte`, `prterun` | `PRRTE_LIB_DIR`, `PRRTE_INCLUDE_DIR`, `PRRTE_BIN_DIR` | PRRTE 3.0.14 |
 | `enable-lamellar-main-srun` (via `srun-launcher`) | None: `srun` is the launcher, and PRRTE is not built or linked | — | — |
@@ -170,10 +172,11 @@ hwloc or need any feature.
 
 ## Full system build of the default launch stack
 
-The default feature set is `with-pmix`, `vendored-pmi`, `enable-lamellar-main`,
-`vendored-libevent`, `vendored-pmix` — the `#[lamellar::main]` PMIx/PRRTE
+The default feature set is `with-pmix`, `with-pmi2`, `vendored-deps` (that is
+`vendored-pmi`, `vendored-libevent` and `vendored-pmix`), `enable-lamellar-main` and
+`enable-on-node-shmem` — the `#[lamellar::main]` PMIx/PRRTE
 launcher, with PMIx/PRRTE/libevent/hwloc vendored. A `system-pmix-launcher` convenience
-alias expands to the same feature set minus the three vendoring features —
+alias expands to the same feature set minus the three vendoring features and `with-pmi2` —
 use it on a cluster with a system-installed, version-matched PMIx/PRRTE
 (and libevent) already on `PKG_CONFIG_PATH` or pointed to via env vars:
 
@@ -202,7 +205,7 @@ feature you want to drop instead of using `system-pmix-launcher`, e.g. keep
 PMIx/PRRTE vendored but link libevent from a system install:
 
 ```toml
-lamellar = { version = "…", default-features = false, features = ["with-pmix", "vendored-pmi", "enable-lamellar-main", "vendored-pmix"] }
+lamellar = { version = "…", default-features = false, features = ["with-pmix", "vendored-pmi", "enable-lamellar-main", "enable-on-node-shmem", "vendored-pmix"] }
 ```
 
 ```bash
@@ -360,8 +363,11 @@ Required, in order, via `DEP_UCC_ROOT`/`DEP_UCX_ROOT`:
 ## Optional accelerators and providers
 
 The vendored UCX and UCC configurations disable CUDA and ROCm. CUDA, ROCm,
-GDRCopy, XPMEM, KNEM, and similar provider libraries are therefore not needed
-for Lamellar's bundled build. They may be required if you point `UCX_DIR`,
+GDRCopy, KNEM, and similar provider libraries are therefore not needed
+for Lamellar's bundled build. XPMEM is separate: the opt-in `enable-xpmem` feature compiles the
+small `lamellar-xpmem-sys` user-space library from source (no XPMEM development package is needed to build), but the XPMEM
+kernel module must be loaded on every node the program runs on; without the feature the on-node path uses POSIX
+shared memory where it fits and memfd otherwise. They may be required if you point `UCX_DIR`,
 `UCC_DIR`, or `OFI_DIR` at a custom system installation built with those
 providers enabled.
 
