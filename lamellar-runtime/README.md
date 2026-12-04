@@ -264,13 +264,13 @@ The default features also build PMIx, PRRTE, libevent and hwloc from source. The
 Lamellar is capable of running on single node workstations as well as distributed HPC systems.
 For a workstation, simply copy the following to the dependency section of you Cargo.toml file:
 
-``` lamellar = "0.9.0" ```
+``` lamellar = "0.9.1" ```
 
 If planning to use within a distributed HPC system copy the following to your Cargo.toml file:
 
-```lamellar = { version = "0.9.0", features = ["enable-libfabric"]}``` # you can also use "enable-ucx", "enable-rofi-c" instead/in addition too
+```lamellar = { version = "0.9.1", features = ["enable-libfabric"]}``` # you can also use "enable-ucx", "enable-rofi-c" instead/in addition too
 
-NOTE: on a Slurm cluster you can skip building PRRTE (the slowest of the bundled builds) with ```lamellar = { version = "0.9.0", default-features = false, features = ["srun-launcher", "enable-libfabric"] }``` — jobs are then launched with `srun`. See [Choosing the launcher](#choosing-the-launcher-prterun-or-srun).
+NOTE: on a Slurm cluster you can skip building PRRTE (the slowest of the bundled builds) with ```lamellar = { version = "0.9.1", default-features = false, features = ["srun-launcher", "enable-libfabric"] }``` — jobs are then launched with `srun`. See [Choosing the launcher](#choosing-the-launcher-prterun-or-srun).
 
 NOTE: as of Lamellar 0.6.1 It is no longer necessary to manually install Libfabric, the build process will now try to automatically build libfabric for you.
 If this process fails, it is still possible to pass in a manual libfabric installation via the OFI_DIR envrionment variable.
