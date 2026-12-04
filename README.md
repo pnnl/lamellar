@@ -19,9 +19,9 @@ It also exposes the concept of remote memory regions, i.e. allocations of memory
 
 This repository is a staging area for various repositories and crates we have developed for use by Lamellar.
 
-The runtime, supporting crates, and benchmark workspace require **Rust 1.100 or
-newer** and use **edition 2024**. The checkout pins Rust **1.100.0** through
-`rust-toolchain.toml`; rustup selects it automatically. The standalone tutorial
+The runtime, supporting crates, and benchmark workspace use **edition 2024**. `lamellar` needs **Rust 1.95 or
+newer** (the supporting crates declare their own, lower, minimums). The checkout pins Rust **1.100.0** for
+development through `rust-toolchain.toml`; rustup selects it automatically. The standalone tutorial
 crates retain their existing editions and pinned Lamellar revisions for now.
 
 For native build prerequisites and backend-specific system dependencies, see

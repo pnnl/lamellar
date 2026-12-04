@@ -3,8 +3,8 @@ Lamellar - Rust HPC runtime
 
 Lamellar is an investigation of the applicability of the Rust systems programming language for HPC as an alternative to C and C++, with a focus on PGAS approaches.
 
-**Minimum supported Rust version: 1.100.** The runtime workspace uses edition
-2024. This checkout pins Rust 1.100.0 in the repository-root
+**Minimum supported Rust version: 1.95.** The runtime workspace uses edition
+2024. This checkout pins Rust 1.100.0 for development in the repository-root
 `rust-toolchain.toml`, which rustup selects automatically.
 
 # Some Nomenclature
@@ -677,7 +677,7 @@ HISTORY
 - version 0.9.1
   - external memory registrations (`try_register_external_shared_mem_region`, used by `lamellar-openshmem` with `SHMEM_SYMMETRIC_VA`) now take part in the runtime collectives on the `ucx`, `ucx-basic`, `libfabric`, `libfabric-basic` and `libfabric-safe-basic` lamellae; before, a reduction, broadcast or all-gather on such a region panicked with "UCC team not initialized" / "No multicast group"
 - version 0.9.0
-  - breaking changes since 0.8: lamellae (backend) and cargo feature names renamed (see the last item), `LamellarWorld::MB_sent` removed, the `Local*Ops` traits are no longer public, several environment variables removed or renamed, edition 2024 with a minimum Rust version of 1.100
+  - breaking changes since 0.8: lamellae (backend) and cargo feature names renamed (see the last item), `LamellarWorld::MB_sent` removed, the `Local*Ops` traits are no longer public, several environment variables removed or renamed, edition 2024 with a minimum Rust version of 1.95
   - new optimized lamellae: `ucx` (per-endpoint remote-completion tracking, several UCX workers per PE), `libfabric` and the single-node `shmem`; the former `ucx`, `libfabric`/`libfabric-sys` and `shmem` backends remain as `ucx-basic`, `libfabric-safe-basic`, `libfabric-basic` and `shmem-dist-emu`
   - new `NetworkAtomicArray`: atomic operations applied by the network device (or by the provider in software) with a per-backend description of which operations are native, emulated, or unsupported (`print_network_atomic_avail`)
   - array collectives (`all_reduce`, `broadcast`, `alltoall`, `gather`, `scatter`, ...) on all backends, and `sum_fast` / `prod_fast` for floating point reductions that may reassociate 
