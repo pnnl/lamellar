@@ -146,7 +146,10 @@ fn install_pmix_help_files(pmix_prefix: &Path, prefix: &Path) {
         return;
     };
     if let Err(e) = std::fs::create_dir_all(&to) {
-        println!("cargo::warning=prrte-src: cannot create {} ({e})", to.display());
+        println!(
+            "cargo::warning=prrte-src: cannot create {} ({e})",
+            to.display()
+        );
         return;
     }
     for entry in entries.flatten() {
@@ -154,7 +157,10 @@ fn install_pmix_help_files(pmix_prefix: &Path, prefix: &Path) {
         let dst = to.join(&name);
         if entry.path().is_file() && !dst.exists() {
             if let Err(e) = std::fs::copy(entry.path(), &dst) {
-                println!("cargo::warning=prrte-src: cannot install {} ({e})", dst.display());
+                println!(
+                    "cargo::warning=prrte-src: cannot install {} ({e})",
+                    dst.display()
+                );
             }
         }
     }

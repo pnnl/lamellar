@@ -1190,7 +1190,16 @@ impl<T: Dist> NetworkAtomicArray<T> {
     pub fn supports_ops(&self, ops: &[&str]) -> bool {
         use crate::array::network_atomic::operations::{LocalOpKind, OpSupport};
         use crate::lamellae::CommInfo;
-        if self.array.inner.data.team.lamellae.comm().atomic_domain().is_cpu_coherent() {
+        if self
+            .array
+            .inner
+            .data
+            .team
+            .lamellae
+            .comm()
+            .atomic_domain()
+            .is_cpu_coherent()
+        {
             return true;
         }
         ops.iter().all(|name| {

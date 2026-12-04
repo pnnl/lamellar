@@ -500,7 +500,7 @@ const DEFAULT_CANONICAL_HEAP_ADDRESS: usize = 0x3000_0000_0000;
 ///
 /// The runtime's own pool is mapped wherever the kernel puts it, per PE, and the shim translates every pointer to an offset
 /// from the local base, so a program never needs equal addresses to be correct. Some programs still compare or ship raw
-/// pointer values (the original C HAMR checks that `shmem_malloc` returned the same pointer on every PE); this makes that
+/// pointer values (some C programs check that `shmem_malloc` returned the same pointer on every PE); this makes that
 /// true, with ASLR and PIE as they are.
 fn canonical_heap_address() -> Option<usize> {
     let v = std::env::var("SHMEM_SYMMETRIC_VA").ok()?;

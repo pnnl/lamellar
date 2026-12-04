@@ -313,7 +313,6 @@ use std::sync::atomic::Ordering;
 /// ```
 pub use lamellar_impl::ArrayOps;
 
-
 /// The prelude contains all the traits and macros that are required to use the array types
 pub mod prelude;
 

@@ -264,9 +264,9 @@ impl UcxWorld {
     pub(crate) fn new() -> Self {
         let my_pmi = crate::pmi_session::get()
             .map_err(|e| {
-                    eprintln!("Error initializing PMI: {:?}", e);
-                    FabricError::InitError(1)
-                })
+                eprintln!("Error initializing PMI: {:?}", e);
+                FabricError::InitError(1)
+            })
             .unwrap();
         let context = Context::new(my_pmi.clone()).unwrap();
         let num_workers = config()

@@ -20,15 +20,15 @@
 //   LAMELLAR_SLURM_PARTITION   salloc partition, passed as `-p <value>` (unset: the cluster's default)
 //   LAMELLAR_SLURM_EXCLUDE     nodes to avoid, passed as `--exclude=<value>` (unset: none)
 //   LAMELLAR_RESULTS_DIR       base directory for results (default `lamellar_results` in the working directory)
-use cmd_lib::*;
 use clap::{Parser, ValueEnum};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use cmd_lib::*;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::collections::{BTreeMap, HashSet};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, ErrorKind, Write};
-use std::process::Command;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -42,10 +42,15 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 fn site_slurm_args() -> Vec<String> {
     let mut a = Vec::new();
     if let Ok(p) = env::var("LAMELLAR_SLURM_PARTITION") {
-        if !p.is_empty() { a.push("-p".to_string()); a.push(p); }
+        if !p.is_empty() {
+            a.push("-p".to_string());
+            a.push(p);
+        }
     }
     if let Ok(x) = env::var("LAMELLAR_SLURM_EXCLUDE") {
-        if !x.is_empty() { a.push(format!("--exclude={x}")); }
+        if !x.is_empty() {
+            a.push(format!("--exclude={x}"));
+        }
     }
     a
 }
@@ -146,11 +151,17 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<T> {
 /// warning to stdout instead of failing if the append itself fails.
 fn append_diag(path: &Path, context: &str, msg: &str) {
     let result = (|| -> std::io::Result<()> {
-        let mut f = fs::OpenOptions::new().create(true).append(true).open(path)?;
+        let mut f = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)?;
         writeln!(f, "{}", msg)
     })();
     if let Err(e) = result {
-        println!("warning: failed to write launcher diagnostics for {}: {}", context, e);
+        println!(
+            "warning: failed to write launcher diagnostics for {}: {}",
+            context, e
+        );
     }
 }
 
@@ -161,7 +172,6 @@ const MAX_THREADS: u32 = 64;
 const BANDWIDTH_SHARDS: usize = 4;
 const MIN_TIMEOUT_SECONDS: u64 = 30;
 const MAX_TIMEOUT_SECONDS: u64 = 15 * 60;
-
 
 const LAMELLAR_WORLD_TIME_MARKER: &str = "[LAMELLAR_MAIN] world build time:";
 const APPLICATION_TIME_MARKER: &str = "[LAMELLAR_MAIN] application time:";
@@ -240,7 +250,11 @@ fn build(levels: &[usize], seed: u64) -> Vec<Vec<usize>> {
         // Horizontal: assign new column in each existing row greedily.
         for row in rows.iter_mut() {
             let best = (0..levels[p])
-                .max_by_key(|&nv| (0..p).filter(|&c| uncovered.contains(&(c, row[c], nv))).count())
+                .max_by_key(|&nv| {
+                    (0..p)
+                        .filter(|&c| uncovered.contains(&(c, row[c], nv)))
+                        .count()
+                })
                 .unwrap();
             row.push(best);
             for c in 0..p {
@@ -281,8 +295,6 @@ pub fn covering_array_t1(levels: &[usize]) -> Vec<Vec<usize>> {
         .map(|i| levels.iter().map(|&v| i % v).collect())
         .collect()
 }
-
-
 
 // ---------------------------------------------------------------------------
 
@@ -345,9 +357,15 @@ impl NodeConfig {
     // is unaffected; only shard>0 (the extra bandwidth shards) gets a suffix.
     fn dirname(&self) -> String {
         if self.shard == 0 {
-            format!("n{}_p{}_t{}", self.nodes, self.pes_per_node, self.threads_per_pe)
+            format!(
+                "n{}_p{}_t{}",
+                self.nodes, self.pes_per_node, self.threads_per_pe
+            )
         } else {
-            format!("n{}_p{}_t{}_s{}", self.nodes, self.pes_per_node, self.threads_per_pe, self.shard)
+            format!(
+                "n{}_p{}_t{}_s{}",
+                self.nodes, self.pes_per_node, self.threads_per_pe, self.shard
+            )
         }
     }
 }
@@ -403,7 +421,11 @@ impl Examples {
             if plan_path.exists() {
                 RunPlan::read_from(&plan_path)?
             } else {
-                return Err(format!("resume requested but run plan not found: {}", plan_path.display()).into());
+                return Err(format!(
+                    "resume requested but run plan not found: {}",
+                    plan_path.display()
+                )
+                .into());
             }
         } else {
             let base_seed = args.seed.unwrap_or_else(|| {
@@ -426,7 +448,12 @@ impl Examples {
                 .file_name()
                 .ok_or_else(|| format!("invalid examples subdirectory: {}", sub_dir.display()))?
                 .to_str()
-                .ok_or_else(|| format!("examples subdirectory name is not valid UTF-8: {}", sub_dir.display()))?;
+                .ok_or_else(|| {
+                    format!(
+                        "examples subdirectory name is not valid UTF-8: {}",
+                        sub_dir.display()
+                    )
+                })?;
 
             // The "bandwidths" group uses a dedicated node config; everything
             // else fans out across all node configs.
@@ -449,7 +476,8 @@ impl Examples {
                 continue;
             }
             let grouped_configs = if args.resume {
-                let mut merged: BTreeMap<NodeConfig, BTreeMap<String, Vec<RunConfig>>> = BTreeMap::new();
+                let mut merged: BTreeMap<NodeConfig, BTreeMap<String, Vec<RunConfig>>> =
+                    BTreeMap::new();
                 let mut missing_configs: Vec<NodeConfig> = Vec::new();
 
                 for config in configs {
@@ -464,11 +492,7 @@ impl Examples {
                     }
 
                     let payload = WorkerPayload::read_from(&payload_path)?;
-                    let grouped = Self::gen_configs_from_payload(
-                        &example_names,
-                        &payload,
-                        config,
-                    )?;
+                    let grouped = Self::gen_configs_from_payload(&example_names, &payload, config)?;
 
                     for (node_cfg, by_example) in grouped {
                         let entry = merged.entry(node_cfg).or_default();
@@ -483,7 +507,13 @@ impl Examples {
                 // interrupted before reaching it) — backfill it with a fresh
                 // covering array instead of silently dropping it.
                 if !missing_configs.is_empty() {
-                    let grouped = Self::gen_configs(&example_names, &missing_configs, &base_params, &base_args.coverage, next_seed);
+                    let grouped = Self::gen_configs(
+                        &example_names,
+                        &missing_configs,
+                        &base_params,
+                        &base_args.coverage,
+                        next_seed,
+                    );
                     next_seed = next_seed.wrapping_add(1);
                     for (node_cfg, by_example) in grouped {
                         merged.entry(node_cfg).or_default().extend(by_example);
@@ -492,7 +522,13 @@ impl Examples {
 
                 merged
             } else {
-                let grouped = Self::gen_configs(&example_names, configs, &base_params, &base_args.coverage, next_seed);
+                let grouped = Self::gen_configs(
+                    &example_names,
+                    configs,
+                    &base_params,
+                    &base_args.coverage,
+                    next_seed,
+                );
                 next_seed = next_seed.wrapping_add(1);
                 grouped
             };
@@ -530,7 +566,10 @@ impl Examples {
         seed: u64,
     ) -> BTreeMap<NodeConfig, BTreeMap<String, Vec<RunConfig>>> {
         fn allows_multi_node(lamellae: &Lamellae) -> bool {
-            !matches!(lamellae, Lamellae::Local | Lamellae::ShmemDistEmu | Lamellae::Shmem)
+            !matches!(
+                lamellae,
+                Lamellae::Local | Lamellae::ShmemDistEmu | Lamellae::Shmem
+            )
         }
 
         // Examples whose logic assumes more than one PE will exist (e.g. they
@@ -642,7 +681,11 @@ impl Examples {
             // completion is tracked in a RunConfig-keyed map, a duplicate
             // here would make total_configs overcount and `is_complete()`
             // unreachable, so drop repeats rather than pushing them.
-            let run_list = configs.entry(node_cfg).or_default().entry(name).or_default();
+            let run_list = configs
+                .entry(node_cfg)
+                .or_default()
+                .entry(name)
+                .or_default();
             if !run_list.contains(&run_config) {
                 run_list.push(run_config);
             }
@@ -720,9 +763,11 @@ impl Examples {
                 Self::remove_existing_path(&output_results_dir)?;
             } else {
                 let timestamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string();
-                let archived_real = self
-                    .output_dir
-                    .join(format!("{}_{}", results_name.to_string_lossy(), timestamp));
+                let archived_real = self.output_dir.join(format!(
+                    "{}_{}",
+                    results_name.to_string_lossy(),
+                    timestamp
+                ));
                 fs::rename(&output_results_dir, &archived_real)?;
 
                 let archived_root = env::current_dir()?
@@ -766,7 +811,7 @@ impl Examples {
         match fs::symlink_metadata(path) {
             Ok(m) if m.file_type().is_dir() => fs::remove_dir_all(path)?,
             Ok(_) => fs::remove_file(path)?, // regular file or symlink
-            Err(_) => {}                      // didn't exist
+            Err(_) => {}                     // didn't exist
         }
         Ok(())
     }
@@ -975,7 +1020,6 @@ impl ExampleAllocationGroup {
         Ok(names)
     }
 
-
     fn slurm_job_name(&self) -> String {
         format!("lamellar_{}_{}", self.name, self.node_config.dirname())
     }
@@ -998,10 +1042,18 @@ impl ExampleAllocationGroup {
             .ok_or("allocation results_dir must have a parent group dir")?;
         let salloc_log_path = group_dir.join(format!("{}.log", alloc_dir_name.to_string_lossy()));
         let stdout_file = fs::File::create(&salloc_log_path).map_err(|e| {
-            format!("failed to create salloc log {}: {}", salloc_log_path.display(), e)
+            format!(
+                "failed to create salloc log {}: {}",
+                salloc_log_path.display(),
+                e
+            )
         })?;
         let stderr_file = stdout_file.try_clone().map_err(|e| {
-            format!("failed to clone salloc log handle {}: {}", salloc_log_path.display(), e)
+            format!(
+                "failed to clone salloc log handle {}: {}",
+                salloc_log_path.display(),
+                e
+            )
         })?;
 
         let child = Command::new("salloc")
@@ -1020,7 +1072,13 @@ impl ExampleAllocationGroup {
             .stdout(stdout_file)
             .stderr(stderr_file)
             .spawn()
-            .map_err(|e| format!("salloc failed to spawn for {}: {}", self.results_dir.display(), e))?;
+            .map_err(|e| {
+                format!(
+                    "salloc failed to spawn for {}: {}",
+                    self.results_dir.display(),
+                    e
+                )
+            })?;
         Ok(child)
     }
 
@@ -1090,8 +1148,10 @@ impl ExampleConfig {
         node_config: NodeConfig,
         run_configs: Vec<RunConfig>,
     ) -> Self {
-
-        let run_results = run_configs.iter().map(|rc| (rc.clone(), Vec::new())).collect::<BTreeMap<_, _>>();
+        let run_results = run_configs
+            .iter()
+            .map(|rc| (rc.clone(), Vec::new()))
+            .collect::<BTreeMap<_, _>>();
         Self {
             name: name.to_string(),
             bin_path,
@@ -1134,7 +1194,7 @@ impl ExampleConfig {
         num.parse::<f64>().ok().map(|v| v * scale)
     }
 
-    fn get_time_if_finished(&self,  run_config: &RunConfig, marker: &str) -> Option<f64> {
+    fn get_time_if_finished(&self, run_config: &RunConfig, marker: &str) -> Option<f64> {
         let file = self.file_path(run_config);
         if let Ok(file) = fs::File::open(file) {
             let reader = std::io::BufReader::new(file);
@@ -1151,8 +1211,12 @@ impl ExampleConfig {
 
     fn execute(&mut self) -> Result<()> {
         for run_config in self.run_configs.clone() {
-            if let Some(world_time) = self.get_time_if_finished(&run_config, LAMELLAR_WORLD_TIME_MARKER) {
-                if let Some(completion_time) = self.get_time_if_finished(&run_config, APPLICATION_TIME_MARKER) {
+            if let Some(world_time) =
+                self.get_time_if_finished(&run_config, LAMELLAR_WORLD_TIME_MARKER)
+            {
+                if let Some(completion_time) =
+                    self.get_time_if_finished(&run_config, APPLICATION_TIME_MARKER)
+                {
                     println!(
                         "Example {} with config {} already completed in {} seconds, world time: {}.",
                         self.name,
@@ -1160,7 +1224,10 @@ impl ExampleConfig {
                         completion_time,
                         world_time
                     );
-                    self.run_results.entry(run_config.clone()).or_default().push(Some(completion_time));
+                    self.run_results
+                        .entry(run_config.clone())
+                        .or_default()
+                        .push(Some(completion_time));
                     continue;
                 }
             }
@@ -1176,7 +1243,12 @@ impl ExampleConfig {
     fn expected_time_for_config(&self, run_config: &RunConfig) -> Option<f64> {
         self.run_results
             .get(run_config)
-            .and_then(|times| times.iter().filter_map(|&t| t).max_by(|a, b| a.partial_cmp(b).unwrap()))
+            .and_then(|times| {
+                times
+                    .iter()
+                    .filter_map(|&t| t)
+                    .max_by(|a, b| a.partial_cmp(b).unwrap())
+            })
             .or_else(|| {
                 self.run_results
                     .values()
@@ -1201,7 +1273,11 @@ impl ExampleConfig {
         // am_group_bw_get sweeps 27 transfer sizes of 262144 AMs each. With the batched command queue every AM costs
         // about 24 us (1 us with the other queues), so a run takes 160 s or more, but the estimate above comes from the
         // fast configs in its group and kills the slow ones at 30 s. Give it the whole per-config ceiling.
-        let base = if self.name == "am_group_bw_get" { max_timeout } else { base };
+        let base = if self.name == "am_group_bw_get" {
+            max_timeout
+        } else {
+            base
+        };
         match run_config.executor {
             Executor::SingleThread => (base * 10).min(max_timeout),
             // The estimate for a config with no history is the slowest of the other configs in its group, i.e. other
@@ -1212,7 +1288,7 @@ impl ExampleConfig {
         }
     }
 
-    fn wait_with_timeout(&self, mut child: FunChildren, timeout_seconds: u64) -> CmdResult{
+    fn wait_with_timeout(&self, mut child: FunChildren, timeout_seconds: u64) -> CmdResult {
         let pids = child.pids();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
@@ -1225,16 +1301,10 @@ impl ExampleConfig {
                 for pid in &pids {
                     let _ = Command::new("kill").arg("-9").arg(pid.to_string()).status();
                 }
-                Err(
-                    std::io::Error::new(
-                        ErrorKind::Other,
-                        format!(
-                            "error {:?} killed (pids: {:?})",
-                            err,
-                            pids
-                        ),
-                    )
-                )
+                Err(std::io::Error::new(
+                    ErrorKind::Other,
+                    format!("error {:?} killed (pids: {:?})", err, pids),
+                ))
             }
         }
     }
@@ -1273,12 +1343,14 @@ impl ExampleConfig {
                 run_config.file_tag(),
                 bin_path.display()
             );
-            self.run_results.entry(run_config.clone()).or_default().push(None);
+            self.run_results
+                .entry(run_config.clone())
+                .or_default()
+                .push(None);
             return;
         }
-        
 
-        while attempt < 2{
+        while attempt < 2 {
             let deadlock_warning_seconds = timeout_seconds - 10;
             let kill_timeout_seconds = timeout_seconds + 10;
             let timer = std::time::Instant::now();
@@ -1300,8 +1372,12 @@ impl ExampleConfig {
             };
             let elapsed = timer.elapsed().as_secs();
             let finish_timestamp = chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string();
-            if let Some(world_time) = self.get_time_if_finished(run_config, LAMELLAR_WORLD_TIME_MARKER) {
-                if let Some(completion_time) = self.get_time_if_finished(run_config, APPLICATION_TIME_MARKER) {
+            if let Some(world_time) =
+                self.get_time_if_finished(run_config, LAMELLAR_WORLD_TIME_MARKER)
+            {
+                if let Some(completion_time) =
+                    self.get_time_if_finished(run_config, APPLICATION_TIME_MARKER)
+                {
                     println!(
                         "Example {} with config {} completed in {} seconds (world time: {}) at {}.",
                         self.name,
@@ -1310,7 +1386,10 @@ impl ExampleConfig {
                         world_time,
                         finish_timestamp
                     );
-                    self.run_results.entry(run_config.clone()).or_default().push(Some(completion_time));
+                    self.run_results
+                        .entry(run_config.clone())
+                        .or_default()
+                        .push(Some(completion_time));
                     return;
                 }
             }
@@ -1328,10 +1407,17 @@ impl ExampleConfig {
                         "Example {} with config {} ended as documented ({}) at {}.",
                         self.name,
                         run_config.file_tag(),
-                        if unsupported { "unsupported on this backend" } else { "expected panic" },
+                        if unsupported {
+                            "unsupported on this backend"
+                        } else {
+                            "expected panic"
+                        },
                         finish_timestamp
                     );
-                    self.run_results.entry(run_config.clone()).or_default().push(Some(elapsed as f64));
+                    self.run_results
+                        .entry(run_config.clone())
+                        .or_default()
+                        .push(Some(elapsed as f64));
                     return;
                 }
             }
@@ -1377,7 +1463,10 @@ impl ExampleConfig {
                 srun pkill -9 $bin_path 2>&1;
             };
             std::thread::sleep(std::time::Duration::from_secs(5));
-            if let Err(e) = fs::rename(&result_file, &result_file.with_extension(format!("attempt{}", attempt))) {
+            if let Err(e) = fs::rename(
+                &result_file,
+                &result_file.with_extension(format!("attempt{}", attempt)),
+            ) {
                 println!(
                     "warning: failed to archive attempt output for {} ({}): {}",
                     self.name,
@@ -1391,7 +1480,10 @@ impl ExampleConfig {
             self.name,
             run_config.file_tag()
         );
-        self.run_results.entry(run_config.clone()).or_default().push(None);
+        self.run_results
+            .entry(run_config.clone())
+            .or_default()
+            .push(None);
     }
 
     fn result_file_for(&self, run_config: &RunConfig) -> PathBuf {
@@ -1426,7 +1518,11 @@ impl ExampleConfig {
     fn completed_entries(&self) -> Vec<WorkerConfigTime> {
         let mut completed = Vec::new();
         for (run_config, times) in &self.run_results {
-            if let Some(completion_time) = times.iter().filter_map(|&t| t).max_by(|a, b| a.partial_cmp(b).unwrap()) {
+            if let Some(completion_time) = times
+                .iter()
+                .filter_map(|&t| t)
+                .max_by(|a, b| a.partial_cmp(b).unwrap())
+            {
                 completed.push(WorkerConfigTime {
                     example: self.name.clone(),
                     config: run_config.file_tag(),
@@ -1507,8 +1603,12 @@ struct CliArgs {
 /// The `version` of the `[package]` table of `./Cargo.toml` (the driver runs from the crate directory).
 fn cargo_package_version() -> Result<String> {
     let manifest = env::current_dir()?.join("Cargo.toml");
-    let text = fs::read_to_string(&manifest)
-        .map_err(|e| format!("cannot read {} to find the version: {e}", manifest.display()))?;
+    let text = fs::read_to_string(&manifest).map_err(|e| {
+        format!(
+            "cannot read {} to find the version: {e}",
+            manifest.display()
+        )
+    })?;
     let mut in_package = false;
     for line in text.lines() {
         let line = line.trim();
@@ -1527,7 +1627,11 @@ fn cargo_package_version() -> Result<String> {
             }
         }
     }
-    Err(format!("no `version` in the [package] table of {}", manifest.display()).into())
+    Err(format!(
+        "no `version` in the [package] table of {}",
+        manifest.display()
+    )
+    .into())
 }
 
 impl CliArgs {
@@ -1540,7 +1644,9 @@ impl CliArgs {
         }
 
         let output_dir = self.output_dir_base.get_or_insert_with(|| {
-            PathBuf::from(env::var("LAMELLAR_RESULTS_DIR").unwrap_or_else(|_| "lamellar_results".into()))
+            PathBuf::from(
+                env::var("LAMELLAR_RESULTS_DIR").unwrap_or_else(|_| "lamellar_results".into()),
+            )
         });
         if !output_dir.is_absolute() {
             *output_dir = env::current_dir()?.join(&*output_dir);
@@ -1564,8 +1670,6 @@ impl CliArgs {
         Ok(self)
     }
 }
-
-
 
 fn ask_for_confirmation(prompt: &str) -> Result<bool> {
     print!("{} [y/N]: ", prompt);
@@ -1627,7 +1731,10 @@ fn clear_archive_with_confirm(args: &CliArgs) -> Result<()> {
         let entry = entry?;
         let path = entry.path();
         let name = entry.file_name();
-        if name.to_string_lossy().starts_with(&format!("{}_", results_name)) {
+        if name
+            .to_string_lossy()
+            .starts_with(&format!("{}_", results_name))
+        {
             Examples::remove_existing_path(&path)?;
         }
     }
@@ -1636,13 +1743,14 @@ fn clear_archive_with_confirm(args: &CliArgs) -> Result<()> {
     Ok(())
 }
 
-
-
 fn main() -> Result<()> {
     let parsed = CliArgs::parse();
 
     if let Some(payload_path) = parsed.worker_payload.as_ref() {
-        println!("Running in worker mode with payload: {}", payload_path.display());
+        println!(
+            "Running in worker mode with payload: {}",
+            payload_path.display()
+        );
         worker_from_payload(payload_path)?;
         return Ok(());
     }
@@ -1667,10 +1775,42 @@ fn main() -> Result<()> {
 
 fn default_configs() -> (Vec<NodeConfig>, Vec<NodeConfig>) {
     let node_configs = vec![
-        NodeConfig { nodes: 1, pes_per_node: 8, threads_per_pe: 8, heap_size: 8 * GB, time: 180, max_timeout_secs: MAX_TIMEOUT_SECONDS, shard: 0 },
-        NodeConfig { nodes: 2, pes_per_node: 4, threads_per_pe: 16, heap_size: 8 * GB, time: 180, max_timeout_secs: MAX_TIMEOUT_SECONDS, shard: 0 },
-        NodeConfig { nodes: 8, pes_per_node: 2, threads_per_pe: 32, heap_size: 8 * GB, time: 180, max_timeout_secs: MAX_TIMEOUT_SECONDS, shard: 0 },
-        NodeConfig { nodes: 16, pes_per_node: 1, threads_per_pe: 64, heap_size: 8 * GB, time: 180, max_timeout_secs: MAX_TIMEOUT_SECONDS, shard: 0 },
+        NodeConfig {
+            nodes: 1,
+            pes_per_node: 8,
+            threads_per_pe: 8,
+            heap_size: 8 * GB,
+            time: 180,
+            max_timeout_secs: MAX_TIMEOUT_SECONDS,
+            shard: 0,
+        },
+        NodeConfig {
+            nodes: 2,
+            pes_per_node: 4,
+            threads_per_pe: 16,
+            heap_size: 8 * GB,
+            time: 180,
+            max_timeout_secs: MAX_TIMEOUT_SECONDS,
+            shard: 0,
+        },
+        NodeConfig {
+            nodes: 8,
+            pes_per_node: 2,
+            threads_per_pe: 32,
+            heap_size: 8 * GB,
+            time: 180,
+            max_timeout_secs: MAX_TIMEOUT_SECONDS,
+            shard: 0,
+        },
+        NodeConfig {
+            nodes: 16,
+            pes_per_node: 1,
+            threads_per_pe: 64,
+            heap_size: 8 * GB,
+            time: 180,
+            max_timeout_secs: MAX_TIMEOUT_SECONDS,
+            shard: 0,
+        },
     ];
     // 4 identical-shape 2-node configs, distinguished only by `shard`, so the
     // covering-array node-column balancing (see covering_array_t2's comment)
@@ -1679,12 +1819,24 @@ fn default_configs() -> (Vec<NodeConfig>, Vec<NodeConfig>) {
     // bandwidth examples that hang shouldn't be allowed to eat the whole
     // allocation's wall-clock budget.
     let bw_configs = (0..BANDWIDTH_SHARDS)
-        .map(|shard| NodeConfig { nodes: 2, pes_per_node: 1, threads_per_pe: 4, heap_size: 8 * GB, time: 180, max_timeout_secs: 600, shard })
+        .map(|shard| NodeConfig {
+            nodes: 2,
+            pes_per_node: 1,
+            threads_per_pe: 4,
+            heap_size: 8 * GB,
+            time: 180,
+            max_timeout_secs: 600,
+            shard,
+        })
         .collect();
     (node_configs, bw_configs)
 }
 
-fn push_unfinished(unfinished_entries: &mut Vec<String>, label: &str, planned: impl IntoIterator<Item = String>) {
+fn push_unfinished(
+    unfinished_entries: &mut Vec<String>,
+    label: &str,
+    planned: impl IntoIterator<Item = String>,
+) {
     let mut planned_sorted: Vec<_> = planned.into_iter().collect();
     planned_sorted.sort();
     for entry in planned_sorted {
@@ -1739,8 +1891,15 @@ fn print_run_report(args: &CliArgs) -> Result<()> {
 
             let label = format!(
                 "{} n{}_p{}_t{}{}",
-                payload.group_name, payload.nodes, payload.pes_per_node, payload.threads_per_pe,
-                if payload.shard == 0 { String::new() } else { format!("_s{}", payload.shard) }
+                payload.group_name,
+                payload.nodes,
+                payload.pes_per_node,
+                payload.threads_per_pe,
+                if payload.shard == 0 {
+                    String::new()
+                } else {
+                    format!("_s{}", payload.shard)
+                }
             );
             let planned_entries: HashSet<String> = payload
                 .ca_examples
@@ -1774,7 +1933,8 @@ fn print_run_report(args: &CliArgs) -> Result<()> {
                         .iter()
                         .map(|completed| format!("{} [{}]", completed.example, completed.config))
                         .collect();
-                    let failed_set: HashSet<String> = status.failed_examples.iter().cloned().collect();
+                    let failed_set: HashSet<String> =
+                        status.failed_examples.iter().cloned().collect();
 
                     let succeeded = planned_entries
                         .iter()
@@ -1788,7 +1948,9 @@ fn print_run_report(args: &CliArgs) -> Result<()> {
 
                     let unfinished = planned_entries
                         .iter()
-                        .filter(|entry| !succeeded_set.contains(*entry) && !failed_set.contains(*entry))
+                        .filter(|entry| {
+                            !succeeded_set.contains(*entry) && !failed_set.contains(*entry)
+                        })
                         .cloned();
                     push_unfinished(&mut unfinished_entries, &label, unfinished);
                 }
@@ -1913,23 +2075,26 @@ fn count_missing_binary_failures(failed_examples: &[String]) -> usize {
         .count()
 }
 
-fn pending_workers(worker_targets: &mut [WorkerTarget]) -> (usize,Vec<(String,String)>) {
+fn pending_workers(worker_targets: &mut [WorkerTarget]) -> (usize, Vec<(String, String)>) {
     let mut count = 0;
     let mut statuses = Vec::new();
     for worker in worker_targets.iter_mut() {
         let still_running = if let Some(child) = worker.child.as_mut() {
             match child.try_wait() {
                 Ok(Some(_)) => {
-                    statuses.push((worker.label.clone(),  "finished".to_string()));
+                    statuses.push((worker.label.clone(), "finished".to_string()));
                     false // exited
                 }
                 _ => {
-                    statuses.push((worker.label.clone(),  "running".to_string()));
-                    true            // still running or error
+                    statuses.push((worker.label.clone(), "running".to_string()));
+                    true // still running or error
                 }
             }
         } else {
-            statuses.push((worker.label.clone(),  format!("no child, path exists: {}", worker.status_path.exists())));
+            statuses.push((
+                worker.label.clone(),
+                format!("no child, path exists: {}", worker.status_path.exists()),
+            ));
             !worker.status_path.exists()
         };
         if still_running {
@@ -1939,11 +2104,15 @@ fn pending_workers(worker_targets: &mut [WorkerTarget]) -> (usize,Vec<(String,St
     (count, statuses)
 }
 
-fn wait_for_submission_slot(worker_targets: &mut [WorkerTarget], queue_limit: usize, poll_secs: u64) {
+fn wait_for_submission_slot(
+    worker_targets: &mut [WorkerTarget],
+    queue_limit: usize,
+    poll_secs: u64,
+) {
     let sleep_secs = poll_secs.max(1);
     let mut last_notice: Option<std::time::Instant> = None;
     loop {
-         let (pending,statuses) =pending_workers(worker_targets);
+        let (pending, statuses) = pending_workers(worker_targets);
         if pending < queue_limit {
             break;
         }
@@ -2011,8 +2180,7 @@ fn launcher(args: &CliArgs) -> Result<()> {
                         if worker_status.is_complete() {
                             println!(
                                 "Skipping allocation {}: already completed {} configs.",
-                                label,
-                                worker_status.total_configs
+                                label, worker_status.total_configs
                             );
                             summary_targets.push(summary_target);
                             continue;
@@ -2042,7 +2210,11 @@ fn launcher(args: &CliArgs) -> Result<()> {
                         planned_configs,
                     });
                 } else {
-                    wait_for_submission_slot(&mut submission_targets, queue_limit, launch_args.queue_sleep_secs);
+                    wait_for_submission_slot(
+                        &mut submission_targets,
+                        queue_limit,
+                        launch_args.queue_sleep_secs,
+                    );
                     let child = group.allocate_and_spawn_worker()?;
                     submission_targets.push(WorkerTarget {
                         label,
@@ -2063,7 +2235,10 @@ fn launcher(args: &CliArgs) -> Result<()> {
                 match child.try_wait() {
                     Ok(Some(_)) => {}
                     _ => {
-                        eprintln!("Submission failed; killing in-flight worker {}", worker.label);
+                        eprintln!(
+                            "Submission failed; killing in-flight worker {}",
+                            worker.label
+                        );
                         let _ = child.kill();
                         let _ = child.wait();
                     }
@@ -2081,22 +2256,26 @@ fn launcher(args: &CliArgs) -> Result<()> {
             if let Some(child) = worker.child.as_mut() {
                 let status = child.wait()?;
                 if !status.success() {
-                    process_failures.push(format!("{}: worker exited with {}", worker.label, status));
+                    process_failures
+                        .push(format!("{}: worker exited with {}", worker.label, status));
                 }
             }
         }
     } else {
         let mut timer = std::time::Instant::now();
         loop {
-            let (pending,statuses) = pending_workers(&mut submission_targets);
+            let (pending, statuses) = pending_workers(&mut submission_targets);
             if pending == 0 {
                 break;
             }
             if timer.elapsed().as_secs() > 60 {
-                println!("Waiting for {} workers to finish statuses {:?}...", pending, statuses);
+                println!(
+                    "Waiting for {} workers to finish statuses {:?}...",
+                    pending, statuses
+                );
                 timer = std::time::Instant::now();
             }
-            
+
             thread::sleep(Duration::from_secs(launch_args.queue_sleep_secs.max(1)));
         }
 
@@ -2119,11 +2298,13 @@ fn launcher(args: &CliArgs) -> Result<()> {
                             .map(|s| !s.failed_examples.is_empty())
                             .unwrap_or(false);
                         if !already_explained {
-                            process_failures.push(format!("{}: salloc exited with {}", worker.label, status));
+                            process_failures
+                                .push(format!("{}: salloc exited with {}", worker.label, status));
                         }
                     }
                     Err(e) => {
-                        process_failures.push(format!("{}: salloc wait error: {}", worker.label, e));
+                        process_failures
+                            .push(format!("{}: salloc wait error: {}", worker.label, e));
                     }
                     _ => {}
                 }
@@ -2184,7 +2365,11 @@ fn worker_from_payload(payload_path: &Path) -> Result<()> {
         .ok_or_else(|| {
             format!(
                 "no default NodeConfig matches payload {} n{}_p{}_t{}_s{}",
-                payload.group_name, payload.nodes, payload.pes_per_node, payload.threads_per_pe, payload.shard
+                payload.group_name,
+                payload.nodes,
+                payload.pes_per_node,
+                payload.threads_per_pe,
+                payload.shard
             )
         })?;
 
@@ -2224,8 +2409,12 @@ fn worker_from_payload(payload_path: &Path) -> Result<()> {
                 worker_status.write_to(&status_path)?;
                 continue;
             }
-            worker_status.completed_configs.extend(example.completed_entries());
-            worker_status.failed_examples.extend(example.failed_entries());
+            worker_status
+                .completed_configs
+                .extend(example.completed_entries());
+            worker_status
+                .failed_examples
+                .extend(example.failed_entries());
             // Written after every example (not just once at the end of the
             // loop) so a worker that's killed partway through a group
             // (salloc --time expiry, a later hung example, etc.) still leaves

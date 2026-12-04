@@ -124,7 +124,7 @@ fn main() {
                     b_block_col.copy_from_slice(col.as_slice());
                 }
                 let b_block_vec = Arc::new(b_block_vec); //we will be sharing this submatrix in multiple tasks
-                
+
                 //--------------
 
                 for i_blk in 0..m_blks_pe {

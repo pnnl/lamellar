@@ -14,9 +14,10 @@ pub use crate::array::network_atomic::{NetworkAtomicArray, NetworkAtomicArrayHan
 pub use crate::array::operations::{
     AccessOps, ArithmeticOps, ArrayOps as _ArrayOps, BitWiseOps, CompareExchangeEpsilonOps,
     CompareExchangeOps, ElementArithmeticOps, ElementBitWiseOps, ElementCompareEqOps,
-    ElementComparePartialEqOps, ElementMinMaxOps, ElementOps, ElementShiftOps, MinMaxOps, OpInput, ReadOnlyOps, ShiftOps,
-    UnsafeAccessOps, UnsafeArithmeticOps, UnsafeBitWiseOps, UnsafeCompareExchangeEpsilonOps,
-    UnsafeCompareExchangeOps, UnsafeMinMaxOps, UnsafeReadOnlyOps, UnsafeShiftOps,
+    ElementComparePartialEqOps, ElementMinMaxOps, ElementOps, ElementShiftOps, MinMaxOps, OpInput,
+    ReadOnlyOps, ShiftOps, UnsafeAccessOps, UnsafeArithmeticOps, UnsafeBitWiseOps,
+    UnsafeCompareExchangeEpsilonOps, UnsafeCompareExchangeOps, UnsafeMinMaxOps, UnsafeReadOnlyOps,
+    UnsafeShiftOps,
 };
 pub use crate::array::r#unsafe::{UnsafeArray, UnsafeArrayHandle};
 // pub use crate::array::rdma::private::Sealed;

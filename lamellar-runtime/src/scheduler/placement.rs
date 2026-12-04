@@ -23,7 +23,8 @@ use core_affinity::CoreId;
 use std::sync::OnceLock;
 
 static NODE_PES: OnceLock<Vec<usize>> = OnceLock::new();
-static SINGLE_NODE_BACKEND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SINGLE_NODE_BACKEND: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 /// The backend keeps every PE on one node and has no network adapter, so the NIC-aware default placement does not apply.
 pub(crate) fn record_single_node_backend() {
@@ -109,11 +110,17 @@ pub(crate) fn record_node_pes_from_slurm() -> Option<usize> {
 
 /// Whether this process is a task of a multi-task `srun` step (see `hpc_launch::in_slurm_step`).
 fn hpc_launch_in_slurm_step() -> bool {
-    #[cfg(any(feature = "enable-lamellar-main", feature = "enable-lamellar-main-srun"))]
+    #[cfg(any(
+        feature = "enable-lamellar-main",
+        feature = "enable-lamellar-main-srun"
+    ))]
     {
         crate::in_slurm_step()
     }
-    #[cfg(not(any(feature = "enable-lamellar-main", feature = "enable-lamellar-main-srun")))]
+    #[cfg(not(any(
+        feature = "enable-lamellar-main",
+        feature = "enable-lamellar-main-srun"
+    )))]
     {
         std::env::var_os("SLURM_STEP_ID").is_some()
             && std::env::var("SLURM_NTASKS")
@@ -207,7 +214,8 @@ fn nic_near_mode() -> Option<NicNear> {
         Ok("rotate") => Some(NicNear::Rotate),
         Ok("0") | Ok("false") | Ok("off") | Ok("no") | Ok("none") => None,
         // unset: the default, `rotate`, on the backends that have a network adapter to be near
-        _ => (!SINGLE_NODE_BACKEND.load(std::sync::atomic::Ordering::Relaxed)).then_some(NicNear::Rotate),
+        _ => (!SINGLE_NODE_BACKEND.load(std::sync::atomic::Ordering::Relaxed))
+            .then_some(NicNear::Rotate),
     }
 }
 
@@ -226,7 +234,9 @@ pub(crate) fn rotate_to_domain(allowed: &[usize], first_domain: &[usize]) -> Vec
 /// The allowed cores in node order, rotated to start at the adapter's own NUMA domain. `None` when the topology cannot be read.
 fn cores_rotated_to_nic(allowed: &[usize]) -> Option<Vec<usize>> {
     let nic = nic_numa_node()?;
-    let domain = parse_cpulist(&read_sys(&format!("/sys/devices/system/node/node{nic}/cpulist"))?);
+    let domain = parse_cpulist(&read_sys(&format!(
+        "/sys/devices/system/node/node{nic}/cpulist"
+    ))?);
     (!domain.is_empty()).then(|| rotate_to_domain(allowed, &domain))
 }
 
@@ -754,14 +764,19 @@ mod tests {
         assert_eq!(super::core_slice(&rotated, 0, 4, 16), vec![8, 9, 10, 11]);
         assert_eq!(super::core_slice(&rotated, 3, 4, 16), vec![4, 5, 6, 7]);
         // every core is still used exactly once
-        let mut all: Vec<usize> = (0..4).flat_map(|r| super::core_slice(&rotated, r, 4, 16)).collect();
+        let mut all: Vec<usize> = (0..4)
+            .flat_map(|r| super::core_slice(&rotated, r, 4, 16))
+            .collect();
         all.sort();
         assert_eq!(all, node);
         // an adapter domain outside the allowed cores, or an adapter on the first domain, leaves the order alone
         assert_eq!(super::rotate_to_domain(&node, &[40, 41]), node);
         assert_eq!(super::rotate_to_domain(&node, &[0, 1, 2, 3]), node);
         // a launcher that allows only some cores: the rotation starts at the first allowed core of the domain
-        assert_eq!(super::rotate_to_domain(&[2, 3, 9, 10], &[8, 9, 10, 11]), vec![9, 10, 2, 3]);
+        assert_eq!(
+            super::rotate_to_domain(&[2, 3, 9, 10], &[8, 9, 10, 11]),
+            vec![9, 10, 2, 3]
+        );
     }
 
     #[test]

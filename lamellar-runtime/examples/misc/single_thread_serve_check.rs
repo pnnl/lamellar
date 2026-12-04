@@ -51,7 +51,8 @@ fn setup(world: &LamellarWorld, scenario: &str) -> State {
     let num_pes = world.num_pes();
     match scenario {
         "sum_all" => {
-            let array = UnsafeArray::<u64>::new(world.team(), 64 * num_pes, Distribution::Block).block();
+            let array =
+                UnsafeArray::<u64>::new(world.team(), 64 * num_pes, Distribution::Block).block();
             unsafe {
                 array.dist_iter_mut().for_each(|x| *x = 1).block();
             }
@@ -67,7 +68,10 @@ fn setup(world: &LamellarWorld, scenario: &str) -> State {
             let array = team
                 .as_ref()
                 .filter(|team| team.team_pe_id().is_ok())
-                .map(|team| UnsafeArray::<u64>::new(team.clone(), 64 * (num_pes - 1), Distribution::Block).block());
+                .map(|team| {
+                    UnsafeArray::<u64>::new(team.clone(), 64 * (num_pes - 1), Distribution::Block)
+                        .block()
+                });
             Box::new((team, array))
         }
         // a Darc and an array: PE 0 sends the Darc to PE 1 inside a message, and every PE drops its own handle first, so the
@@ -75,10 +79,13 @@ fn setup(world: &LamellarWorld, scenario: &str) -> State {
         // PE 1 waits inside the array collective
         "darc_in_collective" => {
             let darc = Darc::new(world, 0usize).block().expect("darc");
-            let array = UnsafeArray::<u64>::new(world.team(), 64 * num_pes, Distribution::Block).block();
+            let array =
+                UnsafeArray::<u64>::new(world.team(), 64 * num_pes, Distribution::Block).block();
             Box::new((Some(darc), array))
         }
-        "array_drop" | "into_atomic" => Box::new(UnsafeArray::<u64>::new(world.team(), 64 * num_pes, Distribution::Block).block()),
+        "array_drop" | "into_atomic" => Box::new(
+            UnsafeArray::<u64>::new(world.team(), 64 * num_pes, Distribution::Block).block(),
+        ),
         "region_drop" => Box::new(world.alloc_shared_mem_region::<u8>(1024).block()),
         "darc_drop" => Box::new(GlobalRwDarc::new(world, 0usize).block().expect("darc")),
         "team_destroy" => Box::new(
@@ -128,7 +135,8 @@ fn collective(world: &LamellarWorld, scenario: &str, state: State) {
             world.block_on(world.async_barrier());
         }
         "alloc_array" => {
-            let _array = UnsafeArray::<u64>::new(world.team(), 64 * num_pes, Distribution::Block).block();
+            let _array =
+                UnsafeArray::<u64>::new(world.team(), 64 * num_pes, Distribution::Block).block();
         }
         "alloc_region" => {
             let _region = world.alloc_shared_mem_region::<u8>(1024).block();
@@ -147,12 +155,16 @@ fn collective(world: &LamellarWorld, scenario: &str, state: State) {
             let _ = unsafe { array.sum_all(0, 16).block() };
         }
         "darc_in_collective" => {
-            let state = state.downcast::<(Option<Darc<usize>>, UnsafeArray<u64>)>().expect("state");
+            let state = state
+                .downcast::<(Option<Darc<usize>>, UnsafeArray<u64>)>()
+                .expect("state");
             let (_, array) = *state;
             let _ = unsafe { array.sum_all(0, 16).block() };
         }
         "subteam_sum_all" => {
-            let state = state.downcast::<(Option<Arc<LamellarTeam>>, Option<UnsafeArray<u64>>)>().expect("state");
+            let state = state
+                .downcast::<(Option<Arc<LamellarTeam>>, Option<UnsafeArray<u64>>)>()
+                .expect("state");
             let (team, array) = *state;
             if let Some(array) = &array {
                 let _ = unsafe { array.sum_all(0, 16).block() };

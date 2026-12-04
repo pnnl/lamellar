@@ -97,13 +97,13 @@ fn main() {
                 "tx_size: {:?}B num_tx: {:?} num_bytes: {:?}MB time: {:?} (issue time: {:?})
                 throughput (avg): {:?}MB/s (cuml): {:?}MB/s latency: {:?}us",
                 num_bytes, //transfer size
-                cnt,  //num transfers
-                sum as f64/ 1048576.0,
+                cnt,       //num transfers
+                sum as f64 / 1048576.0,
                 cur_t, //transfer time
                 sub_time,
                 (sum as f64 / 1048576.0) / cur_t, // throughput of user payload
-                ((sum*(num_pes-1) as u64) as f64 / 1048576.0) / cur_t,
-                (cur_t/cnt as f64) * 1_000_000 as f64 ,
+                ((sum * (num_pes - 1) as u64) as f64 / 1048576.0) / cur_t,
+                (cur_t / cnt as f64) * 1_000_000 as f64,
             );
             bws.push((sum as f64 / 1048576.0) / cur_t);
         }

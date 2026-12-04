@@ -25,9 +25,23 @@ use std::process::{Child, Command, Stdio};
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 const TESTS: &[&str] = &[
-    "__add", "__and", "__div", "__mul","__rem","__or", "__sub","__xor",
-    "fetch_add", "fetch_and", "fetch_div", "fetch_mul", "fetch_or", "fetch_rem", "fetch_sub", "fetch_xor",
-     "load_store", 
+    "__add",
+    "__and",
+    "__div",
+    "__mul",
+    "__rem",
+    "__or",
+    "__sub",
+    "__xor",
+    "fetch_add",
+    "fetch_and",
+    "fetch_div",
+    "fetch_mul",
+    "fetch_or",
+    "fetch_rem",
+    "fetch_sub",
+    "fetch_xor",
+    "load_store",
     "blocking_get_into_buffer_pe",
     "blocking_get__into_buffer",
     "get_into_buffer_unmanaged_pe",
@@ -42,35 +56,99 @@ const TESTS: &[&str] = &[
     "__blocking_get",
     "get__pe",
     "__get",
-    "put_all_buffer_unmanaged","put_all__buffer","put_all_unmanaged","put__all","put_buffer_unmanaged","put__buffer",
-    "put_pe_buffer_unmanaged","put_pe__buffer","put_pe__unmanaged","put__pe","put_unmanaged","__put",
-    "swap", "compare_exchange",
+    "put_all_buffer_unmanaged",
+    "put_all__buffer",
+    "put_all_unmanaged",
+    "put__all",
+    "put_buffer_unmanaged",
+    "put__buffer",
+    "put_pe_buffer_unmanaged",
+    "put_pe__buffer",
+    "put_pe__unmanaged",
+    "put__pe",
+    "put_unmanaged",
+    "__put",
+    "swap",
+    "compare_exchange",
     // min/max: a `bin:` entry runs one whole test binary (`cargo test --test <name>`); a substring filter such as "_max" would
     // also match every `max__scatter`/`max_all` collective case and take hours
-    "bin:network_atomic_ops", "bin:max", "bin:min", "bin:fetch_max", "bin:fetch_min", "bin:minmax_random",
-    "array_into", "progress",
-    "and__all", "and_all_into_buffer", "and__at_pe", "and_at_pe_into_buffer", "and__scatter", "and_scatter_into_buffer",
-    "__broadcast", "broadcast_from_pe_into_buffer",
-    "gather__all", "gather_all_into_buffer", "gather__at_pe", "gather_at_pe_into_buffer",
-    "max__all", "max_all_into_buffer", "max__at_pe", "max_at_pe_into_buffer", "max__scatter", "max_scatter_into_buffer",
-    "min__all", "min_all_into_buffer", "min__at_pe", "min_at_pe_into_buffer", "min__scatter", "min_scatter_into_buffer",
-    "_or__all", "_or_all_into_buffer", "_or__at_pe", "_or_at_pe_into_buffer", "_or__scatter", "_or_scatter_into_buffer",
-    "prod__all", "prod_all_into_buffer", "prod__at_pe", "prod_at_pe_into_buffer", "prod__scatter", "prod_scatter_into_buffer",
-    "scatter_from__pe", "scatter_from_pe_into_buffer",
-    "sum__all", "sum_all_into_buffer", "sum__at_pe", "sum_at_pe_into_buffer", "sum__scatter", "sum_scatter_into_buffer",
-    "xor__all", "xor_all_into_buffer", "xor__at_pe", "xor_at_pe_into_buffer", "xor__scatter", "xor_scatter_into_buffer",
+    "bin:network_atomic_ops",
+    "bin:max",
+    "bin:min",
+    "bin:fetch_max",
+    "bin:fetch_min",
+    "bin:minmax_random",
+    "array_into",
+    "progress",
+    "and__all",
+    "and_all_into_buffer",
+    "and__at_pe",
+    "and_at_pe_into_buffer",
+    "and__scatter",
+    "and_scatter_into_buffer",
+    "__broadcast",
+    "broadcast_from_pe_into_buffer",
+    "gather__all",
+    "gather_all_into_buffer",
+    "gather__at_pe",
+    "gather_at_pe_into_buffer",
+    "max__all",
+    "max_all_into_buffer",
+    "max__at_pe",
+    "max_at_pe_into_buffer",
+    "max__scatter",
+    "max_scatter_into_buffer",
+    "min__all",
+    "min_all_into_buffer",
+    "min__at_pe",
+    "min_at_pe_into_buffer",
+    "min__scatter",
+    "min_scatter_into_buffer",
+    "_or__all",
+    "_or_all_into_buffer",
+    "_or__at_pe",
+    "_or_at_pe_into_buffer",
+    "_or__scatter",
+    "_or_scatter_into_buffer",
+    "prod__all",
+    "prod_all_into_buffer",
+    "prod__at_pe",
+    "prod_at_pe_into_buffer",
+    "prod__scatter",
+    "prod_scatter_into_buffer",
+    "scatter_from__pe",
+    "scatter_from_pe_into_buffer",
+    "sum__all",
+    "sum_all_into_buffer",
+    "sum__at_pe",
+    "sum_at_pe_into_buffer",
+    "sum__scatter",
+    "sum_scatter_into_buffer",
+    "xor__all",
+    "xor_all_into_buffer",
+    "xor__at_pe",
+    "xor_at_pe_into_buffer",
+    "xor__scatter",
+    "xor_scatter_into_buffer",
 ];
 
-const ALL_EXECUTORS:  &[&str] = &["lamellar", "tokio", "async_std"];
-const ALL_BATCHERS:   &[&str] = &["team_am", "simple", "direct", "vec_simple", "vec_team_am"];
+const ALL_EXECUTORS: &[&str] = &["lamellar", "tokio", "async_std"];
+const ALL_BATCHERS: &[&str] = &["team_am", "simple", "direct", "vec_simple", "vec_team_am"];
 const ALL_CMD_QUEUES: &[&str] = &["batched", "geteager", "put", "putslots", "puteager"];
 // libfabric-async is deprecated and no longer built.
 const ALL_LAMELLAE: &[&str] = &[
-    "ucx-basic", "ucx", "shmem-dist-emu", "shmem", "libfabric-safe-basic", "libfabric-basic", "libfabric", "rofi_c",
+    "ucx-basic",
+    "ucx",
+    "shmem-dist-emu",
+    "shmem",
+    "libfabric-safe-basic",
+    "libfabric-basic",
+    "libfabric",
+    "rofi_c",
 ];
 
 static EXCLUSIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-const NODES: &str         = "1";
+const NODES: &str = "1";
 const UNIT_TASKS: &str = "4";
 const UNIT_CPUS_PER_TASK: &str = "4";
 
@@ -80,10 +158,15 @@ const UNIT_CPUS_PER_TASK: &str = "4";
 fn site_slurm_args() -> Vec<String> {
     let mut a = Vec::new();
     if let Ok(p) = env::var("LAMELLAR_SLURM_PARTITION") {
-        if !p.is_empty() { a.push("-p".to_string()); a.push(p); }
+        if !p.is_empty() {
+            a.push("-p".to_string());
+            a.push(p);
+        }
     }
     if let Ok(x) = env::var("LAMELLAR_SLURM_EXCLUDE") {
-        if !x.is_empty() { a.push(format!("--exclude={x}")); }
+        if !x.is_empty() {
+            a.push(format!("--exclude={x}"));
+        }
     }
     a
 }
@@ -91,7 +174,6 @@ fn site_slurm_args() -> Vec<String> {
 fn results_dir_name() -> String {
     env::var("LAMELLAR_TEST_RESULTS_DIR").unwrap_or_else(|_| "test_results/nodes".to_string())
 }
-
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
     args.iter()
@@ -102,22 +184,22 @@ fn arg_value(args: &[String], flag: &str) -> Option<String> {
 
 fn main() -> Result<()> {
     let args: Vec<String> = env::args().collect();
-    let resume     = args.iter().any(|a| a == "--resume");
+    let resume = args.iter().any(|a| a == "--resume");
     let skip_build = args.iter().any(|a| a == "--skip-build");
 
     // --per-X sweeps full list; --X <val> pins a single value; neither = default (no env override)
-    let per_executor  = args.iter().any(|a| a == "--per-executor");
-    let per_batcher   = args.iter().any(|a| a == "--per-batcher");
+    let per_executor = args.iter().any(|a| a == "--per-executor");
+    let per_batcher = args.iter().any(|a| a == "--per-batcher");
     let per_cmd_queue = args.iter().any(|a| a == "--per-cmd-queue");
-    let per_lamellae   = args.iter().any(|a| a == "--per-lamellae");
+    let per_lamellae = args.iter().any(|a| a == "--per-lamellae");
 
-    let executor_pin  = arg_value(&args, "--executor");
-    let batcher_pin   = arg_value(&args, "--batcher");
+    let executor_pin = arg_value(&args, "--executor");
+    let batcher_pin = arg_value(&args, "--batcher");
     let cmd_queue_pin = arg_value(&args, "--cmd-queue");
-    let lamellae_pin     = arg_value(&args, "--lamellae");
-    let test_filter   = arg_value(&args, "--test");
+    let lamellae_pin = arg_value(&args, "--lamellae");
+    let test_filter = arg_value(&args, "--test");
     // --exclusive: give each unit a whole node (no packing with other units)
-    let exclusive     = args.iter().any(|a| a == "--exclusive");
+    let exclusive = args.iter().any(|a| a == "--exclusive");
     EXCLUSIVE.store(exclusive, std::sync::atomic::Ordering::Relaxed);
 
     let max_concurrent_tests = arg_value(&args, "--max-concurrent-tests")
@@ -189,7 +271,13 @@ fn main() -> Result<()> {
                 for &batcher in &batchers {
                     for &cmd_queue in &cmd_queues {
                         for &lamellae in &lamellae {
-                            units.push(Unit { test, lamellae, executor, batcher, cmd_queue });
+                            units.push(Unit {
+                                test,
+                                lamellae,
+                                executor,
+                                batcher,
+                                cmd_queue,
+                            });
                         }
                     }
                 }
@@ -204,7 +292,14 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
-    run_tests(results_dir, resume, &units, &profile, &extra_features, max_concurrent_tests)?;
+    run_tests(
+        results_dir,
+        resume,
+        &units,
+        &profile,
+        &extra_features,
+        max_concurrent_tests,
+    )?;
     Ok(())
 }
 
@@ -247,9 +342,18 @@ struct Unit<'a> {
 /// The single-node backends. They run every test under the default configuration.
 const SHMEM_LAMELLAE: &[&str] = &["shmem-dist-emu", "shmem"];
 /// The backends that get pairwise coverage of the configuration axes instead of a full sweep.
-const NETWORK_LAMELLAE: &[&str] = &["ucx-basic", "ucx", "libfabric-safe-basic", "libfabric-basic", "libfabric", "rofi_c"];
+const NETWORK_LAMELLAE: &[&str] = &[
+    "ucx-basic",
+    "ucx",
+    "libfabric-safe-basic",
+    "libfabric-basic",
+    "libfabric",
+    "rofi_c",
+];
 const COVERING_EXECUTORS: &[&str] = &["lamellar", "tokio", "smol"];
-const COVERING_CMD_QUEUES: &[&str] = &["batched", "get", "geteager", "getslots", "put", "putslots", "puteager"];
+const COVERING_CMD_QUEUES: &[&str] = &[
+    "batched", "get", "geteager", "getslots", "put", "putslots", "puteager",
+];
 
 /// Rows of a pairwise covering array over the given factor sizes: every pair of values of any two factors appears in
 /// at least one row. Greedy: repeatedly take the full combination that covers the most uncovered pairs.
@@ -257,7 +361,16 @@ fn pairwise_rows(levels: &[usize]) -> Vec<Vec<usize>> {
     let n = levels.len();
     let mut combos: Vec<Vec<usize>> = vec![vec![]];
     for &l in levels {
-        combos = combos.into_iter().flat_map(|c| (0..l).map(move |v| { let mut c = c.clone(); c.push(v); c })).collect();
+        combos = combos
+            .into_iter()
+            .flat_map(|c| {
+                (0..l).map(move |v| {
+                    let mut c = c.clone();
+                    c.push(v);
+                    c
+                })
+            })
+            .collect();
     }
     let mut uncovered = std::collections::HashSet::new();
     for a in 0..n {
@@ -282,7 +395,12 @@ fn pairwise_rows(levels: &[usize]) -> Vec<Vec<usize>> {
     while !uncovered.is_empty() {
         let best = combos
             .iter()
-            .max_by_key(|c| pairs_of(c).iter().filter(|p| uncovered.contains(*p)).count())
+            .max_by_key(|c| {
+                pairs_of(c)
+                    .iter()
+                    .filter(|p| uncovered.contains(*p))
+                    .count()
+            })
             .unwrap()
             .clone();
         for p in pairs_of(&best) {
@@ -298,7 +416,12 @@ fn pairwise_rows(levels: &[usize]) -> Vec<Vec<usize>> {
 /// command queue). Consecutive tests take consecutive rows, so across the test list every pair of values of any two
 /// axes is exercised, at about 1/3 the cost of the full per-lamellae sweep.
 fn covering_units(test_filter: &Option<String>) -> Vec<Unit<'static>> {
-    let rows = pairwise_rows(&[NETWORK_LAMELLAE.len(), COVERING_EXECUTORS.len(), ALL_BATCHERS.len(), COVERING_CMD_QUEUES.len()]);
+    let rows = pairwise_rows(&[
+        NETWORK_LAMELLAE.len(),
+        COVERING_EXECUTORS.len(),
+        ALL_BATCHERS.len(),
+        COVERING_CMD_QUEUES.len(),
+    ]);
     let mut units = Vec::new();
     let mut next_row = 0usize;
     for test in TESTS {
@@ -308,7 +431,13 @@ fn covering_units(test_filter: &Option<String>) -> Vec<Unit<'static>> {
             }
         }
         for l in SHMEM_LAMELLAE {
-            units.push(Unit { test, lamellae: Some(l), executor: None, batcher: None, cmd_queue: None });
+            units.push(Unit {
+                test,
+                lamellae: Some(l),
+                executor: None,
+                batcher: None,
+                cmd_queue: None,
+            });
         }
         for _ in 0..rows.len() {
             let r = &rows[next_row % rows.len()];
@@ -335,21 +464,38 @@ fn rerun_units(log: &str) -> Result<Vec<Unit<'static>>> {
     }
     let mut units = Vec::new();
     for line in fs::read_to_string(log)?.lines() {
-        let Some(rest) = line.strip_prefix("FAIL ") else { continue };
+        let Some(rest) = line.strip_prefix("FAIL ") else {
+            continue;
+        };
         let label = rest.split_whitespace().next().unwrap_or("");
-        let Some(at) = label.find("_l_") else { return Err(format!("cannot parse label {label}").into()) };
+        let Some(at) = label.find("_l_") else {
+            return Err(format!("cannot parse label {label}").into());
+        };
         let (name, suffix) = (&label[..at], &label[at + 3..]);
-        let test = TESTS.iter().find(|t| test_label(t) == name).ok_or_else(|| format!("unknown test {name}"))?;
+        let test = TESTS
+            .iter()
+            .find(|t| test_label(t) == name)
+            .ok_or_else(|| format!("unknown test {name}"))?;
         let lamellae = ALL_LAMELLAE
             .iter()
             .find(|l| suffix == **l || suffix.starts_with(&format!("{l}_")))
             .ok_or_else(|| format!("unknown lamellae in {label}"))?;
         let tail = suffix[lamellae.len()..].trim_start_matches('_');
         if tail.is_empty() {
-            units.push(Unit { test, lamellae: Some(lamellae), executor: None, batcher: None, cmd_queue: None });
+            units.push(Unit {
+                test,
+                lamellae: Some(lamellae),
+                executor: None,
+                batcher: None,
+                cmd_queue: None,
+            });
         } else {
-            let (executor, rest) = tail.split_once("_b_").ok_or_else(|| format!("cannot parse {label}"))?;
-            let (batcher, cmd_queue) = rest.split_once("_cq_").ok_or_else(|| format!("cannot parse {label}"))?;
+            let (executor, rest) = tail
+                .split_once("_b_")
+                .ok_or_else(|| format!("cannot parse {label}"))?;
+            let (batcher, cmd_queue) = rest
+                .split_once("_cq_")
+                .ok_or_else(|| format!("cannot parse {label}"))?;
             units.push(Unit {
                 test,
                 lamellae: Some(lamellae),
@@ -363,9 +509,9 @@ fn rerun_units(log: &str) -> Result<Vec<Unit<'static>>> {
 }
 
 struct PendingTest {
-    label:       String,
+    label: String,
     output_path: PathBuf,
-    child:       Child,
+    child: Child,
 }
 
 /// The name a test goes by in output file names: a `bin:` entry (a whole test binary) without the colon.
@@ -374,15 +520,32 @@ fn test_label(test: &str) -> String {
 }
 
 fn suffix_label(u: &Unit<'_>) -> String {
-    format!("{}{}", test_label(u.test), suffix(u.lamellae, u.executor, u.batcher, u.cmd_queue))
+    format!(
+        "{}{}",
+        test_label(u.test),
+        suffix(u.lamellae, u.executor, u.batcher, u.cmd_queue)
+    )
 }
 
-fn suffix(lamellae: Option<&str>, executor: Option<&str>, batcher: Option<&str>, cmd_queue: Option<&str>) -> String {
+fn suffix(
+    lamellae: Option<&str>,
+    executor: Option<&str>,
+    batcher: Option<&str>,
+    cmd_queue: Option<&str>,
+) -> String {
     let mut parts = Vec::new();
-    if let Some(l) = lamellae  { parts.push(format!("l_{}", l)); }
-    if let Some(e) = executor  { parts.push(e.to_string()); }
-    if let Some(b) = batcher   { parts.push(format!("b_{}", b)); }
-    if let Some(c) = cmd_queue { parts.push(format!("cq_{}", c)); }
+    if let Some(l) = lamellae {
+        parts.push(format!("l_{}", l));
+    }
+    if let Some(e) = executor {
+        parts.push(e.to_string());
+    }
+    if let Some(b) = batcher {
+        parts.push(format!("b_{}", b));
+    }
+    if let Some(c) = cmd_queue {
+        parts.push(format!("cq_{}", c));
+    }
     if parts.is_empty() {
         String::new()
     } else {
@@ -402,7 +565,8 @@ fn run_tests(
     let mut failed: Vec<String> = Vec::new();
 
     for u in units {
-        let (test, executor, batcher, cmd_queue, lamellae) = (&u.test, u.executor, u.batcher, u.cmd_queue, u.lamellae);
+        let (test, executor, batcher, cmd_queue, lamellae) =
+            (&u.test, u.executor, u.batcher, u.cmd_queue, u.lamellae);
         {
             {
                 {
@@ -423,9 +587,19 @@ fn run_tests(
                         // One unit needs at most 16 cores (4 PEs x PE=4) and its cases run one at a time, so a whole 64-core
                         // node is mostly idle. Ask for just those cores (4 tasks x 4 cpus: PRRTE needs one slot per PE) and
                         // Slurm packs several units onto a node, each confined to its own cores.
-                        cmd.args(["-N", NODES, "-n", UNIT_TASKS, "-c", UNIT_CPUS_PER_TASK, "--time=16:00:00"]);
+                        cmd.args([
+                            "-N",
+                            NODES,
+                            "-n",
+                            UNIT_TASKS,
+                            "-c",
+                            UNIT_CPUS_PER_TASK,
+                            "--time=16:00:00",
+                        ]);
                         cmd.args(site_slurm_args());
-                        if EXCLUSIVE.load(std::sync::atomic::Ordering::Relaxed) { cmd.arg("--exclusive"); }
+                        if EXCLUSIVE.load(std::sync::atomic::Ordering::Relaxed) {
+                            cmd.arg("--exclusive");
+                        }
                         cmd
                             // .args(["cargo", "test", test, "--no-fail-fast", "--profile", profile]);
                             .args(["cargo", "test"]);
@@ -441,25 +615,37 @@ fn run_tests(
                         cmd.stdout(Stdio::from(out_file))
                             .stderr(Stdio::from(err_file));
 
-                        if let Some(e) = executor  { cmd.env("LAMELLAR_EXECUTOR",  e); }
-                        if let Some(b) = batcher   { cmd.env("LAMELLAR_BATCHER",   b); }
-                        if let Some(c) = cmd_queue { cmd.env("LAMELLAR_CMD_QUEUE", c); }
-                        if let Some(l) = lamellae  { cmd.env("LAMELLAR_BACKEND", l); }
+                        if let Some(e) = executor {
+                            cmd.env("LAMELLAR_EXECUTOR", e);
+                        }
+                        if let Some(b) = batcher {
+                            cmd.env("LAMELLAR_BATCHER", b);
+                        }
+                        if let Some(c) = cmd_queue {
+                            cmd.env("LAMELLAR_CMD_QUEUE", c);
+                        }
+                        if let Some(l) = lamellae {
+                            cmd.env("LAMELLAR_BACKEND", l);
+                        }
                         cmd.env("LAMELLAR_TEST_PROFILE", profile);
                         // every example was built above (or by the caller, with --skip-build): the tests must not build any
                         cmd.env("LAMELLAR_TEST_EXAMPLES_PREBUILT", "1");
 
                         let child = cmd.spawn()?;
                         println!("spawned {} -> {}", label, output_path.display());
-                        pending.push(PendingTest { label, output_path, child });
+                        pending.push(PendingTest {
+                            label,
+                            output_path,
+                            child,
+                        });
 
                         while pending.len() >= max_concurrent_tests {
-                            if let Some(pos) = pending.iter_mut().position(|p| {
-                                match p.child.try_wait() {
+                            if let Some(pos) =
+                                pending.iter_mut().position(|p| match p.child.try_wait() {
                                     Ok(Some(_)) => true,
                                     _ => false,
-                                }
-                            }) {
+                                })
+                            {
                                 let mut p = pending.remove(pos);
                                 let status = p.child.wait()?;
                                 if status.success() {
@@ -479,7 +665,6 @@ fn run_tests(
     }
 
     println!("waiting for {} jobs...", pending.len());
-    
 
     for mut p in pending {
         let status = p.child.wait()?;
@@ -493,7 +678,9 @@ fn run_tests(
 
     if !failed.is_empty() {
         eprintln!("\nfailed ({}):", failed.len());
-        for f in &failed { eprintln!("  {}", f); }
+        for f in &failed {
+            eprintln!("  {}", f);
+        }
         return Err(format!("{} tests failed", failed.len()).into());
     }
 

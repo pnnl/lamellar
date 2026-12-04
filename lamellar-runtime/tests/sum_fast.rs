@@ -34,17 +34,14 @@ macro_rules! reductions {
         let mut rows: Vec<Row<$ty>> = Vec::new();
         {
             let a = make();
-            rows.push((
-                "UnsafeArray",
-                unsafe {
-                    [
-                        a.sum().block(),
-                        a.sum_fast().block(),
-                        a.prod().block(),
-                        a.prod_fast().block(),
-                    ]
-                },
-            ));
+            rows.push(("UnsafeArray", unsafe {
+                [
+                    a.sum().block(),
+                    a.sum_fast().block(),
+                    a.prod().block(),
+                    a.prod_fast().block(),
+                ]
+            }));
         }
         {
             let a = make().into_read_only().block();
@@ -139,14 +136,27 @@ fn fast_reductions_match_the_left_to_right_ones() {
     let float_sum_expected: f64 = (0..SUM_LEN).map(float_fill).sum();
     for (name, [sum, sum_fast, _, _]) in reductions!(world, f64, SUM_LEN, float_fill, false) {
         let (sum, sum_fast) = (sum.expect(name), sum_fast.expect(name));
-        assert!(close(sum, float_sum_expected), "{name}: sum {sum} vs {float_sum_expected}");
-        assert!(close(sum_fast, sum), "{name}: sum_fast {sum_fast} vs sum {sum}");
+        assert!(
+            close(sum, float_sum_expected),
+            "{name}: sum {sum} vs {float_sum_expected}"
+        );
+        assert!(
+            close(sum_fast, sum),
+            "{name}: sum_fast {sum_fast} vs sum {sum}"
+        );
     }
     let float_prod_fill = |i: usize| 1.0 + (i % 7) as f64 * 1e-4;
     let float_prod_expected: f64 = (0..SUM_LEN).map(float_prod_fill).product();
-    for (name, [_, _, prod, prod_fast]) in reductions!(world, f64, SUM_LEN, float_prod_fill, false) {
+    for (name, [_, _, prod, prod_fast]) in reductions!(world, f64, SUM_LEN, float_prod_fill, false)
+    {
         let (prod, prod_fast) = (prod.expect(name), prod_fast.expect(name));
-        assert!(close(prod, float_prod_expected), "{name}: prod {prod} vs {float_prod_expected}");
-        assert!(close(prod_fast, prod), "{name}: prod_fast {prod_fast} vs prod {prod}");
+        assert!(
+            close(prod, float_prod_expected),
+            "{name}: prod {prod} vs {float_prod_expected}"
+        );
+        assert!(
+            close(prod_fast, prod),
+            "{name}: prod_fast {prod_fast} vs prod {prod}"
+        );
     }
 }

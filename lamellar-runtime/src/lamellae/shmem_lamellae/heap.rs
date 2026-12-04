@@ -185,7 +185,8 @@ fn region_shift_for(num_pes: usize) -> u32 {
 /// `LAMELLAR_ON_NODE_SHM_BACKING`: true for `xpmem`; anything else (unset, or a value meant for the other backends) is the
 /// tmpfs default of this backend.
 fn xpmem_requested() -> bool {
-    std::env::var("LAMELLAR_ON_NODE_SHM_BACKING").is_ok_and(|v| v.trim().eq_ignore_ascii_case("xpmem"))
+    std::env::var("LAMELLAR_ON_NODE_SHM_BACKING")
+        .is_ok_and(|v| v.trim().eq_ignore_ascii_case("xpmem"))
 }
 
 /// This process's xpmem state when the active backing is xpmem.

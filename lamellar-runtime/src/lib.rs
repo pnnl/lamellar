@@ -238,10 +238,9 @@ pub extern crate zerocopy;
 pub use zerocopy::{Immutable, IntoBytes, KnownLayout, TryFromBytes};
 
 // pub extern crate tracing;
-pub use parking_lot;
 pub use ::tracing;
 pub use ::tracing::*;
-
+pub use parking_lot;
 
 pub use futures_util;
 
@@ -297,8 +296,8 @@ pub use crate::lamellar_task_group::{
     AmGroup, AmGroupResult, BaseAmGroupReq, LamellarTaskGroup, TypedAmGroupBatchReq,
     TypedAmGroupBatchResult, TypedAmGroupResult,
 };
-pub use crate::lamellar_team::LamellarTeam;
 pub use crate::lamellar_team::ArcLamellarTeam;
+pub use crate::lamellar_team::LamellarTeam;
 pub(crate) use crate::lamellar_team::LamellarTeamRT;
 pub use crate::lamellar_world::*;
 pub use crate::scheduler::ExecutorType;
@@ -319,13 +318,22 @@ pub use lamellar_prof::init_prof_bt;
 pub use lamellar_prof::prof;
 pub use lamellar_prof::prof_all;
 
-#[cfg(any(feature = "enable-lamellar-main", feature = "enable-lamellar-main-srun"))]
+#[cfg(any(
+    feature = "enable-lamellar-main",
+    feature = "enable-lamellar-main-srun"
+))]
 pub use lamellar_main::main;
 #[cfg(feature = "enable-lamellar-main")]
 pub use lamellar_main::prrte_sys;
-#[cfg(any(feature = "enable-lamellar-main", feature = "enable-lamellar-main-srun"))]
+#[cfg(any(
+    feature = "enable-lamellar-main",
+    feature = "enable-lamellar-main-srun"
+))]
 pub use lamellar_main::test;
-#[cfg(any(feature = "enable-lamellar-main", feature = "enable-lamellar-main-srun"))]
+#[cfg(any(
+    feature = "enable-lamellar-main",
+    feature = "enable-lamellar-main-srun"
+))]
 pub use lamellar_main::{
     already_launched, cores_per_package, default_threads_per_pe, explicit_cores_per_pe,
     generic_help_text, in_slurm_step, init_tracing_from_env, numa_domain_count, package_count,

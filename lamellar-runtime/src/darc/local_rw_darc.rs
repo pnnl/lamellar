@@ -157,7 +157,6 @@ impl<T> LocalRwDarc<T> {
     pub(crate) fn inner(&self) -> &DarcInner<Arc<RwLock<T>>> {
         self.darc.inner()
     }
-
 }
 
 impl<T> Drop for LocalRwDarc<T> {

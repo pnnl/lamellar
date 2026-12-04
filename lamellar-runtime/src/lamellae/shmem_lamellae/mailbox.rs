@@ -862,7 +862,6 @@ impl Mailbox {
     }
 }
 
-
 impl Drop for Mailbox {
     fn drop(&mut self) {
         if let Some(st) = &self.stats {

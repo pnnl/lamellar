@@ -461,7 +461,8 @@ unsafe extern "C" fn epoch_flush_cb(
     let ctx = unsafe { Box::from_raw(user_data as *mut EpochFlushCtx) };
     TRACKED_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
     unsafe { ucp_request_free(request) };
-    ctx.epoch.finish_flush(ctx.covered, Error::from_status(status));
+    ctx.epoch
+        .finish_flush(ctx.covered, Error::from_status(status));
 }
 
 #[derive(Debug)]

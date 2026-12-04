@@ -321,7 +321,11 @@ impl Backend {
         return Backend::Pmix;
         #[cfg(all(feature = "with-pmi2", not(feature = "with-pmix")))]
         return Backend::Pmi2;
-        #[cfg(all(feature = "with-pmi1", not(feature = "with-pmix"), not(feature = "with-pmi2")))]
+        #[cfg(all(
+            feature = "with-pmi1",
+            not(feature = "with-pmix"),
+            not(feature = "with-pmi2")
+        ))]
         return Backend::Pmi1;
     }
 }

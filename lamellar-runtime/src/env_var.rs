@@ -248,7 +248,6 @@ fn default_heap_mode() -> HeapMode {
     HeapMode::Dynamic
 }
 
-
 #[doc(hidden)]
 #[derive(Deserialize, Debug, PartialEq)]
 #[serde(rename_all = "lowercase")]

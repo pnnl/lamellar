@@ -12,28 +12,36 @@ mod common;
 /// The runtime warns about `NetworkAtomicArray` on backends without NIC atomics, or whose batched path is blocking NIC atomics.
 fn is_known_warning(line: &str) -> bool {
     line.starts_with("[LAMELLAR WARNING]")
-        && (line.contains("NetworkAtomicArray") || line.contains("emulated with a compare-and-swap loop on the NIC"))
+        && (line.contains("NetworkAtomicArray")
+            || line.contains("emulated with a compare-and-swap loop on the NIC"))
 }
 
 fn run_case(op: &str, dist: &str, elem: &str, num_pes: usize, len: usize) {
     common::ensure_example_built("network_atomic_ops_test");
     let profile = common::profile();
-    let result = Command::new(format!("./target/{}/examples/network_atomic_ops_test", profile))
-        .arg(op)
-        .arg(dist)
-        .arg(elem)
-        .arg(len.to_string())
-        .arg("--")
-        .arg("--pes")
-        .arg(num_pes.to_string())
-        .arg("--threads-per-pe")
-        .arg("4")
-        .arg("--timeout")
-        .arg("90")
-        .assert();
+    let result = Command::new(format!(
+        "./target/{}/examples/network_atomic_ops_test",
+        profile
+    ))
+    .arg(op)
+    .arg(dist)
+    .arg(elem)
+    .arg(len.to_string())
+    .arg("--")
+    .arg("--pes")
+    .arg(num_pes.to_string())
+    .arg("--threads-per-pe")
+    .arg("4")
+    .arg("--timeout")
+    .arg("90")
+    .assert();
     let output = result.get_output().clone();
     println!("{:?}", output);
-    assert!(output.status.success(), "{op} {dist} {elem} {num_pes} PEs {len}: exit status {:?}", output.status);
+    assert!(
+        output.status.success(),
+        "{op} {dist} {elem} {num_pes} PEs {len}: exit status {:?}",
+        output.status
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     let unexpected: Vec<&str> = stderr
         .lines()
@@ -86,7 +94,20 @@ macro_rules! create_tests {
 }
 
 create_tests!(
-    (add, sub, mul, div, rem, bit_or, bit_and, bit_xor, fetch_add, swap, compare_exchange, load_store),
+    (
+        add,
+        sub,
+        mul,
+        div,
+        rem,
+        bit_or,
+        bit_and,
+        bit_xor,
+        fetch_add,
+        swap,
+        compare_exchange,
+        load_store
+    ),
     (Block, Cyclic),
     (u16, u32, u64, i32, usize),
     (2, 4),

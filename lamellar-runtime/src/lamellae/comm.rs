@@ -371,5 +371,4 @@ pub(crate) trait CommInfo {
         AtomicDomain::Cpu
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool;
-
 }

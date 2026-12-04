@@ -20,20 +20,18 @@ pub use handle::{
 pub(crate) mod access;
 pub use access::{AccessOps, UnsafeAccessOps};
 pub(crate) mod arithmetic;
-pub use arithmetic::{
-    ArithmeticOps, ElementArithmeticOps, UnsafeArithmeticOps,
-};
+pub use arithmetic::{ArithmeticOps, ElementArithmeticOps, UnsafeArithmeticOps};
 pub(crate) mod bitwise;
 pub use bitwise::{BitWiseOps, ElementBitWiseOps, UnsafeBitWiseOps};
 pub(crate) mod compare_exchange;
 pub use compare_exchange::{
-    CompareExchangeEpsilonOps, CompareExchangeOps, ElementCompareEqOps, ElementComparePartialEqOps, UnsafeCompareExchangeEpsilonOps,
-    UnsafeCompareExchangeOps,
+    CompareExchangeEpsilonOps, CompareExchangeOps, ElementCompareEqOps, ElementComparePartialEqOps,
+    UnsafeCompareExchangeEpsilonOps, UnsafeCompareExchangeOps,
 };
 pub(crate) mod minmax;
 pub use minmax::{ElementMinMaxOps, MinMaxOps, UnsafeMinMaxOps};
 pub(crate) mod read_only;
-pub use read_only::{ ReadOnlyOps, UnsafeReadOnlyOps};
+pub use read_only::{ReadOnlyOps, UnsafeReadOnlyOps};
 pub(crate) mod shift;
 pub use shift::{ElementShiftOps, ShiftOps, UnsafeShiftOps};
 // the traits that apply a batch of operations to one PE's local data are runtime internals

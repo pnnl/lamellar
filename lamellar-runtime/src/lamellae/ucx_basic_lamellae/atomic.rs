@@ -202,7 +202,10 @@ impl<T: Remote + Send + 'static> Future for UcxBasicAtomicFetchFuture<T> {
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic fetch op failed: {:?}", e),
             }
-        } else if !this.alloc.direct_atomic_ops(std::slice::from_ref(&*this.remote_pe)) {
+        } else if !this
+            .alloc
+            .direct_atomic_ops(std::slice::from_ref(&*this.remote_pe))
+        {
             match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();
@@ -295,7 +298,10 @@ impl<T: Remote + Send + PartialEq + 'static> Future for UcxBasicAtomicCompareExc
                 Poll::Ready(Ok(())) => {}
                 Poll::Ready(Err(e)) => panic!("ucx atomic compare exchange failed: {:?}", e),
             }
-        } else if !this.alloc.direct_atomic_ops(std::slice::from_ref(&*this.remote_pe)) {
+        } else if !this
+            .alloc
+            .direct_atomic_ops(std::slice::from_ref(&*this.remote_pe))
+        {
             match this.alloc.poll_wait_rma(this.flush_state) {
                 Poll::Pending => {
                     cx.waker().wake_by_ref();

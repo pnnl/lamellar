@@ -586,15 +586,17 @@ impl CommAllocInner {
             #[cfg(feature = "enable-libfabric-basic")]
             CommAllocInner::LibfabricBasicAlloc(inner_alloc) => inner_alloc.wait_rma(),
             #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => inner_alloc.alloc.wait_rma(),
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
+                inner_alloc.alloc.wait_rma()
+            }
             #[cfg(feature = "enable-libfabric")]
             CommAllocInner::LibfabricAlloc(inner_alloc) => inner_alloc.wait_rma(),
             #[cfg(feature = "enable-libfabric")]
             CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => inner_alloc.alloc.wait_rma(),
             #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                inner_alloc.wait_rma().expect("error waiting on libfabric alloc")
-            }
+            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => inner_alloc
+                .wait_rma()
+                .expect("error waiting on libfabric alloc"),
             #[cfg(feature = "enable-libfabric-safe-basic")]
             CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => inner_alloc
                 .alloc

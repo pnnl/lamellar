@@ -450,7 +450,8 @@ fn exit_after_panic(my_pe: usize, why: &str) -> ! {
 /// the process cannot continue after one.
 fn on_runtime_thread() -> bool {
     std::thread::current().name().is_some_and(|name| {
-        matches!(name, "worker_thread" | "lamellar_worker") || name.starts_with("tokio-runtime-worker")
+        matches!(name, "worker_thread" | "lamellar_worker")
+            || name.starts_with("tokio-runtime-worker")
     })
 }
 

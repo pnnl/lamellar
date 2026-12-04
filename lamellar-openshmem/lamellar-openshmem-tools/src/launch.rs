@@ -104,7 +104,9 @@ fn env_flag(name: &str) -> bool {
             "1" | "true" | "on" | "yes" => true,
             "0" | "false" | "off" | "no" | "" => false,
             _ => {
-                eprintln!("oshrun: {name} must be one of 1/true/on/yes or 0/false/off/no, got {v:?}");
+                eprintln!(
+                    "oshrun: {name} must be one of 1/true/on/yes or 0/false/off/no, got {v:?}"
+                );
                 std::process::exit(2);
             }
         },
@@ -164,7 +166,10 @@ fn relocate_bundled_pmix(c: &mut Command) {
 ///   cache, and the runtime refuses to start when they are active (a library built with both UCX and libfabric has them).
 /// * `FI_OFI_RXM_USE_SRX=1` for libfabric: without a shared receive queue every PE keeps a private receive queue per
 ///   connection, which grows with the number of PEs.
-pub fn fabric_env(backend: &str, is_set: impl Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+pub fn fabric_env(
+    backend: &str,
+    is_set: impl Fn(&str) -> bool,
+) -> Vec<(&'static str, &'static str)> {
     let libfabric = backend.starts_with("libfabric");
     let rofi = matches!(backend, "rofi" | "rofi_c" | "rofi-c");
     let mut v = Vec::new();
@@ -325,7 +330,13 @@ pub fn main() -> i32 {
         relocate_bundled_pmix(&mut c);
         apply_fabric_env(&mut c, &backend);
         c.args(pre)
-            .args(["-n", &o.n.to_string(), "--map-by", ":oversubscribe", "--bind-to"])
+            .args([
+                "-n",
+                &o.n.to_string(),
+                "--map-by",
+                ":oversubscribe",
+                "--bind-to",
+            ])
             .arg(bind_policy().unwrap_or_else(|| "none".into()))
             .args(&o.prog);
         return exec(c, "prterun");
@@ -466,7 +477,14 @@ pub fn main() -> i32 {
             ])
             .arg(prog)
             .args(pre)
-            .args(["-n", &o.n.to_string(), "--map-by", ":oversubscribe", "--bind-to", &bind])
+            .args([
+                "-n",
+                &o.n.to_string(),
+                "--map-by",
+                ":oversubscribe",
+                "--bind-to",
+                &bind,
+            ])
             .args(&o.prog);
             exec(c, "srun")
         }

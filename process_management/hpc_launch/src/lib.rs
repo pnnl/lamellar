@@ -568,7 +568,12 @@ mod already_launched_tests {
             std::env::set_var("SLURM_NTASKS", "8");
         }
         assert!(already_launched("HPC_LAUNCH_TEST_OWN"));
-        for v in ["SLURM_PROCID", "SLURM_LOCALID", "SLURM_STEP_ID", "SLURM_NTASKS"] {
+        for v in [
+            "SLURM_PROCID",
+            "SLURM_LOCALID",
+            "SLURM_STEP_ID",
+            "SLURM_NTASKS",
+        ] {
             unsafe {
                 std::env::remove_var(v);
             }

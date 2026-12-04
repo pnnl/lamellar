@@ -87,8 +87,11 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> Result<Options, St
 /// libfabric or ROFI). With none of those the library only has the single-node backends (`shmem`, `shmem-dist-emu`).
 pub fn has_distributed_backend(features: Option<&str>) -> bool {
     features.is_some_and(|f| {
-        f.split(|c: char| c == ',' || c.is_whitespace())
-            .any(|x| ["ucx", "libfabric", "rofi"].iter().any(|b| x == *b || x.starts_with(&format!("{b}-"))))
+        f.split(|c: char| c == ',' || c.is_whitespace()).any(|x| {
+            ["ucx", "libfabric", "rofi"]
+                .iter()
+                .any(|b| x == *b || x.starts_with(&format!("{b}-")))
+        })
     })
 }
 
@@ -113,7 +116,12 @@ pub fn copy_scripts(features: Option<&str>) -> Vec<&'static str> {
 /// build scripts compiled for the host.
 fn build_roots(target: &Path) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = std::fs::read_dir(target)
-        .map(|d| d.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.join("release/build").is_dir()).collect())
+        .map(|d| {
+            d.filter_map(Result::ok)
+                .map(|e| e.path())
+                .filter(|p| p.join("release/build").is_dir())
+                .collect()
+        })
         .unwrap_or_default();
     roots.sort();
     if target.join("release/build").is_dir() {
@@ -124,7 +132,10 @@ fn build_roots(target: &Path) -> Vec<PathBuf> {
 
 /// The directory `cargo cinstall` put `libshmem.so` in (`lib` or `lib64`).
 fn lib_dir(prefix: &Path) -> Option<PathBuf> {
-    ["lib64", "lib"].iter().map(|d| prefix.join(d)).find(|d| d.join("libshmem.so").exists())
+    ["lib64", "lib"]
+        .iter()
+        .map(|d| prefix.join(d))
+        .find(|d| d.join("libshmem.so").exists())
 }
 
 /// One entry of the `[features]` table of the library's `Cargo.toml`.
@@ -140,8 +151,16 @@ pub struct Feature {
 /// The features of a `Cargo.toml`, in file order, each with the comment block directly above it (a blank line ends a block).
 pub fn parse_features(manifest: &str) -> Vec<Feature> {
     fn items(array: &str) -> Vec<String> {
-        let inner = array.split(']').next().unwrap_or("").trim_start_matches('[');
-        inner.split(',').map(|x| x.trim().trim_matches('"').to_string()).filter(|x| !x.is_empty()).collect()
+        let inner = array
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[');
+        inner
+            .split(',')
+            .map(|x| x.trim().trim_matches('"').to_string())
+            .filter(|x| !x.is_empty())
+            .collect()
     }
     let mut out = Vec::new();
     let mut in_features = false;
@@ -153,7 +172,11 @@ pub fn parse_features(manifest: &str) -> Vec<Feature> {
             let code = t.split('#').next().unwrap_or("").trim(); // an array element may carry a trailing comment
             text.push_str(code);
             if code.contains(']') {
-                out.push(Feature { name: name.clone(), enables: items(text), doc: std::mem::take(d) });
+                out.push(Feature {
+                    name: name.clone(),
+                    enables: items(text),
+                    doc: std::mem::take(d),
+                });
                 open = None;
             }
             continue;
@@ -171,10 +194,17 @@ pub fn parse_features(manifest: &str) -> Vec<Feature> {
         } else if t.is_empty() {
             doc.clear();
         } else if let Some((name, rhs)) = t.split_once('=') {
-            let (name, rhs) = (name.trim().to_string(), rhs.split('#').next().unwrap_or("").trim());
+            let (name, rhs) = (
+                name.trim().to_string(),
+                rhs.split('#').next().unwrap_or("").trim(),
+            );
             if rhs.starts_with('[') {
                 if rhs.contains(']') {
-                    out.push(Feature { name, enables: items(rhs), doc: std::mem::take(&mut doc) });
+                    out.push(Feature {
+                        name,
+                        enables: items(rhs),
+                        doc: std::mem::take(&mut doc),
+                    });
                 } else {
                     open = Some((name, rhs.to_string(), std::mem::take(&mut doc)));
                 }
@@ -191,10 +221,16 @@ pub fn parse_features(manifest: &str) -> Vec<Feature> {
 pub fn describe_feature(name: &str) -> Option<&'static str> {
     Some(match name {
         "ucx" => "both UCX backends (LAMELLAR_BACKEND=ucx-basic or ucx, the optimized one)",
-        "ucx-shared" => "ucx with UCX built as shared libraries, which the installer copies next to libshmem.so",
-        "libfabric" => "all three libfabric backends (LAMELLAR_BACKEND=libfabric-safe-basic, libfabric-basic or libfabric, the optimized one); \
-                        static libfabric, so only libshmem.a links (use libfabric-shared for libshmem.so)",
-        "libfabric-shared" => "libfabric with libfabric as libfabric.so, which the libshmem.so library needs; the installer copies it next to libshmem.so",
+        "ucx-shared" => {
+            "ucx with UCX built as shared libraries, which the installer copies next to libshmem.so"
+        }
+        "libfabric" => {
+            "all three libfabric backends (LAMELLAR_BACKEND=libfabric-safe-basic, libfabric-basic or libfabric, the optimized one); \
+                        static libfabric, so only libshmem.a links (use libfabric-shared for libshmem.so)"
+        }
+        "libfabric-shared" => {
+            "libfabric with libfabric as libfabric.so, which the libshmem.so library needs; the installer copies it next to libshmem.so"
+        }
         "rofi" => "the ROFI backend on libfabric/verbs with PMIx (LAMELLAR_BACKEND=rofi_c)",
         "capi" => "needed by `cargo cinstall` (cargo-c); builds nothing extra",
         _ => return None,
@@ -206,7 +242,11 @@ pub fn format_features(manifest: &str, origin: &str) -> String {
     let version = manifest
         .lines()
         .skip_while(|l| l.trim() != "[package]")
-        .find_map(|l| l.trim().strip_prefix("version").and_then(|r| r.split('"').nth(1)))
+        .find_map(|l| {
+            l.trim()
+                .strip_prefix("version")
+                .and_then(|r| r.split('"').nth(1))
+        })
         .unwrap_or("?");
     let mut text = format!(
         "Features of lamellar-openshmem {version} ({origin}).\n\
@@ -216,7 +256,14 @@ pub fn format_features(manifest: &str, origin: &str) -> String {
     );
     for f in parse_features(manifest) {
         if f.name == "default" {
-            text.push_str(&format!("  default = {}\n\n", if f.enables.is_empty() { "(none)".to_string() } else { f.enables.join(", ") }));
+            text.push_str(&format!(
+                "  default = {}\n\n",
+                if f.enables.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    f.enables.join(", ")
+                }
+            ));
             continue;
         }
         text.push_str(&format!("  {}\n", f.name));
@@ -242,9 +289,13 @@ fn list_features(o: &Options) -> Result<(), String> {
     let result = (|| {
         let (source, origin) = match &o.path {
             Some(p) => (p.clone(), p.display().to_string()),
-            None => (fetch_from_registry(&o.version, &work.join("scratch"))?, format!("{} from crates.io", o.version)),
+            None => (
+                fetch_from_registry(&o.version, &work.join("scratch"))?,
+                format!("{} from crates.io", o.version),
+            ),
         };
-        let manifest = std::fs::read_to_string(source.join("Cargo.toml")).map_err(|e| format!("cannot read the library's Cargo.toml: {e}"))?;
+        let manifest = std::fs::read_to_string(source.join("Cargo.toml"))
+            .map_err(|e| format!("cannot read the library's Cargo.toml: {e}"))?;
         print!("{}", format_features(&manifest, &origin));
         Ok(())
     })();
@@ -258,7 +309,9 @@ fn list_features(o: &Options) -> Result<(), String> {
 pub fn needs_prrte(o: &Options, srun_has_pmix: bool, prterun_on_path: bool) -> bool {
     match o.prrte {
         Some(v) => v,
-        None => has_distributed_backend(o.features.as_deref()) && !srun_has_pmix && !prterun_on_path,
+        None => {
+            has_distributed_backend(o.features.as_deref()) && !srun_has_pmix && !prterun_on_path
+        }
     }
 }
 
@@ -266,7 +319,14 @@ fn srun_has_pmix() -> bool {
     Command::new("srun")
         .arg("--mpi=list")
         .output()
-        .map(|x| String::from_utf8_lossy(&x.stdout).to_lowercase().contains("pmix") || String::from_utf8_lossy(&x.stderr).to_lowercase().contains("pmix"))
+        .map(|x| {
+            String::from_utf8_lossy(&x.stdout)
+                .to_lowercase()
+                .contains("pmix")
+                || String::from_utf8_lossy(&x.stderr)
+                    .to_lowercase()
+                    .contains("pmix")
+        })
         .unwrap_or(false)
 }
 
@@ -283,7 +343,12 @@ fn newest_out_dir(build: &Path, krate: &str, marker: &str) -> Option<PathBuf> {
         if name.starts_with(&format!("{krate}-")) {
             outs.push(entry.path().join("out"));
         } else if name == krate {
-            outs.extend(std::fs::read_dir(entry.path()).ok()?.filter_map(Result::ok).map(|e| e.path().join("out")));
+            outs.extend(
+                std::fs::read_dir(entry.path())
+                    .ok()?
+                    .filter_map(Result::ok)
+                    .map(|e| e.path().join("out")),
+            );
         }
         for out in outs {
             if let Ok(t) = out.join(marker).metadata().and_then(|m| m.modified()) {
@@ -327,15 +392,29 @@ fn install_prrte(prefix: &Path, work: &Path) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(&dest);
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
     for sub in ["bin", "share"] {
-        run(Command::new("cp").arg("-a").arg(prrte.join(sub)).arg(&dest), "cp")?;
+        run(
+            Command::new("cp").arg("-a").arg(prrte.join(sub)).arg(&dest),
+            "cp",
+        )?;
     }
     // prterun embeds PMIx's help text; `prterun --prefix <dir>` makes PMIx look in <dir>/share/pmix
     if let Some(pmix) = newest_out_dir(&build, "pmix-sys", "share/pmix/help-cli.txt") {
-        run(Command::new("cp").arg("-a").arg(pmix.join("share/pmix")).arg(dest.join("share")), "cp")?;
+        run(
+            Command::new("cp")
+                .arg("-a")
+                .arg(pmix.join("share/pmix"))
+                .arg(dest.join("share")),
+            "cp",
+        )?;
     } else {
-        eprintln!("lamellar-openshmem-install: warning: no PMIx help files found; PMIx messages will not be readable");
+        eprintln!(
+            "lamellar-openshmem-install: warning: no PMIx help files found; PMIx messages will not be readable"
+        );
     }
-    eprintln!("lamellar-openshmem-install: installed prterun under {}", dest.display());
+    eprintln!(
+        "lamellar-openshmem-install: installed prterun under {}",
+        dest.display()
+    );
     Ok(())
 }
 
@@ -350,14 +429,22 @@ pub fn default_prefix(exe: &Path) -> Option<PathBuf> {
 
 /// The directory holding `Cargo.toml` of `lamellar-openshmem` `version` in the `cargo metadata` JSON of the scratch package.
 pub fn find_source_dir(metadata: &str, version: &str) -> Option<PathBuf> {
-    let needle = format!("lamellar-openshmem-{}/Cargo.toml\"", version.trim_start_matches('='));
+    let needle = format!(
+        "lamellar-openshmem-{}/Cargo.toml\"",
+        version.trim_start_matches('=')
+    );
     let end = metadata.find(&needle)? + needle.len() - "/Cargo.toml\"".len();
     let start = metadata[..end].rfind('"')? + 1;
     Some(PathBuf::from(&metadata[start..end]))
 }
 
 /// The arguments of `cargo cinstall` for these options.
-pub fn cinstall_args(o: &Options, manifest: &Path, prefix: &Path, target_dir: &Path) -> Vec<String> {
+pub fn cinstall_args(
+    o: &Options,
+    manifest: &Path,
+    prefix: &Path,
+    target_dir: &Path,
+) -> Vec<String> {
     let mut v = vec!["cinstall".to_string()];
     if o.profile == "release" {
         v.push("--release".into());
@@ -375,11 +462,16 @@ pub fn cinstall_args(o: &Options, manifest: &Path, prefix: &Path, target_dir: &P
 }
 
 fn run(cmd: &mut Command, what: &str) -> Result<std::process::Output, String> {
-    let out = cmd.output().map_err(|e| format!("cannot run {what}: {e}"))?;
+    let out = cmd
+        .output()
+        .map_err(|e| format!("cannot run {what}: {e}"))?;
     if out.status.success() {
         Ok(out)
     } else {
-        Err(format!("{what} failed:\n{}", String::from_utf8_lossy(&out.stderr)))
+        Err(format!(
+            "{what} failed:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ))
     }
 }
 
@@ -398,7 +490,9 @@ fn fetch_from_registry(version: &str, scratch: &Path) -> Result<PathBuf, String>
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
     let manifest = scratch.join("Cargo.toml");
     run(
-        Command::new(&cargo).args(["fetch", "--manifest-path"]).arg(&manifest),
+        Command::new(&cargo)
+            .args(["fetch", "--manifest-path"])
+            .arg(&manifest),
         "cargo fetch",
     )?;
     let out = run(
@@ -407,12 +501,17 @@ fn fetch_from_registry(version: &str, scratch: &Path) -> Result<PathBuf, String>
             .arg(&manifest),
         "cargo metadata",
     )?;
-    find_source_dir(&String::from_utf8_lossy(&out.stdout), version)
-        .ok_or_else(|| format!("lamellar-openshmem {version} was not found in the resolved packages"))
+    find_source_dir(&String::from_utf8_lossy(&out.stdout), version).ok_or_else(|| {
+        format!("lamellar-openshmem {version} was not found in the resolved packages")
+    })
 }
 
 pub fn main() -> i32 {
-    if env::args().skip(1).take_while(|a| a != "--").any(|a| a == "-h" || a == "--help") {
+    if env::args()
+        .skip(1)
+        .take_while(|a| a != "--")
+        .any(|a| a == "-h" || a == "--help")
+    {
         println!("{USAGE}");
         return 0;
     }
@@ -455,7 +554,15 @@ fn libclang_present() -> bool {
     if let Some(dir) = env::var_os("LIBCLANG_PATH") {
         return has(Path::new(&dir));
     }
-    let mut dirs: Vec<PathBuf> = ["/usr/lib64", "/usr/lib", "/usr/lib/x86_64-linux-gnu", "/usr/local/lib"].iter().map(PathBuf::from).collect();
+    let mut dirs: Vec<PathBuf> = [
+        "/usr/lib64",
+        "/usr/lib",
+        "/usr/lib/x86_64-linux-gnu",
+        "/usr/local/lib",
+    ]
+    .iter()
+    .map(PathBuf::from)
+    .collect();
     for base in ["/usr/lib", "/usr/lib64"] {
         if let Ok(d) = std::fs::read_dir(base) {
             for e in d.filter_map(Result::ok) {
@@ -476,7 +583,12 @@ fn install(o: &Options) -> Result<(), String> {
         eprintln!("lamellar-openshmem-install: {NO_DISTRIBUTED_BACKEND_WARNING}");
     }
     let rustc = env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
-    if let Some(found) = Command::new(&rustc).arg("--version").output().ok().and_then(|x| parse_rustc_version(&String::from_utf8_lossy(&x.stdout))) {
+    if let Some(found) = Command::new(&rustc)
+        .arg("--version")
+        .output()
+        .ok()
+        .and_then(|x| parse_rustc_version(&String::from_utf8_lossy(&x.stdout)))
+    {
         if found < MIN_RUST {
             return Err(format!(
                 "the library needs Rust {}.{} or newer and this is {}.{}; update it (`rustup update`) or choose a newer toolchain, then run this again",
@@ -484,14 +596,23 @@ fn install(o: &Options) -> Result<(), String> {
             ));
         }
     }
-    if o.features.as_deref().map_or(false, |f| f.contains("libfabric") || f.contains("rofi")) && !libclang_present() {
+    if o.features
+        .as_deref()
+        .map_or(false, |f| f.contains("libfabric") || f.contains("rofi"))
+        && !libclang_present()
+    {
         eprintln!(
             "lamellar-openshmem-install: warning: libclang was not found. Building libfabric's bindings needs it (bindgen): install your \
              distribution's libclang package, or set LIBCLANG_PATH to the directory that holds libclang.so"
         );
     }
     let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    if Command::new(&cargo).args(["cinstall", "--help"]).output().map_or(false, |x| x.status.success()) == false {
+    if Command::new(&cargo)
+        .args(["cinstall", "--help"])
+        .output()
+        .map_or(false, |x| x.status.success())
+        == false
+    {
         return Err("cargo-c is not installed; run `cargo install cargo-c` first (it needs OpenSSL 3 headers, or add \
                     `--features vendored-openssl`)"
             .into());
@@ -508,7 +629,9 @@ fn install(o: &Options) -> Result<(), String> {
     let result = (|| {
         let source = match &o.path {
             Some(p) => p.clone(),
-            None if o.dry_run => PathBuf::from(format!("<lamellar-openshmem {} from crates.io>", o.version)),
+            None if o.dry_run => {
+                PathBuf::from(format!("<lamellar-openshmem {} from crates.io>", o.version))
+            }
             None => fetch_from_registry(&o.version, &work.join("scratch"))?,
         };
         let args = cinstall_args(o, &source.join("Cargo.toml"), &prefix, &target_dir);
@@ -517,7 +640,10 @@ fn install(o: &Options) -> Result<(), String> {
             return Ok(());
         }
         eprintln!("lamellar-openshmem-install: {cargo} {}", args.join(" "));
-        let status = Command::new(&cargo).args(&args).status().map_err(|e| e.to_string())?;
+        let status = Command::new(&cargo)
+            .args(&args)
+            .status()
+            .map_err(|e| e.to_string())?;
         if !status.success() {
             return Err(format!("cargo cinstall exited with {status}"));
         }
@@ -542,14 +668,20 @@ fn install(o: &Options) -> Result<(), String> {
                     }
                 }
                 if !done {
-                    return Err(format!("{script} found no library under {}", target_dir.display()));
+                    return Err(format!(
+                        "{script} found no library under {}",
+                        target_dir.display()
+                    ));
                 }
             }
         }
         if needs_prrte(o, srun_has_pmix(), prterun_on_path()) {
             install_prrte(&prefix, &work)?;
         }
-        eprintln!("lamellar-openshmem-install: installed libshmem under {}", prefix.display());
+        eprintln!(
+            "lamellar-openshmem-install: installed libshmem under {}",
+            prefix.display()
+        );
         Ok(())
     })();
     let _ = std::fs::remove_dir_all(&work);
@@ -566,7 +698,16 @@ mod tests {
 
     #[test]
     fn parses_options_and_passes_the_rest_through() {
-        let o = parse_args(s(&["--prefix", "/p", "--features", "ucx,shmem", "--dry-run", "--", "--locked"])).unwrap();
+        let o = parse_args(s(&[
+            "--prefix",
+            "/p",
+            "--features",
+            "ucx,shmem",
+            "--dry-run",
+            "--",
+            "--locked",
+        ]))
+        .unwrap();
         assert_eq!(o.prefix, Some(PathBuf::from("/p")));
         assert_eq!(o.features.as_deref(), Some("ucx,shmem"));
         assert!(o.dry_run);
@@ -596,14 +737,24 @@ mod tests {
     fn shared_backends_need_the_copy_scripts() {
         assert!(copy_scripts(None).is_empty());
         assert!(copy_scripts(Some("ucx,shmem")).is_empty());
-        assert_eq!(copy_scripts(Some("libfabric-shared")), vec!["copy-libfabric.sh"]);
+        assert_eq!(
+            copy_scripts(Some("libfabric-shared")),
+            vec!["copy-libfabric.sh"]
+        );
         assert!(copy_scripts(Some("libfabric")).is_empty()); // the static build has no shared library to copy
-        assert_eq!(copy_scripts(Some("ucx-shared,libfabric-shared")), vec!["copy-libfabric.sh", "copy-ucx.sh"]);
+        assert_eq!(
+            copy_scripts(Some("ucx-shared,libfabric-shared")),
+            vec!["copy-libfabric.sh", "copy-ucx.sh"]
+        );
     }
 
     #[test]
     fn prrte_is_built_only_for_network_backends_without_a_launcher() {
-        let o = |f: Option<&str>, p: Option<bool>| Options { features: f.map(String::from), prrte: p, ..parse_args(Vec::new()).unwrap() };
+        let o = |f: Option<&str>, p: Option<bool>| Options {
+            features: f.map(String::from),
+            prrte: p,
+            ..parse_args(Vec::new()).unwrap()
+        };
         assert!(needs_prrte(&o(Some("ucx"), None), false, false));
         assert!(!needs_prrte(&o(Some("ucx"), None), true, false)); // Slurm has PMIx
         assert!(!needs_prrte(&o(Some("ucx"), None), false, true)); // prterun on PATH
@@ -618,7 +769,14 @@ mod tests {
         let manifest = "[package]\nname = \"x\"\nversion = \"1.2.3\"\n\n[dependencies]\nfoo = \"1\"\n\n[features]\ndefault = []\n# Backend A.\n# More about A.\na = [\"dep:foo\", \"foo/bar\"]\n\nb = [\n    \"a\",\n    \"foo/baz\", # trailing\n]\nnot-a-list = true\n\n[profile.release]\nlto = true\n";
         let f = parse_features(manifest);
         assert_eq!(f.len(), 3);
-        assert_eq!(f[0], Feature { name: "default".into(), enables: vec![], doc: vec![] });
+        assert_eq!(
+            f[0],
+            Feature {
+                name: "default".into(),
+                enables: vec![],
+                doc: vec![]
+            }
+        );
         assert_eq!(f[1].name, "a");
         assert_eq!(f[1].enables, vec!["dep:foo", "foo/bar"]);
         assert_eq!(f[1].doc, vec!["Backend A.", "More about A."]);
@@ -627,25 +785,46 @@ mod tests {
         assert!(f[2].doc.is_empty(), "a blank line ends a comment block");
         let text = format_features(manifest, "from the test");
         assert!(text.starts_with("Features of lamellar-openshmem 1.2.3 (from the test)."));
-        assert!(text.contains("default = (none)") && text.contains("enables: dep:foo, foo/bar") && text.contains("More about A."));
+        assert!(
+            text.contains("default = (none)")
+                && text.contains("enables: dep:foo, foo/bar")
+                && text.contains("More about A.")
+        );
     }
 
     #[test]
     fn known_features_are_described_when_the_manifest_has_no_comments() {
-        let text = format_features("[package]\nversion = \"0.2.0\"\n[features]\nucx = [\"lamellar/enable-ucx\"]\nmystery = []\n", "t");
+        let text = format_features(
+            "[package]\nversion = \"0.2.0\"\n[features]\nucx = [\"lamellar/enable-ucx\"]\nmystery = []\n",
+            "t",
+        );
         assert!(text.contains("both UCX backends"));
-        assert!(text.contains("  mystery\n\n"), "an unknown feature is listed without a description");
-        assert!(describe_feature("libfabric-shared").is_some() && describe_feature("nope").is_none());
+        assert!(
+            text.contains("  mystery\n\n"),
+            "an unknown feature is listed without a description"
+        );
+        assert!(
+            describe_feature("libfabric-shared").is_some() && describe_feature("nope").is_none()
+        );
     }
 
     #[test]
     fn rustc_versions_are_read_and_compared() {
-        assert_eq!(parse_rustc_version("rustc 1.91.1 (ed61e7d7e 2025-11-07)"), Some((1, 91)));
-        assert_eq!(parse_rustc_version("rustc 1.100.0-nightly (abc 2026-01-01)"), Some((1, 100)));
+        assert_eq!(
+            parse_rustc_version("rustc 1.91.1 (ed61e7d7e 2025-11-07)"),
+            Some((1, 91))
+        );
+        assert_eq!(
+            parse_rustc_version("rustc 1.100.0-nightly (abc 2026-01-01)"),
+            Some((1, 100))
+        );
         assert_eq!(parse_rustc_version("garbage"), None);
         assert!(parse_rustc_version("rustc 1.94.0 (x)").unwrap() < MIN_RUST);
         assert!(parse_rustc_version("rustc 1.95.0 (x)").unwrap() >= MIN_RUST);
-        assert!(parse_rustc_version("rustc 1.100.0 (x)").unwrap() >= MIN_RUST, "1.100 is newer than 1.95, not older");
+        assert!(
+            parse_rustc_version("rustc 1.100.0 (x)").unwrap() >= MIN_RUST,
+            "1.100 is newer than 1.95, not older"
+        );
     }
 
     #[test]
@@ -656,7 +835,10 @@ mod tests {
 
     #[test]
     fn default_prefix_is_two_levels_above_the_binary() {
-        assert_eq!(default_prefix(Path::new("/opt/shmem/bin/lamellar-openshmem-install")), Some(PathBuf::from("/opt/shmem")));
+        assert_eq!(
+            default_prefix(Path::new("/opt/shmem/bin/lamellar-openshmem-install")),
+            Some(PathBuf::from("/opt/shmem"))
+        );
     }
 
     #[test]
@@ -664,7 +846,9 @@ mod tests {
         let json = r#"{"packages":[{"name":"x","manifest_path":"/a/b/Cargo.toml"},{"name":"lamellar-openshmem","manifest_path":"/h/.cargo/registry/src/idx/lamellar-openshmem-0.1.0/Cargo.toml"}]}"#;
         assert_eq!(
             find_source_dir(json, "0.1.0"),
-            Some(PathBuf::from("/h/.cargo/registry/src/idx/lamellar-openshmem-0.1.0"))
+            Some(PathBuf::from(
+                "/h/.cargo/registry/src/idx/lamellar-openshmem-0.1.0"
+            ))
         );
         assert_eq!(find_source_dir(json, "0.2.0"), None);
     }
@@ -672,10 +856,27 @@ mod tests {
     #[test]
     fn cinstall_command_line() {
         let o = parse_args(s(&["--features", "ucx", "--", "--locked"])).unwrap();
-        let v = cinstall_args(&o, Path::new("/s/Cargo.toml"), Path::new("/p"), Path::new("/t"));
+        let v = cinstall_args(
+            &o,
+            Path::new("/s/Cargo.toml"),
+            Path::new("/p"),
+            Path::new("/t"),
+        );
         assert_eq!(
             v,
-            s(&["cinstall", "--release", "--manifest-path", "/s/Cargo.toml", "--prefix", "/p", "--target-dir", "/t", "--features", "ucx", "--locked"])
+            s(&[
+                "cinstall",
+                "--release",
+                "--manifest-path",
+                "/s/Cargo.toml",
+                "--prefix",
+                "/p",
+                "--target-dir",
+                "/t",
+                "--features",
+                "ucx",
+                "--locked"
+            ])
         );
     }
 }

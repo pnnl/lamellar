@@ -87,7 +87,9 @@ mod tests {
         let legacy = failure_hint(1, &["PMIx"], |v| v == "PMI_FD");
         assert!(legacy.contains("PMI-1 or PMI-2"));
 
-        let both = failure_hint(1, &["PMIx", "PMI-2"], |v| v == "PMIX_RANK" || v == "PMI_RANK");
+        let both = failure_hint(1, &["PMIx", "PMI-2"], |v| {
+            v == "PMIX_RANK" || v == "PMI_RANK"
+        });
         assert!(both.contains("PMIx (PMIX_RANK) and PMI-1 or PMI-2"));
     }
 }

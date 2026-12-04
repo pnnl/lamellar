@@ -43,7 +43,11 @@ fn archive_is_pic(archive: &std::path::Path, scratch: &std::path::Path) -> bool 
 /// Whether the static archive references zlib (`inflate`/`deflate`), which a PMIx configured with zlib does. If `nm` cannot run,
 /// assume it does: linking `-lz` where it is not needed is harmless on a machine that has zlib.
 fn archive_needs_zlib(archive: &std::path::Path) -> bool {
-    match std::process::Command::new("nm").arg("-u").arg(archive).output() {
+    match std::process::Command::new("nm")
+        .arg("-u")
+        .arg(archive)
+        .output()
+    {
         Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
             .lines()
             .any(|l| l.contains("inflate") || l.contains("deflate")),

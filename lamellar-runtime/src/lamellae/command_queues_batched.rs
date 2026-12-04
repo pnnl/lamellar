@@ -1760,7 +1760,8 @@ impl CQBatched {
 
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn mem_per_pe() -> usize {
-        (crate::env_var::cmd_buf().0 * crate::env_var::cmd_buf().1 + 4) * std::mem::size_of::<CmdMsg>()
+        (crate::env_var::cmd_buf().0 * crate::env_var::cmd_buf().1 + 4)
+            * std::mem::size_of::<CmdMsg>()
     }
 
     pub(crate) fn available_to_send(&self, pe: usize) -> bool {

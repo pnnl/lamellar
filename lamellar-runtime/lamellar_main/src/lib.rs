@@ -12,7 +12,8 @@ pub use lamellar_main_impl::{main, test};
 
 pub use hpc_launch::{
     already_launched, core_count, cores_per_package, default_threads_per_pe, explicit_cores_per_pe,
-    in_slurm_step, numa_domain_count, package_count, pe_id, pu_count, resolve_pe_defaults, use_srun,
+    in_slurm_step, numa_domain_count, package_count, pe_id, pu_count, resolve_pe_defaults,
+    use_srun,
 };
 
 /// Base `--help` body text for the generic launch flags, naming the

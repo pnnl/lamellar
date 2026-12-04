@@ -220,12 +220,16 @@ mod tests {
     #[allow(unreachable_patterns)] // the integer arm of `builtin_op_closure` handles every variant, so its fallback is dead
     fn fast_ops_merge_the_per_pe_results_like_the_plain_ones() {
         // the merge of the partial results of two PEs does not reassociate anything: it is the same closure
-        let sum: fn(f64, f64) -> f64 = builtin_op_closure!(floats BuiltinOp::SumFast, f64, "unsupported");
-        let prod: fn(f64, f64) -> f64 = builtin_op_closure!(floats BuiltinOp::ProdFast, f64, "unsupported");
+        let sum: fn(f64, f64) -> f64 =
+            builtin_op_closure!(floats BuiltinOp::SumFast, f64, "unsupported");
+        let prod: fn(f64, f64) -> f64 =
+            builtin_op_closure!(floats BuiltinOp::ProdFast, f64, "unsupported");
         assert_eq!(sum(1.5, 2.25), 3.75);
         assert_eq!(prod(1.5, 4.0), 6.0);
-        let isum: fn(u64, u64) -> u64 = builtin_op_closure!(ints BuiltinOp::SumFast, u64, "unsupported");
-        let iprod: fn(u64, u64) -> u64 = builtin_op_closure!(ints BuiltinOp::ProdFast, u64, "unsupported");
+        let isum: fn(u64, u64) -> u64 =
+            builtin_op_closure!(ints BuiltinOp::SumFast, u64, "unsupported");
+        let iprod: fn(u64, u64) -> u64 =
+            builtin_op_closure!(ints BuiltinOp::ProdFast, u64, "unsupported");
         assert_eq!((isum(40, 2), iprod(21, 2)), (42, 42));
     }
 

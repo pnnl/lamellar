@@ -99,10 +99,7 @@ impl LaunchConfig {
     fn launcher_info(&self) -> (TokenStream, TokenStream) {
         let cp = &self.crate_path;
         (
-            self.pick(
-                quote! {"PRTE_LAUNCHED"},
-                quote! {"SLURM_STEP_ID"},
-            ),
+            self.pick(quote! {"PRTE_LAUNCHED"}, quote! {"SLURM_STEP_ID"}),
             self.pick(
                 quote! {#cp::prrte_sys::prterun_path()},
                 quote! {std::path::PathBuf::from("srun")},

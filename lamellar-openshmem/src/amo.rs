@@ -66,9 +66,7 @@ fn local_amo_via_net() -> bool {
             Some("ucx") | Some("ucx-basic") => true,
             Some(_) => false,
             // backend chosen by the build: a UCX-only build runs UCX
-            None => {
-                cfg!(feature = "ucx") && !cfg!(feature = "libfabric")
-            }
+            None => cfg!(feature = "ucx") && !cfg!(feature = "libfabric"),
         }
     })
 }
