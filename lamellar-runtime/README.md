@@ -409,6 +409,12 @@ cargo run --profile release-dev --example load_store_test -- AtomicArray Block f
 salloc -N 2 ./app <app args> -- --nodes 2 --pes 8
 ```
 
+**`prterun` on a node shared with other users.** `prterun` keeps its session files under `$TMPDIR` (or `/tmp` when that is unset) in a directory named `prtrn.<pid>`, by PID only. On a login node that other users also launch from, a stale `prtrn.<pid>` left behind by someone else can carry the PID your `prterun` is given; it then cannot create its files and the job does not start, with `PMIx detected a call to mkdir was unable to create the desired directory ... Permission denied` on stderr. This looks like a random failure: the chance per launch is the number of such stale directories over `pid_max`, so it shows up in long test runs as an occasional failed case. Point `TMPDIR` at a directory of your own before launching:
+```
+export TMPDIR=/tmp/$USER; mkdir -p -m 700 "$TMPDIR"
+```
+The environment is inherited by `prterun` and its daemons, which create the directory on each node if it is missing. `PRTE_MCA_prte_tmpdir_base=<dir>` has the same effect for PRRTE alone. The integration tests (`tests/*.rs`) assert an empty stderr, so under them this failure is reported as a failed test case, not a launcher error.
+
 **Selecting `srun`.** The same binary can launch with `srun` instead (no rebuild). Set `LAMELLAR_LAUNCHER=srun`; `LAMELLAR_LAUNCHER=prterun` (or unset) keeps the default. With `srun` the launch flags are translated to `--ntasks[-per-node]`, `--cpus-per-task`, `--cpu-bind=none` and `--kill-on-bad-exit=1` (so one PE's panic ends the whole job, which `srun` does not do by default), and anything else after the second `--` goes to `srun` unchanged (for example `--mpi=pmi2`).
 ```
 LAMELLAR_LAUNCHER=srun salloc -N 2 ./app <app args> -- --nodes 2 --pes 8 --mpi=pmi2
