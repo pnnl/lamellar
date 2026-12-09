@@ -78,8 +78,12 @@ const TESTS: &[&str] = &[
     "bin:fetch_max",
     "bin:fetch_min",
     "bin:minmax_random",
-    "array_into",
-    "progress",
+    // whole binaries whose test names do not contain the binary name (`array_into` cases are
+    // `<A>_into_<B>`) or that a substring would otherwise miss or over-match; `progress` is not
+    // listed because tests/progress.rs currently has no live tests
+    "bin:array_into",
+    "bin:alltoall",
+    "bin:alltoall_into_buffer",
     "and__all",
     "and_all_into_buffer",
     "and__at_pe",
