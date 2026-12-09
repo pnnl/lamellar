@@ -25,6 +25,19 @@ defaults:
     working-directory: lamellar-runtime
 
 jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: rustfmt check
+        # the workspace (lamellar, impl, lamellar_main, lamellar_main_impl) and the two rust-script
+        # runners, which are outside the workspace; style is set by ../rustfmt.toml
+        run: |
+          cargo fmt --all --check
+          rustfmt --check --edition 2024 --config-path ../rustfmt.toml run_examples.rs run_tests_on_nodes.rs
+
   build:
     runs-on: ubuntu-latest
     steps:
