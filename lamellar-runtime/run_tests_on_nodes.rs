@@ -611,7 +611,12 @@ fn run_tests(
                         for feat in extra_features {
                             cmd.args(["--features", feat.as_str()]);
                         }
-                        cmd.args(["--", "--test-threads=2"]);
+                        // --no-capture: libtest otherwise buffers each case's stdout/stderr and prints a failure's
+                        // detail only when the whole binary finishes, which for these runs is hours later. With the
+                        // flag the harness's output (the assert_cmd `Result:` line, and on failure the launcher's
+                        // stderr) reaches the .out file as the case ends, so `grep FAILED -A20` on a running job
+                        // shows what went wrong. The per-case `test <name> ... ok` lines were streamed already.
+                        cmd.args(["--", "--test-threads=2", "--no-capture"]);
                         cmd.stdout(Stdio::from(out_file))
                             .stderr(Stdio::from(err_file));
 
