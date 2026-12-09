@@ -12,7 +12,7 @@
 
 // Runs the Lamellar examples across lamellae, executors, batchers and command-queue settings, submitting the
 // work as Slurm allocations (`salloc`) and collecting every example's output under a results directory. It
-// mirrors the scheduling logic of `run_examples.sh` and is meant to be run with rust-script from `lamellar-runtime/`.
+// mirrors the scheduling logic of the original shell example runner and is meant to be run with rust-script from `lamellar-runtime/`.
 //
 // CAVEAT: this script has only been used on one Slurm cluster. It assumes `salloc`/`srun` are available, that
 // compute nodes can see the build directory (shared file system), and a node layout like that cluster's. Expect to

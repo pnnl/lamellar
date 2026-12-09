@@ -230,9 +230,8 @@ Three scripts in `lamellar-runtime/` run the whole example or test set across ba
 |---|---|
 | `run_examples.rs` | Runs the examples across lamellae, executors, batchers and command-queue settings, with resume support and a summary of failures. Run it with [`rust-script`](https://rust-script.org): `rust-script run_examples.rs --help`. |
 | `run_tests_on_nodes.rs` | Runs the integration tests (`cargo test`) one test and backend configuration per `salloc` allocation. `rust-script run_tests_on_nodes.rs --plan` lists what would run (add `--skip-build` to skip the build). |
-| `run_examples.sh` | The original shell version of the example runner. |
 
-**Caveats.** These scripts have only been used on a single Slurm cluster and are not general tools. They assume `salloc` is available, that compute nodes can see the build directory (a shared file system), and a node layout (core counts, allocation sizes) like that cluster's, and the lists of tests and backends inside them are the project's own. Expect to modify them before they run unchanged on another system. The `.sh` version in particular still has paths from that cluster. The two `.rs` scripts take the site-specific Slurm settings from the environment instead:
+**Caveats.** These scripts have only been used on a single Slurm cluster and are not general tools. They assume `salloc` is available, that compute nodes can see the build directory (a shared file system), and a node layout (core counts, allocation sizes) like that cluster's, and the lists of tests and backends inside them are the project's own. Expect to modify them before they run unchanged on another system. The two `.rs` scripts take the site-specific Slurm settings from the environment instead:
 
 | Variable | Meaning |
 |---|---|
