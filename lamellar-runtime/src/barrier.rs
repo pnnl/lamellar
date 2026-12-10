@@ -258,7 +258,13 @@ impl Barrier {
             while barrier_id > self.cur_barrier_id.load(Ordering::SeqCst) {
                 wait_func();
                 if s.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
-                    break;
+                    // Another thread on this PE holds an earlier barrier that has not completed. Leaving the
+                    // loop here (as this code once did) let this thread run its own rounds while that barrier
+                    // was still in flight, so two barriers overlapped on one PE: their puts raced into the
+                    // same peer slots and `cur_barrier_id` could be stored out of order. Warn, as the
+                    // data-exchange rounds below do on their timeout, and keep waiting (review finding CORE-11).
+                    RuntimeWarning::BarrierTimeout(s.elapsed().as_secs_f64()).print();
+                    s = Instant::now();
                 }
                 self.lamellae.comm().flush_all();
             }

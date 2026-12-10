@@ -84,6 +84,7 @@ const TESTS: &[&str] = &[
     "bin:array_into",
     "bin:alltoall",
     "bin:alltoall_into_buffer",
+    "bin:barrier_turn_wait",
     "and__all",
     "and_all_into_buffer",
     "and__at_pe",

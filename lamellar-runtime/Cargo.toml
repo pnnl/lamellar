@@ -473,6 +473,10 @@ name = "array_into_test"
 path = "tests/array/array_into_test.rs"
 
 [[example]]
+name = "barrier_turn_wait_test"
+path = "tests/barrier/barrier_turn_wait_test.rs"
+
+[[example]]
 name = "add_test"
 path = "tests/array/arithmetic_ops/add_test.rs"
 
