@@ -1299,6 +1299,10 @@ impl<T: Dist> GenericAtomicArray<T> {
     ///
     /// The returned slice aliases the PE-local array memory; the caller must ensure no other
     /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub unsafe fn __local_as_mut_slice(&self) -> &mut [T] {
         // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
         unsafe { self.array.local_as_mut_slice() }
