@@ -518,10 +518,6 @@ impl<T: 'static> DarcInner<T> {
         ref_cnt.fetch_add(amt, Ordering::SeqCst)
     }
 
-    fn update_item(&mut self, item: *const T) {
-        self.item = item;
-    }
-
     fn set_dropping(&self) -> DarcMode {
         // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
         let mode = unsafe {
@@ -1238,8 +1234,27 @@ impl<T> Darc<T> {
     pub(crate) fn inner(&self) -> &DarcInner<T> {
         self.inner.as_ref().expect("invalid darc inner ptr")
     }
-    fn inner_mut(&self) -> &mut DarcInner<T> {
-        self.inner.as_mut().expect("invalid darc inner ptr")
+    /// Replace the item pointer and the drop hook of this Darc's `DarcInner`, as the `into_*` conversions do once
+    /// they own the item.
+    ///
+    /// Writes the two fields through raw field pointers instead of forming a `&mut DarcInner`: the struct also holds
+    /// the reference counts and the `valid` flag, which other threads reach through `&DarcInner`, so a `&mut` to the
+    /// whole struct would assert an exclusivity these sites do not need.
+    ///
+    /// # Safety
+    /// No other thread may read or write `item` or `drop` of this `DarcInner` while this runs. The conversions
+    /// satisfy this: their outstanding future has completed, so the new handle is the only one to the item.
+    unsafe fn set_item_and_drop(&self, item: *const T, drop: Option<fn(&mut T) -> bool>) {
+        let inner = self.inner.as_mut_ptr();
+        // SAFETY: `inner` points to the live, initialized `DarcInner` of this Darc; only a field address is taken.
+        let item_slot = unsafe { &raw mut (*inner).item };
+        // SAFETY: as above.
+        let drop_slot = unsafe { &raw mut (*inner).drop };
+        // SAFETY: both slots are valid, aligned fields of the live `DarcInner`; the caller guarantees no concurrent
+        // access to them. Both types are `Copy`, so nothing is dropped by overwriting.
+        unsafe { item_slot.write(item) };
+        // SAFETY: as above.
+        unsafe { drop_slot.write(drop) };
     }
     // #[allow(dead_code)]
     // pub(crate) fn rt_team(&self) -> Darc<LamellarTeamRT> {
@@ -1920,10 +1935,6 @@ impl<T> DarcCommPtr<T> {
     pub(crate) fn as_ref(&self) -> Option<&DarcInner<T>> {
         // SAFETY: the pointer is derived from the live allocation and is null-checked by `as_ref`.
         unsafe { self.as_ptr().as_ref() }
-    }
-    pub(crate) fn as_mut(&self) -> Option<&mut DarcInner<T>> {
-        // SAFETY: the pointer is derived from the live allocation and is null-checked by `as_mut`.
-        unsafe { self.as_mut_ptr().as_mut() }
     }
 
     pub(crate) fn addr(&self) -> CommAllocAddr {

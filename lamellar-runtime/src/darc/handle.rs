@@ -843,8 +843,9 @@ impl<T: Sync + Send> Future for IntoDarcHandle<T> {
             src_pe: this.darc.src_pe(),
             id,
         };
-        darc.inner_mut().update_item(Box::into_raw(Box::new(item)));
-        darc.inner_mut().drop = None;
+        // SAFETY: the outstanding future has completed, so this new handle is the only one to the item and nothing
+        // else reads or writes its `item` or `drop` (see `Darc::set_item_and_drop`).
+        unsafe { darc.set_item_and_drop(Box::into_raw(Box::new(item)), None) };
         Poll::Ready(darc)
     }
 }
@@ -948,9 +949,11 @@ impl<T: Sync + Send> Future for IntoLocalRwDarcHandle<T> {
             src_pe: this.darc.src_pe(),
             id,
         };
-        darc.inner_mut()
-            .update_item(Box::into_raw(Box::new(Arc::new(RwLock::new(item)))));
-        darc.inner_mut().drop = None;
+        // SAFETY: the outstanding future has completed, so this new handle is the only one to the item and nothing
+        // else reads or writes its `item` or `drop` (see `Darc::set_item_and_drop`).
+        unsafe {
+            darc.set_item_and_drop(Box::into_raw(Box::new(Arc::new(RwLock::new(item)))), None)
+        };
         Poll::Ready(LocalRwDarc { darc })
     }
 }
@@ -1053,12 +1056,10 @@ impl<T: Sync + Send> Future for IntoGlobalRwDarcHandle<T> {
             src_pe: this.darc.src_pe(),
             id,
         };
-        darc.inner_mut()
-            .update_item(Box::into_raw(Box::new(DistRwLock::new(
-                item,
-                this.team.clone(),
-            ))));
-        darc.inner_mut().drop = Some(GlobalRwDarc::drop);
+        let item = Box::into_raw(Box::new(DistRwLock::new(item, this.team.clone())));
+        // SAFETY: the outstanding future has completed, so this new handle is the only one to the item and nothing
+        // else reads or writes its `item` or `drop` (see `Darc::set_item_and_drop`).
+        unsafe { darc.set_item_and_drop(item, Some(GlobalRwDarc::drop)) };
         Poll::Ready(GlobalRwDarc { darc })
     }
 }
