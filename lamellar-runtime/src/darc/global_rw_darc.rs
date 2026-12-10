@@ -904,9 +904,13 @@ impl<T> Clone for GlobalRwDarc<T> {
     }
 }
 
-impl<T: fmt::Display + Send> fmt::Display for GlobalRwDarc<T> {
+// Formatting takes the (global) read lock, as `LocalRwDarc`'s `Display` does, so it cannot race with a
+// writer on this or another PE or alias a live write guard. `Sync` is required by the read handle's
+// `block`; every `GlobalRwDarc` constructor already requires `T: Send + Sync`.
+impl<T: fmt::Display + Sync + Send> fmt::Display for GlobalRwDarc<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        unsafe { fmt::Display::fmt(&self.inner().item().data.get().as_ref().unwrap(), f) }
+        let guard = self.read().block();
+        fmt::Display::fmt(&*guard, f)
     }
 }
 
