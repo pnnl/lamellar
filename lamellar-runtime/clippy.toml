@@ -1,0 +1,13 @@
+# clippy settings for the lamellar-runtime workspace. Lint levels are in Cargo.toml ([lints.clippy]).
+msrv = "1.95"
+
+# Tests may unwrap, expect, panic and index freely.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true
+
+# A `// SAFETY:` comment directly above a statement or attribute that contains the unsafe block counts,
+# e.g. above `let x = unsafe { .. };`.
+accept-comment-above-statement = true
+accept-comment-above-attributes = true
