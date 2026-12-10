@@ -180,22 +180,27 @@ fn build_timed_body(stmts: &[syn::Stmt]) -> proc_macro2::TokenStream {
         let pre = &stmts[..idx];
         let world_stmt = &stmts[idx];
         let post = &stmts[idx + 1..];
+        // The statements after the world build run inside a block so that the world is dropped (on every PE)
+        // before the application time is printed. The block's value is the body's value: for a `main` that
+        // returns `Result`, the trailing `Ok(())` (or `Err`) is the last statement of `post` and must reach the
+        // caller, so the block is bound to a name and returned after the timing print. A unit body yields `()`
+        // the same way.
         quote! {
             #(#pre)*
             let __lamellar_world_build_start = std::time::Instant::now();
             let mut __lamellar_app_start;
-            {
+            let __lamellar_main_result = {
                 #world_stmt
                 if ::lamellar::env_var::env_flag("LAMELLAR_MAIN_TIME") {
                     println!("[LAMELLAR_MAIN] world build time: {:?}", __lamellar_world_build_start.elapsed());
                 }
                 __lamellar_app_start = std::time::Instant::now();
                 #(#post)*
-
-            } // this should enforce that world is dropped across all PEs before we print the application time, which is important for accurate timing of the application code.
+            }; // the world is dropped here, before the application time is printed, which matters for accurate timing
             if ::lamellar::env_var::env_flag("LAMELLAR_MAIN_TIME") {
                 println!("[LAMELLAR_MAIN] application time: {:?}", __lamellar_app_start.elapsed());
             }
+            __lamellar_main_result
         }
     } else {
         quote! {

@@ -170,20 +170,22 @@ fn core2_darc_deserialize_as_different_type_is_rejected() {
     );
 }
 
-/// ARR-1 (reproduced) and LCH-6 (reproduced) are properties of what compiles, so they are trybuild cases.
+/// ARR-1 (reproduced) and LCH-6 (reproduced, FIXED by H-20) are properties of what compiles, so they are
+/// trybuild cases.
 ///
 /// - `compile/arr1_static_iterator_item.rs` stashes a `&'static T` iterator item past the array's drop. Today
 ///   it COMPILES (that is the finding); it is registered as `pass` so the case is tracked, with the expectation
 ///   that H-3 turns it into a `compile_fail` case.
-/// - `compile/lch6_result_main.rs` is `#[lamellar::main] fn main() -> Result<..>`. Today it does NOT compile;
-///   it is registered as `compile_fail`, and H-20 flips it to `pass`.
+/// - `compile/lch6_result_main.rs` is `#[lamellar::main] fn main() -> Result<..>`. It used to fail with two
+///   E0308 errors because the generated timing block discarded the body's value; it now compiles, so it is a
+///   `pass` case and guards H-20.
 ///
 /// trybuild builds each case as its own crate against this workspace, so the test takes a minute or two on a
 /// cold cache. The LCH-6 case needs the `enable-lamellar-main` feature (on by default).
 #[test]
-#[ignore = "ARR-1 / H-3 and LCH-6 / H-20: compile-time findings; slow (builds two crates)"]
+#[ignore = "ARR-1 / H-3: compile-time finding; slow (builds two crates)"]
 fn compile_time_findings() {
     let t = trybuild::TestCases::new();
     t.pass("tests/repro/compile/arr1_static_iterator_item.rs");
-    t.compile_fail("tests/repro/compile/lch6_result_main.rs");
+    t.pass("tests/repro/compile/lch6_result_main.rs");
 }

@@ -159,14 +159,20 @@ pub fn check_main_signature(func: &ItemFn) -> Option<TokenStream> {
     match func.sig.output {
         syn::ReturnType::Default => None,
         syn::ReturnType::Type(_rarrow, ref t) => match t.as_ref() {
-            syn::Type::Path(type_path) => {
-                assert!(
-                    type_path.path.segments.first().unwrap().ident == "Result",
-                    "Only Result<(),...> is supported as return type"
-                );
+            // Any path whose last segment is `Result` (`Result<..>`, `std::result::Result<..>`,
+            // `anyhow::Result<..>`, `io::Result<..>`): the launcher branch returns `Ok(())` for it.
+            syn::Type::Path(type_path)
+                if type_path
+                    .path
+                    .segments
+                    .last()
+                    .is_some_and(|seg| seg.ident == "Result") =>
+            {
                 Some(quote! {Ok(())})
             }
-            _other => panic!("Only Result<(),..> is supported as return type"),
+            _other => panic!(
+                "Only `()` or a `Result<(), ..>` (any path ending in `Result`) is supported as the return type of main"
+            ),
         },
     }
 }

@@ -1,7 +1,7 @@
-//! LCH-6 (reproduced). `#[lamellar::main]` on a `main` that returns `Result` does not compile: the generated
-//! wrapper assumes a unit return. This is registered as a `compile_fail` case in `tests/repro.rs`; when H-20
-//! makes the macro accept a `Result`-returning `main` (and any path ending in `Result`), flip it to `pass` and
-//! add a `Result`-returning example so it stays fixed.
+//! LCH-6 (reproduced, fixed by H-20). `#[lamellar::main]` on a `main` that returns `Result` used to fail to
+//! compile: the generated timing block around the world build swallowed the body's trailing `Ok(())`, so the
+//! wrapper's `fn main() -> Result<..>` ended in `()`. The block's value is now returned. This is a trybuild
+//! `pass` case in `tests/repro.rs`; `examples/hello_world/hello_world_result_main.rs` is the runnable form.
 
 use std::error::Error;
 

@@ -1211,6 +1211,10 @@ name = "hello_world_am"
 path = "examples/hello_world/hello_world_am.rs"
 
 [[example]]
+name = "hello_world_result_main"
+path = "examples/hello_world/hello_world_result_main.rs"
+
+[[example]]
 name = "hello_world_array"
 path = "examples/hello_world/hello_world_array.rs"
 
