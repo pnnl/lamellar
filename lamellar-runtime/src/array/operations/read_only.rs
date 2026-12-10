@@ -176,6 +176,13 @@ pub trait ReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
 ///     assert_eq!(v1,v2);
 /// }
 ///```
+///
+/// # Safety
+/// An [UnsafeArray][crate::array::UnsafeArray] does no synchronization: the PE that owns an element reads it with an
+/// ordinary, non-atomic load, on whichever worker thread runs the request. Until the operation has completed (its
+/// handle has been awaited or blocked on), the caller must ensure that nothing writes the same element, from any PE:
+/// no element operation that modifies it, no RDMA `put` that covers it, and no write through a local mutable slice of
+/// the array on the owning PE. Breaking this is a data race, which is undefined behaviour.
 pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// This call returns the value of the element at the specified index for an [UnsafeArray]
     ///
@@ -199,6 +206,9 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{ array.load(53)};
     /// let val = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeReadOnlyOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn load<'a>(&self, index: usize) -> ArrayFetchOpHandle<T> {
         let dummy_val = self.inner_array().dummy_val(); //we dont actually do anything with this except satisfy apis;
@@ -241,6 +251,9 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// let vals = req.block();
     /// assert_eq!(vals.len(),indices.len());
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeReadOnlyOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_load<'a>(&self, index: impl OpInput<'a, usize>) -> ArrayFetchBatchOpHandle<T> {
         let dummy_val = self.inner_array().dummy_val(); //we dont actually do anything with this except satisfy apis;

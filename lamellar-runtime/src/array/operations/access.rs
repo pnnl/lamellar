@@ -296,6 +296,19 @@ pub trait AccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
 /// let vals = vec![12,2,1,10000,12,13];
 /// unsafe{array.batch_store(indices,vals).block()};
 ///```
+///
+/// # Safety
+/// An [UnsafeArray][crate::array::UnsafeArray] does no synchronization. The PE that owns an element applies each
+/// operation with an ordinary, non-atomic read-modify-write, on whichever worker thread runs the request, and
+/// operations are not ordered with respect to each other. Until an operation has completed (its handle has been
+/// awaited or blocked on; for the `_unmanaged` variants, until a later [wait_all][crate::ActiveMessaging::wait_all]
+/// or barrier), the caller must ensure that nothing else accesses the same element, from any PE:
+/// - no other operation on it, from this or any other PE. This includes another entry of the same batch that names
+///   the same index: a large batch is sent as several requests, and those may run concurrently on the owning PE;
+/// - no RDMA `put` or `get` that covers it;
+/// - no use, on the owning PE, of a local slice of the array (such as from `local_as_mut_slice`) while it runs.
+///
+/// Breaking this is a data race, which is undefined behaviour.
 pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// This call stores the supplied `val` into the element specified by `index`
     ///
@@ -320,6 +333,9 @@ pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{array.store(idx,val)};
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeAccessOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn store<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -373,6 +389,9 @@ pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{array.batch_store(indices,10)};
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeAccessOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_store<'a>(
         &self,
@@ -411,6 +430,9 @@ pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{array.swap(idx,new)};
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeAccessOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn swap<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -453,6 +475,9 @@ pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{array.batch_swap(indices,10)};
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeAccessOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_swap<'a>(
         &self,

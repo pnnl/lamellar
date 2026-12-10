@@ -472,6 +472,19 @@ pub trait MinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T> {
 /// let vals = vec![12,2,1,10,12,13];
 /// unsafe{array.batch_fetch_min(indices,vals).block()};
 ///```
+///
+/// # Safety
+/// An [UnsafeArray][crate::array::UnsafeArray] does no synchronization. The PE that owns an element applies each
+/// operation with an ordinary, non-atomic read-modify-write, on whichever worker thread runs the request, and
+/// operations are not ordered with respect to each other. Until an operation has completed (its handle has been
+/// awaited or blocked on; for the `_unmanaged` variants, until a later [wait_all][crate::ActiveMessaging::wait_all]
+/// or barrier), the caller must ensure that nothing else accesses the same element, from any PE:
+/// - no other operation on it, from this or any other PE. This includes another entry of the same batch that names
+///   the same index: a large batch is sent as several requests, and those may run concurrently on the owning PE;
+/// - no RDMA `put` or `get` that covers it;
+/// - no use, on the owning PE, of a local slice of the array (such as from `local_as_mut_slice`) while it runs.
+///
+/// Breaking this is a data race, which is undefined behaviour.
 pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T> {
     /// This call performs a `min` with the element specified by `index` and the supplied `val`:
     /// the element is replaced by `val` iff `val < stored` (see the trait documentation for floating point semantics).
@@ -497,6 +510,9 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     /// let req = unsafe{ UnsafeMinMaxOps::min(&array,idx,val) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeMinMaxOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn min<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -551,6 +567,9 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     /// let req = unsafe{ array.batch_min(indices,10) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeMinMaxOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_min<'a>(
         &self,
@@ -590,6 +609,9 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     /// let req = unsafe{ array.fetch_min(idx,val) };
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeMinMaxOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_min<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -639,6 +661,9 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     /// let req = unsafe{ array.batch_fetch_min(indices,10) };
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeMinMaxOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_min<'a>(
         &self,
@@ -677,6 +702,9 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     /// let req = unsafe{ UnsafeMinMaxOps::max(&array,idx,val) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeMinMaxOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn max<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -731,6 +759,9 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     /// let req = unsafe{ array.batch_max(indices,10) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeMinMaxOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_max<'a>(
         &self,
@@ -770,6 +801,9 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     /// let req = unsafe{ array.fetch_max(idx,val) };
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeMinMaxOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_max<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -819,6 +853,9 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     /// let req = unsafe{ array.batch_fetch_max(indices,10) };
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeMinMaxOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_max<'a>(
         &self,

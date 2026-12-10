@@ -1016,6 +1016,19 @@ pub trait ArithmeticOps<T: Dist + ElementArithmeticOps>: private::LamellarArrayP
 /// let vals = vec![12,2,1,10000,12,13];
 /// unsafe{array.batch_fetch_mul(indices,vals).block()};
 ///```
+///
+/// # Safety
+/// An [UnsafeArray][crate::array::UnsafeArray] does no synchronization. The PE that owns an element applies each
+/// operation with an ordinary, non-atomic read-modify-write, on whichever worker thread runs the request, and
+/// operations are not ordered with respect to each other. Until an operation has completed (its handle has been
+/// awaited or blocked on; for the `_unmanaged` variants, until a later [wait_all][crate::ActiveMessaging::wait_all]
+/// or barrier), the caller must ensure that nothing else accesses the same element, from any PE:
+/// - no other operation on it, from this or any other PE. This includes another entry of the same batch that names
+///   the same index: a large batch is sent as several requests, and those may run concurrently on the owning PE;
+/// - no RDMA `put` or `get` that covers it;
+/// - no use, on the owning PE, of a local slice of the array (such as from `local_as_mut_slice`) while it runs.
+///
+/// Breaking this is a data race, which is undefined behaviour.
 pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     private::LamellarArrayPrivate<T>
 {
@@ -1042,6 +1055,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.add(idx,val) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn add(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -1094,6 +1110,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.batch_add(indices,10) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_add<'a>(
         &self,
@@ -1133,6 +1152,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.fetch_add(idx,val) };
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_add(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -1180,6 +1202,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.batch_fetch_add(indices,10) };
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_add<'a>(
         &self,
@@ -1217,6 +1242,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.sub(idx,val) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn sub<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -1269,6 +1297,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.batch_sub(indices,10) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_sub<'a>(
         &self,
@@ -1308,6 +1339,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.fetch_sub(idx,val) };
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_sub<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -1355,6 +1389,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.batch_fetch_sub(indices,10) };
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_sub<'a>(
         &self,
@@ -1392,6 +1429,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.mul(idx,val) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn mul<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -1444,6 +1484,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.batch_mul(indices,10) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_mul<'a>(
         &self,
@@ -1483,6 +1526,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.fetch_mul(idx,val) };
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_mul<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -1530,6 +1576,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.batch_fetch_mul(indices,10) };
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_mul<'a>(
         &self,
@@ -1567,6 +1616,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.div(idx,val) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn div<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -1619,6 +1671,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.batch_div(indices,10) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_div<'a>(
         &self,
@@ -1658,6 +1713,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.fetch_div(idx,val) };
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_div<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -1705,6 +1763,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.batch_fetch_div(indices,10) };
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_div<'a>(
         &self,
@@ -1742,6 +1803,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.rem(idx,val) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn rem<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -1794,6 +1858,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.batch_rem(indices,10) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_rem<'a>(
         &self,
@@ -1833,6 +1900,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.fetch_rem(idx,val) };
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_rem<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -1880,6 +1950,9 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// let req = unsafe{ array.batch_fetch_rem(indices,10) };
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeArithmeticOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_rem<'a>(
         &self,

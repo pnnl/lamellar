@@ -654,6 +654,19 @@ pub trait BitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<T> {
 /// let vals = vec![0x12,2,1,0b10000,12,0x13];
 /// unsafe{array.batch_fetch_bit_or(indices,vals).block()};
 ///```
+///
+/// # Safety
+/// An [UnsafeArray][crate::array::UnsafeArray] does no synchronization. The PE that owns an element applies each
+/// operation with an ordinary, non-atomic read-modify-write, on whichever worker thread runs the request, and
+/// operations are not ordered with respect to each other. Until an operation has completed (its handle has been
+/// awaited or blocked on; for the `_unmanaged` variants, until a later [wait_all][crate::ActiveMessaging::wait_all]
+/// or barrier), the caller must ensure that nothing else accesses the same element, from any PE:
+/// - no other operation on it, from this or any other PE. This includes another entry of the same batch that names
+///   the same index: a large batch is sent as several requests, and those may run concurrently on the owning PE;
+/// - no RDMA `put` or `get` that covers it;
+/// - no use, on the owning PE, of a local slice of the array (such as from `local_as_mut_slice`) while it runs.
+///
+/// Breaking this is a data race, which is undefined behaviour.
 pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<T> {
     /// This call performs a bitwise `and` with the element specified by `index` and the supplied `val`.
     ///
@@ -678,6 +691,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.bit_and(idx,val)};
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn bit_and<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -730,6 +746,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.batch_bit_and(indices,10)};
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_bit_and<'a>(
         &self,
@@ -769,6 +788,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.fetch_bit_and(idx,val)};
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_bit_and<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -816,6 +838,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.batch_fetch_bit_and(indices,10)};
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_bit_and<'a>(
         &self,
@@ -853,6 +878,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.bit_or(idx,val)};
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn bit_or<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -905,6 +933,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.batch_bit_or(indices,10)};
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_bit_or<'a>(
         &self,
@@ -944,6 +975,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.fetch_bit_or(idx,val)};
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_bit_or<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -991,6 +1025,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.batch_fetch_bit_or(indices,10)};
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_bit_or<'a>(
         &self,
@@ -1028,6 +1065,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.bit_xor(idx,val)};
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn bit_xor<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -1080,6 +1120,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.batch_bit_xor(indices,10)};
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_bit_xor<'a>(
         &self,
@@ -1119,6 +1162,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.fetch_bit_xor(idx,val)};
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_bit_xor<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -1166,6 +1212,9 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// let req = unsafe{ array.batch_fetch_bit_xor(indices,10)};
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeBitWiseOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_bit_xor<'a>(
         &self,

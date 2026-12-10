@@ -204,6 +204,11 @@ impl<T: Dist> UnsafeArray<T> {
     /// array.wait_all();
     ///
     /// ```
+    ///
+    /// # Safety
+    /// The chunks are shared slices of this PE's local data, read with ordinary loads while the iteration runs. Until the
+    /// iteration has completed, nothing may write this PE's local data: no element operation or RDMA `put` from any PE that
+    /// targets it, and no mutable local slice or [`local_chunks_mut`](Self::local_chunks_mut) iteration on this PE.
     pub unsafe fn local_chunks(&self, chunk_size: usize) -> UnsafeLocalChunks<T> {
         UnsafeLocalChunks {
             chunk_size,
@@ -232,6 +237,11 @@ impl<T: Dist> UnsafeArray<T> {
     /// array.wait_all();
     ///
     /// ```
+    ///
+    /// # Safety
+    /// The chunks are mutable slices of this PE's local data. Until the iteration has completed, nothing else may access
+    /// this PE's local data: no element operation, RDMA `put` or `get` from any PE that targets it, and no other local
+    /// slice or chunk iteration on this PE.
     pub unsafe fn local_chunks_mut(&self, chunk_size: usize) -> UnsafeLocalChunksMut<T> {
         UnsafeLocalChunksMut {
             chunk_size,

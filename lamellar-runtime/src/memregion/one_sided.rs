@@ -1128,6 +1128,10 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     ///     println!("elem {}",*elem);
     /// }
     ///```
+    ///
+    /// # Safety
+    /// The iterator borrows this PE's local data as a shared slice. While it is alive, nothing may write that data: no
+    /// RDMA `put` from any PE into this region and no mutable slice of it on this PE.
     pub unsafe fn iter(&self) -> std::slice::Iter<'_, T> {
         // SAFETY: iteration borrows the selected initialized shared range under this method's no-conflicting-writer obligation.
         unsafe { self.as_slice() }.iter()

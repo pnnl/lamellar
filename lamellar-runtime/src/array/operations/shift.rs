@@ -395,6 +395,19 @@ pub trait ShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
 /// let indices = vec![3,54,12,88,29,68];
 /// unsafe {array.batch_fetch_shl(indices,2).block()};
 ///```
+///
+/// # Safety
+/// An [UnsafeArray][crate::array::UnsafeArray] does no synchronization. The PE that owns an element applies each
+/// operation with an ordinary, non-atomic read-modify-write, on whichever worker thread runs the request, and
+/// operations are not ordered with respect to each other. Until an operation has completed (its handle has been
+/// awaited or blocked on; for the `_unmanaged` variants, until a later [wait_all][crate::ActiveMessaging::wait_all]
+/// or barrier), the caller must ensure that nothing else accesses the same element, from any PE:
+/// - no other operation on it, from this or any other PE. This includes another entry of the same batch that names
+///   the same index: a large batch is sent as several requests, and those may run concurrently on the owning PE;
+/// - no RDMA `put` or `get` that covers it;
+/// - no use, on the owning PE, of a local slice of the array (such as from `local_as_mut_slice`) while it runs.
+///
+/// Breaking this is a data race, which is undefined behaviour.
 pub trait UnsafeShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
     /// This call performs an in place left shift of `val` bits on the element specified by `index`.
     ///
@@ -419,6 +432,9 @@ pub trait UnsafeShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{ array.shl(idx,val) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeShiftOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn shl(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -450,6 +466,9 @@ pub trait UnsafeShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{ array.batch_shl(indices,3) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeShiftOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_shl<'a>(
         &self,
@@ -489,6 +508,9 @@ pub trait UnsafeShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{ array.fetch_shl(idx,val) };
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeShiftOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_shl(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -527,6 +549,9 @@ pub trait UnsafeShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{ array.batch_fetch_shl(indices,10) };
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeShiftOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_shl<'a>(
         &self,
@@ -564,6 +589,9 @@ pub trait UnsafeShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{ array.shl(idx,val) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeShiftOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn shr<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
@@ -595,6 +623,9 @@ pub trait UnsafeShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{ array.batch_shr(indices,3) };
     /// req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeShiftOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_shr<'a>(
         &self,
@@ -634,6 +665,9 @@ pub trait UnsafeShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{ array.fetch_shl(idx,val) };
     /// let old = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeShiftOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn fetch_shr<'a>(&self, index: usize, val: T) -> ArrayFetchOpHandle<T> {
         self.inner_array()
@@ -672,6 +706,9 @@ pub trait UnsafeShiftOps<T: ElementShiftOps>: private::LamellarArrayPrivate<T> {
     /// let req = unsafe{ array.batch_fetch_shr(indices,10) };
     /// let old_vals = req.block();
     ///```
+    ///
+    /// # Safety
+    /// See the [trait-level safety section](UnsafeShiftOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_fetch_shr<'a>(
         &self,

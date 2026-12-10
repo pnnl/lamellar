@@ -1759,6 +1759,11 @@ impl<T: Dist + AmDist + ElementArithmeticOps + 'static> UnsafeArray<T> {
     /// Like [`sum`](Self::sum), but each PE may add its local elements in a different order from a left-to-right fold (eight independent
     /// accumulators), which lets the loop vectorise. The result is identical for integers; for floating point it can differ from
     /// `sum` in the last bits, so use it where that is acceptable. The values from the different PEs are still combined in a fixed order.
+    ///
+    /// # Safety
+    /// Same contract as [`sum`](Self::sum): every PE reads its local elements with ordinary, non-atomic loads, so until the
+    /// reduction has completed nothing may write any element of the array, from any PE (no element operation, RDMA `put`,
+    /// or write through a local mutable slice).
     #[must_use = "this function is lazy and does nothing unless awaited. Either await the returned future, or call 'spawn()' or 'block()' on it "]
     pub unsafe fn sum_fast(&self) -> crate::array::ArrayReduceHandle<T> {
         match ScalarType::get_type::<T>() {
@@ -1775,6 +1780,11 @@ impl<T: Dist + AmDist + ElementArithmeticOps + 'static> UnsafeArray<T> {
     /// Like [`prod`](Self::prod), but each PE may multiply its local elements in a different order from a left-to-right fold (eight independent
     /// accumulators), which lets the loop vectorise. The result is identical for integers; for floating point it can differ from
     /// `prod` in the last bits, so use it where that is acceptable. The values from the different PEs are still combined in a fixed order.
+    ///
+    /// # Safety
+    /// Same contract as [`prod`](Self::prod): every PE reads its local elements with ordinary, non-atomic loads, so until the
+    /// reduction has completed nothing may write any element of the array, from any PE (no element operation, RDMA `put`,
+    /// or write through a local mutable slice).
     #[must_use = "this function is lazy and does nothing unless awaited. Either await the returned future, or call 'spawn()' or 'block()' on it "]
     pub unsafe fn prod_fast(&self) -> crate::array::ArrayReduceHandle<T> {
         match ScalarType::get_type::<T>() {
