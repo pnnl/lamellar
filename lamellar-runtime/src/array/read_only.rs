@@ -43,9 +43,14 @@ pub struct __ReadOnlyByteArray {
     pub(crate) array: __UnsafeByteArray,
 }
 impl __ReadOnlyByteArray {
+    /// This PE's local data, reinterpreted as `T`s.
+    ///
+    /// # Safety
+    /// `T` must be the array's element type or `u8`: the bytes are reinterpreted, not converted.
     #[doc(hidden)]
-    pub fn local_data<T: Dist>(&self) -> &[T] {
-        self.array.local_data()
+    pub unsafe fn local_data<T: Dist>(&self) -> &[T] {
+        // SAFETY: a ReadOnlyArray's data is not written while it is read-only, and the caller guarantees `T`.
+        unsafe { self.array.local_data() }
     }
 }
 

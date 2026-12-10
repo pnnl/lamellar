@@ -2215,6 +2215,22 @@ impl __UnsafeByteArray {
         unsafe { self.inner.element_for_local_index(index) }
     }
 
+    /// Raw pointer to `len` bytes of this PE's local data starting at byte `start`; panics unless the whole range is
+    /// inside the local data. No reference is formed, so handlers running at once on different parts of the local
+    /// data do not hold aliasing `&mut`s; what a write through the pointer needs (a lock, atomic stores) is up to
+    /// the caller.
+    pub(crate) fn local_bytes_ptr(&self, start: usize, len: usize) -> *mut u8 {
+        let local_len = self.inner.num_elems_local() * self.inner.elem_size;
+        assert!(
+            start.checked_add(len).is_some_and(|end| end <= local_len),
+            "byte range {start}..{start}+{len} is outside the {local_len} local bytes"
+        );
+        // SAFETY: only a raw pointer is produced; no access is made through it here.
+        let base = unsafe { self.inner.local_as_mut_ptr() };
+        // SAFETY: `start + len <= local_len` (checked above), so the offset stays inside this PE's local data.
+        unsafe { base.add(start) }
+    }
+
     pub(crate) unsafe fn ptr_for_local_index(&self, index: usize) -> *mut u8 {
         // SAFETY: the enclosing unsafe helper requires a local in-allocation index; use of the
         // resulting raw pointer retains the caller's lifetime, initialization and alias obligations.

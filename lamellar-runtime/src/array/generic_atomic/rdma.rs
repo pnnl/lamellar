@@ -2084,10 +2084,11 @@ pub(crate) struct GenericAtomicRemotePePutAm {
 impl LamellarAm for GenericAtomicRemotePePutAm {
     async fn exec(self) {
         let byte_start_index = self.offset * self.elem_size;
-        let u8_slice = &mut self.array.array.mut_local_data::<u8>()
-            [byte_start_index..(byte_start_index + self.data.len())];
+        let dst_ptr = self
+            .array
+            .array
+            .local_bytes_ptr(byte_start_index, self.data.len());
         let src_ptr = self.data.as_ptr();
-        let dst_ptr = u8_slice.as_mut_ptr();
         let mut locks = Vec::new();
 
         for i in self
@@ -2096,8 +2097,8 @@ impl LamellarAm for GenericAtomicRemotePePutAm {
         {
             locks.push(self.array.locks[i].lock());
         }
-        // SAFETY: the per-element locks are held and `dst` is a bounds-checked sub-slice of the local data with
-        // exactly `self.data.len()` bytes; source and destination are distinct allocations.
+        // SAFETY: the per-element locks are held, and `dst_ptr` is bounds-checked by `local_bytes_ptr` for exactly
+        // `self.data.len()` bytes of the local data; source and destination are distinct allocations.
         unsafe { std::ptr::copy_nonoverlapping(src_ptr, dst_ptr, self.data.len()) };
     }
 }

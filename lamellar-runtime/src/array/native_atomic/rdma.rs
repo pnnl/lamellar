@@ -2050,14 +2050,15 @@ pub(crate) struct NativeAtomicRemotePePutAm {
 impl LamellarAm for NativeAtomicRemotePePutAm {
     async fn exec(self) {
         let byte_start_index = self.start_index * self.array.orig_t.size();
-        let u8_slice = &mut self.array.array.mut_local_data::<u8>()
-            [byte_start_index..(byte_start_index + self.data.len())];
+        let dst_ptr = self
+            .array
+            .array
+            .local_bytes_ptr(byte_start_index, self.data.len());
         let src_ptr = self.data.as_ptr();
-        let dst_ptr = u8_slice.as_mut_ptr();
-        for offset in (0..u8_slice.len()).step_by(self.array.orig_t.size()) {
+        for offset in (0..self.data.len()).step_by(self.array.orig_t.size()) {
             self.array.orig_t.store(
-                // SAFETY: `dst` is a bounds-checked sub-slice of the local data with the same length as `self.data`, and
-                // `offset` steps by the element size below that length, so both pointers stay inside their buffers.
+                // SAFETY: `dst_ptr` is bounds-checked by `local_bytes_ptr` for `self.data.len()` bytes, and `offset` steps
+                // by the element size below that length, so both pointers stay inside their buffers.
                 unsafe { src_ptr.offset(offset as isize) },
                 // SAFETY: same bound as the source pointer above.
                 unsafe { dst_ptr.offset(offset as isize) },

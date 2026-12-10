@@ -227,21 +227,45 @@ pub struct __UnsafeByteArray {
 }
 
 impl __UnsafeByteArray {
+    /// This PE's local data, reinterpreted as `T`s (the type-erased form of [`UnsafeArray::mut_local_data`]).
+    ///
+    /// # Safety
+    /// Same contract as [`UnsafeArray::mut_local_data`]: no other reference to this PE's local data, from this PE
+    /// or written by a remote PE, may be live while the returned slice is. In addition, `T` must be the element
+    /// type the array was created with, or `u8` for a byte view: the bytes are reinterpreted, not converted.
     #[doc(hidden)]
-    pub fn mut_local_data<T: Dist>(&self) -> &mut [T] {
-        // SAFETY: `local_as_mut_slice` requires the exclusive-access contract of UnsafeArray, which this hidden internal accessor relies on; the length is truncated to whole `T`s.
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
+    pub unsafe fn mut_local_data<T: Dist>(&self) -> &mut [T] {
+        // SAFETY: the caller guarantees exclusive access and that `T` is the array's element type, so the
+        // buffer holds whole, properly aligned `T`s (checked below in debug builds).
         unsafe {
             let u8_slice = self.inner.local_as_mut_slice();
-            // println!("u8 slice {:?} u8_len {:?} len {:?}",u8_slice,u8_slice.len(),u8_slice.len()/std::mem::size_of::<T>());
+            debug_assert!(
+                u8_slice.as_ptr().cast::<T>().is_aligned(),
+                "local data is not aligned for the requested element type"
+            );
+            debug_assert_eq!(
+                u8_slice.len() % std::mem::size_of::<T>(),
+                0,
+                "local data length is not a whole number of the requested element type"
+            );
             std::slice::from_raw_parts_mut(
                 u8_slice.as_mut_ptr().cast::<T>(),
                 u8_slice.len() / std::mem::size_of::<T>(),
             )
         }
     }
+    /// This PE's local data, reinterpreted as `T`s (the type-erased form of [`UnsafeArray::local_data`]).
+    ///
+    /// # Safety
+    /// Same contract as [`UnsafeArray::local_data`], and `T` must be the array's element type or `u8`.
     #[doc(hidden)]
-    pub fn local_data<T: Dist>(&self) -> &[T] {
-        self.mut_local_data()
+    pub unsafe fn local_data<T: Dist>(&self) -> &[T] {
+        // SAFETY: forwarded unchanged to the caller (see # Safety).
+        unsafe { self.mut_local_data() }
     }
 }
 

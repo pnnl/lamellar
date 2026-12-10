@@ -197,7 +197,6 @@
  "clippy::mut_from_ref|src/array/generic_atomic": 1,
  "clippy::mut_from_ref|src/array/native_atomic": 2,
  "clippy::mut_from_ref|src/array/network_atomic": 1,
- "clippy::mut_from_ref|src/array/unsafe": 1,
  "clippy::needless_arbitrary_self_type|src/scheduler": 1,
  "clippy::needless_bool|src/barrier": 2,
  "clippy::needless_bool|src/lamellae/command_queues_batched": 1,

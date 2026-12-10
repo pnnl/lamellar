@@ -1025,9 +1025,18 @@ impl LamellarByteArray {
 
     pub async fn local_data<'a, T: Dist>(&'a self) -> __LamellarLocalData<'a, T> {
         match self {
-            LamellarByteArray::UnsafeArray(array) => __LamellarLocalData::Slice(array.local_data()),
+            LamellarByteArray::UnsafeArray(array) => {
+                // SAFETY: reached only from array-operation active messages. For an UnsafeArray those operations
+                // are `unsafe fn`s whose caller accepted UnsafeArray's contract (no synchronisation of local
+                // data), and the operation's element type is the array's own.
+                let data = unsafe { array.local_data() };
+                __LamellarLocalData::Slice(data)
+            }
             LamellarByteArray::ReadOnlyArray(array) => {
-                __LamellarLocalData::Slice(array.local_data())
+                // SAFETY: a ReadOnlyArray's data is not written while it is read-only, and the operation's element
+                // type is the array's own.
+                let data = unsafe { array.local_data() };
+                __LamellarLocalData::Slice(data)
             }
             LamellarByteArray::AtomicArray(array) => match AtomicArray::from(array) {
                 AtomicArray::NativeAtomicArray(array) => {
@@ -1058,7 +1067,10 @@ impl LamellarByteArray {
     async fn mut_local_data<'a, T: Dist>(&'a mut self) -> __LamellarMutLocalData<'a, T> {
         match self {
             LamellarByteArray::UnsafeArray(array) => {
-                __LamellarMutLocalData::Slice(array.mut_local_data())
+                // SAFETY: as in `local_data` above: reached only from UnsafeArray operations, which are `unsafe fn`s
+                // whose caller accepted UnsafeArray's contract, with the array's own element type.
+                let data = unsafe { array.mut_local_data() };
+                __LamellarMutLocalData::Slice(data)
             }
             LamellarByteArray::ReadOnlyArray(_array) => {
                 panic!("ReadOnlyArray does not support mut_local_data")

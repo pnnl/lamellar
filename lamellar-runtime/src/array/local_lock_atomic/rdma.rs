@@ -1894,8 +1894,12 @@ struct LocalLockRemotePePutAm {
 impl LamellarAm for LocalLockRemotePePutAm {
     async fn exec(self) {
         let _lock = self.array.lock.write().await;
-        let u8_slice = &mut self.array.array.mut_local_data()
-            [self.byte_start_index..(self.byte_start_index + self.data.len())];
-        u8_slice.copy_from_slice(&self.data);
+        let dst_ptr = self
+            .array
+            .array
+            .local_bytes_ptr(self.byte_start_index, self.data.len());
+        // SAFETY: the write lock is held, so nothing else on this PE accesses the local data; `dst_ptr` is
+        // bounds-checked by `local_bytes_ptr` for `self.data.len()` bytes; source and destination are distinct.
+        unsafe { std::ptr::copy_nonoverlapping(self.data.as_ptr(), dst_ptr, self.data.len()) };
     }
 }
