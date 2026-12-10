@@ -268,6 +268,15 @@ impl Barrier {
                 }
                 self.lamellae.comm().flush_all();
             }
+            // It is now this barrier's turn: the previous one on this PE has completed and advanced the counter
+            // to exactly our id. The old timeout `break` above violated this, which is what let two barriers
+            // overlap; checked in debug builds so a regression trips tests/barrier_turn_wait.rs.
+            debug_assert_eq!(
+                barrier_id,
+                self.cur_barrier_id.load(Ordering::SeqCst),
+                "barrier {barrier_id} is running out of turn on PE {}",
+                self.my_pe
+            );
 
             if let Some(words) = &self.native {
                 for round in 0..self.num_rounds {

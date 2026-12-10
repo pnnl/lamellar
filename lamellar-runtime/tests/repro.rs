@@ -121,6 +121,51 @@ fn arr7_element_compare_exchange_epsilon_terminates_when_within_epsilon() {
     );
 }
 
+/// ARR-10 (fixed with H-13) and the `eps = 0` contract: the native (`i8`, lock-free) and generic (`f32`, locked)
+/// element paths must agree. The distance is an unsigned magnitude, so -100 vs 100 on `i8` is far, not "-56";
+/// and `|stored - current| < eps` is strict, so `eps = 0` never swaps, not even on an exact match.
+#[test]
+fn arr10_native_and_generic_epsilon_semantics_agree() {
+    let world = local_world();
+
+    let native: AtomicArray<i8> = AtomicArray::new(world, 1, Distribution::Block).block();
+    assert!(matches!(native, AtomicArray::NativeAtomicArray(_)));
+    let n = native.local_data();
+    n.at(0).store(-100);
+    assert_eq!(
+        n.at(0).compare_exchange_epsilon(100, 0, 1),
+        Err(-100),
+        "signed distance wrapped"
+    );
+    assert_eq!(n.at(0).load(), -100);
+    assert_eq!(
+        n.at(0).compare_exchange_epsilon(-100, 0, 0),
+        Err(-100),
+        "eps = 0 swapped"
+    );
+    assert_eq!(n.at(0).compare_exchange_epsilon(-98, 0, 3), Ok(-100));
+    assert_eq!(n.at(0).load(), 0);
+
+    let generic: AtomicArray<f32> = AtomicArray::new(world, 1, Distribution::Block).block();
+    assert!(matches!(generic, AtomicArray::GenericAtomicArray(_)));
+    let g = generic.local_data();
+    g.at(0).store(-100.0);
+    assert_eq!(
+        g.at(0).compare_exchange_epsilon(100.0, 0.0, 1.0),
+        Err(-100.0)
+    );
+    assert_eq!(
+        g.at(0).compare_exchange_epsilon(-100.0, 0.0, 0.0),
+        Err(-100.0),
+        "eps = 0 swapped"
+    );
+    assert_eq!(
+        g.at(0).compare_exchange_epsilon(-98.0, 0.0, 3.0),
+        Ok(-100.0)
+    );
+    assert_eq!(g.at(0).load(), 0.0);
+}
+
 /// CORE-1 (reproduced): a `WeakDarc` taken before `into_localrw` can still be upgraded afterwards. The
 /// conversion waits for the strong count to drop but not the weak count, so the upgraded `Darc<T>` points at an
 /// item that has since been replaced by a `Box<Arc<RwLock<T>>>` - type confusion through safe code.

@@ -281,7 +281,8 @@ impl<T: Dist + std::cmp::PartialEq + std::cmp::PartialOrd + std::ops::Sub<Output
     /// e.g. ``` if current - epsilon < array[index] && array[index] < current + epsilon { array[index] = new }```
     ///
     /// the return value is a result indicating whether the new value was written into the element and contains the previous value.
-    /// On success this previous value is gauranteed to be within epsilon of `current`
+    /// On success this previous value is guaranteed to be within epsilon of `current`. The comparison is strict, so an
+    /// `epsilon` of zero never succeeds (use `compare_exchange` for an exact match); the native and generic variants agree on this.
     ///
     /// Note: for native atomic types, [SeqCst][std::sync::atomic::Ordering::SeqCst] ordering is used
     ///

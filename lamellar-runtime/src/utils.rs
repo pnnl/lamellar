@@ -26,6 +26,7 @@ pub async fn yield_now() {
 /// `end - start` itself and only checked `end <= len`; with an inverted range such as `10..5` the subtraction
 /// panics in a debug build but wraps in a release build, giving a sub-array of length 2^64 - 5 (review finding
 /// ARR-5). An empty range (`start == end`) is allowed and yields `len == 0`.
+#[track_caller]
 pub(crate) fn range_to_start_len<R: std::ops::RangeBounds<usize>>(
     range: R,
     len: usize,
@@ -99,6 +100,15 @@ mod range_tests {
     #[should_panic(expected = "end bound 18446744073709551615 is out of range")]
     fn inclusive_bound_at_usize_max_does_not_overflow() {
         let _ = range_to_start_len(0..=usize::MAX, 10, "array");
+    }
+
+    /// An exclusive *start* bound at `usize::MAX` is the other `+ 1` that can overflow. `RangeBounds` has no
+    /// literal syntax for it, so build the bounds directly.
+    #[test]
+    #[should_panic(expected = "start bound 18446744073709551615 is out of range")]
+    fn excluded_start_at_usize_max_does_not_overflow() {
+        use std::ops::Bound;
+        let _ = range_to_start_len((Bound::Excluded(usize::MAX), Bound::Unbounded), 10, "array");
     }
 }
 

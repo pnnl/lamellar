@@ -5,11 +5,14 @@
 //! `LAMELLAR_DEADLOCK_WARNING_TIMEOUT` seconds and let the thread run its own barrier rounds while the earlier
 //! one was still in flight: two threads then race their puts into the same peer slot (a later id can be
 //! overwritten by an earlier one, and the peer waits forever) and `cur_barrier_id` can be stored out of order.
-//! Both are races, so they are not reproduced deterministically here. The wait now warns and keeps waiting.
+//! The wait now warns and keeps waiting.
 //!
-//! What this check does establish: the timeout branch of the turn wait is exercised (PE 1 arrives 3 s late, the
-//! timeout is 1 s, so PE 0's second thread waits past it), the barrier still completes, and three follow-up
-//! barriers each finish promptly, i.e. the PE's barrier sequence has not been left out of step. Run with two PEs:
+//! Shape: PE 1 arrives 3 s late and the timeout is 1 s, so PE 0's second thread sits in the turn wait past the
+//! timeout. On the old code it then fell through and ran out of turn; `barrier_internal` now asserts (in builds
+//! with debug assertions) that its id equals `cur_barrier_id` when it leaves the wait, so under the
+//! `release-checked` or `dev` profile the old code fails this test with "barrier N is running out of turn" and
+//! the fixed code passes. In `release-dev` the assertion is compiled out and the test only checks that the
+//! barrier completes and three follow-up barriers finish promptly. Run with two PEs:
 //!
 //! `LAMELLAR_DEADLOCK_WARNING_TIMEOUT=1 ./barrier_turn_wait_test -- --pes 2`
 

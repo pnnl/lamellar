@@ -273,18 +273,11 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
             }
             MemregionRdmaInputInner::ArcVec((v, r)) => {
                 // `range` is relative to the current sub-range `r` (like the other variants), not to the whole vector
-                let start = match range.start_bound() {
-                    std::ops::Bound::Included(b) => *b,
-                    std::ops::Bound::Excluded(b) => *b + 1,
-                    std::ops::Bound::Unbounded => 0,
-                };
-                let end = match range.end_bound() {
-                    std::ops::Bound::Included(b) => *b + 1,
-                    std::ops::Bound::Excluded(b) => *b,
-                    std::ops::Bound::Unbounded => r.len(),
-                };
-                assert!(start <= end && end <= r.len(), "range out of bounds");
-                MemregionRdmaInputInner::ArcVec((v.clone(), (r.start + start)..(r.start + end)))
+                let (start, len) = crate::utils::range_to_start_len(range, r.len(), "buffer");
+                MemregionRdmaInputInner::ArcVec((
+                    v.clone(),
+                    (r.start + start)..(r.start + start + len),
+                ))
             }
         }
     }
@@ -438,10 +431,24 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "range out of bounds")]
+    #[should_panic(expected = "sub-buffer range 3..7 exceeds the buffer's length 6")]
     fn arc_vec_sub_region_past_the_current_range_panics() {
         let outer = arc_vec(10).sub_region(2..8);
         let _ = outer.sub_region(3..7);
+    }
+
+    /// ARR-5 / H-12: the hand-rolled range in this arm computed `*b + 1` unchecked, so `..=usize::MAX`
+    /// wrapped to an empty range in release builds instead of being rejected.
+    #[test]
+    #[should_panic(expected = "end bound 18446744073709551615 is out of range")]
+    fn arc_vec_sub_region_inclusive_usize_max_is_rejected() {
+        let _ = arc_vec(10).sub_region(..=usize::MAX);
+    }
+
+    #[test]
+    #[should_panic(expected = "range 5..2 is inverted")]
+    fn arc_vec_sub_region_inverted_is_rejected() {
+        let _ = arc_vec(10).sub_region(5..2);
     }
 
     #[test]

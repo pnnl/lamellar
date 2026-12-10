@@ -597,8 +597,10 @@ impl<T: Dist> NativeAtomicElement<T> {
     }
 
     /// Performs an atomic compare and exchange operation with an epsilon value.
-    /// This operation succeeds if the absolute difference between the current value and `old` is less than `eps`. If successful, it replaces the current value with `new` and returns the old value.
+    /// This operation succeeds if the absolute difference between the current value and `old` is strictly less than `eps`. If successful, it replaces the current value with `new` and returns the old value.
     /// If the absolute difference is greater than or equal to `eps`, it returns the current value without making any changes.
+    /// The difference is taken as an unsigned magnitude, so it cannot wrap for signed types. An `eps` of zero (or a negative
+    /// `eps`) therefore never succeeds, not even on an exact match; use [`compare_exchange`](Self::compare_exchange) for that.
     ///
     /// # Examples
     ///```no_run
@@ -1136,10 +1138,19 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
 
     /// A view of the local elements from `start_index` up to (not including) `end_index`; `end_index` is clamped to the number of local elements.
     pub fn sub_data(&self, start_index: usize, end_index: usize) -> __NativeAtomicLocalData<T> {
+        // `end_index` is clamped to the local length, as before. `start_index` must not exceed the clamped end:
+        // `len()` is `end_index - start_index`, which otherwise wraps (the same class of bug as review finding
+        // ARR-5). `start_index == end_index` is an empty window and allowed.
+        let end_index = std::cmp::min(end_index, self.array.num_elems_local());
+        assert!(
+            start_index <= end_index,
+            "sub_data range {start_index}..{end_index} is inverted (start > end) for a local length of {}",
+            self.array.num_elems_local()
+        );
         __NativeAtomicLocalData {
             array: self.array.clone(),
             start_index,
-            end_index: std::cmp::min(end_index, self.array.num_elems_local()),
+            end_index,
         }
     }
 

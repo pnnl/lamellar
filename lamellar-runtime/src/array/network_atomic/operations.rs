@@ -1606,26 +1606,44 @@ macro_rules! ImplNetworkAtomicOps {
                 // SAFETY: the caller guarantees `current`, `epsilon` and `val` points to a valid, aligned `$t` (`T` is `$t`, selected by its `TypeId`).
                 let (current_t, epsilon_t, val_t) =
                     unsafe { (current.cast::<$t>().read(), epsilon.cast::<$t>().read(), val.cast::<$t>().read()) };
-                match mr.atomic_compare_exchange_blocking::<$t>(pe, off, current_t, val_t) {
+                // Same contract as `native_atomic::operations::compare_exchange_epsilon` (which cannot be used here:
+                // the element lives on another PE and the only primitive is a remote CAS): swap iff
+                // `|stored - current| < eps`, with the distance taken as the unsigned `abs_diff` and `eps` converted to
+                // the same unsigned type (negative -> 0), so a signed difference of 2^(bits-1) or more does not wrap
+                // into "within epsilon" (ARR-10) and `eps <= 0` never swaps, not even on an exact match.
+                let eps_u = <<$t as crate::array::native_atomic::operations::EpsilonCompareExchange>::Distance>::try_from(epsilon_t).unwrap_or(0);
+                let zero_u = <<$t as crate::array::native_atomic::operations::EpsilonCompareExchange>::Distance>::try_from(0 as $t).unwrap_or(0);
+                if eps_u <= zero_u {
+                    // Nothing can be within a zero (or negative) epsilon. Report the stored value without changing
+                    // it: a CAS of `current` for `current` is a read that cannot alter the element, and CAS is the one
+                    // primitive this path is guaranteed to have (`op_support.cas` was checked above).
+                    let cur = match mr.atomic_compare_exchange_blocking::<$t>(pe, off, current_t, current_t) {
+                        Ok(stored) | Err(stored) => stored,
+                    };
+                    // SAFETY: the caller guarantees `res` is valid for writes; `T` is `$t`, so the cast is an identity.
+                    unsafe { res.cast::<$t>().write(cur) };
+                    return false;
+                }
+                // There is no remote load, so the first probe is a CAS against `current`; with `eps > 0` an exact
+                // match is within epsilon and the swap is correct. On failure it tells us the stored value.
+                let mut cur = match mr.atomic_compare_exchange_blocking::<$t>(pe, off, current_t, val_t) {
                     Ok(old) => {
                         // SAFETY: the caller guarantees `res` is valid for writes; `T` is `$t`, so the cast is an identity.
                         unsafe { res.cast::<$t>().write(old) };
-                        true
+                        return true;
                     }
-                    Err(new) => {
-                        let mut done = false;
-                        let mut cur = new;
-                        while cur.abs_diff(current_t) as $t < epsilon_t && !done {
-                            cur = match mr.atomic_compare_exchange_blocking::<$t>(pe, off, cur, val_t) {
-                                Ok(cur) => { done = true; cur }
-                                Err(cur) => { std::thread::yield_now(); cur }
-                            }
-                        }
-                        // SAFETY: the caller guarantees `res` is valid for writes; `T` is `$t`, so the cast is an identity.
-                        unsafe { res.cast::<$t>().write(cur) };
-                        done
+                    Err(stored) => stored,
+                };
+                let mut done = false;
+                while cur.abs_diff(current_t) < eps_u && !done {
+                    cur = match mr.atomic_compare_exchange_blocking::<$t>(pe, off, cur, val_t) {
+                        Ok(cur) => { done = true; cur }
+                        Err(cur) => { std::thread::yield_now(); cur }
                     }
                 }
+                // SAFETY: the caller guarantees `res` is valid for writes; `T` is `$t`, so the cast is an identity.
+                unsafe { res.cast::<$t>().write(cur) };
+                done
             }
         }
     };

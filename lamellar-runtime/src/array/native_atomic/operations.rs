@@ -15,18 +15,30 @@ use std::sync::atomic::{
 /// native atomic element: the batch operations below, the element handles in `native_atomic.rs` and
 /// `network_atomic.rs`, and the iterator elements in both `iteration.rs` files.
 ///
-/// Semantics: if the stored value is within `eps` of `current` (strictly, `|stored - current| < eps`), replace
-/// it with `new` and return `Ok(stored)`; otherwise leave it and return `Err(stored)`. The comparison is on the
-/// unsigned difference, so it cannot overflow for signed types.
+/// Semantics, matching the documented contract of every `compare_exchange_epsilon` and the locked
+/// (`GenericAtomicArray`) implementation: if the stored value is within `eps` of `current` - strictly,
+/// `|stored - current| < eps` - replace it with `new` and return `Ok(stored)`; otherwise leave it and return
+/// `Err(stored)`. So `eps <= 0` never swaps, not even on an exact match (the generic array behaves the same
+/// way), and a caller who wants an exact compare-and-swap uses `compare_exchange`.
+///
+/// The distance is the unsigned `abs_diff`, compared against `eps` converted to the same unsigned type, so for
+/// signed types a difference of 2^(bits-1) or more is correctly "far" rather than wrapping negative and passing
+/// `< eps` (review finding ARR-10). A negative `eps` converts to 0 and therefore never matches.
 ///
 /// The retry loop compares against the value it has *just observed*, never against the caller's `current`.
 /// A CAS against `current` can only succeed when the stored value equals `current` exactly, so a value that is
 /// within epsilon but not equal makes it fail forever (review finding ARR-7). Each copy of this loop used to be
 /// written out by hand per type; the batch copies had been fixed and the element copies had not.
-pub(crate) trait EpsilonCompareExchange: Sized + Copy + PartialOrd {
+pub(crate) trait EpsilonCompareExchange: Sized + Copy {
     type Atomic;
-    /// Unsigned distance between two values; `u8::abs_diff` and friends.
-    fn distance(self, other: Self) -> Self;
+    /// The unsigned type of the same width (`u8` for `i8` and `u8`, ...).
+    type Distance: PartialOrd;
+    /// `|self - other|` as the unsigned type; never overflows.
+    fn distance(self, other: Self) -> Self::Distance;
+    /// `self` as a distance: unsigned values unchanged, negative values clamp to 0.
+    fn as_distance(self) -> Self::Distance;
+    /// `Atomic::load(SeqCst)`.
+    fn load(a: &Self::Atomic) -> Self;
     /// `Atomic::compare_exchange(current, new, SeqCst, SeqCst)`.
     fn compare_exchange(a: &Self::Atomic, current: Self, new: Self) -> Result<Self, Self>;
 }
@@ -38,12 +50,9 @@ pub(crate) fn compare_exchange_epsilon<V: EpsilonCompareExchange>(
     new: V,
     eps: V,
 ) -> Result<V, V> {
-    // Fast path: the stored value is exactly `current`.
-    let mut observed = match V::compare_exchange(a, current, new) {
-        Ok(stored) => return Ok(stored),
-        Err(stored) => stored,
-    };
-    // Slow path: retry against each newly observed value while it stays within epsilon of `current`.
+    let eps = eps.as_distance();
+    let mut observed = V::load(a);
+    // Retry against each newly observed value for as long as it stays within epsilon of `current`.
     while observed.distance(current) < eps {
         match V::compare_exchange(a, observed, new) {
             Ok(stored) => return Ok(stored),
@@ -57,15 +66,22 @@ pub(crate) fn compare_exchange_epsilon<V: EpsilonCompareExchange>(
 }
 
 macro_rules! impl_epsilon_compare_exchange {
-    ($($t:ty => $at:ty),* $(,)?) => {$(
+    ($($t:ty => ($at:ty, $ut:ty)),* $(,)?) => {$(
         impl EpsilonCompareExchange for $t {
             type Atomic = $at;
+            type Distance = $ut;
             #[inline]
-            fn distance(self, other: Self) -> Self {
-                // `abs_diff` returns the unsigned counterpart; the cast back is the same width, so for signed
-                // types a distance of 2^(bits-1) or more reads as negative and compares below any positive `eps`.
-                // That matches the per-type copies this replaces (`cur.abs_diff(old) as $t < eps`).
-                self.abs_diff(other) as $t
+            fn distance(self, other: Self) -> $ut {
+                self.abs_diff(other)
+            }
+            #[inline]
+            fn as_distance(self) -> $ut {
+                // Lossless for unsigned types; for signed types a negative epsilon becomes 0 ("never").
+                <$ut>::try_from(self).unwrap_or(0)
+            }
+            #[inline]
+            fn load(a: &$at) -> Self {
+                a.load(Ordering::SeqCst)
             }
             #[inline]
             fn compare_exchange(a: &$at, current: Self, new: Self) -> Result<Self, Self> {
@@ -76,8 +92,10 @@ macro_rules! impl_epsilon_compare_exchange {
 }
 
 impl_epsilon_compare_exchange!(
-    u8 => AtomicU8, u16 => AtomicU16, u32 => AtomicU32, u64 => AtomicU64, usize => AtomicUsize,
-    i8 => AtomicI8, i16 => AtomicI16, i32 => AtomicI32, i64 => AtomicI64, isize => AtomicIsize,
+    u8 => (AtomicU8, u8), u16 => (AtomicU16, u16), u32 => (AtomicU32, u32), u64 => (AtomicU64, u64),
+    usize => (AtomicUsize, usize),
+    i8 => (AtomicI8, u8), i16 => (AtomicI16, u16), i32 => (AtomicI32, u32), i64 => (AtomicI64, u64),
+    isize => (AtomicIsize, usize),
 );
 
 impl<T: ElementOps + 'static> ReadOnlyOps<T> for NativeAtomicArray<T> {
@@ -842,7 +860,9 @@ impl<T: Dist + ElementComparePartialEqOps> LocalCompareExchangeOpsEpsilon<T>
 mod epsilon_tests {
     use super::*;
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{
+        AtomicBool, AtomicI8, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, AtomicU32, Ordering,
+    };
     use std::time::Duration;
 
     fn epsilon_cas(a: &AtomicU32, val: u32, current: u32, eps: u32) -> (bool, u32) {
@@ -877,10 +897,81 @@ mod epsilon_tests {
         assert_eq!(a.load(Ordering::SeqCst), 150);
     }
 
+    /// The documented contract is `|stored - current| < eps`, so `eps = 0` can never be satisfied, not even by
+    /// an exact match; that is `compare_exchange`'s job. The locked `GenericAtomicArray` element behaves the same
+    /// way, and the two must agree.
+    #[test]
+    fn zero_epsilon_never_swaps_even_on_exact_match() {
+        let a = AtomicU32::new(100);
+        assert_eq!(epsilon_cas(&a, 200, 100, 0), (false, 100));
+        assert_eq!(a.load(Ordering::SeqCst), 100);
+        assert_eq!(
+            compare_exchange_epsilon::<i32>(&AtomicI32::new(7), 7, 9, 0),
+            Err(7)
+        );
+    }
+
+    /// ARR-10: the distance is `abs_diff`, an unsigned value. Casting it back to the signed element type made a
+    /// difference of 200 on `i8` read as -56, which is below any positive epsilon, so the swap went through.
+    #[test]
+    fn signed_distance_does_not_wrap() {
+        let a = AtomicI8::new(-100);
+        assert_eq!(compare_exchange_epsilon::<i8>(&a, 100, 0, 1), Err(-100));
+        assert_eq!(a.load(Ordering::SeqCst), -100);
+        // The genuinely-close signed case still swaps.
+        let b = AtomicI8::new(-100);
+        assert_eq!(compare_exchange_epsilon::<i8>(&b, -98, 0, 3), Ok(-100));
+        assert_eq!(b.load(Ordering::SeqCst), 0);
+        // i64: values more than 2^63 apart.
+        let c = AtomicI64::new(i64::MIN);
+        assert_eq!(
+            compare_exchange_epsilon::<i64>(&c, i64::MAX, 0, 1),
+            Err(i64::MIN)
+        );
+    }
+
+    /// A negative epsilon has no meaning as a tolerance; it converts to a distance of 0 and never matches.
+    #[test]
+    fn negative_epsilon_never_swaps() {
+        let a = AtomicI32::new(5);
+        assert_eq!(compare_exchange_epsilon::<i32>(&a, 5, 9, -1), Err(5));
+        assert_eq!(a.load(Ordering::SeqCst), 5);
+    }
+
+    /// The helper is what the element handles and iterator elements call; this pins its direct contract for an
+    /// exact match with a positive epsilon and for each signedness.
+    #[test]
+    fn helper_contract_across_types() {
+        assert_eq!(
+            compare_exchange_epsilon::<u8>(&AtomicU8::new(10), 10, 11, 1),
+            Ok(10)
+        );
+        assert_eq!(
+            compare_exchange_epsilon::<u8>(&AtomicU8::new(10), 11, 12, 1),
+            Err(10)
+        );
+        assert_eq!(
+            compare_exchange_epsilon::<u8>(&AtomicU8::new(10), 11, 12, 2),
+            Ok(10)
+        );
+        assert_eq!(
+            compare_exchange_epsilon::<isize>(&AtomicIsize::new(-3), -1, 0, 3),
+            Ok(-3)
+        );
+        assert_eq!(
+            compare_exchange_epsilon::<isize>(&AtomicIsize::new(-3), -1, 0, 2),
+            Err(-3)
+        );
+    }
+
     /// The value changes (but stays within epsilon) between the first failed attempt and the retry. The retry must
     /// compare against the value it just observed; comparing against the first observed value spins until the value
     /// happens to return to it, which here is never.
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "200,000 CAS iterations with a thread: far too slow under miri"
+    )]
     fn retry_uses_the_latest_observed_value() {
         let a = Arc::new(AtomicU32::new(103));
         let go = Arc::new(AtomicBool::new(false));

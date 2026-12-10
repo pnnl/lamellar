@@ -929,10 +929,19 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
 
     /// A view of the local elements from `start_index` up to (not including) `end_index`; `end_index` is clamped to the number of local elements.
     pub fn sub_data(&self, start_index: usize, end_index: usize) -> __NetworkAtomicLocalData<T> {
+        // `end_index` is clamped to the local length, as before. `start_index` must not exceed the clamped end:
+        // `len()` is `end_index - start_index`, which otherwise wraps (the same class of bug as review finding
+        // ARR-5). `start_index == end_index` is an empty window and allowed.
+        let end_index = std::cmp::min(end_index, self.array.num_elems_local());
+        assert!(
+            start_index <= end_index,
+            "sub_data range {start_index}..{end_index} is inverted (start > end) for a local length of {}",
+            self.array.num_elems_local()
+        );
         __NetworkAtomicLocalData {
             array: self.array.clone(),
-            start_index: start_index,
-            end_index: std::cmp::min(end_index, self.array.num_elems_local()),
+            start_index,
+            end_index,
         }
     }
 
