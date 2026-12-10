@@ -84,3 +84,75 @@ jobs:
         run: |
           cd impl
           cargo clippy --all-features --tests -- -D warnings
+
+  # Clippy on the runtime library, with the lint levels in lamellar-runtime/Cargo.toml ([lints.clippy]).
+  # The tree still has deny-level errors (mut_from_ref, while_immutable_condition), so clippy's exit code
+  # is not the gate yet; the ratchet is: it fails if the count for any (lint, module) rises above
+  # ci/clippy-baseline.json. After a burn-down, regenerate the baseline with the two commands below and
+  # commit it (counts can only go down). Once the deny-level count is 0, switch to `-D warnings` for those.
+  clippy-ratchet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain && rustup component add clippy
+      - name: Compile gate
+        run: cargo check --lib
+      - name: clippy (JSON)
+        run: cargo clippy --lib --message-format=json > clippy.json || true
+      - name: Ratchet against the committed baseline
+        run: python3 ci/clippy-ratchet.py clippy.json --check ci/clippy-baseline.json
+
+  # Licences, bans, sources and advisories, configured in lamellar-runtime/deny.toml.
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - name: licences, bans, sources
+        run: cargo deny --all-features check licenses bans sources
+      - name: advisories
+        # Not gating until the lockfile moves off the yanked serde 1.0.229; remove continue-on-error then.
+        continue-on-error: true
+        run: cargo deny --all-features check advisories
+
+  # Public API compatibility of the lamellar crate against the last release.
+  semver:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+        with:
+          fetch-depth: 0   # the baseline is a tag
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: Install cargo-semver-checks
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - name: semver-checks vs runtime/v0.9.1
+        # Move the baseline to each new release tag.
+        run: cargo semver-checks check-release -p lamellar --baseline-rev runtime/v0.9.1 --default-features
+
+  # The documented minimum supported Rust version (workspace rust-version) must still build.
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install Rust 1.95
+        run: rustup toolchain install 1.95 --profile minimal
+      - name: check on 1.95
+        run: cargo +1.95 check --lib
+
+  doc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: cargo doc, warnings are errors
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: cargo doc --no-deps --lib

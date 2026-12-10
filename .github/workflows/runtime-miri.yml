@@ -1,0 +1,33 @@
+name: Runtime miri (advisory)
+
+# Undefined-behaviour check of the runtime's unit tests under miri. Miri needs nightly; this is internal
+# dev tooling only, releases build on stable (rust-toolchain.toml). Advisory: never blocks a merge.
+# Tests that are too slow under miri are marked #[cfg_attr(miri, ignore)].
+
+on:
+  schedule:
+    - cron: '17 5 * * 1'   # weekly, Monday
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  NIGHTLY: nightly-2026-12-08   # pinned; bump deliberately
+  MIRIFLAGS: -Zmiri-disable-isolation
+
+defaults:
+  run:
+    working-directory: lamellar-runtime
+
+jobs:
+  miri:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install pinned nightly with miri
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+      - name: miri setup
+        run: cargo +"$NIGHTLY" miri setup
+      - name: miri unit tests
+        run: cargo +"$NIGHTLY" miri test --lib --no-default-features
