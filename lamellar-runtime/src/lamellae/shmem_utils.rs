@@ -538,6 +538,52 @@ fn attach_memfd(
     }
 }
 
+/// Open `/dev/shm` object `name` read-only and check that it is ours: owned by this process's effective uid and
+/// mode 0600, which is what `ShmemConf::create` makes. The `shared_memory` crate does not expose the descriptor,
+/// so the check is a second `shm_open` on the same name. Returns `Err(reason)` when the object does not match.
+///
+/// Why this exists (review finding NET-2): segment names are predictable (`lamellar_<job>_<size>_<id>`), so
+/// another local user can pre-create one with mode 0666. The old attach path then opened it and treated it as
+/// job memory, which gave that user read/write access to the heap and its inline reference counts.
+fn check_posix_segment_is_ours(name: &str) -> Result<(), String> {
+    let cname = std::ffi::CString::new(name).map_err(|e| format!("bad segment name: {e}"))?;
+    // SAFETY: `cname` is a live NUL-terminated string; flags and mode are plain integers; the result is checked.
+    let fd = unsafe { libc::shm_open(cname.as_ptr(), libc::O_RDONLY, 0) };
+    if fd < 0 {
+        return Err(format!(
+            "shm_open({name}) for the ownership check failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: an all-zero bit pattern is a valid value for the plain-data C struct `libc::stat`.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `fd` is the open descriptor just returned by `shm_open` and `&mut st` is a valid, exclusively borrowed `stat`.
+    let rc = unsafe { libc::fstat(fd, &raw mut st) };
+    // SAFETY: `fd` is an open descriptor owned here and not used again after this close.
+    unsafe { libc::close(fd) };
+    if rc != 0 {
+        return Err(format!(
+            "fstat({name}) failed: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if st.st_uid != me {
+        return Err(format!(
+            "segment {name} is owned by uid {} but this process runs as uid {me}",
+            st.st_uid
+        ));
+    }
+    let mode = st.st_mode & 0o777;
+    if mode != 0o600 {
+        return Err(format!(
+            "segment {name} has mode {mode:o}; a Lamellar segment is created with mode 600"
+        ));
+    }
+    Ok(())
+}
+
 fn attach_posix(
     job_id: usize,
     size: usize,
@@ -551,47 +597,51 @@ fn attach_posix(
     let shmem_id =
         "lamellar_".to_owned() + &job_id.to_string() + "_" + &shmem_size.to_string() + "_" + id;
 
-    let mut retry = 0;
-    let shmem = loop {
+    let shmem = if create {
+        // The creator never opens a pre-existing object under its name: that object is either a stale segment from a
+        // crashed run of this job id (remove it and create afresh, as the shmem lamellae's heap does) or something
+        // another local user put there (which must not become job memory; see `check_posix_segment_is_ours`).
+        if let Ok(cname) = std::ffi::CString::new(shmem_id.as_str()) {
+            // SAFETY: `cname` is a live NUL-terminated string; a missing name only yields an ignored error.
+            unsafe { libc::shm_unlink(cname.as_ptr()) };
+        }
         match ShmemConf::new()
             .size(shmem_size)
             .os_id(shmem_id.clone())
             .create()
         {
             Ok(m) => {
-                if create {
-                    unsafe {
-                        *m.as_ptr().cast::<usize>() = header;
-                    }
+                unsafe {
+                    *m.as_ptr().cast::<usize>() = header;
                 }
-                break Ok(m);
+                m
             }
-            Err(ShmemError::LinkExists)
-            | Err(ShmemError::MappingIdExists)
-            | Err(ShmemError::MapOpenFailed(_)) => {
-                match ShmemConf::new().os_id(shmem_id.clone()).open() {
-                    Ok(m) => {
-                        if create {
-                            unsafe {
-                                *m.as_ptr().cast::<usize>() = header;
-                            }
-                        }
-                        break Ok(m);
-                    }
-                    Err(ShmemError::MapOpenFailed(_)) if retry < 5 => {
-                        retry += 1;
-                        std::thread::sleep(std::time::Duration::from_millis(50));
-                    }
-                    Err(e) => break Err(e),
-                }
-            }
-            Err(e) => break Err(e),
+            Err(ShmemError::LinkExists) | Err(ShmemError::MappingIdExists) => panic!(
+                "unable to create shared memory {shmem_id}: the name exists and could not be removed; either another \
+                 process is creating segment {id} of job {job_id} at the same time (several processes claim the same \
+                 PE?) or another user holds the name"
+            ),
+            Err(e) => panic!("unable to create shared memory {shmem_id:?} {e:?}"),
         }
-    };
-
-    let shmem = match shmem {
-        Ok(m) => m,
-        Err(e) => panic!("unable to create shared memory {:?} {:?}", shmem_id, e),
+    } else {
+        // Attachers wait for the creator (the memfd path waits the same way for its side file); a name that is present
+        // but not ours is an error, not something to use.
+        let start = std::time::Instant::now();
+        loop {
+            match ShmemConf::new().os_id(shmem_id.clone()).open() {
+                Ok(m) => match check_posix_segment_is_ours(&shmem_id) {
+                    Ok(()) => break m,
+                    Err(why) => panic!("refusing to attach shared memory {shmem_id}: {why}"),
+                },
+                Err(ShmemError::MapOpenFailed(_)) if start.elapsed().as_secs() < 120 => {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                Err(e) => panic!(
+                    "unable to open shared memory {shmem_id:?} after {:?}: {e:?} (the creating PE has not published it)",
+                    start.elapsed()
+                ),
+            }
+        }
     };
 
     while unsafe { *shmem.as_ptr().cast_const().cast::<usize>() } != header {
@@ -625,6 +675,84 @@ pub(crate) fn attach_xpmem_peers(
             bases[pe] = Some(segment.base_ptr() as usize);
             segments[pe] = Some(std::sync::Arc::new(segment));
         }
+    }
+}
+
+#[cfg(test)]
+mod posix_ownership_tests {
+    //! The ownership check behind S-1 / NET-2. These create real `/dev/shm` objects under test-only names
+    //! (removed again at the end), so they need a writable `/dev/shm`; they do not need a launcher or more
+    //! than one process.
+    use super::check_posix_segment_is_ours;
+
+    fn shm_create(name: &str, mode: libc::mode_t) -> i32 {
+        let cname = std::ffi::CString::new(name).unwrap();
+        // The process umask would strip bits from a 0666 request; clear it for the call so the test object
+        // really has the mode it asks for, then restore it.
+        // SAFETY: `umask` only changes this process's creation mask and always succeeds.
+        let old = unsafe { libc::umask(0) };
+        // SAFETY: `cname` is a live NUL-terminated string; the result is checked by the caller.
+        let fd = unsafe {
+            libc::shm_open(
+                cname.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                mode,
+            )
+        };
+        // SAFETY: as above.
+        unsafe { libc::umask(old) };
+        fd
+    }
+
+    fn shm_remove(name: &str) {
+        let cname = std::ffi::CString::new(name).unwrap();
+        // SAFETY: `cname` is a live NUL-terminated string; a missing name only yields an ignored error.
+        unsafe { libc::shm_unlink(cname.as_ptr()) };
+    }
+
+    #[test]
+    fn our_own_0600_segment_is_accepted() {
+        let name = format!("lamellar_test_s1_ok_{}", std::process::id());
+        shm_remove(&name);
+        let fd = shm_create(&name, 0o600);
+        assert!(
+            fd >= 0,
+            "shm_open failed: {}",
+            std::io::Error::last_os_error()
+        );
+        let result = check_posix_segment_is_ours(&name);
+        // SAFETY: `fd` is the open descriptor from `shm_create`, not used again.
+        unsafe { libc::close(fd) };
+        shm_remove(&name);
+        assert_eq!(result, Ok(()));
+    }
+
+    /// NET-2: an object with mode 0666 is what another local user would plant to get at the job's memory. Even
+    /// when it happens to be ours (the only case a single-user test can build), the mode alone must reject it.
+    #[test]
+    fn a_world_writable_segment_is_rejected() {
+        let name = format!("lamellar_test_s1_bad_{}", std::process::id());
+        shm_remove(&name);
+        let fd = shm_create(&name, 0o666);
+        assert!(
+            fd >= 0,
+            "shm_open failed: {}",
+            std::io::Error::last_os_error()
+        );
+        let result = check_posix_segment_is_ours(&name);
+        // SAFETY: `fd` is the open descriptor from `shm_create`, not used again.
+        unsafe { libc::close(fd) };
+        shm_remove(&name);
+        let why = result.expect_err("a mode-0666 segment must not pass the ownership check");
+        assert!(why.contains("mode 666"), "unexpected reason: {why}");
+    }
+
+    #[test]
+    fn a_missing_segment_is_an_error_not_a_panic() {
+        let name = format!("lamellar_test_s1_missing_{}", std::process::id());
+        shm_remove(&name);
+        let why = check_posix_segment_is_ours(&name).expect_err("missing object must be Err");
+        assert!(why.contains("shm_open"), "unexpected reason: {why}");
     }
 }
 
