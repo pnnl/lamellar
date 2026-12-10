@@ -557,6 +557,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "parking_lot_core 0.9 passes &AtomicI32 to the variadic futex syscall, which miri rejects; fixed in parking_lot 0.13"
+    )]
     fn test_bttreealloc_stress() {
         let mut alloc = BTreeAlloc::new("bttree_stress".to_string());
         alloc.init(0, 100000);
@@ -588,6 +592,10 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "parking_lot_core 0.9 passes &AtomicI32 to the variadic futex syscall, which miri rejects; fixed in parking_lot 0.13"
+    )]
     fn test_obj_u8_stress() {
         let mut alloc = ObjAlloc::<u8>::new("obj_malloc_u8".to_string());
         alloc.init(0, 100000);
@@ -597,6 +605,10 @@ mod tests {
         assert_eq!(free_entries.len(), 100000 / std::mem::size_of::<u8>());
     }
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "parking_lot_core 0.9 passes &AtomicI32 to the variadic futex syscall, which miri rejects; fixed in parking_lot 0.13"
+    )]
     fn test_obj_f64_stress() {
         let mut alloc = ObjAlloc::<f64>::new("obj_malloc_u8".to_string());
         alloc.init(0, 100000);

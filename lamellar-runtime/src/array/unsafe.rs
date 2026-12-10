@@ -2547,6 +2547,10 @@ impl UnsafeArrayInner {
 #[cfg(test)]
 mod tests {
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "exhaustive over 2..200 PEs x up to 2000 elements; too slow under miri"
+    )]
     fn pe_for_dist_index() {
         for num_pes in 2..200 {
             println!("num_pes {:?}", num_pes);
