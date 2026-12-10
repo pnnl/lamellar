@@ -88,6 +88,29 @@ fn gen_multi_val_single_idx(
     }
 }
 
+// As `gen_multi_val_single_idx`, for arrays whose `slice` can be borrowed mutably (all but ReadOnlyArray).
+// Every value goes to the same element: borrow just that element, once, as a one-element `&mut [T]` (index 0).
+// This keeps the element-wise view's guarantee (no `&mut` over the whole local slice) while letting the compiler
+// hoist the bounds check and treat the target as not aliasing `vals`; indexing the view once per value made
+// this loop several times slower for small types.
+fn gen_multi_val_single_idx_one_elem(
+    op_type: proc_macro2::TokenStream,
+    lock: &proc_macro2::TokenStream,
+    op: proc_macro2::TokenStream,
+) -> proc_macro2::TokenStream {
+    quote! {
+        #op_type =>{
+            #lock
+            let slice = std::slice::from_mut(&mut slice[index]);
+            let index = 0usize;
+            for val in vals.iter(){
+                let val = *val;
+                #op
+            }
+        }
+    }
+}
+
 fn gen_array_names(
     array_type: &Ident,
     typeident: &syn::Type,
@@ -300,7 +323,14 @@ fn create_buf_ops(
     )> = vec![
         (multi_val_multi_idx_match_stmts, gen_multi_val_multi_idx),
         (single_val_multi_idx_match_stmts, gen_single_val_multi_idx),
-        (multi_val_single_idx_match_stmts, gen_multi_val_single_idx),
+        (
+            multi_val_single_idx_match_stmts,
+            if array_type == "ReadOnlyArray" {
+                gen_multi_val_single_idx
+            } else {
+                gen_multi_val_single_idx_one_elem
+            },
+        ),
     ];
     for (match_stmts, gen_fn) in all_match_stmts.iter_mut() {
         for optype in optypes {
@@ -402,7 +432,11 @@ fn create_buf_ops(
         ),
         (
             multi_val_single_idx_fetch_match_stmts,
-            gen_multi_val_single_idx,
+            if array_type == "ReadOnlyArray" {
+                gen_multi_val_single_idx
+            } else {
+                gen_multi_val_single_idx_one_elem
+            },
         ),
     ];
     for (match_stmts, gen_fn) in all_match_stmts.iter_mut() {
@@ -524,7 +558,11 @@ fn create_buf_ops(
         ),
         (
             multi_val_single_idx_result_match_stmts,
-            gen_multi_val_single_idx,
+            if array_type == "ReadOnlyArray" {
+                gen_multi_val_single_idx
+            } else {
+                gen_multi_val_single_idx_one_elem
+            },
         ),
     ];
     for (match_stmts, gen_fn) in all_match_stmts.iter_mut() {
