@@ -327,6 +327,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// let slice =unsafe { mem_region.as_mut_slice()};
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub unsafe fn as_mut_slice(&self) -> &mut [T] {
         // SAFETY: the caller guarantees initialized values and exclusive access for this self-borrow;
         // the backing implementation creates a mutable view only of the requested subregion.

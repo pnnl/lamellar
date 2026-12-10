@@ -187,6 +187,10 @@ impl<T: Remote> LamellarMemoryRegion<T> {
     ///
     /// # Safety
     /// The caller must ensure no other reference (local or remote RDMA) reads or writes the region while the returned slice is alive.
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub unsafe fn as_mut_slice(&self) -> &mut [T] {
         match self {
             // SAFETY: the caller upholds the `# Safety` contract of `as_mut_slice` for the wrapped region.
@@ -419,7 +423,9 @@ pub(crate) trait RegisteredMemoryRegion<T: Remote> {
     /// Returns a 0-length slice if the PE does not contain any local data associated with this memory region
     ///
     /// # Safety
-    /// this call is always unsafe as there is no gaurantee that there do not exist other mutable references elsewhere in the distributed system.
+    /// While the returned slice is alive, no other reference to this PE's local data of the region may exist or be
+    /// created (including through a clone of the handle or a second call), and no PE may access that data by RDMA.
+    /// Breaking this is undefined behaviour.
     ///
     /// # One-sided Operation
     /// the result is returned only on the calling PE
@@ -433,6 +439,12 @@ pub(crate) trait RegisteredMemoryRegion<T: Remote> {
     /// let mem_region: SharedMemoryRegion<usize> = world.alloc_shared_mem_region(1000).block();
     /// let slice = unsafe { mem_region.as_mut_slice() };
     ///```
+    // `allow`, not `expect`: on a trait method declaration clippy reports the `expect` as unfulfilled even though
+    // it suppresses the lint.
+    #[allow(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     unsafe fn as_mut_slice(&self) -> &mut [T];
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1776,6 +1788,10 @@ impl<T: Remote> MemoryRegion<T> {
     ///
     /// # Safety
     /// The caller must ensure no other reference (local or remote RDMA) reads or writes the region while the returned slice is alive.
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub(crate) unsafe fn as_mut_slice(&self) -> &mut [T] {
         if self.mode == Mode::Remote {
             return &mut [];
@@ -1810,6 +1826,10 @@ impl<T: Remote> MemoryRegion<T> {
     ///
     /// # Safety
     /// The caller must ensure no other reference (local or remote RDMA) reads or writes the region while the returned slice is alive.
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub(crate) unsafe fn as_casted_mut_slice<R: Remote>(&self) -> MemResult<&mut [R]> {
         if self.mode == Mode::Remote {
             return Ok(&mut []);

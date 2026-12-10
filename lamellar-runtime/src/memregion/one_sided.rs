@@ -1214,7 +1214,9 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     /// Returns a 0-length slice if the PE does not contain any local data associated with this memory region
     ///
     /// # Safety
-    /// this call is always unsafe as there is no gaurantee that there do not exist other mutable references elsewhere in the distributed system.
+    /// While the returned slice is alive, no other reference to this PE's local data of the region may exist or be
+    /// created (including through a clone of the handle or a second call), and no PE may access that data by RDMA.
+    /// Breaking this is undefined behaviour.
     ///
     /// # One-sided Operation
     /// the result is returned only on the calling PE
@@ -1228,6 +1230,10 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     /// let mem_region: OneSidedMemoryRegion<usize> = world.alloc_one_sided_mem_region(1000);
     /// let slice =unsafe { mem_region.as_mut_slice()};
     ///```
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub unsafe fn as_mut_slice(&self) -> &mut [T] {
         // SAFETY: the caller guarantees valid initialized elements and exclusive access to the selected range for the returned borrow.
         unsafe { RegisteredMemoryRegion::as_mut_slice(self) }

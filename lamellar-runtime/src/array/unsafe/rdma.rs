@@ -2184,6 +2184,13 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
 }
 
 impl __UnsafeByteArray {
+    /// # Safety
+    /// The returned bytes are a `&mut` into this PE's part of the range: while they are borrowed no other reference
+    /// to that memory may exist or be created, and no PE may access it (element operations or RDMA).
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub(crate) unsafe fn local_elements_for_range(
         &self,
         index: usize,
@@ -2194,6 +2201,14 @@ impl __UnsafeByteArray {
         unsafe { self.inner.local_elements_for_range(index, len) }
     }
 
+    /// # Safety
+    /// The returned bytes are a `&mut` to one local element, but they are cut from a `&mut` to the whole local
+    /// slice, so while they are borrowed no other reference to any of this PE's local data may exist or be created,
+    /// and no PE may access it (element operations or RDMA).
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub(crate) unsafe fn element_for_local_index(&self, index: usize) -> &mut [u8] {
         // SAFETY: the enclosing unsafe helper requires a valid local element and exclusive
         // access compatible with the returned byte slice; the inner mapping is unchanged.
@@ -2244,6 +2259,14 @@ impl UnsafeArrayInner {
         }
     }
 
+    /// # Safety
+    /// The returned bytes are a `&mut` to one local element, but they are cut from a `&mut` to the whole local
+    /// slice, so while they are borrowed no other reference to any of this PE's local data may exist or be created,
+    /// and no PE may access it (element operations or RDMA).
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub(crate) unsafe fn element_for_local_index(&self, index: usize) -> &mut [u8] {
         // SAFETY: this unsafe helper's caller must hold the access required by local_as_mut_slice
         // for its complete local backing view, not merely the subsequently selected element.
@@ -2258,7 +2281,14 @@ impl UnsafeArrayInner {
         unsafe { self.local_as_mut_ptr().add(index * self.elem_size) }
     }
 
+    /// # Safety
+    /// The returned bytes are a `&mut` into this PE's part of the range: while they are borrowed no other reference
+    /// to that memory may exist or be created, and no PE may access it (element operations or RDMA).
     //index with respect to inner
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub(crate) unsafe fn local_elements_for_range(
         &self,
         index: usize,

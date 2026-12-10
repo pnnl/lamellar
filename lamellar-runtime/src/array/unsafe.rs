@@ -522,8 +522,9 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// Return the calling PE's local data as an immutable slice
     ///
     /// # Safety
-    /// Data in UnsafeArrays are always unsafe as there are no protections on how remote PE's may access this PE's local data.
-    /// It is also possible to have mutable and immutable references to this arrays data on the same PE
+    /// While the returned slice is alive nothing may write this PE's local data: no mutable local slice on this PE, and
+    /// no element operation or RDMA `put` from any PE. UnsafeArray does not check any of this; breaking it is
+    /// undefined behaviour.
     ///
     /// # One-sided Operation
     /// Only returns local data on the calling PE
@@ -549,8 +550,10 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// Return the calling PE's local data as a mutable slice
     ///
     /// # Safety
-    /// Data in UnsafeArrays are always unsafe as there are no protections on how remote PE's may access this PE's local data.
-    /// It is also possible to have mutable and immutable references to this arrays data on the same PE
+    /// The returned slice is a `&mut` to this PE's local data, so while it is alive no other reference to that data may
+    /// exist or be created: not from a second call to this or any other local-data function (`local_as_slice`,
+    /// `local_data`, local iterators or chunks), and not from element operations or RDMA `put`/`get` by any PE, which
+    /// access the same memory. UnsafeArray does not check any of this; breaking it is undefined behaviour.
     ///
     /// # One-sided Operation
     /// Only returns local data on the calling PE
@@ -569,6 +572,10 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     ///     }
     /// }
     ///```
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub unsafe fn local_as_mut_slice(&self) -> &mut [T] {
         // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
         let u8_slice = unsafe { self.inner.local_as_mut_slice() };
@@ -586,8 +593,9 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// Return the calling PE's local data as an immutable slice
     ///
     /// # Safety
-    /// Data in UnsafeArrays are always unsafe as there are no protections on how remote PE's may access this PE's local data.
-    /// It is also possible to have mutable and immutable references to this arrays data on the same PE
+    /// While the returned slice is alive nothing may write this PE's local data: no mutable local slice on this PE, and
+    /// no element operation or RDMA `put` from any PE. UnsafeArray does not check any of this; breaking it is
+    /// undefined behaviour.
     ///
     /// # One-sided Operation
     /// Only returns local data on the calling PE
@@ -612,8 +620,10 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// Return the calling PE's local data as a mutable slice
     ///
     /// # Safety
-    /// Data in UnsafeArrays are always unsafe as there are no protections on how remote PE's may access this PE's local data.
-    /// It is also possible to have mutable and immutable references to this arrays data on the same PE
+    /// The returned slice is a `&mut` to this PE's local data, so while it is alive no other reference to that data may
+    /// exist or be created: not from a second call to this or any other local-data function (`local_as_slice`,
+    /// `local_data`, local iterators or chunks), and not from element operations or RDMA `put`/`get` by any PE, which
+    /// access the same memory. UnsafeArray does not check any of this; breaking it is undefined behaviour.
     ///
     /// # One-sided Operation
     /// Only returns local data on the calling PE
@@ -632,6 +642,10 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     ///     }
     /// }
     ///```
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub unsafe fn mut_local_data(&self) -> &mut [T] {
         // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
         unsafe { self.local_as_mut_slice() }
@@ -2493,7 +2507,14 @@ impl UnsafeArrayInner {
         }
     }
 
+    /// # Safety
+    /// The returned bytes are a `&mut` to all of this PE's local data: while they are borrowed no other reference to
+    /// that data may exist or be created, and no PE may access it (element operations or RDMA).
     // //#[tracing::instrument(skip_all, level = "debug")]
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub(crate) unsafe fn local_as_mut_slice(&self) -> &mut [u8] {
         // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
         let slice = unsafe { self.data.mem_region.as_casted_mut_slice::<u8>() }

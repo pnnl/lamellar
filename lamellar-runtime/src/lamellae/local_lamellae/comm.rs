@@ -26,6 +26,14 @@ impl LocalAlloc {
     pub(crate) unsafe fn as_mut_ptr<T>(&self) -> *mut T {
         self.ptr.cast::<T>()
     }
+    /// # Safety
+    /// The allocation must hold initialized, valid `T` values, and its start must be aligned for `T`. The slice covers
+    /// the whole allocation, so while it is alive no other reference to the allocation may exist and no other thread
+    /// may access it.
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub(crate) unsafe fn as_mut_slice<T>(&self) -> &mut [T] {
         unsafe {
             std::slice::from_raw_parts_mut(

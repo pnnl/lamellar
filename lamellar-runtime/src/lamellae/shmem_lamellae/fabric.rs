@@ -194,7 +194,15 @@ impl ShmemAlloc {
         self.meta.pes.len()
     }
 
+    /// # Safety
+    /// The allocation must hold valid `T` values, and its start must be aligned for `T`. The slice covers the whole
+    /// allocation, which other PEs on the node map as well, so while it is alive no other reference to it may exist
+    /// and no PE may access it.
     #[allow(dead_code)]
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub(crate) unsafe fn as_mut_slice<T: Copy>(&self) -> &mut [T] {
         unsafe {
             std::slice::from_raw_parts_mut(
