@@ -1773,14 +1773,13 @@ impl<T: Remote> MemoryRegion<T> {
             index < len,
             "memory region index {index} out of range (len {len})"
         );
-        // SAFETY: the region is local and `index` is in range, so the address is a live, aligned `usize`-sized
-        // slot in this allocation; the pointer comes from the allocation's address, not from a reference, and `T`
-        // has the size and alignment of `usize` (checked at compile time above).
-        let word = unsafe {
-            std::sync::atomic::AtomicUsize::from_ptr(
-                self.alloc.as_mut_ptr::<T>().add(index).cast::<usize>(),
-            )
-        };
+        // SAFETY: `as_mut_ptr` only casts the allocation's address; nothing is dereferenced here.
+        let base = unsafe { self.alloc.as_mut_ptr::<T>() };
+        // SAFETY: the region is local and `index < len` (checked above), so the offset stays inside the allocation.
+        let slot = unsafe { base.add(index) }.cast::<usize>();
+        // SAFETY: `slot` is a live, aligned `usize`-sized slot in this allocation (`T` has the size and alignment of
+        // `usize`, checked at compile time above), and it comes from the allocation's address, not from a reference.
+        let word = unsafe { std::sync::atomic::AtomicUsize::from_ptr(slot) };
         word.load(order)
     }
 

@@ -77,12 +77,12 @@ impl<T> CommSlice<T> {
             "CommSlice index {index} out of range (len {})",
             self.len()
         );
-        // SAFETY: `index` is in range, so the address is a live, aligned `usize`-sized slot inside this slice's
-        // allocation; the pointer comes from the allocation's address, not from a reference, and `T` has the size
-        // and alignment of `usize` (checked at compile time above).
-        let word = unsafe {
-            std::sync::atomic::AtomicUsize::from_ptr(self.as_mut_ptr().add(index).cast::<usize>())
-        };
+        // SAFETY: `index < self.len()` (checked above), so the offset stays inside this slice's allocation.
+        let slot = unsafe { self.as_mut_ptr().add(index) }.cast::<usize>();
+        // SAFETY: `slot` is a live, aligned `usize`-sized slot inside this slice's allocation (`T` has the size and
+        // alignment of `usize`, checked at compile time above), and it comes from the allocation's address, not from
+        // a reference.
+        let word = unsafe { std::sync::atomic::AtomicUsize::from_ptr(slot) };
         word.load(order)
     }
 
