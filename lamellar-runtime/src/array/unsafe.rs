@@ -675,6 +675,15 @@ impl<T: Dist + 'static> UnsafeArray<T> {
         unsafe { self.local_as_mut_slice() }
     }
 
+    /// Raw slice pointer to this PE's local elements: the same memory and length as
+    /// [`local_as_mut_slice`](Self::local_as_mut_slice), but no reference is formed. The atomic array types use it so
+    /// that element operations on different threads, which access the memory only through atomics or under a lock,
+    /// do not each hold a `&mut [T]` over the whole local data (which would alias).
+    pub(crate) fn local_raw_slice(&self) -> *mut [T] {
+        let len = self.inner.num_elems_local() * self.inner.elem_size / std::mem::size_of::<T>();
+        std::ptr::slice_from_raw_parts_mut(self.local_as_mut_ptr(), len)
+    }
+
     pub(crate) fn local_as_mut_ptr(&self) -> *mut T {
         // SAFETY: `local_as_mut_ptr` only requires the UnsafeArray access contract; this wrapper returns a raw pointer and dereferences nothing.
         let u8_ptr = unsafe { self.inner.local_as_mut_ptr() };

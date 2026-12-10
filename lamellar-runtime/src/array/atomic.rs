@@ -1026,8 +1026,10 @@ impl<T: Dist> AtomicLocalData<T> {
     /// assert_eq!(25,local_data.len());
     ///```
     pub fn len(&self) -> usize {
-        // SAFETY: only the slice length is read; no element data is accessed.
-        unsafe { self.array.__local_as_mut_slice().len() }
+        match &self.array {
+            AtomicArray::NativeAtomicArray(array) => array.array.local_raw_slice().len(),
+            AtomicArray::GenericAtomicArray(array) => array.array.local_raw_slice().len(),
+        }
     }
 
     /// Returns an [Iterator] over the elements in the local data
@@ -1203,8 +1205,8 @@ impl<T: Dist + 'static> AtomicArray<T> {
     pub(crate) fn local_slice_cache(&self) -> Option<(*mut T, usize)> {
         match self {
             AtomicArray::NativeAtomicArray(array) => {
-                let slice = unsafe { array.__local_as_mut_slice() };
-                Some((slice.as_mut_ptr(), slice.len()))
+                let slice = array.array.local_raw_slice();
+                Some((slice.cast::<T>(), slice.len()))
             }
             AtomicArray::GenericAtomicArray(_) => None, // every access takes a per-element lock, which dominates
         }

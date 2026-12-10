@@ -39,11 +39,12 @@ macro_rules! slice_as_atomic{
             use std::mem::align_of;
             let [] = [(); align_of::<$B>() - align_of::<$A>()];
             // SAFETY:
-            //  - the mutable reference guarantees unique ownership.
-            //  - the alignment of `$int_type` and `Self` is the
-            //    same, as promised by $cfg_align and verified above.
-            let slice_ptr = $slice.as_mut_ptr().cast::<$B>();
-            std::slice::from_raw_parts_mut(slice_ptr,$slice.len())
+            //  - `$slice` is a raw slice pointer to this PE's live local elements; no reference to them is formed.
+            //  - the elements are only accessed through `$B`, an atomic type, which permits shared concurrent access,
+            //    so a shared `&[$B]` is valid while other threads and the network access the same memory atomically.
+            //  - `$B` has the size of `$A` and its alignment is checked above.
+            let slice_ptr = $slice.cast::<$B>();
+            std::slice::from_raw_parts(slice_ptr, $slice.len())
         }
     }
 }
@@ -512,10 +513,11 @@ pub struct NativeAtomicElement<T: Remote> {
 }
 
 impl<T: Dist> NativeAtomicElement<T> {
-    /// This PE's local slice of the array, as the shared element macros need it.
+    /// This PE's local elements, as the shared element macros need them (a raw slice pointer; see
+    /// `UnsafeArray::local_raw_slice`).
     #[inline]
-    fn __slice(&self) -> &mut [T] {
-        unsafe { self.array.__local_as_mut_slice() }
+    fn __slice(&self) -> *mut [T] {
+        self.array.array.local_raw_slice()
     }
 }
 
@@ -918,21 +920,20 @@ unsafe impl<'a, T: Remote> Sync for NativeAtomicElementRef<'a, T> {}
 
 impl<'a, T: Dist> NativeAtomicElementRef<'a, T> {
     #[inline]
-    fn __slice(&self) -> &mut [T] {
+    fn __slice(&self) -> *mut [T] {
         match self.cache {
             Some((ptr, len)) => {
                 #[cfg(debug_assertions)]
                 {
-                    let fresh = unsafe { self.array.__local_as_mut_slice() };
+                    let fresh = self.array.array.local_raw_slice();
                     debug_assert!(
-                        fresh.as_mut_ptr() == ptr && fresh.len() == len,
+                        fresh.cast::<T>() == ptr && fresh.len() == len,
                         "stale cached local slice in NativeAtomicElementRef"
                     );
                 }
-                // SAFETY: the pointer/length were taken from `array`'s local slice, which lives as long as `array`
-                unsafe { std::slice::from_raw_parts_mut(ptr, len) }
+                std::ptr::slice_from_raw_parts_mut(ptr, len)
             }
-            None => unsafe { self.array.__local_as_mut_slice() },
+            None => self.array.array.local_raw_slice(),
         }
     }
 }

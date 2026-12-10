@@ -150,11 +150,12 @@ macro_rules! slice_as_atomic{
             use std::mem::align_of;
             let [] = [(); align_of::<$B>() - align_of::<$A>()];
             // SAFETY:
-            //  - the mutable reference guarantees unique ownership.
-            //  - the alignment of `$int_type` and `Self` is the
-            //    same, as promised by $cfg_align and verified above.
-            let slice_ptr = $slice.as_mut_ptr().cast::<$B>();
-            std::slice::from_raw_parts_mut(slice_ptr,$slice.len())
+            //  - `$slice` is a raw slice pointer to this PE's live local elements; no reference to them is formed.
+            //  - the elements are only accessed through `$B`, an atomic type, which permits shared concurrent access,
+            //    so a shared `&[$B]` is valid while other threads and the network access the same memory atomically.
+            //  - `$B` has the size of `$A` and its alignment is checked above.
+            let slice_ptr = $slice.cast::<$B>();
+            std::slice::from_raw_parts(slice_ptr, $slice.len())
         }
     }
 }
@@ -632,11 +633,11 @@ unsafe impl<'a, T: Remote> Sync for NetworkAtomicElementRef<'a, T> {}
 
 impl<'a, T: Dist> NetworkAtomicElementRef<'a, T> {
     #[inline]
-    fn __slice(&self) -> &mut [T] {
+    fn __slice(&self) -> *mut [T] {
         match self.cache {
-            // SAFETY: the pointer/length were taken from `array`'s local slice, which lives as long as `array`
-            Some((ptr, len)) => unsafe { std::slice::from_raw_parts_mut(ptr, len) },
-            None => unsafe { self.array.__local_as_mut_slice() },
+            // The pointer and length were taken from `array`'s local elements, which live as long as `array`.
+            Some((ptr, len)) => std::ptr::slice_from_raw_parts_mut(ptr, len),
+            None => self.array.array.local_raw_slice(),
         }
     }
 }
