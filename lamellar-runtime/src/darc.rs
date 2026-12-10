@@ -214,8 +214,10 @@ struct FinishedAm {
 impl LamellarAM for FinishedAm {
     async fn exec() {
         trace!(target: "drop", "in finished! {:?}", self);
+        // SAFETY: `as_ptr` only casts the address; the use of the pointer is justified below.
+        let ptr: *const DarcInner<()> = unsafe { self.inner_addr.as_ptr() };
         // SAFETY: `inner_addr` is the address of this Darc's live allocation, which starts with a DarcInner header; only type-independent fields are read.
-        let inner: &DarcInner<()> = unsafe { &*(self.inner_addr.as_ptr()) }; //we dont actually care about the "type" we wrap here, we just need access to the meta data for the darc
+        let inner: &DarcInner<()> = unsafe { &*ptr }; //we dont actually care about the "type" we wrap here, we just need access to the meta data for the darc
         inner.dist_cnt.fetch_sub(self.cnt, Ordering::SeqCst);
     }
 }
@@ -306,7 +308,10 @@ pub struct Darc<T: 'static> {
     src_pe: usize,
     id: usize,
 }
+// SAFETY: the same bounds as `Arc<T>`: a Darc hands out only `&T` (shared between threads, so `T: Sync`) and its
+// last drop may run `T`'s destructor on any thread (so `T: Send`); all reference counts it touches are atomic.
 unsafe impl<T: Sync + Send> Send for Darc<T> {}
+// SAFETY: see the `Send` impl above.
 unsafe impl<T: Sync + Send> Sync for Darc<T> {}
 
 #[lamellar_prof::prof]
@@ -491,11 +496,10 @@ impl<T: 'static> DarcInner<T> {
     }
 
     fn am_counters(&self) -> Arc<AMCounters> {
-        // SAFETY: `self.am_counters` came from `Arc::into_raw` and stays valid; the strong count is incremented before taking a new owned Arc.
-        unsafe {
-            Arc::increment_strong_count(self.am_counters);
-            Arc::from_raw(self.am_counters)
-        }
+        // SAFETY: `self.am_counters` came from `Arc::into_raw` and the DarcInner owns one strong count, so the Arc is live.
+        unsafe { Arc::increment_strong_count(self.am_counters) };
+        // SAFETY: takes ownership of the strong count added just above; the DarcInner's own count is untouched.
+        unsafe { Arc::from_raw(self.am_counters) }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -503,25 +507,34 @@ impl<T: 'static> DarcInner<T> {
         trace!("inc_pe_ref_count pe: {} amt: {} {:?}", pe, amt, self);
         let team_pe = pe;
         // SAFETY: `index_addr` bounds-checks `team_pe` and yields the address of the usize slot inside the Darc's registered allocation, which is aligned and live; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
-        let tot_ref_cnt = unsafe {
-            AtomicUsize::from_ptr(
+        let tot_ref_cnt = {
+            // SAFETY: `as_mut_ptr` only casts the slot address; the use of the pointer is justified below.
+            let p = unsafe {
                 self.total_ref_cnt_slice
                     .index_addr(team_pe)
-                    .as_mut_ptr::<usize>(),
-            )
+                    .as_mut_ptr::<usize>()
+            };
+            // SAFETY: see the comment above this block.
+            unsafe { AtomicUsize::from_ptr(p) }
         };
         tot_ref_cnt.fetch_add(amt, Ordering::SeqCst);
         // SAFETY: `index_addr` bounds-checks `team_pe` and yields the address of the usize slot inside the Darc's registered allocation, which is aligned and live; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
-        let ref_cnt = unsafe {
-            AtomicUsize::from_ptr(self.ref_cnt_slice.index_addr(team_pe).as_mut_ptr::<usize>())
+        let ref_cnt = {
+            // SAFETY: `as_mut_ptr` only casts the slot address; the use of the pointer is justified below.
+            let p = unsafe { self.ref_cnt_slice.index_addr(team_pe).as_mut_ptr::<usize>() };
+            // SAFETY: see the comment above this block.
+            unsafe { AtomicUsize::from_ptr(p) }
         };
         ref_cnt.fetch_add(amt, Ordering::SeqCst)
     }
 
     fn set_dropping(&self) -> DarcMode {
         // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
-        let mode = unsafe {
-            AtomicU64::from_ptr(self.mode_slice.index_addr(self.my_pe).as_mut_ptr::<u64>())
+        let mode = {
+            // SAFETY: `as_mut_ptr` only casts the slot address; the use of the pointer is justified below.
+            let p = unsafe { self.mode_slice.index_addr(self.my_pe).as_mut_ptr::<u64>() };
+            // SAFETY: see the comment above this block.
+            unsafe { AtomicU64::from_ptr(p) }
         };
         mode.swap(DarcMode::Dropping as u64, Ordering::SeqCst)
             .into()
@@ -705,10 +718,12 @@ impl<T: 'static> DarcInner<T> {
                 crate::utils::yield_now().await;
             }
             // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, and the slot is only accessed atomically.
-            unsafe {
-                AtomicU64::from_ptr(inner.mode_slice.index_addr(inner.my_pe).as_mut_ptr::<u64>())
-                    .store(state as u64, Ordering::SeqCst)
-            };
+            {
+                // SAFETY: `as_mut_ptr` only casts the slot address; the use of the pointer is justified below.
+                let p = unsafe { inner.mode_slice.index_addr(inner.my_pe).as_mut_ptr::<u64>() };
+                // SAFETY: see the comment above this block.
+                unsafe { AtomicU64::from_ptr(p) }.store(state as u64, Ordering::SeqCst);
+            }
         } else {
             trace!(
                 "[{:?}] multi pe block_on_outstanding {:?} {:?}",
