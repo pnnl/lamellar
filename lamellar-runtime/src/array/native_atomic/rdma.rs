@@ -2010,12 +2010,23 @@ impl LamellarAm for NativeAtomicRemotePutAm {
                 .local_elements_for_range(self.start_index, self.len)
         } {
             Some((elems, _indices)) => {
+                // The requester stages exactly this PE's share of the range; a mismatch means a bug on the sending
+                // side (or a corrupt message) and must not become a read past the end of `data` (review finding ARR-13).
+                assert_eq!(
+                    self.data.len(),
+                    elems.len(),
+                    "put handler received {} bytes for {} destination bytes (start {}, len {})",
+                    self.data.len(),
+                    elems.len(),
+                    self.start_index,
+                    self.len
+                );
                 let src_ptr = self.data.as_ptr();
                 let dst_ptr = elems.as_mut_ptr();
                 for offset in (0..elems.len()).step_by(self.array.orig_t.size()) {
                     self.array.orig_t.store(
-                        // SAFETY: `offset` steps by the element size below `elems.len()`. The source bytes come from the requester,
-                        // which stages exactly this PE's share of the range; that length agreement is not re-checked here.
+                        // SAFETY: `offset` steps by the element size below `elems.len()`, and `data` has the same length
+                        // as `elems` (asserted above), so both pointers stay in bounds.
                         unsafe { src_ptr.offset(offset as isize) },
                         // SAFETY: same bound as the source pointer above.
                         unsafe { dst_ptr.offset(offset as isize) },

@@ -1220,8 +1220,11 @@ impl<T: Dist + ArrayOps + std::default::Default> GenericAtomicArray<T> {
                     DarcMode::GenericAtomicArray,
                 )
                 .await;
+                // One lock per element of the PE's full allocation. `lock_index` maps a local index through
+                // `pe_full_offset_for_local_index`, which ranges over the whole allocation, so the table must
+                // cover it even for a sub-array (review finding ARR-11).
                 let mut vec = vec![];
-                for _i in 0..array.num_elems_local() {
+                for _i in 0..array.inner.full_alloc_elems_per_pe() {
                     vec.push(Mutex::new(()));
                 }
                 GenericAtomicArray {
@@ -1366,8 +1369,9 @@ impl<T: Dist> AsyncFrom<UnsafeArray<T>> for GenericAtomicArray<T> {
         array
             .await_on_outstanding(DarcMode::GenericAtomicArray)
             .await;
+        // Sized from the full allocation, not the (sub-)array's local window: see `GenericAtomicArray::new`.
         let mut vec = vec![];
-        for _i in 0..array.num_elems_local() {
+        for _i in 0..array.inner.full_alloc_elems_per_pe() {
             vec.push(Mutex::new(()));
         }
         let locks = Darc::new(array.team_rt(), vec).await.expect("PE in team");

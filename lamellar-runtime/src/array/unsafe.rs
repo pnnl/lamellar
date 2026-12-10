@@ -2448,6 +2448,15 @@ impl UnsafeArrayInner {
         self.num_elems_pe(self.data.my_pe)
     }
 
+    /// The number of elements in this PE's physical allocation, which is the same on every PE and does not
+    /// depend on whether `self` is a sub-array. `UnsafeArray::async_new` sizes the allocation as
+    /// `elem_per_pe + 1` when the length does not divide evenly, else `elem_per_pe`; this reproduces that.
+    /// Use it to size anything indexed by `pe_full_offset_for_local_index`, whose results range over the whole
+    /// allocation rather than over the (sub-)array's local window.
+    pub(crate) fn full_alloc_elems_per_pe(&self) -> usize {
+        self.orig_elem_per_pe + usize::from(self.orig_remaining_elems > 0)
+    }
+
     /// The element index, within PE `pe`'s local allocation, at which this (sub-)array's window on that PE
     /// begins. It is 0 for an array that covers the whole allocation, and non-zero on the PEs where a sub-array
     /// starts part-way into the PE's data. Per-PE offsets in the sub-array's local window (as used by the

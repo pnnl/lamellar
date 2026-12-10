@@ -1853,9 +1853,20 @@ impl LamellarAm for LocalLockRemotePutAm {
         } {
             Some((elems, _)) => {
                 // println!("elems: {:?}",elems);
-                // SAFETY: the private request carries exactly this PE's portion of the range
-                // in its own Vec, disjoint from elems. Both stay live under the write guard.
-                // The existing object-byte/padding representation requirement is unchanged.
+                // The requester stages exactly this PE's share of the range; a mismatch means a bug on the sending
+                // side (or a corrupt message) and must not become a read past the end of `data` (review finding ARR-13).
+                assert_eq!(
+                    self.data.len(),
+                    elems.len(),
+                    "put handler received {} bytes for {} destination bytes (start {}, len {})",
+                    self.data.len(),
+                    elems.len(),
+                    self.start_index,
+                    self.len
+                );
+                // SAFETY: the private request carries this PE's portion of the range in its own Vec, disjoint from
+                // elems, and of the same length (asserted above). Both stay live under the write guard. The existing
+                // object-byte/padding representation requirement is unchanged.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         self.data.as_ptr(),

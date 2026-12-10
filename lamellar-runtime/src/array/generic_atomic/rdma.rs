@@ -2044,8 +2044,19 @@ impl LamellarAm for GenericAtomicRemotePutAm {
                         .expect("invalid local index");
                     locks.push(self.array.locks[full_i].lock());
                 }
-                // SAFETY: the per-element locks for the destination elements are held. `elems` is this PE's part of the
-                // range; the source comes from the requester, which stages exactly that many bytes (not re-checked here).
+                // The requester stages exactly this PE's share of the range; a mismatch means a bug on the sending
+                // side (or a corrupt message) and must not become a read past the end of `data` (review finding ARR-13).
+                assert_eq!(
+                    self.data.len(),
+                    elems.len(),
+                    "put handler received {} bytes for {} destination bytes (start {}, len {})",
+                    self.data.len(),
+                    elems.len(),
+                    self.start_index,
+                    self.len
+                );
+                // SAFETY: the per-element locks for the destination elements are held; `elems` is this PE's part of the
+                // range and `data` is the same number of bytes (asserted above), so the copy stays within both buffers.
                 unsafe {
                     std::ptr::copy_nonoverlapping(
                         self.data.as_ptr(),

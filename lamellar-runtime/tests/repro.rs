@@ -165,6 +165,30 @@ fn arr10_native_and_generic_epsilon_semantics_agree() {
     );
     assert_eq!(g.at(0).load(), 0.0);
 }
+/// ARR-11 (fixed by H-18): a `GenericAtomicArray` made from a sub-array sized its per-element lock table from
+/// the sub-array's local length, but `lock_index` maps a local index to its offset in the PE's *full*
+/// allocation. A sub-array that starts part-way into the allocation then indexed past the end of the table
+/// on its first element access. `f32` is not a native atomic type, so the conversion yields the generic
+/// (locked) variant.
+#[test]
+fn arr11_generic_atomic_sub_array_lock_table_covers_the_allocation() {
+    let world = local_world();
+    let array: UnsafeArray<f32> = UnsafeArray::new(world, 20, Distribution::Block).block();
+    // A window that begins at local index 5 of a 20-element allocation; its first element is lock slot 5.
+    let sub = array.sub_array(5..8);
+    // `into_atomic` waits until the sub-array is the only handle to the data, so the parent must go first.
+    drop(array);
+    let atomic = sub.into_atomic().block();
+    assert!(matches!(atomic, AtomicArray::GenericAtomicArray(_)));
+    let local = atomic.local_data();
+    assert_eq!(local.len(), 3);
+    for i in 0..3 {
+        local.at(i).store(i as f32 + 0.5);
+    }
+    assert_eq!(local.at(2).load(), 2.5);
+    assert_eq!(local.at(0).fetch_add(1.0), 0.5);
+    assert_eq!(local.at(0).load(), 1.5);
+}
 
 /// CORE-1 (reproduced): a `WeakDarc` taken before `into_localrw` can still be upgraded afterwards. The
 /// conversion waits for the strong count to drop but not the weak count, so the upgraded `Darc<T>` points at an
