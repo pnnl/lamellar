@@ -1,0 +1,173 @@
+# cargo-deny policy for the lamellar-runtime workspace (review item S-10).
+# Run from lamellar-runtime/:  cargo deny --all-features check
+# It checks the committed Cargo.lock against the RustSec advisory database, the licence allow-list,
+# duplicate and wildcard dependencies, and the allowed sources.
+
+[graph]
+all-features = true
+
+[advisories]
+# A vulnerability, an unsound or unmaintained notice, or a yanked version fails the check, unless it
+# is listed below with a reason. Re-examine each exception when the dependency is next upgraded.
+# Expected to fail until Cargo.lock moves off serde/serde_core/serde_derive 1.0.229 (yanked):
+# a dependency update, so it needs benchmarks before and after.
+yanked = "deny"
+ignore = [
+    # Unmaintained, no known vulnerability. Used by the runtime's internal macros; a drop-in fork
+    # (`pastey`) exists. Replacing it is a dependency change, so it needs benchmarks before and after.
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained (archived), not vulnerable; replacement tracked separately" },
+    # Unmaintained, no known vulnerability. bincode 2 is the active-message wire format, so changing
+    # it is a protocol decision (and relates to the Darc serde finding CORE-2).
+    { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, not vulnerable; wire-format change needs a design decision" },
+]
+
+[licenses]
+confidence-threshold = 0.93
+# Every licence the current dependency tree uses, and nothing broader.
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "0BSD",
+    "Zlib",
+    "Unicode-3.0",
+    "Unlicense",
+    "LicenseRef-Battelle",
+]
+
+# Lamellar's own crates use `license-file = "LICENSE"` (the Battelle licence, which has no SPDX
+# identifier) instead of a `license` expression. Declare it per crate by the checksum of the
+# file, so that a change to a crate's licence file fails the check until someone reviews it.
+# Two checksums occur (cargo-deny hashes the normalised text); the files differ only in whitespace.
+# lamellar-ucc-sys and lamellar-xpmem-sys resolve from crates.io, not from the local path copies.
+[[licenses.clarify]]
+crate = "lamellar"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0x98a4319a }]
+
+[[licenses.clarify]]
+crate = "rofisys"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0x98a4319a }]
+
+[[licenses.clarify]]
+crate = "lamellar-ucc-sys"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "lamellar-xpmem-sys"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "lamellar-impl"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "lamellar-prof"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "lamellar_main"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "lamellar_main_impl"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "lamellar-ucx-sys"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "lamellar-libfabric"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "lamellar-libfabric-sys"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "hpc_launch"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "hpc_launch_codegen"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "hpc_launch_impl"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "pmi"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "pmi-sys"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "pmi2-sys"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "pmix-sys"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "prrte-sys"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+# The vendored-source crates bundle upstream C (libfabric, OpenPMIx, PRRTE, MPICH PMI), which has
+# its own licences. Their manifests name only the Battelle licence. Declared the same way for now,
+# because that is what the manifests say; whether the expression should also name the upstream
+# licences is a question for the licence owners, not for this file.
+[[licenses.clarify]]
+crate = "lamellar-libfabric-src"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "openpmix-src"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "pmi-mpich-src"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[[licenses.clarify]]
+crate = "prrte-src"
+expression = "LicenseRef-Battelle"
+license-files = [{ path = "LICENSE", hash = 0xf24ebba4 }]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
