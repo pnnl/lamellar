@@ -40,6 +40,9 @@ macro_rules! consumer_impl {
                 self.data.task_group.counters.inc_send_req(1);
                 let lock =  $($lock)*;
                 let inner = self.clone();
+                // Two-stage by design: this future runs the schedule on first poll and yields the inner
+                // request handle, which the iterator handle then polls to completion (`State::Reqs`).
+                #[expect(clippy::async_yields_async, reason = "deferred scheduling; the inner handle is a future the caller polls")]
                 let reqs_future = Box::pin(async move{
                     let reqs = match sched {
                         Schedule::Static => inner.sched_static(am),

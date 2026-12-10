@@ -55,6 +55,9 @@ macro_rules! consumer_impl {
 
                 let lock =  $($lock)*;
                 let inner = self.clone();
+                // Two-stage by design: this future runs the schedule on first poll and yields the inner
+                // request handle, which the iterator handle then polls to completion (`State::Reqs`).
+                #[expect(clippy::async_yields_async, reason = "deferred scheduling; the inner handle is a future the caller polls")]
                 let reqs_future = Box::pin(async move{
 
                     // println!("barrier id {:?} entering dist iter sched {:?} {:?} {:?}",barrier_id, inner.data.team.team_counters.outstanding_reqs.load(Ordering::SeqCst), inner.data.team.world_counters.outstanding_reqs.load(Ordering::SeqCst), inner.data.task_group.counters.outstanding_reqs.load(Ordering::SeqCst));
