@@ -266,7 +266,7 @@ fn create_buf_ops(
     let (lock, slice) = if array_type == "GenericAtomicArray" {
         (
             quote! {let _lock = self.data.lock_index(index);},
-            quote! {let mut slice = unsafe{self.data.__local_as_mut_slice()};},
+            quote! {let mut slice = unsafe{self.data.__local_elems()};}, // element-wise: no whole-slice &mut per handler
         )
     } else if array_type == "NativeAtomicArray" {
         panic!("native atomics should be handled differently, this should never happen")
@@ -283,7 +283,7 @@ fn create_buf_ops(
     } else {
         (
             quote! {}, //no lock cause either readonly or unsafe
-            quote! {let mut slice = unsafe{self.data.mut_local_data()};},
+            quote! {let mut slice = unsafe{self.data.__local_elems()};}, // element-wise: no whole-slice &mut per handler
         )
     };
 

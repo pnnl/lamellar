@@ -308,11 +308,18 @@ impl<T: ElementOps> LocalReadOnlyOps<T> for __LamellarLocalData<'_, T> {
     }
 }
 
-impl<T: ElementOps> LocalReadOnlyOps<T> for &mut [T] {
-    fn local_load<'a>(&self, idx_vals: impl Iterator<Item = (usize, T)>) -> Vec<T> {
-        idx_vals.map(|(i, _)| self[i]).collect()
-    }
+// The same implementation for a locked `&mut [T]` and for the element-wise view of an UnsafeArray.
+macro_rules! __impl_LocalReadOnlyOps_on_elements {
+    ($elems:ty) => {
+        impl<T: ElementOps> LocalReadOnlyOps<T> for $elems {
+            fn local_load<'a>(&self, idx_vals: impl Iterator<Item = (usize, T)>) -> Vec<T> {
+                idx_vals.map(|(i, _)| self[i]).collect()
+            }
+        }
+    };
 }
+__impl_LocalReadOnlyOps_on_elements!(&mut [T]);
+__impl_LocalReadOnlyOps_on_elements!(crate::array::__LocalElems<'_, T>);
 
 impl<T: ElementOps> LocalReadOnlyOps<T> for &[T] {
     fn local_load<'a>(&self, idx_vals: impl Iterator<Item = (usize, T)>) -> Vec<T> {

@@ -2052,115 +2052,122 @@ impl<T: Dist + ElementArithmeticOps> LocalArithmeticOps<T> for __LamellarMutLoca
     local_ops_fn!(local_fetch_rem, Option<Vec<T>>, idx_vals: impl Iterator<Item = (usize, T)>,fetch: bool);
 }
 
-impl<T: Dist + ElementArithmeticOps> LocalArithmeticOps<T> for &mut [T] {
-    fn local_fetch_add(
-        &mut self,
-        idx_vals: impl Iterator<Item = (usize, T)>,
-        fetch: bool,
-    ) -> Option<Vec<T>> {
-        if fetch {
-            Some(
-                idx_vals
-                    .map(|(i, val)| {
-                        let old = self[i];
+// The same implementation for a locked `&mut [T]` and for the element-wise view of an UnsafeArray.
+macro_rules! __impl_LocalArithmeticOps_on_elements {
+    ($elems:ty) => {
+        impl<T: Dist + ElementArithmeticOps> LocalArithmeticOps<T> for $elems {
+            fn local_fetch_add(
+                &mut self,
+                idx_vals: impl Iterator<Item = (usize, T)>,
+                fetch: bool,
+            ) -> Option<Vec<T>> {
+                if fetch {
+                    Some(
+                        idx_vals
+                            .map(|(i, val)| {
+                                let old = self[i];
+                                self[i] += val;
+                                old
+                            })
+                            .collect(),
+                    )
+                } else {
+                    idx_vals.for_each(|(i, val)| {
                         self[i] += val;
-                        old
-                    })
-                    .collect(),
-            )
-        } else {
-            idx_vals.for_each(|(i, val)| {
-                self[i] += val;
-            });
-            None
-        }
-    }
-    fn local_fetch_sub(
-        &mut self,
-        idx_vals: impl Iterator<Item = (usize, T)>,
-        fetch: bool,
-    ) -> Option<Vec<T>> {
-        if fetch {
-            Some(
-                idx_vals
-                    .map(|(i, val)| {
-                        let old = self[i];
+                    });
+                    None
+                }
+            }
+            fn local_fetch_sub(
+                &mut self,
+                idx_vals: impl Iterator<Item = (usize, T)>,
+                fetch: bool,
+            ) -> Option<Vec<T>> {
+                if fetch {
+                    Some(
+                        idx_vals
+                            .map(|(i, val)| {
+                                let old = self[i];
+                                self[i] -= val;
+                                old
+                            })
+                            .collect(),
+                    )
+                } else {
+                    idx_vals.for_each(|(i, val)| {
                         self[i] -= val;
-                        old
-                    })
-                    .collect(),
-            )
-        } else {
-            idx_vals.for_each(|(i, val)| {
-                self[i] -= val;
-            });
-            None
-        }
-    }
-    fn local_fetch_mul(
-        &mut self,
-        idx_vals: impl Iterator<Item = (usize, T)>,
-        fetch: bool,
-    ) -> Option<Vec<T>> {
-        if fetch {
-            Some(
-                idx_vals
-                    .map(|(i, val)| {
-                        let old = self[i];
+                    });
+                    None
+                }
+            }
+            fn local_fetch_mul(
+                &mut self,
+                idx_vals: impl Iterator<Item = (usize, T)>,
+                fetch: bool,
+            ) -> Option<Vec<T>> {
+                if fetch {
+                    Some(
+                        idx_vals
+                            .map(|(i, val)| {
+                                let old = self[i];
+                                self[i] *= val;
+                                old
+                            })
+                            .collect(),
+                    )
+                } else {
+                    idx_vals.for_each(|(i, val)| {
                         self[i] *= val;
-                        old
-                    })
-                    .collect(),
-            )
-        } else {
-            idx_vals.for_each(|(i, val)| {
-                self[i] *= val;
-            });
-            None
-        }
-    }
-    fn local_fetch_div(
-        &mut self,
-        idx_vals: impl Iterator<Item = (usize, T)>,
-        fetch: bool,
-    ) -> Option<Vec<T>> {
-        if fetch {
-            Some(
-                idx_vals
-                    .map(|(i, val)| {
-                        let old = self[i];
+                    });
+                    None
+                }
+            }
+            fn local_fetch_div(
+                &mut self,
+                idx_vals: impl Iterator<Item = (usize, T)>,
+                fetch: bool,
+            ) -> Option<Vec<T>> {
+                if fetch {
+                    Some(
+                        idx_vals
+                            .map(|(i, val)| {
+                                let old = self[i];
+                                self[i] /= val;
+                                old
+                            })
+                            .collect(),
+                    )
+                } else {
+                    idx_vals.for_each(|(i, val)| {
                         self[i] /= val;
-                        old
-                    })
-                    .collect(),
-            )
-        } else {
-            idx_vals.for_each(|(i, val)| {
-                self[i] /= val;
-            });
-            None
-        }
-    }
-    fn local_fetch_rem(
-        &mut self,
-        idx_vals: impl Iterator<Item = (usize, T)>,
-        fetch: bool,
-    ) -> Option<Vec<T>> {
-        if fetch {
-            Some(
-                idx_vals
-                    .map(|(i, val)| {
-                        let old = self[i];
+                    });
+                    None
+                }
+            }
+            fn local_fetch_rem(
+                &mut self,
+                idx_vals: impl Iterator<Item = (usize, T)>,
+                fetch: bool,
+            ) -> Option<Vec<T>> {
+                if fetch {
+                    Some(
+                        idx_vals
+                            .map(|(i, val)| {
+                                let old = self[i];
+                                self[i] %= val;
+                                old
+                            })
+                            .collect(),
+                    )
+                } else {
+                    idx_vals.for_each(|(i, val)| {
                         self[i] %= val;
-                        old
-                    })
-                    .collect(),
-            )
-        } else {
-            idx_vals.for_each(|(i, val)| {
-                self[i] %= val;
-            });
-            None
+                    });
+                    None
+                }
+            }
         }
-    }
+    };
 }
+__impl_LocalArithmeticOps_on_elements!(&mut [T]);
+__impl_LocalArithmeticOps_on_elements!(crate::array::__LocalElems<'_, T>);

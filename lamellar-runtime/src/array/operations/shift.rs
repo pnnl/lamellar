@@ -775,50 +775,57 @@ impl<T: Dist + ElementShiftOps> LocalShiftOps<T> for __LamellarMutLocalData<'_, 
     local_ops_fn!(local_fetch_shr,Option<Vec<T>>,idx_vals: impl Iterator<Item = (usize, T)>,fetch: bool);
 }
 
-impl<T: Dist + ElementShiftOps> LocalShiftOps<T> for &mut [T] {
-    fn local_fetch_shl(
-        &mut self,
-        idx_vals: impl Iterator<Item = (usize, T)>,
-        fetch: bool,
-    ) -> Option<Vec<T>> {
-        if fetch {
-            Some(
-                idx_vals
-                    .map(|(i, val)| {
-                        let old = self[i];
+// The same implementation for a locked `&mut [T]` and for the element-wise view of an UnsafeArray.
+macro_rules! __impl_LocalShiftOps_on_elements {
+    ($elems:ty) => {
+        impl<T: Dist + ElementShiftOps> LocalShiftOps<T> for $elems {
+            fn local_fetch_shl(
+                &mut self,
+                idx_vals: impl Iterator<Item = (usize, T)>,
+                fetch: bool,
+            ) -> Option<Vec<T>> {
+                if fetch {
+                    Some(
+                        idx_vals
+                            .map(|(i, val)| {
+                                let old = self[i];
+                                self[i] <<= val;
+                                old
+                            })
+                            .collect(),
+                    )
+                } else {
+                    idx_vals.for_each(|(i, val)| {
                         self[i] <<= val;
-                        old
-                    })
-                    .collect(),
-            )
-        } else {
-            idx_vals.for_each(|(i, val)| {
-                self[i] <<= val;
-            });
-            None
-        }
-    }
+                    });
+                    None
+                }
+            }
 
-    fn local_fetch_shr(
-        &mut self,
-        idx_vals: impl Iterator<Item = (usize, T)>,
-        fetch: bool,
-    ) -> Option<Vec<T>> {
-        if fetch {
-            Some(
-                idx_vals
-                    .map(|(i, val)| {
-                        let old = self[i];
+            fn local_fetch_shr(
+                &mut self,
+                idx_vals: impl Iterator<Item = (usize, T)>,
+                fetch: bool,
+            ) -> Option<Vec<T>> {
+                if fetch {
+                    Some(
+                        idx_vals
+                            .map(|(i, val)| {
+                                let old = self[i];
+                                self[i] >>= val;
+                                old
+                            })
+                            .collect(),
+                    )
+                } else {
+                    idx_vals.for_each(|(i, val)| {
                         self[i] >>= val;
-                        old
-                    })
-                    .collect(),
-            )
-        } else {
-            idx_vals.for_each(|(i, val)| {
-                self[i] >>= val;
-            });
-            None
+                    });
+                    None
+                }
+            }
         }
-    }
+    };
 }
+__impl_LocalShiftOps_on_elements!(&mut [T]);
+__impl_LocalShiftOps_on_elements!(crate::array::__LocalElems<'_, T>);

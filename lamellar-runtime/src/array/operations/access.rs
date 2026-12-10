@@ -536,16 +536,23 @@ impl<T: Dist + ElementOps> LocalAccessOps<T> for __LamellarMutLocalData<'_, T> {
     // }
 }
 
-impl<T: Dist + ElementOps> LocalAccessOps<T> for &mut [T] {
-    fn local_store(&mut self, idx_vals: impl Iterator<Item = (usize, T)>) {
-        for (idx, val) in idx_vals {
-            self[idx] = val;
-        }
-    }
+// The same implementation for a locked `&mut [T]` and for the element-wise view of an UnsafeArray.
+macro_rules! __impl_LocalAccessOps_on_elements {
+    ($elems:ty) => {
+        impl<T: Dist + ElementOps> LocalAccessOps<T> for $elems {
+            fn local_store(&mut self, idx_vals: impl Iterator<Item = (usize, T)>) {
+                for (idx, val) in idx_vals {
+                    self[idx] = val;
+                }
+            }
 
-    fn local_swap(&mut self, idx_vals: impl Iterator<Item = (usize, T)>) -> Vec<T> {
-        idx_vals
-            .map(|(idx, val)| std::mem::replace(&mut self[idx], val))
-            .collect()
-    }
+            fn local_swap(&mut self, idx_vals: impl Iterator<Item = (usize, T)>) -> Vec<T> {
+                idx_vals
+                    .map(|(idx, val)| std::mem::replace(&mut self[idx], val))
+                    .collect()
+            }
+        }
+    };
 }
+__impl_LocalAccessOps_on_elements!(&mut [T]);
+__impl_LocalAccessOps_on_elements!(crate::array::__LocalElems<'_, T>);

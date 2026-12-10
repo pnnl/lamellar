@@ -1308,6 +1308,17 @@ impl<T: Dist> GenericAtomicArray<T> {
         unsafe { self.array.local_as_mut_slice() }
     }
 
+    /// Element-wise view of this PE's local data for the generated operation handlers (see
+    /// [`__LocalElems`][crate::array::__LocalElems]).
+    ///
+    /// # Safety
+    /// The caller must hold the element's lock (`lock_index`) for every access through the view.
+    #[doc(hidden)]
+    pub unsafe fn __local_elems(&self) -> crate::array::__LocalElems<'_, T> {
+        // SAFETY: forwarded; the per-element lock gives the exclusivity the view requires.
+        unsafe { self.array.__local_elems() }
+    }
+
     pub fn into_unsafe(self) -> IntoUnsafeArrayHandle<T> {
         // println!("generic into_unsafe");
         // self.array.into()

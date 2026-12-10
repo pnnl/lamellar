@@ -679,6 +679,19 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// [`local_as_mut_slice`](Self::local_as_mut_slice), but no reference is formed. The atomic array types use it so
     /// that element operations on different threads, which access the memory only through atomics or under a lock,
     /// do not each hold a `&mut [T]` over the whole local data (which would alias).
+    /// Element-wise view of this PE's local data for the operation handlers (see [`__LocalElems`]).
+    ///
+    /// # Safety
+    /// No element accessed through the view may be accessed concurrently by anything else during that access (the
+    /// caller contract of the unsafe element operations).
+    #[doc(hidden)]
+    pub unsafe fn __local_elems(&self) -> crate::array::__LocalElems<'_, T> {
+        let slice = self.local_raw_slice();
+        // SAFETY: `slice` is this PE's live local elements, which outlive the borrow of `self`; per-element
+        // exclusivity is this fn's caller contract.
+        unsafe { crate::array::__LocalElems::__new(slice.cast::<T>(), slice.len()) }
+    }
+
     pub(crate) fn local_raw_slice(&self) -> *mut [T] {
         let len = self.inner.num_elems_local() * self.inner.elem_size / std::mem::size_of::<T>();
         std::ptr::slice_from_raw_parts_mut(self.local_as_mut_ptr(), len)

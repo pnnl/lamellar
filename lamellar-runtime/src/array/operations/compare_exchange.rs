@@ -820,24 +820,31 @@ impl<T: ElementCompareEqOps> LocalCompareExchangeOps<T> for __LamellarMutLocalDa
     local_ops_fn!(local_compare_exchange,Vec<Result<T, T>>, idx_vals: impl Iterator<Item = (usize, T)>, current: T);
 }
 
-impl<T: ElementCompareEqOps> LocalCompareExchangeOps<T> for &mut [T] {
-    fn local_compare_exchange(
-        &mut self,
-        idx_vals: impl Iterator<Item = (usize, T)>,
-        current: T,
-    ) -> Vec<Result<T, T>> {
-        idx_vals
-            .map(|(idx, val)| {
-                if self[idx] == current {
-                    self[idx] = val;
-                    Ok(current)
-                } else {
-                    Err(self[idx])
-                }
-            })
-            .collect()
-    }
+// The same implementation for a locked `&mut [T]` and for the element-wise view of an UnsafeArray.
+macro_rules! __impl_LocalCompareExchangeOps_on_elements {
+    ($elems:ty) => {
+        impl<T: ElementCompareEqOps> LocalCompareExchangeOps<T> for $elems {
+            fn local_compare_exchange(
+                &mut self,
+                idx_vals: impl Iterator<Item = (usize, T)>,
+                current: T,
+            ) -> Vec<Result<T, T>> {
+                idx_vals
+                    .map(|(idx, val)| {
+                        if self[idx] == current {
+                            self[idx] = val;
+                            Ok(current)
+                        } else {
+                            Err(self[idx])
+                        }
+                    })
+                    .collect()
+            }
+        }
+    };
 }
+__impl_LocalCompareExchangeOps_on_elements!(&mut [T]);
+__impl_LocalCompareExchangeOps_on_elements!(crate::array::__LocalElems<'_, T>);
 
 pub(crate) trait LocalCompareExchangeOpsEpsilon<T: ElementComparePartialEqOps> {
     fn local_compare_exchange_epsilon(
@@ -883,27 +890,34 @@ impl<T: Dist + ElementComparePartialEqOps> LocalCompareExchangeOpsEpsilon<T>
     local_ops_fn!(local_compare_exchange_epsilon,Vec<Result<T, T>>, idx_vals: impl Iterator<Item = (usize, T)>, current: T, eps: T);
 }
 
-impl<T: Dist + ElementComparePartialEqOps> LocalCompareExchangeOpsEpsilon<T> for &mut [T] {
-    fn local_compare_exchange_epsilon(
-        &mut self,
-        idx_vals: impl Iterator<Item = (usize, T)>,
-        current: T,
-        eps: T,
-    ) -> Vec<Result<T, T>> {
-        idx_vals
-            .map(|(idx, val)| {
-                let same = if current < self[idx] {
-                    self[idx] - current < eps
-                } else {
-                    current - self[idx] < eps
-                };
-                if same {
-                    self[idx] = val;
-                    Ok(current)
-                } else {
-                    Err(self[idx])
-                }
-            })
-            .collect()
-    }
+// The same implementation for a locked `&mut [T]` and for the element-wise view of an UnsafeArray.
+macro_rules! __impl_LocalCompareExchangeOpsEpsilon_on_elements {
+    ($elems:ty) => {
+        impl<T: Dist + ElementComparePartialEqOps> LocalCompareExchangeOpsEpsilon<T> for $elems {
+            fn local_compare_exchange_epsilon(
+                &mut self,
+                idx_vals: impl Iterator<Item = (usize, T)>,
+                current: T,
+                eps: T,
+            ) -> Vec<Result<T, T>> {
+                idx_vals
+                    .map(|(idx, val)| {
+                        let same = if current < self[idx] {
+                            self[idx] - current < eps
+                        } else {
+                            current - self[idx] < eps
+                        };
+                        if same {
+                            self[idx] = val;
+                            Ok(current)
+                        } else {
+                            Err(self[idx])
+                        }
+                    })
+                    .collect()
+            }
+        }
+    };
 }
+__impl_LocalCompareExchangeOpsEpsilon_on_elements!(&mut [T]);
+__impl_LocalCompareExchangeOpsEpsilon_on_elements!(crate::array::__LocalElems<'_, T>);

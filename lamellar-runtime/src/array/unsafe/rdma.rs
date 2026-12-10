@@ -2215,6 +2215,29 @@ impl __UnsafeByteArray {
         unsafe { self.inner.element_for_local_index(index) }
     }
 
+    /// Element-wise view of this PE's local data as `T`s (see [`__LocalElems`][crate::array::__LocalElems]).
+    ///
+    /// # Safety
+    /// `T` must be the array's element type, and no element accessed through the view may be accessed
+    /// concurrently by anything else during that access.
+    pub(crate) unsafe fn local_elems<T: Dist>(&self) -> crate::array::__LocalElems<'_, T> {
+        let num_bytes = self.inner.num_elems_local() * self.inner.elem_size;
+        // SAFETY: only a raw pointer is produced; no access is made through it here.
+        let ptr = unsafe { self.inner.local_as_mut_ptr() }.cast::<T>();
+        debug_assert!(
+            ptr.is_aligned(),
+            "local data is not aligned for the requested element type"
+        );
+        debug_assert_eq!(
+            num_bytes % std::mem::size_of::<T>(),
+            0,
+            "local data is not a whole number of elements"
+        );
+        // SAFETY: `ptr` is the start of this PE's live local data, `num_bytes / size_of::<T>()` whole `T`s; the
+        // element type and per-element exclusivity are this fn's caller contract.
+        unsafe { crate::array::__LocalElems::__new(ptr, num_bytes / std::mem::size_of::<T>()) }
+    }
+
     /// Raw pointer to `len` bytes of this PE's local data starting at byte `start`; panics unless the whole range is
     /// inside the local data. No reference is formed, so handlers running at once on different parts of the local
     /// data do not hold aliasing `&mut`s; what a write through the pointer needs (a lock, atomic stores) is up to
