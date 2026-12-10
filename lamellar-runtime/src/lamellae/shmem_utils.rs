@@ -538,14 +538,22 @@ fn attach_memfd(
     }
 }
 
+/// Identity of a `/dev/shm` object: device and inode. Two stats that agree on both saw the same object.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct ShmIdentity {
+    dev: u64,
+    ino: u64,
+}
+
 /// Open `/dev/shm` object `name` read-only and check that it is ours: owned by this process's effective uid and
 /// mode 0600, which is what `ShmemConf::create` makes. The `shared_memory` crate does not expose the descriptor,
-/// so the check is a second `shm_open` on the same name. Returns `Err(reason)` when the object does not match.
+/// so the check is a second `shm_open` on the same name. Returns the object's identity when it matches, so a
+/// caller that maps the name afterwards can confirm it mapped this same object; `Err(reason)` otherwise.
 ///
 /// Why this exists (review finding NET-2): segment names are predictable (`lamellar_<job>_<size>_<id>`), so
 /// another local user can pre-create one with mode 0666. The old attach path then opened it and treated it as
 /// job memory, which gave that user read/write access to the heap and its inline reference counts.
-fn check_posix_segment_is_ours(name: &str) -> Result<(), String> {
+fn check_posix_segment_is_ours(name: &str) -> Result<ShmIdentity, String> {
     let cname = std::ffi::CString::new(name).map_err(|e| format!("bad segment name: {e}"))?;
     // SAFETY: `cname` is a live NUL-terminated string; flags and mode are plain integers; the result is checked.
     let fd = unsafe { libc::shm_open(cname.as_ptr(), libc::O_RDONLY, 0) };
@@ -581,7 +589,10 @@ fn check_posix_segment_is_ours(name: &str) -> Result<(), String> {
             "segment {name} has mode {mode:o}; a Lamellar segment is created with mode 600"
         ));
     }
-    Ok(())
+    Ok(ShmIdentity {
+        dev: st.st_dev as u64,
+        ino: st.st_ino as u64,
+    })
 }
 
 fn attach_posix(
@@ -626,11 +637,35 @@ fn attach_posix(
     } else {
         // Attachers wait for the creator (the memfd path waits the same way for its side file); a name that is present
         // but not ours is an error, not something to use.
+        //
+        // Check BEFORE mapping, then map, then check again and require the same device+inode. A check only after
+        // the map is a time-of-check/time-of-use hole: another user plants a 0666 object, we map it, they unlink
+        // their object (allowed: /dev/shm is sticky, each user may remove their own names), the creator's exclusive
+        // create then succeeds, and a name-based check afterwards sees the creator's good object while we hold the
+        // planted mapping. With the check first, the mapped object is one that was ours at check time, and the
+        // inode comparison afterwards rejects any replacement in between (which, under the sticky bit, only our
+        // own job could do - a duplicate PE recreating the segment - and that is also wrong).
         let start = std::time::Instant::now();
         loop {
+            let before = match check_posix_segment_is_ours(&shmem_id) {
+                Ok(identity) => identity,
+                Err(_) if start.elapsed().as_secs() < 120 => {
+                    // not published yet (or not ours yet); the final verdict is given when the wait runs out
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
+                }
+                Err(why) => panic!(
+                    "refusing to attach shared memory {shmem_id} after {:?}: {why}",
+                    start.elapsed()
+                ),
+            };
             match ShmemConf::new().os_id(shmem_id.clone()).open() {
                 Ok(m) => match check_posix_segment_is_ours(&shmem_id) {
-                    Ok(()) => break m,
+                    Ok(after) if after == before => break m,
+                    Ok(after) => panic!(
+                        "refusing to attach shared memory {shmem_id}: the object was replaced between the ownership \
+                         check and the mapping ({before:?} -> {after:?})"
+                    ),
                     Err(why) => panic!("refusing to attach shared memory {shmem_id}: {why}"),
                 },
                 Err(ShmemError::MapOpenFailed(_)) if start.elapsed().as_secs() < 120 => {
@@ -724,7 +759,33 @@ mod posix_ownership_tests {
         // SAFETY: `fd` is the open descriptor from `shm_create`, not used again.
         unsafe { libc::close(fd) };
         shm_remove(&name);
-        assert_eq!(result, Ok(()));
+        assert!(result.is_ok(), "own 0600 segment rejected: {result:?}");
+    }
+
+    /// The attacher checks before mapping and again after, and requires the same object. A name that was unlinked
+    /// and recreated in between (what the TOCTOU sequence in `attach_posix` relies on) yields a different inode.
+    #[test]
+    fn a_recreated_segment_has_a_different_identity() {
+        let name = format!("lamellar_test_s1_ident_{}", std::process::id());
+        shm_remove(&name);
+        let fd1 = shm_create(&name, 0o600);
+        assert!(fd1 >= 0);
+        let first = check_posix_segment_is_ours(&name).expect("first object is ours");
+        let again = check_posix_segment_is_ours(&name).expect("same object, second look");
+        assert_eq!(first, again, "two stats of one object must agree");
+        // SAFETY: `fd1` is the open descriptor from `shm_create`, not used again.
+        unsafe { libc::close(fd1) };
+        shm_remove(&name);
+        let fd2 = shm_create(&name, 0o600);
+        assert!(fd2 >= 0);
+        let second = check_posix_segment_is_ours(&name).expect("recreated object is ours");
+        // SAFETY: `fd2` is the open descriptor from `shm_create`, not used again.
+        unsafe { libc::close(fd2) };
+        shm_remove(&name);
+        assert_ne!(
+            first, second,
+            "a recreated object must not have the same identity as the one it replaced"
+        );
     }
 
     /// NET-2: an object with mode 0666 is what another local user would plant to get at the job's memory. Even
