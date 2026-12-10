@@ -758,27 +758,10 @@ macro_rules! ptr_net_compare_exchange_eps {
                     let old_a = *(std::ptr::from_ref::<T>(&$old).cast::<i8>());
                     let val_a = *(std::ptr::from_ref::<T>(&$val).cast::<i8>());
                     let eps_a = *(std::ptr::from_ref::<T>(&$eps).cast::<i8>());
-                    let mut cur = a.load(Ordering::SeqCst);
-                    let mut done = false;
-                    while (cur.abs_diff(old_a) as i8) < eps_a && !done {
-                        cur = match a.compare_exchange(
-                            old_a,
-                            val_a,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        ) {
-                            Ok(c) => {
-                                done = true;
-                                c
-                            }
-                            Err(c) => {
-                                std::thread::yield_now();
-                                c
-                            }
-                        };
-                    }
                     *(std::ptr::from_ref::<Result<i8, i8>>(
-                        &(if done { Ok(cur) } else { Err(cur) }),
+                        &crate::array::native_atomic::operations::compare_exchange_epsilon::<i8>(
+                            a, old_a, val_a, eps_a,
+                        ),
                     )
                     .cast_mut()
                     .cast::<Result<T, T>>())
@@ -788,27 +771,10 @@ macro_rules! ptr_net_compare_exchange_eps {
                     let old_a = *(std::ptr::from_ref::<T>(&$old).cast::<i16>());
                     let val_a = *(std::ptr::from_ref::<T>(&$val).cast::<i16>());
                     let eps_a = *(std::ptr::from_ref::<T>(&$eps).cast::<i16>());
-                    let mut cur = a.load(Ordering::SeqCst);
-                    let mut done = false;
-                    while (cur.abs_diff(old_a) as i16) < eps_a && !done {
-                        cur = match a.compare_exchange(
-                            old_a,
-                            val_a,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        ) {
-                            Ok(c) => {
-                                done = true;
-                                c
-                            }
-                            Err(c) => {
-                                std::thread::yield_now();
-                                c
-                            }
-                        };
-                    }
                     *(std::ptr::from_ref::<Result<i16, i16>>(
-                        &(if done { Ok(cur) } else { Err(cur) }),
+                        &crate::array::native_atomic::operations::compare_exchange_epsilon::<i16>(
+                            a, old_a, val_a, eps_a,
+                        ),
                     )
                     .cast_mut()
                     .cast::<Result<T, T>>())
@@ -818,27 +784,10 @@ macro_rules! ptr_net_compare_exchange_eps {
                     let old_a = *(std::ptr::from_ref::<T>(&$old).cast::<i32>());
                     let val_a = *(std::ptr::from_ref::<T>(&$val).cast::<i32>());
                     let eps_a = *(std::ptr::from_ref::<T>(&$eps).cast::<i32>());
-                    let mut cur = a.load(Ordering::SeqCst);
-                    let mut done = false;
-                    while (cur.abs_diff(old_a) as i32) < eps_a && !done {
-                        cur = match a.compare_exchange(
-                            old_a,
-                            val_a,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        ) {
-                            Ok(c) => {
-                                done = true;
-                                c
-                            }
-                            Err(c) => {
-                                std::thread::yield_now();
-                                c
-                            }
-                        };
-                    }
                     *(std::ptr::from_ref::<Result<i32, i32>>(
-                        &(if done { Ok(cur) } else { Err(cur) }),
+                        &crate::array::native_atomic::operations::compare_exchange_epsilon::<i32>(
+                            a, old_a, val_a, eps_a,
+                        ),
                     )
                     .cast_mut()
                     .cast::<Result<T, T>>())
@@ -848,27 +797,10 @@ macro_rules! ptr_net_compare_exchange_eps {
                     let old_a = *(std::ptr::from_ref::<T>(&$old).cast::<i64>());
                     let val_a = *(std::ptr::from_ref::<T>(&$val).cast::<i64>());
                     let eps_a = *(std::ptr::from_ref::<T>(&$eps).cast::<i64>());
-                    let mut cur = a.load(Ordering::SeqCst);
-                    let mut done = false;
-                    while (cur.abs_diff(old_a) as i64) < eps_a && !done {
-                        cur = match a.compare_exchange(
-                            old_a,
-                            val_a,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        ) {
-                            Ok(c) => {
-                                done = true;
-                                c
-                            }
-                            Err(c) => {
-                                std::thread::yield_now();
-                                c
-                            }
-                        };
-                    }
                     *(std::ptr::from_ref::<Result<i64, i64>>(
-                        &(if done { Ok(cur) } else { Err(cur) }),
+                        &crate::array::native_atomic::operations::compare_exchange_epsilon::<i64>(
+                            a, old_a, val_a, eps_a,
+                        ),
                     )
                     .cast_mut()
                     .cast::<Result<T, T>>())
@@ -878,27 +810,10 @@ macro_rules! ptr_net_compare_exchange_eps {
                     let old_a = *(std::ptr::from_ref::<T>(&$old).cast::<isize>());
                     let val_a = *(std::ptr::from_ref::<T>(&$val).cast::<isize>());
                     let eps_a = *(std::ptr::from_ref::<T>(&$eps).cast::<isize>());
-                    let mut cur = a.load(Ordering::SeqCst);
-                    let mut done = false;
-                    while (cur.abs_diff(old_a) as isize) < eps_a && !done {
-                        cur = match a.compare_exchange(
-                            old_a,
-                            val_a,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        ) {
-                            Ok(c) => {
-                                done = true;
-                                c
-                            }
-                            Err(c) => {
-                                std::thread::yield_now();
-                                c
-                            }
-                        };
-                    }
                     *(std::ptr::from_ref::<Result<isize, isize>>(
-                        &(if done { Ok(cur) } else { Err(cur) }),
+                        &crate::array::native_atomic::operations::compare_exchange_epsilon::<isize>(
+                            a, old_a, val_a, eps_a,
+                        ),
                     )
                     .cast_mut()
                     .cast::<Result<T, T>>())
@@ -908,27 +823,10 @@ macro_rules! ptr_net_compare_exchange_eps {
                     let old_a = *(std::ptr::from_ref::<T>(&$old).cast::<u8>());
                     let val_a = *(std::ptr::from_ref::<T>(&$val).cast::<u8>());
                     let eps_a = *(std::ptr::from_ref::<T>(&$eps).cast::<u8>());
-                    let mut cur = a.load(Ordering::SeqCst);
-                    let mut done = false;
-                    while (cur.abs_diff(old_a) as u8) < eps_a && !done {
-                        cur = match a.compare_exchange(
-                            old_a,
-                            val_a,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        ) {
-                            Ok(c) => {
-                                done = true;
-                                c
-                            }
-                            Err(c) => {
-                                std::thread::yield_now();
-                                c
-                            }
-                        };
-                    }
                     *(std::ptr::from_ref::<Result<u8, u8>>(
-                        &(if done { Ok(cur) } else { Err(cur) }),
+                        &crate::array::native_atomic::operations::compare_exchange_epsilon::<u8>(
+                            a, old_a, val_a, eps_a,
+                        ),
                     )
                     .cast_mut()
                     .cast::<Result<T, T>>())
@@ -938,27 +836,10 @@ macro_rules! ptr_net_compare_exchange_eps {
                     let old_a = *(std::ptr::from_ref::<T>(&$old).cast::<u16>());
                     let val_a = *(std::ptr::from_ref::<T>(&$val).cast::<u16>());
                     let eps_a = *(std::ptr::from_ref::<T>(&$eps).cast::<u16>());
-                    let mut cur = a.load(Ordering::SeqCst);
-                    let mut done = false;
-                    while (cur.abs_diff(old_a) as u16) < eps_a && !done {
-                        cur = match a.compare_exchange(
-                            old_a,
-                            val_a,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        ) {
-                            Ok(c) => {
-                                done = true;
-                                c
-                            }
-                            Err(c) => {
-                                std::thread::yield_now();
-                                c
-                            }
-                        };
-                    }
                     *(std::ptr::from_ref::<Result<u16, u16>>(
-                        &(if done { Ok(cur) } else { Err(cur) }),
+                        &crate::array::native_atomic::operations::compare_exchange_epsilon::<u16>(
+                            a, old_a, val_a, eps_a,
+                        ),
                     )
                     .cast_mut()
                     .cast::<Result<T, T>>())
@@ -968,27 +849,10 @@ macro_rules! ptr_net_compare_exchange_eps {
                     let old_a = *(std::ptr::from_ref::<T>(&$old).cast::<u32>());
                     let val_a = *(std::ptr::from_ref::<T>(&$val).cast::<u32>());
                     let eps_a = *(std::ptr::from_ref::<T>(&$eps).cast::<u32>());
-                    let mut cur = a.load(Ordering::SeqCst);
-                    let mut done = false;
-                    while (cur.abs_diff(old_a) as u32) < eps_a && !done {
-                        cur = match a.compare_exchange(
-                            old_a,
-                            val_a,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        ) {
-                            Ok(c) => {
-                                done = true;
-                                c
-                            }
-                            Err(c) => {
-                                std::thread::yield_now();
-                                c
-                            }
-                        };
-                    }
                     *(std::ptr::from_ref::<Result<u32, u32>>(
-                        &(if done { Ok(cur) } else { Err(cur) }),
+                        &crate::array::native_atomic::operations::compare_exchange_epsilon::<u32>(
+                            a, old_a, val_a, eps_a,
+                        ),
                     )
                     .cast_mut()
                     .cast::<Result<T, T>>())
@@ -998,27 +862,10 @@ macro_rules! ptr_net_compare_exchange_eps {
                     let old_a = *(std::ptr::from_ref::<T>(&$old).cast::<u64>());
                     let val_a = *(std::ptr::from_ref::<T>(&$val).cast::<u64>());
                     let eps_a = *(std::ptr::from_ref::<T>(&$eps).cast::<u64>());
-                    let mut cur = a.load(Ordering::SeqCst);
-                    let mut done = false;
-                    while (cur.abs_diff(old_a) as u64) < eps_a && !done {
-                        cur = match a.compare_exchange(
-                            old_a,
-                            val_a,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        ) {
-                            Ok(c) => {
-                                done = true;
-                                c
-                            }
-                            Err(c) => {
-                                std::thread::yield_now();
-                                c
-                            }
-                        };
-                    }
                     *(std::ptr::from_ref::<Result<u64, u64>>(
-                        &(if done { Ok(cur) } else { Err(cur) }),
+                        &crate::array::native_atomic::operations::compare_exchange_epsilon::<u64>(
+                            a, old_a, val_a, eps_a,
+                        ),
                     )
                     .cast_mut()
                     .cast::<Result<T, T>>())
@@ -1028,27 +875,10 @@ macro_rules! ptr_net_compare_exchange_eps {
                     let old_a = *(std::ptr::from_ref::<T>(&$old).cast::<usize>());
                     let val_a = *(std::ptr::from_ref::<T>(&$val).cast::<usize>());
                     let eps_a = *(std::ptr::from_ref::<T>(&$eps).cast::<usize>());
-                    let mut cur = a.load(Ordering::SeqCst);
-                    let mut done = false;
-                    while (cur.abs_diff(old_a) as usize) < eps_a && !done {
-                        cur = match a.compare_exchange(
-                            old_a,
-                            val_a,
-                            Ordering::SeqCst,
-                            Ordering::SeqCst,
-                        ) {
-                            Ok(c) => {
-                                done = true;
-                                c
-                            }
-                            Err(c) => {
-                                std::thread::yield_now();
-                                c
-                            }
-                        };
-                    }
                     *(std::ptr::from_ref::<Result<usize, usize>>(
-                        &(if done { Ok(cur) } else { Err(cur) }),
+                        &crate::array::native_atomic::operations::compare_exchange_epsilon::<usize>(
+                            a, old_a, val_a, eps_a,
+                        ),
                     )
                     .cast_mut()
                     .cast::<Result<T, T>>())

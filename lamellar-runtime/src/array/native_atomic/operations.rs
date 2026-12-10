@@ -11,6 +11,75 @@ use std::sync::atomic::{
     AtomicU64, AtomicUsize,
 };
 
+/// The one compare-exchange-within-epsilon algorithm, shared by every path that offers the operation on a
+/// native atomic element: the batch operations below, the element handles in `native_atomic.rs` and
+/// `network_atomic.rs`, and the iterator elements in both `iteration.rs` files.
+///
+/// Semantics: if the stored value is within `eps` of `current` (strictly, `|stored - current| < eps`), replace
+/// it with `new` and return `Ok(stored)`; otherwise leave it and return `Err(stored)`. The comparison is on the
+/// unsigned difference, so it cannot overflow for signed types.
+///
+/// The retry loop compares against the value it has *just observed*, never against the caller's `current`.
+/// A CAS against `current` can only succeed when the stored value equals `current` exactly, so a value that is
+/// within epsilon but not equal makes it fail forever (review finding ARR-7). Each copy of this loop used to be
+/// written out by hand per type; the batch copies had been fixed and the element copies had not.
+pub(crate) trait EpsilonCompareExchange: Sized + Copy + PartialOrd {
+    type Atomic;
+    /// Unsigned distance between two values; `u8::abs_diff` and friends.
+    fn distance(self, other: Self) -> Self;
+    /// `Atomic::compare_exchange(current, new, SeqCst, SeqCst)`.
+    fn compare_exchange(a: &Self::Atomic, current: Self, new: Self) -> Result<Self, Self>;
+}
+
+/// See [`EpsilonCompareExchange`]. `a` is the element; `current`, `new` and `eps` are the caller's values.
+pub(crate) fn compare_exchange_epsilon<V: EpsilonCompareExchange>(
+    a: &V::Atomic,
+    current: V,
+    new: V,
+    eps: V,
+) -> Result<V, V> {
+    // Fast path: the stored value is exactly `current`.
+    let mut observed = match V::compare_exchange(a, current, new) {
+        Ok(stored) => return Ok(stored),
+        Err(stored) => stored,
+    };
+    // Slow path: retry against each newly observed value while it stays within epsilon of `current`.
+    while observed.distance(current) < eps {
+        match V::compare_exchange(a, observed, new) {
+            Ok(stored) => return Ok(stored),
+            Err(stored) => {
+                std::thread::yield_now();
+                observed = stored;
+            }
+        }
+    }
+    Err(observed)
+}
+
+macro_rules! impl_epsilon_compare_exchange {
+    ($($t:ty => $at:ty),* $(,)?) => {$(
+        impl EpsilonCompareExchange for $t {
+            type Atomic = $at;
+            #[inline]
+            fn distance(self, other: Self) -> Self {
+                // `abs_diff` returns the unsigned counterpart; the cast back is the same width, so for signed
+                // types a distance of 2^(bits-1) or more reads as negative and compares below any positive `eps`.
+                // That matches the per-type copies this replaces (`cur.abs_diff(old) as $t < eps`).
+                self.abs_diff(other) as $t
+            }
+            #[inline]
+            fn compare_exchange(a: &$at, current: Self, new: Self) -> Result<Self, Self> {
+                a.compare_exchange(current, new, Ordering::SeqCst, Ordering::SeqCst)
+            }
+        }
+    )*};
+}
+
+impl_epsilon_compare_exchange!(
+    u8 => AtomicU8, u16 => AtomicU16, u32 => AtomicU32, u64 => AtomicU64, usize => AtomicUsize,
+    i8 => AtomicI8, i16 => AtomicI16, i32 => AtomicI32, i64 => AtomicI64, isize => AtomicIsize,
+);
+
 impl<T: ElementOps + 'static> ReadOnlyOps<T> for NativeAtomicArray<T> {
     // fn load<'a>(&self, index: usize) -> ArrayFetchOpHandle<T> {
     //     if self.array.team_rt().lamellae.atomic_avail::<T>() {
@@ -112,200 +181,258 @@ trait NativeAtomicOps<T, A> {
 
 macro_rules! ImplNativeAtomicOps {
     ($t:ty,$at:ty) => {
-        impl<T: Dist  > NativeAtomicOps<T,$at> for $at {
-            unsafe fn local_load(&self, _val: *const T, res: *mut T){
+        impl<T: Dist> NativeAtomicOps<T, $at> for $at {
+            unsafe fn local_load(&self, _val: *const T, res: *mut T) {
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&self.load(Ordering::SeqCst)).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&self.load(Ordering::SeqCst)).cast::<T>());
+                }
             }
-            unsafe fn local_store(&self, val: *const T,_res: *mut T){
+            unsafe fn local_store(&self, val: *const T, _res: *mut T) {
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 self.store(unsafe { *val.cast::<$t>() }, Ordering::SeqCst);
             }
-            unsafe fn local_swap(&self, val: *const T, res: *mut T){
+            unsafe fn local_swap(&self, val: *const T, res: *mut T) {
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let old = self.update(Ordering::SeqCst, Ordering::SeqCst, |_| val_t);
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_fetch_add(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_add(&self, val: *const T, res: *mut T) {
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&self.fetch_add(*val.cast::<$t>(), Ordering::SeqCst)).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(
+                        &self.fetch_add(*val.cast::<$t>(), Ordering::SeqCst),
+                    )
+                    .cast::<T>());
+                }
             }
-            unsafe fn local_fetch_sub(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_sub(&self, val: *const T, res: *mut T) {
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&self.fetch_sub(*val.cast::<$t>(), Ordering::SeqCst)).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(
+                        &self.fetch_sub(*val.cast::<$t>(), Ordering::SeqCst),
+                    )
+                    .cast::<T>());
+                }
             }
-            unsafe fn local_fetch_mul(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_mul(&self, val: *const T, res: *mut T) {
                 let mut old = self.load(Ordering::SeqCst);
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let mut new = old.wrapping_mul(val_t);
-                while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                while self
+                    .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old.wrapping_mul(val_t);
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_fetch_div(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_div(&self, val: *const T, res: *mut T) {
                 let mut old = self.load(Ordering::SeqCst);
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let mut new = old / val_t;
-                while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                while self
+                    .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old / val_t;
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_fetch_rem(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_rem(&self, val: *const T, res: *mut T) {
                 let mut old = self.load(Ordering::SeqCst);
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let mut new = old % val_t;
-                while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                while self
+                    .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old % val_t;
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_fetch_bit_and(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_bit_and(&self, val: *const T, res: *mut T) {
                 let mut old = self.load(Ordering::SeqCst);
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let mut new = old & val_t;
-                while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                while self
+                    .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old & val_t;
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_fetch_bit_or(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_bit_or(&self, val: *const T, res: *mut T) {
                 let mut old = self.load(Ordering::SeqCst);
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let mut new = old | val_t;
-                while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                while self
+                    .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old | val_t;
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_fetch_bit_xor(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_bit_xor(&self, val: *const T, res: *mut T) {
                 let mut old = self.load(Ordering::SeqCst);
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let mut new = old ^ val_t;
-                while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                while self
+                    .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old ^ val_t;
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_fetch_shl(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_shl(&self, val: *const T, res: *mut T) {
                 let mut old = self.load(Ordering::SeqCst);
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let mut new = old << val_t;
-                while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                while self
+                    .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old << val_t;
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_fetch_shr(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_shr(&self, val: *const T, res: *mut T) {
                 let mut old = self.load(Ordering::SeqCst);
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let mut new = old >> val_t;
-                while self.compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+                while self
+                    .compare_exchange(old, new, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
                     std::thread::yield_now();
                     old = self.load(Ordering::SeqCst);
                     new = old >> val_t;
                 }
                 // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_fetch_min(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_min(&self, val: *const T, res: *mut T) {
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let old = self.fetch_min(val_t, Ordering::SeqCst);
                 // SAFETY: caller guarantees `res` is valid for writes of `T`; `T` is `$t` (selected by its `TypeId`), so the pointer cast is an identity.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_fetch_max(&self, val: *const T,res: *mut T){
+            unsafe fn local_fetch_max(&self, val: *const T, res: *mut T) {
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
                 let old = self.fetch_max(val_t, Ordering::SeqCst);
                 // SAFETY: caller guarantees `res` is valid for writes of `T`; `T` is `$t` (selected by its `TypeId`), so the pointer cast is an identity.
-                unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                }
             }
-            unsafe fn local_compare_exchange(&self, val: *const T,res: *mut T, current: *const T) -> bool {
+            unsafe fn local_compare_exchange(
+                &self,
+                val: *const T,
+                res: *mut T,
+                current: *const T,
+            ) -> bool {
                 // SAFETY: caller guarantees `current` points to a valid, aligned `$t`.
                 let current_t = unsafe { *current.cast::<$t>() };
                 // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
                 let val_t = unsafe { *val.cast::<$t>() };
-                match self.compare_exchange(current_t, val_t, Ordering::SeqCst, Ordering::SeqCst){
+                match self.compare_exchange(current_t, val_t, Ordering::SeqCst, Ordering::SeqCst) {
                     Ok(old) => {
                         // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                        unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
+                        unsafe {
+                            *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>());
+                        }
                         true
-                    },
+                    }
                     Err(new) => {
                         // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                        unsafe { *res = *(std::ptr::from_ref::<$t>(&new).cast::<T>()); }
+                        unsafe {
+                            *res = *(std::ptr::from_ref::<$t>(&new).cast::<T>());
+                        }
                         false
                     }
                 }
             }
-            unsafe fn local_compare_exchange_epsilon(&self, val: *const T,res: *mut T, current: *const T, epsilon: *const T) -> bool {
-                // SAFETY: caller guarantees `current` points to a valid, aligned `$t`.
-                let current_t = unsafe { *current.cast::<$t>() };
-                // SAFETY: caller guarantees `epsilon` points to a valid, aligned `$t`.
-                let epsilon_t = unsafe { *epsilon.cast::<$t>() };
-                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
-                let val_t = unsafe { *val.cast::<$t>() };
-                match self.compare_exchange(current_t, val_t, Ordering::SeqCst, Ordering::SeqCst){
-                    Ok(old) => {
-                        // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                        unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
-                        true
-                    },
-                    Err(new) => {
-                        let mut done = false;
-                        let mut cur = new;
-                        while cur.abs_diff(current_t) as $t < epsilon_t && !done{
-                            cur = match self.compare_exchange(cur, val_t, Ordering::SeqCst, Ordering::SeqCst){
-                                Ok(cur) => {
-                                    done = true;
-                                    cur
-                                },
-                                Err(cur) => {
-                                    std::thread::yield_now();
-                                    cur
-                                }
-                            }
-                        }
-                        // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                        unsafe { *res = *(std::ptr::from_ref::<$t>(&cur).cast::<T>()); }
-                        done
-                    }
+            unsafe fn local_compare_exchange_epsilon(
+                &self,
+                val: *const T,
+                res: *mut T,
+                current: *const T,
+                epsilon: *const T,
+            ) -> bool {
+                // SAFETY: caller guarantees `current`, `epsilon` and `val` point to valid, aligned `$t`s.
+                let (current_t, epsilon_t, val_t) = unsafe {
+                    (
+                        *current.cast::<$t>(),
+                        *epsilon.cast::<$t>(),
+                        *val.cast::<$t>(),
+                    )
+                };
+                let (done, observed) =
+                    match compare_exchange_epsilon::<$t>(self, current_t, val_t, epsilon_t) {
+                        Ok(v) => (true, v),
+                        Err(v) => (false, v),
+                    };
+                // SAFETY: caller guarantees `res` is valid for writes of `T`; `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer cast is an identity.
+                unsafe {
+                    *res = *(std::ptr::from_ref::<$t>(&observed).cast::<T>());
                 }
-
+                done
             }
         }
     };

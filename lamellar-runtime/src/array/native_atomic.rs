@@ -108,26 +108,7 @@ macro_rules! compare_exchange_op{
             let val = as_type!($val,$A);
             let old = as_type!($old,$A);
             let eps = as_type!($eps,$A);
-            let mut cur = slice[$self.local_index].load(Ordering::SeqCst);
-            let mut done = false;
-            while cur.abs_diff(old) as $A < eps  && !done{
-                cur = match slice[$self.local_index].compare_exchange(old,val,Ordering::SeqCst,Ordering::SeqCst){
-                    Ok(cur) => {
-                        done = true;
-                        cur
-                    },
-                    Err(cur) => {
-                        std::thread::yield_now();
-                        cur
-                    }
-                }
-            }
-            if done{
-                Ok(cur)
-            }
-            else {
-                Err(cur)
-            }
+            crate::array::native_atomic::operations::compare_exchange_epsilon::<$A>(&slice[$self.local_index], old, val, eps)
         }
     };
     // ($A:ty, $B:ty, $C:ty, $self:ident, $val:ident, $op:tt ) => { //used for shift --can't fail

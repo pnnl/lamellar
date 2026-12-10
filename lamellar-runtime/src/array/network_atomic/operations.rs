@@ -1499,39 +1499,15 @@ macro_rules! ImplNetworkAtomicOps {
                 }
             }
             unsafe fn local_compare_exchange_epsilon(&self, val: *const T,res: *mut T, current: *const T, epsilon: *const T) -> bool {
-                // SAFETY: caller guarantees `current` points to a valid, aligned `$t`.
-                let current_t = unsafe { *current.cast::<$t>() };
-                // SAFETY: caller guarantees `epsilon` points to a valid, aligned `$t`.
-                let epsilon_t = unsafe { *epsilon.cast::<$t>() };
-                // SAFETY: caller guarantees `val` points to a valid, aligned `$t`.
-                let val_t = unsafe { *val.cast::<$t>() };
-                match self.compare_exchange(current_t, val_t, Ordering::SeqCst, Ordering::SeqCst){
-                    Ok(old) => {
-                        // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                        unsafe { *res = *(std::ptr::from_ref::<$t>(&old).cast::<T>()); }
-                        true
-                    },
-                    Err(new) => {
-                        let mut done = false;
-                        let mut cur = new;
-                        while cur.abs_diff(current_t) as $t < epsilon_t && !done{
-                            cur = match self.compare_exchange(cur, val_t, Ordering::SeqCst, Ordering::SeqCst){
-                                Ok(cur) => {
-                                    done = true;
-                                    cur
-                                },
-                                Err(cur) => {
-                                    std::thread::yield_now();
-                                    cur
-                                }
-                            }
-                        }
-                        // SAFETY: caller guarantees `res` is valid for writes of `T` (and any `val`/`current` read in this expression points to a valid `$t`); `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer casts are identities.
-                        unsafe { *res = *(std::ptr::from_ref::<$t>(&cur).cast::<T>()); }
-                        done
-                    }
-                }
-
+                // SAFETY: caller guarantees `current`, `epsilon` and `val` point to valid, aligned `$t`s.
+                let (current_t, epsilon_t, val_t) = unsafe { (*current.cast::<$t>(), *epsilon.cast::<$t>(), *val.cast::<$t>()) };
+                let (done, observed) = match crate::array::native_atomic::operations::compare_exchange_epsilon::<$t>(self, current_t, val_t, epsilon_t) {
+                    Ok(v) => (true, v),
+                    Err(v) => (false, v),
+                };
+                // SAFETY: caller guarantees `res` is valid for writes of `T`; `orig_t` is derived from `T`'s exact `TypeId`, so `$t` is the same type as `T` and the pointer cast is an identity.
+                unsafe { *res = *(std::ptr::from_ref::<$t>(&observed).cast::<T>()); }
+                done
             }
 
             unsafe fn nic_local(data: &__NetworkAtomicLocalData<T>, i: usize, kind: LocalOpKind, val: *const T, res: *mut T) {

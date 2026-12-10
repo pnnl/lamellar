@@ -78,12 +78,12 @@ fn arr5_inverted_sub_array_range_is_rejected() {
     }
 }
 
-/// ARR-7 (reproduced): element-level `compare_exchange_epsilon` on a native atomic array retries
-/// `compare_exchange(old, new)` against the caller's `old`, not the value it just observed. When the stored
-/// value is within `eps` of `old` but not equal to it, the CAS fails every time and the loop never exits.
-/// The batch path (`AtomicArray::compare_exchange_epsilon` over indices) was fixed; this path was not.
+/// ARR-7 (reproduced, FIXED by H-13): element-level `compare_exchange_epsilon` on a native atomic array used
+/// to retry `compare_exchange(old, new)` against the caller's `old`, not the value it had just observed. When
+/// the stored value was within `eps` of `old` but not equal to it, the CAS failed every time and the loop never
+/// exited. The batch path had been fixed; this path had not. All paths now share one helper
+/// (`native_atomic::operations::compare_exchange_epsilon`); this test guards it.
 #[test]
-#[ignore = "ARR-7 / H-13: element compare_exchange_epsilon livelocks when |stored - old| < eps and stored != old"]
 fn arr7_element_compare_exchange_epsilon_terminates_when_within_epsilon() {
     let finished = finishes_within(Duration::from_secs(10), || {
         let world = local_world();
