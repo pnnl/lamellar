@@ -1432,7 +1432,7 @@ impl LamellarAm for LocalLockGetPeAm<T> {
     async fn exec(self) -> Vec<u8> {
         let _lock = self.array.lock.read().await;
         // SAFETY: the read guard excludes writers, but permits other readers: obtain only a raw
-        // pointer and a shared byte view, never the mutable slice returned by element_for_local_index.
+        // pointer and a shared byte view, never a mutable slice.
         // The view covers this sub-array's local allocation; the element selection is bounds checked.
         // Object-byte validity (including padding) remains the existing transfer-layer requirement.
         let bytes = unsafe {

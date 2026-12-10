@@ -1584,9 +1584,15 @@ struct GenericAtomicGetPeAm {
 impl LamellarAm for GenericAtomicGetPeAm<T> {
     async fn exec(self) -> Vec<u8> {
         let _lock = self.array.lock_index(self.local_index);
-        // SAFETY: the per-element lock is held, and the returned byte slice is produced by bounds-checked
-        // slice indexing of this PE's local data (an out-of-range `local_index` panics rather than reading out of bounds).
-        unsafe { self.array.array.element_for_local_index(self.local_index) }.to_vec()
+        let elem_size = self.array.array.inner.elem_size;
+        // Only this element's bytes: other handlers may be writing other elements under their own locks, so no
+        // reference to the rest of the local data is formed (`local_bytes_ptr` bounds-checks the range).
+        let elem = self
+            .array
+            .array
+            .local_bytes_ptr(self.local_index * elem_size, elem_size);
+        // SAFETY: `elem` points to `elem_size` bytes inside this PE's local data, and the element's lock is held.
+        unsafe { std::slice::from_raw_parts(elem, elem_size) }.to_vec()
     }
 }
 #[lamellar_impl::AmLocalDataRT]
