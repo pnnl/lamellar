@@ -283,9 +283,55 @@ pub fn format_features(manifest: &str, origin: &str) -> String {
     text
 }
 
+/// Create the installer's private work directory and return its path.
+///
+/// The directory is created exclusively (`mkdir`, not `create_dir_all`) with mode 0700, so it cannot be a directory
+/// someone else made first: `create_dir_all` accepts a pre-existing directory of any owner and mode, and on a
+/// shared login node another user who pre-created `/tmp/lamellar-openshmem-install-<pid>` could then swap the
+/// fetched source tree, or the `prterun` built from it that `oshrun` later executes (review finding LCH-1). The
+/// name carries the pid plus a random component, and the parent is `$XDG_CACHE_HOME/lamellar-openshmem` when that
+/// variable is set (a per-user directory by convention), else the system temporary directory. If the exclusive
+/// create fails because the name exists, a fresh name is tried; any other error is reported.
+fn private_work_dir() -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    let parent = match env::var_os("XDG_CACHE_HOME").map(PathBuf::from) {
+        Some(cache) if cache.is_absolute() => {
+            let p = cache.join("lamellar-openshmem");
+            std::fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(&p)
+                .map_err(|e| format!("cannot create {}: {e}", p.display()))?;
+            p
+        }
+        _ => env::temp_dir(),
+    };
+    let pid = std::process::id();
+    for attempt in 0u32.. {
+        // A cheap nonce: the pid alone is guessable, which is what let the directory be pre-created.
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+            ^ attempt.wrapping_mul(0x9E37_79B9);
+        let dir = parent.join(format!("lamellar-openshmem-install-{pid}-{nonce:08x}"));
+        match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => continue,
+            Err(e) => {
+                return Err(format!(
+                    "cannot create a private work directory {}: {e}",
+                    dir.display()
+                ));
+            }
+        }
+    }
+    unreachable!("the retry loop returns or errors within 16 attempts")
+}
+
 /// `--list-features`: read the manifest of the library the install would build and print its features.
 fn list_features(o: &Options) -> Result<(), String> {
-    let work = env::temp_dir().join(format!("lamellar-openshmem-install-{}", std::process::id()));
+    let work = private_work_dir()?;
     let result = (|| {
         let (source, origin) = match &o.path {
             Some(p) => (p.clone(), p.display().to_string()),
@@ -624,7 +670,7 @@ fn install(o: &Options) -> Result<(), String> {
             .and_then(|e| default_prefix(&e))
             .ok_or("cannot work out the default prefix; pass --prefix")?,
     };
-    let work = env::temp_dir().join(format!("lamellar-openshmem-install-{}", std::process::id()));
+    let work = private_work_dir()?;
     let target_dir = o.target_dir.clone().unwrap_or_else(|| work.join("target"));
     let result = (|| {
         let source = match &o.path {
@@ -694,6 +740,53 @@ mod tests {
 
     fn s(v: &[&str]) -> Vec<String> {
         v.iter().map(|x| x.to_string()).collect()
+    }
+    /// LCH-1 / S-3: the work directory is ours alone (0700, created exclusively), and two calls never share one.
+    #[test]
+    fn private_work_dir_is_exclusive_and_0700() {
+        use std::os::unix::fs::PermissionsExt;
+        let a = private_work_dir().expect("first work dir");
+        let b = private_work_dir().expect("second work dir");
+        assert_ne!(a, b, "two work directories in one process must not collide");
+        for d in [&a, &b] {
+            let meta = std::fs::metadata(d).expect("work dir exists");
+            assert!(meta.is_dir());
+            assert_eq!(
+                meta.permissions().mode() & 0o777,
+                0o700,
+                "{} must be private to the user",
+                d.display()
+            );
+            let _ = std::fs::remove_dir_all(d);
+        }
+    }
+
+    /// With `$XDG_CACHE_HOME` set, the work directory goes under it rather than the shared temporary directory.
+    #[test]
+    fn private_work_dir_prefers_xdg_cache_home() {
+        let base = env::temp_dir().join(format!(
+            "lamellar-openshmem-xdg-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // SAFETY: tests in this module run in one process; nothing else reads this variable concurrently in a way
+        // that matters, and it is restored below.
+        let saved = env::var_os("XDG_CACHE_HOME");
+        unsafe { env::set_var("XDG_CACHE_HOME", &base) };
+        let dir = private_work_dir();
+        match saved {
+            Some(v) => unsafe { env::set_var("XDG_CACHE_HOME", v) },
+            None => unsafe { env::remove_var("XDG_CACHE_HOME") },
+        }
+        let dir = dir.expect("work dir under XDG_CACHE_HOME");
+        assert!(
+            dir.starts_with(base.join("lamellar-openshmem")),
+            "{} is not under {}",
+            dir.display(),
+            base.display()
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
