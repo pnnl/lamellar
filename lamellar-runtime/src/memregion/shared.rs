@@ -26,7 +26,6 @@ use core::marker::PhantomData;
 // use serde::ser::Serialize;
 use std::sync::Arc;
 
-use std::ops::Bound;
 use tracing::trace;
 
 /// A Shared Memory Region is a [RemoteMemoryRegion] that has only been allocated on multiple PEs.
@@ -5543,29 +5542,12 @@ impl<T: Remote> MemRegionId for SharedMemoryRegion<T> {
 
 impl<T: Remote> SubRegion<T> for SharedMemoryRegion<T> {
     fn sub_region<R: std::ops::RangeBounds<usize>>(&self, range: R) -> Self {
-        let start = match range.start_bound() {
-            //inclusive
-            Bound::Included(idx) => *idx,
-            Bound::Excluded(idx) => *idx + 1,
-            Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            //exclusive
-            Bound::Included(idx) => *idx + 1,
-            Bound::Excluded(idx) => *idx,
-            Bound::Unbounded => self.sub_region_size,
-        };
-        if end > self.sub_region_size {
-            panic!(
-                "subregion range ({:?}-{:?}) exceeds size of memregion {:?}",
-                start, end, self.sub_region_size
-            );
-        }
-        // println!("shared subregion: {:?} {:?} {:?}",start,end,(end-start));
+        let (start, len) =
+            crate::utils::range_to_start_len(range, self.sub_region_size, "memory region");
         SharedMemoryRegion {
             mr: self.mr.clone(),
             sub_region_offset: self.sub_region_offset + start,
-            sub_region_size: (end - start),
+            sub_region_size: len,
             phantom: PhantomData,
         }
     }

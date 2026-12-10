@@ -17,6 +17,90 @@ pub async fn yield_now() {
     })
     .await
 }
+/// Resolves a `RangeBounds<usize>` against a container of `len` elements into `(start, len)`, the form the
+/// sub-array and sub-region constructors store.
+///
+/// Every bound is checked: `start <= end <= len`, and the `+ 1` that turns an inclusive bound into an exclusive
+/// one cannot overflow. On failure the function panics with a message that names the range, the container and
+/// `what` (for example `"array"` or `"memory region"`). Before this helper existed each constructor computed
+/// `end - start` itself and only checked `end <= len`; with an inverted range such as `10..5` the subtraction
+/// panics in a debug build but wraps in a release build, giving a sub-array of length 2^64 - 5 (review finding
+/// ARR-5). An empty range (`start == end`) is allowed and yields `len == 0`.
+pub(crate) fn range_to_start_len<R: std::ops::RangeBounds<usize>>(
+    range: R,
+    len: usize,
+    what: &str,
+) -> (usize, usize) {
+    use std::ops::Bound;
+    let start = match range.start_bound() {
+        Bound::Included(&i) => i,
+        Bound::Excluded(&i) => i
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("sub-{what} range start bound {i} is out of range")),
+        Bound::Unbounded => 0,
+    };
+    let end = match range.end_bound() {
+        Bound::Included(&i) => i
+            .checked_add(1)
+            .unwrap_or_else(|| panic!("sub-{what} range end bound {i} is out of range")),
+        Bound::Excluded(&i) => i,
+        Bound::Unbounded => len,
+    };
+    if start > end {
+        panic!("sub-{what} range {start}..{end} is inverted (start > end)");
+    }
+    if end > len {
+        panic!("sub-{what} range {start}..{end} exceeds the {what}'s length {len}");
+    }
+    (start, end - start)
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::range_to_start_len;
+
+    #[test]
+    fn accepts_every_bound_form() {
+        assert_eq!(range_to_start_len(2..5, 10, "array"), (2, 3));
+        assert_eq!(range_to_start_len(2..=5, 10, "array"), (2, 4));
+        assert_eq!(range_to_start_len(..5, 10, "array"), (0, 5));
+        assert_eq!(range_to_start_len(2.., 10, "array"), (2, 8));
+        assert_eq!(range_to_start_len(.., 10, "array"), (0, 10));
+        assert_eq!(range_to_start_len(..=9, 10, "array"), (0, 10));
+    }
+
+    #[test]
+    fn empty_ranges_have_zero_length() {
+        assert_eq!(range_to_start_len(5..5, 10, "array"), (5, 0));
+        assert_eq!(range_to_start_len(10..10, 10, "array"), (10, 0));
+        assert_eq!(range_to_start_len(0..0, 0, "array"), (0, 0));
+    }
+
+    /// ARR-5: the inverted range that used to wrap to a length of 2^64 - 5 in release builds.
+    #[test]
+    #[should_panic(expected = "range 10..5 is inverted")]
+    fn inverted_range_panics_in_every_profile() {
+        let _ = range_to_start_len(10..5, 20, "array");
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds the array's length 10")]
+    fn end_past_len_panics() {
+        let _ = range_to_start_len(3..11, 10, "array");
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds the memory region's length 10")]
+    fn inclusive_end_at_len_panics() {
+        let _ = range_to_start_len(0..=10, 10, "memory region");
+    }
+
+    #[test]
+    #[should_panic(expected = "end bound 18446744073709551615 is out of range")]
+    fn inclusive_bound_at_usize_max_does_not_overflow() {
+        let _ = range_to_start_len(0..=usize::MAX, 10, "array");
+    }
+}
 
 macro_rules! stats {
     ($expr:expr) => {

@@ -55,30 +55,18 @@ impl<T> CommSlice<T> {
 
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn sub_slice(&self, range: impl std::ops::RangeBounds<usize>) -> Self {
-        let start = match range.start_bound() {
-            std::ops::Bound::Included(&index) => index,
-            std::ops::Bound::Excluded(&index) => index + 1,
-            std::ops::Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            std::ops::Bound::Included(&index) => index + 1,
-            std::ops::Bound::Excluded(&index) => index,
-            std::ops::Bound::Unbounded => self.len(),
-        };
-        assert!(start <= end);
-        assert!(end <= self.len());
+        let (start, len) = crate::utils::range_to_start_len(range, self.len(), "slice");
         trace!(
-            "subslice start: {} end: {} new size: {} ({} {})",
+            "subslice start: {} new size: {} ({} {})",
             start,
-            end,
-            end - start,
+            len,
             start * std::mem::size_of::<T>(),
-            (end - start) * std::mem::size_of::<T>()
+            len * std::mem::size_of::<T>()
         );
         CommSlice {
             inner_alloc: Arc::new(self.inner_alloc.sub_alloc(
                 start * std::mem::size_of::<T>(),
-                (end - start) * std::mem::size_of::<T>(),
+                len * std::mem::size_of::<T>(),
             )),
             _phantom: std::marker::PhantomData,
         }

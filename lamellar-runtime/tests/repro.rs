@@ -14,26 +14,30 @@
 //!
 //! Finding IDs refer to the evaluation's findings register (section 6).
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use lamellar::array::prelude::*;
 use lamellar::darc::prelude::*;
 
-/// One-PE world on the Local backend. Each test builds its own so they are independent of each other and of
-/// the environment the test binary was started in.
+/// The one-PE Local world shared by every runtime test in this binary. A process may build only one
+/// `LamellarWorld` (`LamellarWorldBuilder::build` asserts on a second), so the first test to need it builds it
+/// and the rest reuse the same instance; the world lives until the process exits.
 ///
-/// `LAMELLAR_PANIC_ABORT` is switched off first: the runtime's panic hook otherwise exits the whole process
-/// with status 101 on the first failed assertion, so the test harness would report a crash instead of the
-/// failure, and no later test in the binary would run. The variable is read when the world is built.
-fn local_world() -> LamellarWorld {
-    // SAFETY: the test binary is single-threaded at this point in every test that calls this (the only other
-    // threads are the ones `finishes_within` spawns, which call this before spawning anything else).
-    unsafe { std::env::set_var("LAMELLAR_PANIC_ABORT", "0") };
-    LamellarWorldBuilder::new()
-        .with_lamellae(lamellar::Backend::Local)
-        .build()
+/// `LAMELLAR_PANIC_ABORT` is switched off before the build: the runtime's panic hook otherwise exits the whole
+/// process with status 101 on the first failed assertion, so the harness would report a crash instead of the
+/// failure and no later test would run. The variable is read when the world is built.
+fn local_world() -> &'static LamellarWorld {
+    static WORLD: OnceLock<LamellarWorld> = OnceLock::new();
+    WORLD.get_or_init(|| {
+        // SAFETY: `get_or_init` runs this closure once, before any test has started runtime threads; the
+        // only other threads alive are libtest's, which do not read this variable.
+        unsafe { std::env::set_var("LAMELLAR_PANIC_ABORT", "0") };
+        LamellarWorldBuilder::new()
+            .with_lamellae(lamellar::Backend::Local)
+            .build()
+    })
 }
 
 /// Runs `f` on its own thread and reports whether it finished within `limit`. The thread cannot be killed, so
@@ -56,25 +60,37 @@ fn finishes_within<F: FnOnce() + Send + 'static>(limit: Duration, f: F) -> bool 
     done.load(Ordering::SeqCst)
 }
 
-/// ARR-5 (reproduced): `sub_array` with an inverted range. In a debug build the subtraction `end - start`
-/// panics; in the release profiles there are no overflow checks, so it wraps and the sub-array reports a length
-/// of 2^64 - 5. A sub-array can never be longer than its parent.
+/// ARR-5 (reproduced, FIXED by H-12): `sub_array` with an inverted range used to compute `end - start`
+/// unchecked. In a debug build the subtraction panicked; in the release profiles there are no overflow checks,
+/// so it wrapped and the sub-array reported a length of 2^64 - 5. Every sub-array / sub-region constructor now
+/// resolves its range through one checked helper (`utils::range_to_start_len`), which panics with a clear
+/// message on an inverted range in every profile. This test guards it.
 #[test]
-#[ignore = "ARR-5 / H-12: sub_array(10..5) wraps its length in release builds; fix is a checked range helper"]
 fn arr5_inverted_sub_array_range_is_rejected() {
     let world = local_world();
-    let array: UnsafeArray<usize> = UnsafeArray::new(&world, 20, Distribution::Block).block();
+    let array: UnsafeArray<usize> = UnsafeArray::new(world, 20, Distribution::Block).block();
     let parent_len = array.len();
-    // Either outcome is acceptable once H-12 lands: a panic with a clear message, or a zero-length sub-array.
-    // What is not acceptable is a length larger than the parent's.
+    // The accepted outcome is a panic with a clear message; a zero-length sub-array would also be sound. What
+    // is not acceptable is a length larger than the parent's.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         array.sub_array(10..5).len()
     }));
-    if let Ok(len) = result {
-        assert!(
+    match result {
+        Err(payload) => {
+            let msg = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_default();
+            assert!(
+                msg.contains("inverted"),
+                "sub_array(10..5) panicked, but not with the range-check message: {msg:?}"
+            );
+        }
+        Ok(len) => assert!(
             len <= parent_len,
             "sub_array(10..5) on a {parent_len}-element array reports len {len}"
-        );
+        ),
     }
 }
 
@@ -87,7 +103,7 @@ fn arr5_inverted_sub_array_range_is_rejected() {
 fn arr7_element_compare_exchange_epsilon_terminates_when_within_epsilon() {
     let finished = finishes_within(Duration::from_secs(10), || {
         let world = local_world();
-        let array: AtomicArray<i32> = AtomicArray::new(&world, 1, Distribution::Block).block();
+        let array: AtomicArray<i32> = AtomicArray::new(world, 1, Distribution::Block).block();
         let local = array.local_data();
         local.at(0).store(103);
         // old = 100, stored = 103, eps = 10: within epsilon, so the swap must happen and return Ok(103).
@@ -112,7 +128,7 @@ fn arr7_element_compare_exchange_epsilon_terminates_when_within_epsilon() {
 #[ignore = "CORE-1 / H-1: WeakDarc upgrades after into_localrw, to an item of a different type"]
 fn core1_weak_darc_does_not_upgrade_after_conversion() {
     let world = local_world();
-    let darc = Darc::new(&world, 7usize).block().expect("Darc::new");
+    let darc = Darc::new(world, 7usize).block().expect("Darc::new");
     let weak = Darc::downgrade(&darc);
     assert!(
         weak.upgrade().is_some(),
@@ -136,7 +152,7 @@ fn core1_weak_darc_does_not_upgrade_after_conversion() {
 fn core2_darc_deserialize_as_different_type_is_rejected() {
     let finished = finishes_within(Duration::from_secs(20), || {
         let world = local_world();
-        let darc = Darc::new(&world, 7usize).block().expect("Darc::new");
+        let darc = Darc::new(world, 7usize).block().expect("Darc::new");
         let bytes =
             bincode::serde::encode_to_vec(&darc, bincode::config::legacy()).expect("serialize");
         let decoded: Result<(Darc<[u64; 8]>, usize), _> =

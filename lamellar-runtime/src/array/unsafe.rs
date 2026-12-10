@@ -28,7 +28,6 @@ use crate::warnings::RuntimeWarning;
 
 use core::marker::PhantomData;
 use futures_util::{StreamExt, future};
-use std::ops::Bound;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
@@ -1519,27 +1518,10 @@ impl<T: Dist> LamellarRead for UnsafeArray<T> {}
 impl<T: Dist> SubArray<T> for UnsafeArray<T> {
     type Array = UnsafeArray<T>;
     fn sub_array<R: std::ops::RangeBounds<usize>>(&self, range: R) -> Self::Array {
-        let start = match range.start_bound() {
-            //inclusive
-            Bound::Included(idx) => *idx,
-            Bound::Excluded(idx) => *idx + 1,
-            Bound::Unbounded => 0,
-        };
-        let end = match range.end_bound() {
-            //exclusive
-            Bound::Included(idx) => *idx + 1,
-            Bound::Excluded(idx) => *idx,
-            Bound::Unbounded => self.inner.size,
-        };
-        if end > self.inner.size {
-            panic!(
-                "subregion range ({:?}-{:?}) exceeds size of array {:?}",
-                start, end, self.inner.size
-            );
-        }
+        let (start, len) = crate::utils::range_to_start_len(range, self.inner.size, "array");
         let mut inner = self.inner.clone();
         inner.offset += start;
-        inner.size = end - start;
+        inner.size = len;
         inner.sub = true;
         // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { inner.data.mem_region.as_base::<T>() };
