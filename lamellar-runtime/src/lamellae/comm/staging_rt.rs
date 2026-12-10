@@ -266,6 +266,15 @@ impl<H: Send + Sync + 'static> RtStaging<H> {
         }
     }
 
+    /// The `bytes` requested, as a mutable slice of `T`.
+    ///
+    /// # Safety
+    /// The region must hold valid `T` values and be aligned for `T`. While the slice is alive no other reference to
+    /// the region may exist or be created, and no transfer (a NIC put or get) may be in flight on it.
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     pub(crate) unsafe fn as_mut_slice<T>(&self) -> &mut [T] {
         // SAFETY: `start()` is the address of the `bytes` requested bytes of this buffer; the caller must ensure that region is aligned for `T` and that no other reference to it exists while the slice is alive.
         unsafe {

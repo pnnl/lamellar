@@ -437,6 +437,10 @@ impl<B: StagingBacking> Staging<B> {
     /// additionally ensure exclusive access to the returned range for the slice's lifetime, including no overlapping
     /// references or in-flight NIC access. Obtaining this slice does not initialize previously uninitialized memory.
     #[expect(dead_code)]
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     #[inline]
     pub(crate) unsafe fn as_mut_slice<T>(&self) -> &mut [T] {
         // SAFETY: the caller guarantees a live, aligned range of valid T values and exclusive access for this borrow.

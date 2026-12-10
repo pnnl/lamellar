@@ -12,6 +12,17 @@ pub(crate) trait UccOobAlloc {
     fn my_pe(&self) -> usize;
     fn num_pes(&self) -> usize;
     /// The allocation's local bytes, used as bootstrap flags and staging.
+    ///
+    /// # Safety
+    /// The slice covers this PE's whole local allocation, which other PEs write by RDMA during the bootstrap. While
+    /// it is alive no other reference to that memory may exist or be created. Bytes that another PE may still be
+    /// writing must not be read through this slice: a spin-wait on such a flag needs a volatile or atomic read.
+    // `allow`, not `expect`: on a trait method declaration clippy reports the `expect` as unfulfilled even though
+    // it suppresses the lint.
+    #[allow(
+        clippy::mut_from_ref,
+        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
+    )]
     unsafe fn flags_u8(&self) -> &mut [u8];
     /// Only this PE's outstanding one-sided operations (the bootstrap flags are puts), not collectives.
     fn wait_rma(&self);
