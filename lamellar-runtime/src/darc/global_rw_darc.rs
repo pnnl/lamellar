@@ -263,7 +263,14 @@ impl LamellarAM for LockAm {
         // println!("In lock am {:?}", self);
         // let lock = {
         // let inner = unsafe { &*(self.rwlock_addr as *mut DarcInner<DistRwLock<()>>) };
-        let inner: &DarcInner<DistRwLock<()>> = unsafe { &*(self.rwlock_addr.as_ptr()) };
+        // SAFETY: `as_ptr` only casts the address; the use of the pointer is justified below.
+        let ptr: *const DarcInner<DistRwLock<()>> = unsafe { self.rwlock_addr.as_ptr() };
+        // SAFETY: `rwlock_addr` is the requester's `DarcInner` translated with `remote_addr` to the same offset of
+        // PE 0's copy of this symmetric allocation, and the AM is counted in that darc's `am_counters`, which every PE
+        // waits on before the darc is freed, so the object is alive. Viewing it as `DistRwLock<()>` reads only the
+        // lock words: `DarcInner` and `DistRwLock` are `#[repr(C)]`, `item` is a pointer and `data` is the last
+        // field, so the lock fields have the same offsets for every `T`. (The address is trusted as received; CORE-6.)
+        let inner: &DarcInner<DistRwLock<()>> = unsafe { &*ptr };
         // inner.deserialize_update_cnts(self.orig_pe);
         let rwlock = inner.item(); //we dont actually care about the "type" we wrap here, we just need access to the meta data for the darc
         match self.lock_type {
@@ -293,16 +300,31 @@ impl LamellarAM for UnlockAm {
     async fn exec() {
         // println!("In unlock am {:?}", self);
         // let inner = unsafe { &*(self.rwlock_addr as *mut DarcInner<DistRwLock<()>>) }; //we dont actually care about the "type" we wrap here, we just need access to the meta data for the darc
-        let inner: &DarcInner<DistRwLock<()>> = unsafe { &*(self.rwlock_addr.as_ptr()) }; // inner.deserialize_update_cnts(self.orig_pe);
+        // SAFETY: `as_ptr` only casts the address; the use of the pointer is justified below.
+        let ptr: *const DarcInner<DistRwLock<()>> = unsafe { self.rwlock_addr.as_ptr() };
+        // SAFETY: `rwlock_addr` is the requester's `DarcInner` translated with `remote_addr` to the same offset of
+        // PE 0's copy of this symmetric allocation, and the AM is counted in that darc's `am_counters`, which every PE
+        // waits on before the darc is freed, so the object is alive. Viewing it as `DistRwLock<()>` reads only the
+        // lock words: `DarcInner` and `DistRwLock` are `#[repr(C)]`, `item` is a pointer and `data` is the last
+        // field, so the lock fields have the same offsets for every `T`. (The address is trusted as received; CORE-6.)
+        let inner: &DarcInner<DistRwLock<()>> = unsafe { &*ptr }; // inner.deserialize_update_cnts(self.orig_pe);
         let rwlock = inner.item();
 
-        unsafe {
-            match self.lock_type {
-                LockType::Read => rwlock.reader_unlock(self.orig_pe),
-                LockType::Write => rwlock.writer_unlock(self.orig_pe),
-                LockType::CollectiveWrite(cnt) => {
-                    rwlock.collective_writer_unlock(self.orig_pe, cnt).await
-                }
+        match self.lock_type {
+            LockType::Read => {
+                // SAFETY: an UnlockAm is sent only from the Drop of a guard of this kind, after the matching LockAm
+                // completed for `orig_pe`, so this releases a lock that PE holds.
+                unsafe { rwlock.reader_unlock(self.orig_pe) }
+            }
+            LockType::Write => {
+                // SAFETY: an UnlockAm is sent only from the Drop of a guard of this kind, after the matching LockAm
+                // completed for `orig_pe`, so this releases a lock that PE holds.
+                unsafe { rwlock.writer_unlock(self.orig_pe) }
+            }
+            LockType::CollectiveWrite(cnt) => {
+                // SAFETY: an UnlockAm is sent only from the Drop of a guard of this kind, after the matching LockAm
+                // completed for `orig_pe`, so this releases a lock that PE holds.
+                unsafe { rwlock.collective_writer_unlock(self.orig_pe, cnt).await }
             }
         }
         // println!("Finished in unlock am {:?}", self);
@@ -321,6 +343,9 @@ pub struct GlobalRwDarcReadGuard<T: 'static> {
 impl<T> Deref for GlobalRwDarcReadGuard<T> {
     type Target = T;
     fn deref(&self) -> &T {
+        // SAFETY: a read guard exists only after the global read lock was granted to this PE, and the lock is
+        // released only when the last clone of the guard drops, so no write guard (on any PE) is live meanwhile and
+        // only shared references to this PE's value exist.
         unsafe { &*self.darc.darc.data.get() }
     }
 }
@@ -371,6 +396,9 @@ impl<T: 'static> Drop for GlobalRwDarcReadGuard<T> {
 //TODO update this so that we print locked if data is locked...
 impl<T: fmt::Debug> fmt::Debug for GlobalRwDarcReadGuard<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // SAFETY: a read guard exists only after the global read lock was granted to this PE, and the lock is
+        // released only when the last clone of the guard drops, so no write guard (on any PE) is live meanwhile and
+        // only shared references to this PE's value exist.
         unsafe { fmt::Debug::fmt(&self.darc.darc.data.get().as_ref(), f) }
     }
 }
@@ -387,6 +415,9 @@ impl<T> Deref for GlobalRwDarcWriteGuard<T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &T {
+        // SAFETY: a write guard exists only while this PE holds the global write lock (`writer` is set by a
+        // compare-exchange from "free", so a second thread on the same PE cannot also acquire it) and no reader
+        // holds it; the guard is not Clone, so this is the only access to this PE's value until it drops.
         unsafe { &*self.darc.darc.data.get() }
     }
 }
@@ -394,6 +425,9 @@ impl<T> Deref for GlobalRwDarcWriteGuard<T> {
 impl<T> DerefMut for GlobalRwDarcWriteGuard<T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: a write guard exists only while this PE holds the global write lock (`writer` is set by a
+        // compare-exchange from "free", so a second thread on the same PE cannot also acquire it) and no reader
+        // holds it; the guard is not Clone, so this is the only access to this PE's value until it drops.
         unsafe { &mut *self.darc.darc.data.get() }
     }
 }
@@ -425,6 +459,9 @@ impl<T: 'static> Drop for GlobalRwDarcWriteGuard<T> {
 
 impl<T: fmt::Debug> fmt::Debug for GlobalRwDarcWriteGuard<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // SAFETY: a write guard exists only while this PE holds the global write lock (`writer` is set by a
+        // compare-exchange from "free", so a second thread on the same PE cannot also acquire it) and no reader
+        // holds it; the guard is not Clone, so this is the only access to this PE's value until it drops.
         unsafe { fmt::Debug::fmt(&self.darc.darc.data.get().as_ref(), f) }
     }
 }
@@ -440,6 +477,9 @@ impl<T> Deref for GlobalRwDarcCollectiveWriteGuard<T> {
     type Target = T;
     #[inline]
     fn deref(&self) -> &T {
+        // SAFETY: a collective write guard exists only while the collective write lock is held by all PEs (no reader
+        // or other writer anywhere); each PE's guard reaches only that PE's value, and the guard is not Clone, so it
+        // is the only access to this PE's value until it drops.
         unsafe { &*self.darc.darc.data.get() }
     }
 }
@@ -447,6 +487,9 @@ impl<T> Deref for GlobalRwDarcCollectiveWriteGuard<T> {
 impl<T> DerefMut for GlobalRwDarcCollectiveWriteGuard<T> {
     #[inline]
     fn deref_mut(&mut self) -> &mut T {
+        // SAFETY: a collective write guard exists only while the collective write lock is held by all PEs (no reader
+        // or other writer anywhere); each PE's guard reaches only that PE's value, and the guard is not Clone, so it
+        // is the only access to this PE's value until it drops.
         unsafe { &mut *self.darc.darc.data.get() }
     }
 }
@@ -478,6 +521,9 @@ impl<T: 'static> Drop for GlobalRwDarcCollectiveWriteGuard<T> {
 
 impl<T: fmt::Debug> fmt::Debug for GlobalRwDarcCollectiveWriteGuard<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // SAFETY: a collective write guard exists only while the collective write lock is held by all PEs (no reader
+        // or other writer anywhere); each PE's guard reaches only that PE's value, and the guard is not Clone, so it
+        // is the only access to this PE's value until it drops.
         unsafe { fmt::Debug::fmt(&self.darc.darc.data.get().as_ref(), f) }
     }
 }
