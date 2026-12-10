@@ -1499,17 +1499,16 @@ impl LamellarTeamRT {
         let mut s = Instant::now();
         let mut cnt = 0;
 
-        for (pe, hash_val) in hash_buf.as_slice().iter().enumerate() {
+        // Each PE's hash word is written by that PE over the network; poll it atomically (CORE-9 / H-15).
+        let num_pes = hash_buf.as_slice().len();
+        for pe in 0..num_pes {
             if pe != self.team_pe.unwrap() {
-                while *hash_val == 0 {
+                while hash_buf.atomic_load_usize(pe, Ordering::SeqCst) == 0 {
                     self.lamellae.comm().thread_wait();
                     std::thread::yield_now();
                     if s.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
-                        let status = hash_buf
-                            .as_slice()
-                            .iter()
-                            .enumerate()
-                            .map(|(i, elem)| (i, *elem == hash))
+                        let status = (0..num_pes)
+                            .map(|i| (i, hash_buf.atomic_load_usize(i, Ordering::SeqCst) == hash))
                             .collect::<Vec<_>>();
                         println!(
                             "[WARNING]  Potential deadlock detected when trying construct a new LamellarTeam.\n\
@@ -1531,7 +1530,9 @@ impl LamellarTeamRT {
                         s = Instant::now();
                     }
                 }
-                if *hash_val != hash && Instant::now() - s > timeout {
+                if hash_buf.atomic_load_usize(pe, Ordering::SeqCst) != hash
+                    && Instant::now() - s > timeout
+                {
                     println!(
                         "[{:?}] ({:?})  hash: {:?}",
                         self.world_pe,
@@ -1595,8 +1596,9 @@ impl LamellarTeamRT {
     fn drop_barrier(&self) {
         let mut s = Instant::now();
         if self.panic.load(Ordering::SeqCst) == 0 {
-            for pe in self.dropped.as_slice().iter() {
-                while *pe != 1 {
+            // Each PE's dropped word is written by that PE over the network; poll it atomically (CORE-9 / H-15).
+            for pe in 0..self.dropped.as_slice().len() {
+                while self.dropped.atomic_load_usize(pe, Ordering::SeqCst) != 1 {
                     // std::thread::yield_now();
                     if s.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
                         println!(

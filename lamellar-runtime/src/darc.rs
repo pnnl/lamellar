@@ -140,9 +140,16 @@ impl Default for DarcMode {
 }
 
 #[lamellar_prof::prof]
-impl From<u64> for DarcMode {
-    fn from(val: u64) -> Self {
-        match val {
+/// The `u64` a `DarcMode` is stored as in the Darc's registered memory, where remote PEs write it.
+///
+/// `DarcMode` is `repr(u64)`, so the stored word *should* always be one of the variants, but it is written by
+/// other PEs over the network and read back by this one. Decoding through this checked conversion keeps a torn,
+/// stale or corrupt word from being treated as a valid enum value, which would be undefined behaviour if the
+/// value were read as `DarcMode` directly (review finding CORE-9). An inherent fn rather than `TryFrom`, which
+/// the blanket `impl<T, U: Into<T>> TryFrom<U> for T` reserves while `From<u64>` exists.
+impl DarcMode {
+    pub(crate) fn from_word(val: u64) -> Result<Self, u64> {
+        Ok(match val {
             x if x == DarcMode::Darc as u64 => DarcMode::Darc,
             x if x == DarcMode::LocalRw as u64 => DarcMode::LocalRw,
             x if x == DarcMode::GlobalRw as u64 => DarcMode::GlobalRw,
@@ -157,8 +164,42 @@ impl From<u64> for DarcMode {
             x if x == DarcMode::Dropped as u64 => DarcMode::Dropped,
             x if x == DarcMode::RestartDrop as u64 => DarcMode::RestartDrop,
             x if x == DarcMode::WorldTeam as u64 => DarcMode::WorldTeam,
-            _ => panic!("invalid darc mode value {}", val),
-        }
+            other => return Err(other),
+        })
+    }
+}
+
+impl From<u64> for DarcMode {
+    fn from(val: u64) -> Self {
+        DarcMode::from_word(val).unwrap_or_else(|v| panic!("invalid darc mode value {v}"))
+    }
+}
+
+/// Atomic view of the per-PE `DarcMode` words that other PEs write through the network.
+///
+/// `CommSlice<DarcMode>::as_slice()[pe]` is a plain read, which the compiler may hoist out of a wait loop;
+/// these readers go through `AtomicUsize` instead (`DarcMode` is `repr(u64)`, the same width) and decode with
+/// `from_word`, so a wait on a remote PE's mode is a real poll and an unexpected word is reported, not trusted.
+trait DarcModeSlice {
+    /// This PE's current view of `pe`'s mode. Panics on a word that is not a `DarcMode`.
+    fn load_mode(&self, pe: usize) -> DarcMode;
+    /// Every PE's mode, for diagnostics. Unknown words are shown as `Err(raw)`.
+    fn load_modes(&self) -> Vec<Result<DarcMode, u64>>;
+}
+
+impl DarcModeSlice for CommSlice<DarcMode> {
+    fn load_mode(&self, pe: usize) -> DarcMode {
+        let raw = self.atomic_load_usize(pe, Ordering::SeqCst) as u64;
+        DarcMode::from_word(raw).unwrap_or_else(|v| {
+            panic!(
+                "PE {pe}'s darc mode word is not a DarcMode: {v} (torn or corrupt remote write?)"
+            )
+        })
+    }
+    fn load_modes(&self) -> Vec<Result<DarcMode, u64>> {
+        (0..self.len())
+            .map(|pe| DarcMode::from_word(self.atomic_load_usize(pe, Ordering::SeqCst) as u64))
+            .collect()
     }
 }
 
@@ -559,9 +600,11 @@ impl<T: 'static> DarcInner<T> {
         let team = inner.rt_team();
         let rdma = team.lamellae.comm();
         rdma.thread_flush();
-        for pe in inner.mode_slice.iter() {
+        // Each PE's mode word is written by that PE over the network; poll it atomically (CORE-9 / H-15), never
+        // through a plain reference that the compiler may read once and hoist out of the loop.
+        for pe in 0..inner.mode_slice.len() {
             let mut timer = std::time::Instant::now();
-            while *pe != state {
+            while inner.mode_slice.load_mode(pe) != state {
                 if inner.local_cnt.load(Ordering::SeqCst) == 1 + extra_cnt {
                     join_all(inner.send_finished()).await;
                 }
@@ -576,7 +619,7 @@ impl<T: 'static> DarcInner<T> {
                         {}",
                         inner.my_pe,
                         std::thread::current().id(),
-                        inner.mode_slice.as_slice(),
+                        inner.mode_slice.load_modes(),
                         inner.local_cnt.load(Ordering::SeqCst),
                         inner.dist_cnt.load(Ordering::SeqCst),
                         inner.ref_cnt_slice,
@@ -595,7 +638,7 @@ impl<T: 'static> DarcInner<T> {
                         {}",
                         inner.my_pe,
                         std::thread::current().id(),
-                        inner.mode_slice.as_slice(),
+                        inner.mode_slice.load_modes(),
                         inner.local_cnt.load(Ordering::SeqCst),
                         inner.dist_cnt.load(Ordering::SeqCst),
                         inner.ref_cnt_slice,
@@ -603,7 +646,12 @@ impl<T: 'static> DarcInner<T> {
                     );
                     return false;
                 }
-                if reset && inner.mode_slice.iter().any(|x| *x == DarcMode::RestartDrop) {
+                if reset
+                    && inner
+                        .mode_slice
+                        .load_modes()
+                        .contains(&Ok(DarcMode::RestartDrop))
+                {
                     return false;
                 }
                 rdma.thread_flush();
@@ -645,7 +693,7 @@ impl<T: 'static> DarcInner<T> {
             inner.mode_slice.as_ptr(),
         );
         let team = inner.darc_rt_team();
-        let orig_state = inner.mode_slice[inner.my_pe];
+        let orig_state = inner.mode_slice.load_mode(inner.my_pe);
 
         inner.await_all().await;
 
@@ -717,7 +765,11 @@ impl<T: 'static> DarcInner<T> {
             );
 
             while outstanding_refs {
-                if inner.mode_slice.iter().any(|x| *x == DarcMode::RestartDrop) {
+                if inner
+                    .mode_slice
+                    .load_modes()
+                    .contains(&Ok(DarcMode::RestartDrop))
+                {
                     Self::broadcast_state(inner.clone(), team.clone(), DarcMode::RestartDrop).await;
                     if !(Self::wait_on_state(
                         inner.clone(),
@@ -887,7 +939,7 @@ impl<T: 'static> DarcInner<T> {
             trace!(
                 "[{:?}]  after barrier after putting dropped{:?}",
                 std::thread::current().id(),
-                inner.mode_slice.as_slice()
+                inner.mode_slice.load_modes()
             );
             if !Self::wait_on_state(inner.clone(), state, extra_cnt, true).await {
                 Self::broadcast_state(inner.clone(), team.clone(), DarcMode::RestartDrop).await;
@@ -986,7 +1038,7 @@ impl<T: 'static> fmt::Debug for DarcInner<T> {
             self.am_counters().outstanding_reqs.load(Ordering::Relaxed),
             self.am_counters().send_req_cnt.load(Ordering::Relaxed)
         )?;
-        write!(f, "mode {:?} ", self.mode_slice.as_slice())?;
+        write!(f, "mode {:?} ", self.mode_slice.load_modes())?;
         write!(f, "item addr: {:x} ", self.item as usize)?;
         write!(f, "my addr: {:x} ", std::ptr::from_ref(self) as usize)?;
         Ok(())
@@ -1930,7 +1982,7 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
             target: "drop", "[{:?}] in DroppedWaitAM {:?} {:?} {:?} {:?} {:?} {:?} {:x} {:x} ",
             std::thread::current().id(),
             self.inner,
-            self.inner.mode_slice.as_slice(), //
+            self.inner.mode_slice.load_modes(), //
             self.inner.mode_slice,
             self.inner.id,
             self.inner.local_cnt.load(Ordering::SeqCst),
@@ -1953,8 +2005,9 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
             std::thread::current().id(),
             self.inner.as_ref()
         );
-        for pe in self.inner.mode_slice.iter() {
-            while *pe != DarcMode::Dropped {
+        // Poll each PE's mode word atomically (CORE-9 / H-15); see `DarcModeSlice`.
+        for pe in 0..self.inner.mode_slice.len() {
+            while self.inner.mode_slice.load_mode(pe) != DarcMode::Dropped {
                 crate::utils::yield_now().await;
 
                 if self.inner.local_cnt.load(Ordering::SeqCst) == 0 {
@@ -1970,7 +2023,7 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
                         To view backtrace set RUST_LIB_BACKTRACE=1\n\
                         {}",
                         std::thread::current().id(),
-                        self.inner.mode_slice.as_slice(),
+                        self.inner.mode_slice.load_modes(),
                         self.inner.local_cnt.load(Ordering::SeqCst),
                         self.inner.ref_cnt_slice.as_slice(),
                         self.inner.dist_cnt.load(Ordering::SeqCst),
@@ -2000,7 +2053,7 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
                         To view backtrace set RUST_LIB_BACKTRACE=1\n\
                         {}",
                         std::thread::current().id(),
-                        self.inner.mode_slice.as_slice(),
+                        self.inner.mode_slice.load_modes(),
                         self.inner.local_cnt.load(Ordering::SeqCst),
                         self.inner.ref_cnt_slice.as_slice(),
                         self.inner.dist_cnt.load(Ordering::SeqCst),

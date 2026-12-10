@@ -119,6 +119,7 @@ macro_rules! match_array2 {
     };
 }
 
+#[lamellar::main]
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let array1 = args[1].clone();

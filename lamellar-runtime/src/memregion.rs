@@ -1736,6 +1736,42 @@ impl<T: Remote> MemoryRegion<T> {
         unsafe { self.as_mut_slice() }
     }
 
+    /// Reads element `index` of this (local) region as an atomic `usize`, for memory that another PE writes
+    /// through the network.
+    ///
+    /// `as_slice()[index]` is a plain read that the compiler may hoist out of a wait loop, so a
+    /// `while region.as_slice()[pe] != expected` wait on a remotely written word may never exit (review finding
+    /// CORE-9). Wait loops on remotely written words use this instead. Only for `T` with the size and alignment of
+    /// `usize`. Panics on a remote region or an out-of-range index.
+    pub(crate) fn atomic_load_usize(
+        &self,
+        index: usize,
+        order: std::sync::atomic::Ordering,
+    ) -> usize {
+        const {
+            assert!(std::mem::size_of::<T>() == std::mem::size_of::<usize>());
+            assert!(std::mem::align_of::<T>() == std::mem::align_of::<usize>());
+        }
+        assert!(
+            self.mode != Mode::Remote,
+            "atomic_load_usize on a remote memory region"
+        );
+        let len = self.alloc.num_bytes() / std::mem::size_of::<T>();
+        assert!(
+            index < len,
+            "memory region index {index} out of range (len {len})"
+        );
+        // SAFETY: the region is local and `index` is in range, so the address is a live, aligned `usize`-sized
+        // slot in this allocation; the pointer comes from the allocation's address, not from a reference, and `T`
+        // has the size and alignment of `usize` (checked at compile time above).
+        let word = unsafe {
+            std::sync::atomic::AtomicUsize::from_ptr(
+                self.alloc.as_mut_ptr::<T>().add(index).cast::<usize>(),
+            )
+        };
+        word.load(order)
+    }
+
     //#[tracing::instrument(skip_all, level = "debug")]
     ///
     /// # Safety

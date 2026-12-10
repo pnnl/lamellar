@@ -53,6 +53,39 @@ impl<T> CommSlice<T> {
         Some(unsafe { std::slice::from_raw_parts_mut(ptr, len) })
     }
 
+    /// Reads element `index` as an atomic `usize`, for memory that another PE writes through the network.
+    ///
+    /// A plain read of a `CommSlice` element (through `as_slice`, `Deref` or indexing) is an ordinary Rust read:
+    /// the compiler may assume nothing else changes the value and hoist it out of a loop, so a `while
+    /// slice[i] != expected` wait on a remotely written word is undefined behaviour and may never exit (review
+    /// finding CORE-9). This is the read to use in such a wait; it pairs with the atomic writes the remote side
+    /// performs (a NIC put or atomic lands as a whole word).
+    ///
+    /// Only defined for `T` with the size and alignment of `usize`; the `repr(u64)` enums and the `usize`
+    /// counters this crate keeps in registered memory all qualify.
+    pub(crate) fn atomic_load_usize(
+        &self,
+        index: usize,
+        order: std::sync::atomic::Ordering,
+    ) -> usize {
+        const {
+            assert!(std::mem::size_of::<T>() == std::mem::size_of::<usize>());
+            assert!(std::mem::align_of::<T>() == std::mem::align_of::<usize>());
+        }
+        assert!(
+            index < self.len(),
+            "CommSlice index {index} out of range (len {})",
+            self.len()
+        );
+        // SAFETY: `index` is in range, so the address is a live, aligned `usize`-sized slot inside this slice's
+        // allocation; the pointer comes from the allocation's address, not from a reference, and `T` has the size
+        // and alignment of `usize` (checked at compile time above).
+        let word = unsafe {
+            std::sync::atomic::AtomicUsize::from_ptr(self.as_mut_ptr().add(index).cast::<usize>())
+        };
+        word.load(order)
+    }
+
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn sub_slice(&self, range: impl std::ops::RangeBounds<usize>) -> Self {
         let (start, len) = crate::utils::range_to_start_len(range, self.len(), "slice");

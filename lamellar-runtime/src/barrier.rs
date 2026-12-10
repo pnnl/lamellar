@@ -380,7 +380,10 @@ impl Barrier {
                         );
 
                         //safe as  each pe is only capable of writing to its own index
-                        while self.barrier_buf[i - 1].as_slice()[round] < barrier_id {
+                        // The word is written by the peer over the network: poll it atomically (CORE-9 / H-15).
+                        while self.barrier_buf[i - 1].atomic_load_usize(round, Ordering::Acquire)
+                            < barrier_id
+                        {
                             self.barrier_timeout(
                                 &mut s,
                                 my_index,
@@ -580,7 +583,10 @@ impl BarrierHandle {
                     continue;
                 }
                 //safe as  each pe is only capable of writing to its own index
-                if self.barrier_buf[i - 1].as_slice()[round] < self.barrier_id {
+                // The word is written by the peer over the network: read it atomically (CORE-9 / H-15).
+                if self.barrier_buf[i - 1].atomic_load_usize(round, Ordering::Acquire)
+                    < self.barrier_id
+                {
                     self.lamellae.comm().thread_flush();
                     // trace!("waiting for recv pe: {:?} round: {:?} i: {:?}",  team_recv_pe, round, i);
                     return Some(i);
