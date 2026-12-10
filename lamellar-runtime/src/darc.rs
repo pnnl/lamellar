@@ -1228,18 +1228,16 @@ impl<T> Darc<T> {
         // SAFETY: `barrier` came from `Box::into_raw`; ownership is reclaimed exactly once.
         let _ = unsafe { Box::from_raw(this.inner().barrier) };
         trace!("into_inner after barrier");
-        let mut darc_comm_ptr = std::mem::MaybeUninit::uninit();
-        // SAFETY: the copies read initialized data from the live allocation into properly sized MaybeUninit storage.
-        unsafe {
-            std::ptr::copy_nonoverlapping(&raw const this.inner, darc_comm_ptr.as_mut_ptr(), 1);
-            let darc_comm_ptr = darc_comm_ptr.assume_init();
-            let mut darc_inner = std::mem::MaybeUninit::<DarcInner<T>>::uninit();
-            std::ptr::copy_nonoverlapping(
-                darc_comm_ptr.alloc.as_ptr::<DarcInner<T>>(),
-                darc_inner.as_mut_ptr(),
-                1,
-            );
-            let _darc_inner = darc_inner.assume_init();
+        {
+            // SAFETY: `this` is ManuallyDrop and never used again, so moving the DarcCommPtr out of it leaves exactly
+            // one owner; dropping it at the end of this scope releases the allocation.
+            let darc_comm_ptr = unsafe { std::ptr::read(&raw const this.inner) };
+            // SAFETY: `as_ptr` only casts the allocation's address; the read below justifies its use.
+            let inner_ptr = unsafe { darc_comm_ptr.alloc.as_ptr::<DarcInner<T>>() };
+            // SAFETY: the allocation starts with the initialized DarcInner and is still live; moving it out lets its
+            // CommSlice fields drop (before `darc_comm_ptr`, declared earlier, frees the allocation), and the bytes left
+            // in the allocation are never used again.
+            let _darc_inner = unsafe { std::ptr::read(inner_ptr) };
         }
 
         trace!("into_inner after inner_temp");
@@ -1478,9 +1476,10 @@ impl<T: Send + Sync> Darc<T> {
         // timer = Instant::now();
 
         //When we create CommSlices from DarcAlloc we ensure that the lifetime of the allocation is tied to the lifetime of the Darc (think of CommSlice as an Arc)
-        // SAFETY: `darc_alloc` is a fresh local allocation sized for a DarcInner<T>; it is initialized here before any other access.
-        unsafe {
-            let darc_temp_ptr = darc_alloc.as_mut_ptr::<DarcInner<T>>();
+        // (scoped so the raw pointers are not held across the awaits below, which would make the future !Send)
+        {
+            // SAFETY: `as_mut_ptr` only casts the allocation's address; the write below justifies its use.
+            let darc_temp_ptr = unsafe { darc_alloc.as_mut_ptr::<DarcInner<T>>() };
 
             let (mut team, item) = team_and_item.into_raw();
             trace!(
@@ -1493,110 +1492,57 @@ impl<T: Send + Sync> Darc<T> {
                     .cast::<DarcInner<LamellarTeamRT>>()
                     .cast_const();
             }
-            (*darc_temp_ptr).team = team; //&team_rt, //Arc::into_raw(temp_team),
-            trace!("darc team ptr addr: {:p}", &(*darc_temp_ptr).team);
-            (*darc_temp_ptr).item = item;
-            trace!("darc item ptr addr: {:p}", &(*darc_temp_ptr).item);
-            // let darc_temp = DarcInner {
-            trace!("id ptr: {:?}", &raw const (*darc_temp_ptr).id);
-            (*darc_temp_ptr).id = DARC_ID.fetch_add(1, Ordering::Relaxed);
-            (*darc_temp_ptr).uid = uid;
-            trace!("my_pe ptr: {:?}", &raw const (*darc_temp_ptr).my_pe);
-            (*darc_temp_ptr).my_pe = my_pe;
-            trace!("num_pes ptr: {:?}", &raw const (*darc_temp_ptr).num_pes);
-            (*darc_temp_ptr).num_pes = num_pes;
-            trace!("local_cnt ptr: {:?}", &raw const (*darc_temp_ptr).local_cnt);
-            (*darc_temp_ptr).local_cnt = AtomicUsize::new(1);
+            let ref_cnt_slice = darc_alloc.comm_slice_at_byte_offset(ref_cnt_offset, num_pes);
+            let total_ref_cnt_slice =
+                darc_alloc.comm_slice_at_byte_offset(total_ref_cnt_offset, num_pes);
+            let mode_slice = darc_alloc.comm_slice_at_byte_offset(mode_offset, num_pes);
+            let mode_ref_cnt_slice =
+                darc_alloc.comm_slice_at_byte_offset(mode_ref_cnt_offset, num_pes);
+            let mode_barrier_slice =
+                darc_alloc.comm_slice_at_byte_offset(mode_barrier_offset, num_pes);
             trace!(
-                "total_local_cnt ptr: {:?}",
-                &raw const (*darc_temp_ptr).total_local_cnt
-            );
-            (*darc_temp_ptr).total_local_cnt = AtomicUsize::new(1);
-            trace!(
-                "weak_local_cnt ptr: {:?}",
-                &raw const (*darc_temp_ptr).weak_local_cnt
-            );
-            (*darc_temp_ptr).weak_local_cnt = AtomicUsize::new(0);
-            trace!("dist_cnt ptr: {:?}", &raw const (*darc_temp_ptr).dist_cnt);
-            (*darc_temp_ptr).dist_cnt = AtomicUsize::new(0);
-            trace!(
-                "total_dist_cnt ptr: {:?}",
-                &raw const (*darc_temp_ptr).total_dist_cnt
-            );
-            (*darc_temp_ptr).total_dist_cnt = AtomicUsize::new(0);
-            trace!(
-                "am_counters ptr: {:?}",
-                &raw const (*darc_temp_ptr).am_counters
-            );
-            (*darc_temp_ptr).am_counters = std::ptr::null();
-            trace!(
-                "creating slices, ref_cnt_slice ptr: {:?}",
-                &raw const (*darc_temp_ptr).ref_cnt_slice
-            );
-            std::ptr::write(
-                &raw mut (*darc_temp_ptr).ref_cnt_slice,
-                darc_alloc.comm_slice_at_byte_offset(ref_cnt_offset, num_pes),
-            );
-            trace!(
-                "ref_cnt_slice {:?} padding: {:?}",
-                (*darc_temp_ptr).ref_cnt_slice,
+                "slice paddings: ref_cnt {:?} total_ref_cnt {:?} mode {:?} mode_ref_cnt {:?} mode_barrier {:?}",
+                calc_padding(ref_cnt_slice.usize_addr(), std::mem::align_of::<usize>()),
                 calc_padding(
-                    (*darc_temp_ptr).ref_cnt_slice.usize_addr(),
+                    total_ref_cnt_slice.usize_addr(),
                     std::mem::align_of::<usize>()
-                )
-            );
-            std::ptr::write(
-                &raw mut (*darc_temp_ptr).total_ref_cnt_slice,
-                darc_alloc.comm_slice_at_byte_offset(total_ref_cnt_offset, num_pes),
-            );
-            trace!(
-                "total ref cnt slice {:?} padding: {:?}",
-                (*darc_temp_ptr).total_ref_cnt_slice,
+                ),
+                calc_padding(mode_slice.usize_addr(), std::mem::align_of::<DarcMode>()),
                 calc_padding(
-                    (*darc_temp_ptr).total_ref_cnt_slice.usize_addr(),
+                    mode_ref_cnt_slice.usize_addr(),
                     std::mem::align_of::<usize>()
-                )
-            );
-            std::ptr::write(
-                &raw mut (*darc_temp_ptr).mode_slice,
-                darc_alloc.comm_slice_at_byte_offset(mode_offset, num_pes),
-            );
-            trace!(
-                "mode slice {:?} padding: {:?}",
-                (*darc_temp_ptr).mode_slice,
+                ),
                 calc_padding(
-                    (*darc_temp_ptr).mode_slice.usize_addr(),
-                    std::mem::align_of::<DarcMode>()
-                )
-            );
-            std::ptr::write(
-                &raw mut (*darc_temp_ptr).mode_ref_cnt_slice,
-                darc_alloc.comm_slice_at_byte_offset(mode_ref_cnt_offset, num_pes),
-            );
-            trace!(
-                "mode ref cnt slice {:?} padding: {:?}",
-                (*darc_temp_ptr).mode_ref_cnt_slice,
-                calc_padding(
-                    (*darc_temp_ptr).mode_ref_cnt_slice.usize_addr(),
+                    mode_barrier_slice.usize_addr(),
                     std::mem::align_of::<usize>()
-                )
+                ),
             );
-            std::ptr::write(
-                &raw mut (*darc_temp_ptr).mode_barrier_slice,
-                darc_alloc.comm_slice_at_byte_offset(mode_barrier_offset, num_pes),
-            );
-            trace!(
-                "mode barrier slice {:?} padding: {:?}",
-                (*darc_temp_ptr).mode_barrier_slice,
-                calc_padding(
-                    (*darc_temp_ptr).mode_barrier_slice.usize_addr(),
-                    std::mem::align_of::<usize>()
-                )
-            );
-            (*darc_temp_ptr).barrier = barrier_ptr;
-            (*darc_temp_ptr).am_counters = am_counters_ptr;
-            (*darc_temp_ptr).drop = custom_drop;
-            (*darc_temp_ptr).valid = AtomicBool::new(true);
+            let darc_inner = DarcInner {
+                team,
+                uid,
+                item,
+                id: DARC_ID.fetch_add(1, Ordering::Relaxed),
+                my_pe,
+                num_pes,
+                local_cnt: AtomicUsize::new(1),
+                total_local_cnt: AtomicUsize::new(1),
+                weak_local_cnt: AtomicUsize::new(0),
+                dist_cnt: AtomicUsize::new(0),
+                total_dist_cnt: AtomicUsize::new(0),
+                ref_cnt_slice,
+                total_ref_cnt_slice,
+                mode_slice,
+                mode_ref_cnt_slice,
+                mode_barrier_slice,
+                barrier: barrier_ptr,
+                am_counters: am_counters_ptr,
+                drop: custom_drop,
+                valid: AtomicBool::new(true),
+            };
+            // SAFETY: `darc_alloc` is a fresh allocation of `size >= size_of::<DarcInner<T>>()` bytes aligned to
+            // `align_of::<DarcInner<T>>()`, not yet visible to any other thread or PE, so writing the complete header
+            // without reading or dropping the uninitialized bytes is valid.
+            unsafe { darc_temp_ptr.write(darc_inner) };
         }
         // println!("Darc::new after init time: {:?}", timer.elapsed());
         // timer = Instant::now();
@@ -2061,91 +2007,93 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
             }
         }
         trace!("after DarcMode::Dropped");
-        // SAFETY: the Darc's DarcInner is live and this runs while the Darc is being dropped, before the allocation is released.
-        unsafe {
-            self.inner.valid.store(false, Ordering::SeqCst);
-            while self.inner.dist_cnt.load(Ordering::SeqCst) != 0
-                || self.inner.local_cnt.load(Ordering::SeqCst) != extra_cnt
-            {
-                if self.inner.local_cnt.load(Ordering::SeqCst) == extra_cnt {
-                    join_all(self.inner.send_finished()).await;
-                }
-                if timeout.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
-                    println!(
-                        "[{:?}][WARNING] --- Potential deadlock detected when trying to free distributed object.\n\
-                        The runtime is currently waiting for all remaining references to this distributed object to be dropped.\n\
-                        The current status of the object on each pe is {:?} with {:?} remaining local references and {:?} remaining remote references, ref cnts by pe {:?}\n\
-                        the deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
-                        To view backtrace set RUST_LIB_BACKTRACE=1\n\
-                        {}",
-                        std::thread::current().id(),
-                        self.inner.mode_slice.load_modes(),
-                        self.inner.local_cnt.load(Ordering::SeqCst),
-                        self.inner.ref_cnt_slice.as_slice(),
-                        self.inner.dist_cnt.load(Ordering::SeqCst),
-                        config().deadlock_warning_timeout,
-                        std::backtrace::Backtrace::capture()
-                    );
-                    timeout = std::time::Instant::now();
-                }
-                crate::utils::yield_now().await;
+        self.inner.valid.store(false, Ordering::SeqCst);
+        while self.inner.dist_cnt.load(Ordering::SeqCst) != 0
+            || self.inner.local_cnt.load(Ordering::SeqCst) != extra_cnt
+        {
+            if self.inner.local_cnt.load(Ordering::SeqCst) == extra_cnt {
+                join_all(self.inner.send_finished()).await;
             }
-
-            trace!("going to drop object");
-
-            if let Some(my_drop) = self.inner.drop {
-                let mut dropped_done = false;
-                while !dropped_done {
-                    dropped_done = my_drop(&mut *self.inner.item.cast_mut());
-                    crate::utils::yield_now().await;
-                }
+            if timeout.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
+                println!(
+                    "[{:?}][WARNING] --- Potential deadlock detected when trying to free distributed object.\n\
+                    The runtime is currently waiting for all remaining references to this distributed object to be dropped.\n\
+                    The current status of the object on each pe is {:?} with {:?} remaining local references and {:?} remaining remote references, ref cnts by pe {:?}\n\
+                    the deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
+                    To view backtrace set RUST_LIB_BACKTRACE=1\n\
+                    {}",
+                    std::thread::current().id(),
+                    self.inner.mode_slice.load_modes(),
+                    self.inner.local_cnt.load(Ordering::SeqCst),
+                    self.inner.ref_cnt_slice.as_slice(),
+                    self.inner.dist_cnt.load(Ordering::SeqCst),
+                    config().deadlock_warning_timeout,
+                    std::backtrace::Backtrace::capture()
+                );
+                timeout = std::time::Instant::now();
             }
-
-            let _ = Box::from_raw(self.inner.item.cast_mut());
-
-            trace!("afterdrop object");
-
-            while self.inner.weak_local_cnt.load(Ordering::SeqCst) != 0 {
-                //we can't actually free the darc memory until all weak pointers are gone too
-                crate::utils::yield_now().await;
-            }
-            // let _team = Arc::from_raw(self.inner.team); //return to rust to drop appropriately
-            // let team = Box::from_raw(self.inner.team as *mut LamellarTeamRT);
-            let _am_counters = Arc::from_raw(self.inner.am_counters);
-            let _barrier = Box::from_raw(self.inner.barrier);
-
-            //need to make sure we free all the sub allocs so need to copy the inner data out first and then let it drop
-            let mut darc_temp = std::mem::MaybeUninit::<DarcInner<T>>::uninit();
-
-            std::ptr::copy_nonoverlapping(
-                self.inner.alloc.as_ptr::<DarcInner<T>>(),
-                darc_temp.as_mut_ptr(),
-                1,
-            );
-
-            darc_temp.assume_init();
-            // self.team.lamellae.comm().thread_wait(); not sure why we would need to wait here
-
-            trace!("after darc_temp {:?}", &*self.inner.team);
-            //recapture the team darc so we can drop it properly
-            Darc::team_from_raw(self.inner.team);
-            trace!("after team from raw {:?}", &*self.inner.team);
-            // this Darc is gone on this PE: stop resolving handles to it (before its allocation is released)
-            LIVE_DARCS.write().remove(&self.inner.uid);
-            // now we can free the alloc
-            // self.team.lamellae.comm().free(self.inner.alloc.clone());
-            // in theory this shoudl be done by the drop of CommAlloc
-            trace!(
-                target: "drop",
-                "[{:?}]leaving DroppedWaitAM {:?}",
-                std::thread::current().id(),
-                self
-            );
-            // if is_world_team {
-            //     self.inner.rt_team().destroy();
-            // }
-            // trace!(target:"drop", "end DroppedWaitAM exec");
+            crate::utils::yield_now().await;
         }
+
+        trace!("going to drop object");
+
+        if let Some(my_drop) = self.inner.drop {
+            let mut dropped_done = false;
+            while !dropped_done {
+                // SAFETY: every local and remote reference is gone (checked above), so this is the only access to
+                // the item, which `item` points to until the Box is reclaimed below.
+                dropped_done = my_drop(unsafe { &mut *self.inner.item.cast_mut() });
+                crate::utils::yield_now().await;
+            }
+        }
+
+        // SAFETY: `item` came from `Box::into_raw` in the constructor and is reclaimed only here (Drop path) or in
+        // `into_inner`, which consumes the Darc instead of dropping it.
+        let _ = unsafe { Box::from_raw(self.inner.item.cast_mut()) };
+
+        trace!("afterdrop object");
+
+        while self.inner.weak_local_cnt.load(Ordering::SeqCst) != 0 {
+            //we can't actually free the darc memory until all weak pointers are gone too
+            crate::utils::yield_now().await;
+        }
+        // let _team = Arc::from_raw(self.inner.team); //return to rust to drop appropriately
+        // let team = Box::from_raw(self.inner.team as *mut LamellarTeamRT);
+        // SAFETY: the DarcInner's own reference from `Arc::into_raw` in the constructor, reclaimed once here.
+        let _am_counters = unsafe { Arc::from_raw(self.inner.am_counters) };
+        // SAFETY: `barrier` came from `Box::into_raw` in the constructor and is reclaimed once here.
+        let _barrier = unsafe { Box::from_raw(self.inner.barrier) };
+
+        //need to make sure we free all the sub allocs so need to copy the inner data out first and then let it drop
+        // SAFETY: `as_ptr` only casts the allocation's address; the read below justifies its use.
+        let inner_ptr = unsafe { self.inner.alloc.as_ptr::<DarcInner<T>>() };
+        // SAFETY: the allocation starts with the initialized DarcInner and stays live until `self.inner` drops; the
+        // moved-out copy is dropped at once (releasing its CommSlices), and afterwards only its plain fields (`team`,
+        // `uid`) are read from the allocation.
+        drop(unsafe { std::ptr::read(inner_ptr) });
+        // self.team.lamellae.comm().thread_wait(); not sure why we would need to wait here
+
+        trace!("after darc_temp {:?}", self.inner.team);
+        //recapture the team darc so we can drop it properly
+        // SAFETY: `team` points to the live team DarcInner (a team outlives its Darcs), and this returns the reference
+        // count taken by `into_raw` in the constructor, once, when the Darc is freed.
+        unsafe { Darc::team_from_raw(self.inner.team) };
+        trace!("after team from raw {:?}", self.inner.team);
+        // this Darc is gone on this PE: stop resolving handles to it (before its allocation is released)
+        LIVE_DARCS.write().remove(&self.inner.uid);
+        // now we can free the alloc
+        // self.team.lamellae.comm().free(self.inner.alloc.clone());
+        // in theory this shoudl be done by the drop of CommAlloc
+        trace!(
+            target: "drop",
+            "[{:?}]leaving DroppedWaitAM {:?}",
+            std::thread::current().id(),
+            self
+        );
+        // if is_world_team {
+        //     self.inner.rt_team().destroy();
+        // }
+        // trace!(target:"drop", "end DroppedWaitAM exec");
     }
 }
 

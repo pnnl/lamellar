@@ -178,7 +178,6 @@
  "clippy::multiple_unsafe_ops_per_block|src/array/rdma": 1,
  "clippy::multiple_unsafe_ops_per_block|src/array/read_only": 1,
  "clippy::multiple_unsafe_ops_per_block|src/array/unsafe": 7,
- "clippy::multiple_unsafe_ops_per_block|src/darc": 3,
  "clippy::multiple_unsafe_ops_per_block|src/lamellae/comm": 4,
  "clippy::multiple_unsafe_ops_per_block|src/lamellae/command_queues": 5,
  "clippy::multiple_unsafe_ops_per_block|src/lamellae/command_queues_batched": 4,
