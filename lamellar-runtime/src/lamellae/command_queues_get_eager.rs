@@ -175,11 +175,11 @@ impl InnerCQ {
         let send_buffer: CommSlice<CmdMsg> = send_buffer_alloc.as_comm_slice();
         let mut send_buffers = vec![];
         for (i, cmd) in send_buffer.clone().iter_mut().enumerate() {
-            (*cmd).daddr = 0;
-            (*cmd).dsize = 0;
-            (*cmd).ack_addr = 0;
-            (*cmd).cmd = Cmd::Clear;
-            (*cmd).msg_hash = 0;
+            cmd.daddr = 0;
+            cmd.dsize = 0;
+            cmd.ack_addr = 0;
+            cmd.cmd = Cmd::Clear;
+            cmd.msg_hash = 0;
             (*cmd).calc_hash();
             send_buffers.push(Mutex::new(send_buffer.sub_slice(i..=i)));
         }
@@ -188,11 +188,11 @@ impl InnerCQ {
         let recv_buffer: CommSlice<CmdMsg> = recv_buffer_alloc.as_comm_slice();
         let mut recv_buffers = vec![];
         for (i, cmd) in recv_buffer.clone().iter_mut().enumerate() {
-            (*cmd).daddr = 0;
-            (*cmd).dsize = 0;
-            (*cmd).ack_addr = 0;
-            (*cmd).cmd = Cmd::Clear;
-            (*cmd).msg_hash = 0;
+            cmd.daddr = 0;
+            cmd.dsize = 0;
+            cmd.ack_addr = 0;
+            cmd.cmd = Cmd::Clear;
+            cmd.msg_hash = 0;
             (*cmd).calc_hash();
             recv_buffers.push(RwLock::new(recv_buffer.sub_slice(i..=i)));
         }
@@ -201,11 +201,11 @@ impl InnerCQ {
         let alloc_buffer: CommSlice<CmdMsg> = alloc_buffer_alloc.as_comm_slice();
         let mut alloc_buffers = vec![];
         for (i, cmd) in alloc_buffer.clone().iter_mut().enumerate() {
-            (*cmd).daddr = 0;
-            (*cmd).dsize = 0;
-            (*cmd).ack_addr = 0;
-            (*cmd).cmd = Cmd::Clear;
-            (*cmd).msg_hash = 0;
+            cmd.daddr = 0;
+            cmd.dsize = 0;
+            cmd.ack_addr = 0;
+            cmd.cmd = Cmd::Clear;
+            cmd.msg_hash = 0;
             (*cmd).calc_hash();
             alloc_buffers.push(Mutex::new(alloc_buffer.sub_slice(i..=i)));
         }
@@ -213,11 +213,11 @@ impl InnerCQ {
 
         let panic_buffer: CommSlice<CmdMsg> = panic_buffer_alloc.as_comm_slice();
         for cmd in panic_buffer.clone().iter_mut() {
-            (*cmd).daddr = 0;
-            (*cmd).dsize = 0;
-            (*cmd).ack_addr = 0;
-            (*cmd).cmd = Cmd::Clear;
-            (*cmd).msg_hash = 0;
+            cmd.daddr = 0;
+            cmd.dsize = 0;
+            cmd.ack_addr = 0;
+            cmd.cmd = Cmd::Clear;
+            cmd.msg_hash = 0;
             (*cmd).calc_hash();
         }
         trace!("panic_buffer init {:?}", panic_buffer);
