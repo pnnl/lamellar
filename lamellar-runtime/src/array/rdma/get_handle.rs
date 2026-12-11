@@ -415,7 +415,7 @@ impl<T: Dist, B: AsLamellarBuffer<T> + 'static> ArrayRdmaGetIntoBufferHandle<T, 
                     let buf_slice_u8 = unsafe {
                         std::slice::from_raw_parts_mut(
                             buf_slice.as_mut_ptr().cast::<u8>(),
-                            buf_slice.len() * std::mem::size_of::<T>(),
+                            std::mem::size_of_val(buf_slice),
                         )
                     };
                     buf_slice_u8.copy_from_slice(&data);
@@ -492,7 +492,7 @@ impl<T: Dist, B: AsLamellarBuffer<T> + 'static> ArrayRdmaGetIntoBufferHandle<T, 
                 let buf_slice_u8 = unsafe {
                     std::slice::from_raw_parts_mut(
                         buf_slice.as_mut_ptr().cast::<u8>(),
-                        buf_slice.len() * std::mem::size_of::<T>(),
+                        std::mem::size_of_val(buf_slice),
                     )
                 };
                 buf_slice_u8.copy_from_slice(&data);
@@ -543,7 +543,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayRdmaGetIntoBufferHandle<T,
                     let buf_slice_u8 = unsafe {
                         std::slice::from_raw_parts_mut(
                             buf_slice.as_mut_ptr().cast::<u8>(),
-                            buf_slice.len() * std::mem::size_of::<T>(),
+                            std::mem::size_of_val(buf_slice),
                         )
                     };
                     buf_slice_u8.copy_from_slice(&data);

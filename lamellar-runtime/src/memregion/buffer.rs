@@ -684,7 +684,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
         unsafe {
             std::slice::from_raw_parts(
                 self.data.as_ref().data.as_slice().as_ptr().cast::<P>(),
-                self.data.as_ref().data.as_slice().len() * std::mem::size_of::<T>()
+                std::mem::size_of_val(self.data.as_ref().data.as_slice())
                     / std::mem::size_of::<P>(),
             )
         }

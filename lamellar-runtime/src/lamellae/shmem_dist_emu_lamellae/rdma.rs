@@ -270,7 +270,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuGetIntoBufferFuture<T, B> {
             std::ptr::copy(
                 self.src.as_ptr::<T>().cast::<u8>(),
                 dst.as_mut_ptr().cast::<u8>(),
-                dst.len() * std::mem::size_of::<T>(),
+                std::mem::size_of_val(dst),
             );
         }
         self.spawned = true;

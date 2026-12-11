@@ -1685,7 +1685,7 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
                 let buf_u8_slice = unsafe {
                     std::slice::from_raw_parts_mut(
                         buf_slice.as_mut_ptr().cast::<u8>(),
-                        buf_slice.len() * std::mem::size_of::<T>(),
+                        std::mem::size_of_val(buf_slice),
                     )
                 };
                 for req in reqs.drain(..) {
