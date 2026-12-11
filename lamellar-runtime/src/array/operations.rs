@@ -152,6 +152,9 @@ impl<T: Dist> From<ArrayOpCmd<T>> for ArrayOpCmd<Vec<u8>> {
             ArrayOpCmd::Get => ArrayOpCmd::Get,
             ArrayOpCmd::CompareExchange(old) => {
                 let old_u8 = (&raw const old).cast::<u8>();
+                // SAFETY: `old` is a live local `T`, so `size_of::<T>()` bytes from its address are readable. If `T` has
+                // padding those bytes are uninitialized, and copying them as `u8` is not defined (open finding ARR-PAD, the
+                // object-byte assumption the transfer layer makes for every `T: Dist`).
                 let old_u8_vec = unsafe {
                     std::slice::from_raw_parts(old_u8, std::mem::size_of::<T>()).to_vec()
                 };
@@ -159,10 +162,16 @@ impl<T: Dist> From<ArrayOpCmd<T>> for ArrayOpCmd<Vec<u8>> {
             }
             ArrayOpCmd::CompareExchangeEps(old, eps) => {
                 let old_u8 = (&raw const old).cast::<u8>();
+                // SAFETY: `old` is a live local `T`, so `size_of::<T>()` bytes from its address are readable. If `T` has
+                // padding those bytes are uninitialized, and copying them as `u8` is not defined (open finding ARR-PAD, the
+                // object-byte assumption the transfer layer makes for every `T: Dist`).
                 let old_u8_vec = unsafe {
                     std::slice::from_raw_parts(old_u8, std::mem::size_of::<T>()).to_vec()
                 };
                 let eps_u8 = (&raw const eps).cast::<u8>();
+                // SAFETY: `eps` is a live local `T`, so `size_of::<T>()` bytes from its address are readable. If `T` has
+                // padding those bytes are uninitialized, and copying them as `u8` is not defined (open finding ARR-PAD, the
+                // object-byte assumption the transfer layer makes for every `T: Dist`).
                 let eps_u8_vec = unsafe {
                     std::slice::from_raw_parts(eps_u8, std::mem::size_of::<T>()).to_vec()
                 };
@@ -205,13 +214,40 @@ impl<T: Dist> From<ArrayOpCmd<Vec<u8>>> for ArrayOpCmd<T> {
             ArrayOpCmd::Put => ArrayOpCmd::Put,
             ArrayOpCmd::Get => ArrayOpCmd::Get,
             ArrayOpCmd::CompareExchange(old) => {
-                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr().cast::<T>(), 1) };
-                ArrayOpCmd::CompareExchange(old_t[0])
+                assert_eq!(
+                    old.len(),
+                    std::mem::size_of::<T>(),
+                    "ArrayOpCmd operand is not one T"
+                );
+                // SAFETY: `old` holds exactly `size_of::<T>()` bytes (asserted), copied out of a `T` by the conversion above
+                // on the sending PE; `read_unaligned` needs no alignment from the byte buffer, which a `Vec<u8>` does not
+                // guarantee for `T` (the previous `&[T]` view of it did require it). Bit validity of those bytes is the
+                // transfer-layer assumption noted in ARR-PAD.
+                let old_t = unsafe { std::ptr::read_unaligned(old.as_ptr().cast::<T>()) };
+                ArrayOpCmd::CompareExchange(old_t)
             }
             ArrayOpCmd::CompareExchangeEps(old, eps) => {
-                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr().cast::<T>(), 1) };
-                let eps_t = unsafe { std::slice::from_raw_parts(eps.as_ptr().cast::<T>(), 1) };
-                ArrayOpCmd::CompareExchangeEps(old_t[0], eps_t[0])
+                assert_eq!(
+                    old.len(),
+                    std::mem::size_of::<T>(),
+                    "ArrayOpCmd operand is not one T"
+                );
+                // SAFETY: `old` holds exactly `size_of::<T>()` bytes (asserted), copied out of a `T` by the conversion above
+                // on the sending PE; `read_unaligned` needs no alignment from the byte buffer, which a `Vec<u8>` does not
+                // guarantee for `T` (the previous `&[T]` view of it did require it). Bit validity of those bytes is the
+                // transfer-layer assumption noted in ARR-PAD.
+                let old_t = unsafe { std::ptr::read_unaligned(old.as_ptr().cast::<T>()) };
+                assert_eq!(
+                    eps.len(),
+                    std::mem::size_of::<T>(),
+                    "ArrayOpCmd operand is not one T"
+                );
+                // SAFETY: `eps` holds exactly `size_of::<T>()` bytes (asserted), copied out of a `T` by the conversion above
+                // on the sending PE; `read_unaligned` needs no alignment from the byte buffer, which a `Vec<u8>` does not
+                // guarantee for `T` (the previous `&[T]` view of it did require it). Bit validity of those bytes is the
+                // transfer-layer assumption noted in ARR-PAD.
+                let eps_t = unsafe { std::ptr::read_unaligned(eps.as_ptr().cast::<T>()) };
+                ArrayOpCmd::CompareExchangeEps(old_t, eps_t)
             }
             ArrayOpCmd::Shl => ArrayOpCmd::Shl,
             ArrayOpCmd::FetchShl => ArrayOpCmd::FetchShl,
@@ -250,13 +286,40 @@ impl<T: Dist> From<&ArrayOpCmd<Vec<u8>>> for ArrayOpCmd<T> {
             ArrayOpCmd::Put => ArrayOpCmd::Put,
             ArrayOpCmd::Get => ArrayOpCmd::Get,
             ArrayOpCmd::CompareExchange(old) => {
-                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr().cast::<T>(), 1) };
-                ArrayOpCmd::CompareExchange(old_t[0])
+                assert_eq!(
+                    old.len(),
+                    std::mem::size_of::<T>(),
+                    "ArrayOpCmd operand is not one T"
+                );
+                // SAFETY: `old` holds exactly `size_of::<T>()` bytes (asserted), copied out of a `T` by the conversion above
+                // on the sending PE; `read_unaligned` needs no alignment from the byte buffer, which a `Vec<u8>` does not
+                // guarantee for `T` (the previous `&[T]` view of it did require it). Bit validity of those bytes is the
+                // transfer-layer assumption noted in ARR-PAD.
+                let old_t = unsafe { std::ptr::read_unaligned(old.as_ptr().cast::<T>()) };
+                ArrayOpCmd::CompareExchange(old_t)
             }
             ArrayOpCmd::CompareExchangeEps(old, eps) => {
-                let old_t = unsafe { std::slice::from_raw_parts(old.as_ptr().cast::<T>(), 1) };
-                let eps_t = unsafe { std::slice::from_raw_parts(eps.as_ptr().cast::<T>(), 1) };
-                ArrayOpCmd::CompareExchangeEps(old_t[0], eps_t[0])
+                assert_eq!(
+                    old.len(),
+                    std::mem::size_of::<T>(),
+                    "ArrayOpCmd operand is not one T"
+                );
+                // SAFETY: `old` holds exactly `size_of::<T>()` bytes (asserted), copied out of a `T` by the conversion above
+                // on the sending PE; `read_unaligned` needs no alignment from the byte buffer, which a `Vec<u8>` does not
+                // guarantee for `T` (the previous `&[T]` view of it did require it). Bit validity of those bytes is the
+                // transfer-layer assumption noted in ARR-PAD.
+                let old_t = unsafe { std::ptr::read_unaligned(old.as_ptr().cast::<T>()) };
+                assert_eq!(
+                    eps.len(),
+                    std::mem::size_of::<T>(),
+                    "ArrayOpCmd operand is not one T"
+                );
+                // SAFETY: `eps` holds exactly `size_of::<T>()` bytes (asserted), copied out of a `T` by the conversion above
+                // on the sending PE; `read_unaligned` needs no alignment from the byte buffer, which a `Vec<u8>` does not
+                // guarantee for `T` (the previous `&[T]` view of it did require it). Bit validity of those bytes is the
+                // transfer-layer assumption noted in ARR-PAD.
+                let eps_t = unsafe { std::ptr::read_unaligned(eps.as_ptr().cast::<T>()) };
+                ArrayOpCmd::CompareExchangeEps(old_t, eps_t)
             }
             ArrayOpCmd::Shl => ArrayOpCmd::Shl,
             ArrayOpCmd::FetchShl => ArrayOpCmd::FetchShl,
@@ -280,6 +343,9 @@ pub struct IdxVal<I, T> {
 
 impl<I, T: Dist> IdxVal<I, T> {
     pub fn as_bytes(&self) -> &[u8] {
+        // SAFETY: `self` is a live `IdxVal`, so `size_of::<Self>()` bytes from its address are readable for the
+        // borrow; `repr(C, packed)` leaves no padding between the fields, but padding inside `T` is uninitialized
+        // and viewing it as `u8` is not defined (open finding ARR-PAD).
         unsafe {
             std::slice::from_raw_parts(
                 std::ptr::from_ref::<Self>(self).cast::<u8>(),
@@ -296,47 +362,57 @@ impl<I, T: Dist> IdxVal<I, T> {
         index_size: usize,
         bytes: &'a [u8],
     ) -> impl Iterator<Item = (usize, T)> + 'a {
-        unsafe {
+        /// Views `bytes` as whole `IdxVal<I, T>` records (a trailing partial record is ignored).
+        ///
+        /// # Safety
+        /// The bytes must be `IdxVal<I, T>` records as produced by `as_bytes` (bit validity of the `T`s; see ARR-PAD).
+        unsafe fn records<I, T>(bytes: &[u8]) -> &[IdxVal<I, T>] {
+            // SAFETY: `IdxVal` is `repr(C, packed)`, so its alignment is 1 and any byte address is aligned; the length
+            // is rounded down to whole records, all inside `bytes`, and the result borrows `bytes`. Validity of the
+            // contents is this fn's caller's obligation.
+            unsafe {
+                std::slice::from_raw_parts(
+                    bytes.as_ptr().cast::<IdxVal<I, T>>(),
+                    bytes.len() / std::mem::size_of::<IdxVal<I, T>>(),
+                )
+            }
+        }
+        {
             match index_size {
                 1 => Box::new(
-                    std::slice::from_raw_parts(
-                        bytes.as_ptr().cast::<IdxVal<u8, T>>(),
-                        bytes.len() / std::mem::size_of::<IdxVal<u8, T>>(),
-                    )
-                    .iter()
-                    .map(|idx_val| (idx_val.index as usize, idx_val.val)),
+                    // SAFETY: the sender encoded these records with `IdxVal::<u8, T>::as_bytes` (`index_size` says which
+                    // index width it used).
+                    unsafe { records::<u8, T>(bytes) }
+                        .iter()
+                        .map(|idx_val| (idx_val.index as usize, idx_val.val)),
                 ) as Box<dyn Iterator<Item = (usize, T)>>,
                 2 => Box::new(
-                    std::slice::from_raw_parts(
-                        bytes.as_ptr().cast::<IdxVal<u16, T>>(),
-                        bytes.len() / std::mem::size_of::<IdxVal<u16, T>>(),
-                    )
-                    .iter()
-                    .map(|idx_val| (idx_val.index as usize, idx_val.val)),
+                    // SAFETY: the sender encoded these records with `IdxVal::<u16, T>::as_bytes` (`index_size` says which
+                    // index width it used).
+                    unsafe { records::<u16, T>(bytes) }
+                        .iter()
+                        .map(|idx_val| (idx_val.index as usize, idx_val.val)),
                 ) as Box<dyn Iterator<Item = (usize, T)>>,
                 4 => Box::new(
-                    std::slice::from_raw_parts(
-                        bytes.as_ptr().cast::<IdxVal<u32, T>>(),
-                        bytes.len() / std::mem::size_of::<IdxVal<u32, T>>(),
-                    )
-                    .iter()
-                    .map(|idx_val| (idx_val.index as usize, idx_val.val)),
+                    // SAFETY: the sender encoded these records with `IdxVal::<u32, T>::as_bytes` (`index_size` says which
+                    // index width it used).
+                    unsafe { records::<u32, T>(bytes) }
+                        .iter()
+                        .map(|idx_val| (idx_val.index as usize, idx_val.val)),
                 ) as Box<dyn Iterator<Item = (usize, T)>>,
                 8 => Box::new(
-                    std::slice::from_raw_parts(
-                        bytes.as_ptr().cast::<IdxVal<u64, T>>(),
-                        bytes.len() / std::mem::size_of::<IdxVal<u64, T>>(),
-                    )
-                    .iter()
-                    .map(|idx_val| (idx_val.index as usize, idx_val.val)),
+                    // SAFETY: the sender encoded these records with `IdxVal::<u64, T>::as_bytes` (`index_size` says which
+                    // index width it used).
+                    unsafe { records::<u64, T>(bytes) }
+                        .iter()
+                        .map(|idx_val| (idx_val.index as usize, idx_val.val)),
                 ) as Box<dyn Iterator<Item = (usize, T)>>,
                 _ => Box::new(
-                    std::slice::from_raw_parts(
-                        bytes.as_ptr().cast::<IdxVal<usize, T>>(),
-                        bytes.len() / std::mem::size_of::<IdxVal<usize, T>>(),
-                    )
-                    .iter()
-                    .map(|idx_val| (idx_val.index as usize, idx_val.val)),
+                    // SAFETY: the sender encoded these records with `IdxVal::<usize, T>::as_bytes` (`index_size` says which
+                    // index width it used).
+                    unsafe { records::<usize, T>(bytes) }
+                        .iter()
+                        .map(|idx_val| (idx_val.index as usize, idx_val.val)),
                 ) as Box<dyn Iterator<Item = (usize, T)>>,
             }
         }

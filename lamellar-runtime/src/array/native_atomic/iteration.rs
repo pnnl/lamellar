@@ -99,6 +99,11 @@ impl<T: Dist> std::fmt::Debug for NativeAtomicLocalIter<T> {
 
 macro_rules! ptr_nat_load {
     ($self:ident) => {
+        // SAFETY: `orig_t` is `NativeAtomicType::of::<T>()`, an exact `TypeId` match, so in the selected arm `T` is that
+        // integer type and every pointer cast and value reinterpretation below is an identity conversion.
+        // `$self.value` points to a live element of this PE's local data (see the iterators' `next`), aligned for
+        // `T`; `AtomicXxx::from_ptr` needs the atomic's alignment, which equals the integer's on the 64-bit targets
+        // Lamellar supports. Safe element access on this array always goes through these atomic types.
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
@@ -178,6 +183,11 @@ macro_rules! ptr_nat_load {
 
 macro_rules! ptr_nat_store {
     ($self:ident, $val:ident) => {
+        // SAFETY: `orig_t` is `NativeAtomicType::of::<T>()`, an exact `TypeId` match, so in the selected arm `T` is that
+        // integer type and every pointer cast and value reinterpretation below is an identity conversion.
+        // `$self.value` points to a live element of this PE's local data (see the iterators' `next`), aligned for
+        // `T`; `AtomicXxx::from_ptr` needs the atomic's alignment, which equals the integer's on the 64-bit targets
+        // Lamellar supports. Safe element access on this array always goes through these atomic types.
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => (AtomicI8::from_ptr($self.value.cast_mut().cast::<i8>()))
@@ -246,6 +256,11 @@ macro_rules! ptr_nat_store {
 // fetch_add / fetch_sub / fetch_and / fetch_or / fetch_xor
 macro_rules! ptr_nat_fetch_op {
     ($self:ident, $op:ident, $val:ident) => {
+        // SAFETY: `orig_t` is `NativeAtomicType::of::<T>()`, an exact `TypeId` match, so in the selected arm `T` is that
+        // integer type and every pointer cast and value reinterpretation below is an identity conversion.
+        // `$self.value` points to a live element of this PE's local data (see the iterators' `next`), aligned for
+        // `T`; `AtomicXxx::from_ptr` needs the atomic's alignment, which equals the integer's on the 64-bit targets
+        // Lamellar supports. Safe element access on this array always goes through these atomic types.
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
@@ -346,6 +361,11 @@ macro_rules! ptr_nat_fetch_op {
 // swap / fetch_mul / fetch_div / fetch_rem / fetch_shl / fetch_shr — all CAS loops
 macro_rules! ptr_nat_fetch_cas {
     ($self:ident, $op:tt, $val:ident) => {
+        // SAFETY: `orig_t` is `NativeAtomicType::of::<T>()`, an exact `TypeId` match, so in the selected arm `T` is that
+        // integer type and every pointer cast and value reinterpretation below is an identity conversion.
+        // `$self.value` points to a live element of this PE's local data (see the iterators' `next`), aligned for
+        // `T`; `AtomicXxx::from_ptr` needs the atomic's alignment, which equals the integer's on the 64-bit targets
+        // Lamellar supports. Safe element access on this array always goes through these atomic types.
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
@@ -475,6 +495,11 @@ macro_rules! ptr_nat_fetch_cas {
 
 macro_rules! ptr_nat_swap {
     ($self:ident, $val:ident) => {
+        // SAFETY: `orig_t` is `NativeAtomicType::of::<T>()`, an exact `TypeId` match, so in the selected arm `T` is that
+        // integer type and every pointer cast and value reinterpretation below is an identity conversion.
+        // `$self.value` points to a live element of this PE's local data (see the iterators' `next`), aligned for
+        // `T`; `AtomicXxx::from_ptr` needs the atomic's alignment, which equals the integer's on the 64-bit targets
+        // Lamellar supports. Safe element access on this array always goes through these atomic types.
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
@@ -614,6 +639,11 @@ macro_rules! ptr_nat_swap {
 
 macro_rules! ptr_nat_compare_exchange {
     ($self:ident, $old:ident, $new:ident) => {
+        // SAFETY: `orig_t` is `NativeAtomicType::of::<T>()`, an exact `TypeId` match, so in the selected arm `T` is that
+        // integer type and every pointer cast and value reinterpretation below is an identity conversion.
+        // `$self.value` points to a live element of this PE's local data (see the iterators' `next`), aligned for
+        // `T`; `AtomicXxx::from_ptr` needs the atomic's alignment, which equals the integer's on the 64-bit targets
+        // Lamellar supports. Safe element access on this array always goes through these atomic types.
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
@@ -753,6 +783,11 @@ macro_rules! ptr_nat_compare_exchange {
 
 macro_rules! ptr_nat_compare_exchange_eps {
     ($self:ident, $old:ident, $val:ident, $eps:ident) => {
+        // SAFETY: `orig_t` is `NativeAtomicType::of::<T>()`, an exact `TypeId` match, so in the selected arm `T` is that
+        // integer type and every pointer cast and value reinterpretation below is an identity conversion.
+        // `$self.value` points to a live element of this PE's local data (see the iterators' `next`), aligned for
+        // `T`; `AtomicXxx::from_ptr` needs the atomic's alignment, which equals the integer's on the 64-bit targets
+        // Lamellar supports. Safe element access on this array always goes through these atomic types.
         unsafe {
             match $self.orig_t {
                 NativeAtomicType::I8 => {
@@ -902,7 +937,11 @@ pub struct NativeAtomicDistIterElement<'a, T: Dist> {
     pub(crate) _marker: std::marker::PhantomData<&'a T>,
 }
 
+// SAFETY: the element is a pointer to one atomic-typed element plus a `Copy` discriminant; `T: Dist` is
+// `Send + Sync`, and every method touches `*value` only through an atomic operation, so moving it to another
+// thread is sound.
 unsafe impl<T: Dist> Send for NativeAtomicDistIterElement<'_, T> {}
+// SAFETY: as for `Send`: shared use from several threads only performs atomic operations on `*value`.
 unsafe impl<T: Dist> Sync for NativeAtomicDistIterElement<'_, T> {}
 
 impl<'a, T: Dist> NativeAtomicDistIterElement<'a, T> {
@@ -1037,6 +1076,9 @@ impl<T: Dist + 'static> DistributedIterator for NativeAtomicDistIter<T> {
         if self.cur_i < self.end_i {
             let local_i = self.cur_i;
             self.cur_i += 1;
+            // SAFETY: `local_i < end_i <= num_elems_local()` (`init` clamps the range, and iterators built outside a
+            // consumer have an empty one), so the offset stays inside this PE's local data. The `'static` element
+            // lifetime outlives the array, which only the iterator keeps alive: open finding ARR-1, not covered here.
             let value = unsafe { self.data.local_as_ptr().add(local_i) };
             Some(NativeAtomicDistIterElement {
                 value,
@@ -1080,6 +1122,9 @@ impl<T: Dist + 'static> LocalIterator for NativeAtomicLocalIter<T> {
         if self.cur_i < self.end_i {
             let local_i = self.cur_i;
             self.cur_i += 1;
+            // SAFETY: `local_i < end_i <= num_elems_local()` (`init` clamps the range, and iterators built outside a
+            // consumer have an empty one), so the offset stays inside this PE's local data. The `'static` element
+            // lifetime outlives the array, which only the iterator keeps alive: open finding ARR-1, not covered here.
             let value = unsafe { self.data.local_as_ptr().add(local_i) };
             Some(NativeAtomicDistIterElement {
                 value,
