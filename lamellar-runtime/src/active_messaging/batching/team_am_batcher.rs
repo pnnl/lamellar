@@ -651,7 +651,7 @@ impl TeamAmBatcher {
                 //     team.ser(team.num_pes(), &mut vec![]); //ensure team is serialized for am header
                 // }
                 let team_header = TeamHeader {
-                    team: team,
+                    team,
                     am_batch_cnts: am_map.len(),
                 };
                 data_slice[i..i + TEAM_HEADER_LEN].copy_from_slice(team_header.as_bytes());

@@ -423,7 +423,7 @@ impl CommAllocAtomic for ShmemAlloc {
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
         ShmemAtomicFuture {
-            op: op,
+            op,
             dst: AtomicDst::One(CommAllocAddr(remote_dst_addr)),
             spawned: false,
             scheduler: scheduler.clone(),
@@ -466,7 +466,7 @@ impl CommAllocAtomic for ShmemAlloc {
             })
             .collect();
         ShmemAtomicFuture {
-            op: op,
+            op,
             dst: AtomicDst::All(remote_dst_addrs),
             spawned: false,
             scheduler: scheduler.clone(),
@@ -574,7 +574,7 @@ impl CommAllocAtomic for OneSidedShmemAlloc {
         let remote_dst_base = self.start();
         let remote_dst_addr = remote_dst_base + offset;
         ShmemAtomicFuture {
-            op: op,
+            op,
             dst: AtomicDst::One(CommAllocAddr(remote_dst_addr)),
             spawned: false,
             scheduler: scheduler.clone(),
@@ -729,7 +729,7 @@ impl CommAllocAtomic for super::external::ShmemExternAlloc {
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
         ShmemAtomicFuture {
-            op: op,
+            op,
             dst: AtomicDst::One(CommAllocAddr(remote_dst_addr)),
             spawned: false,
             scheduler: scheduler.clone(),
@@ -772,7 +772,7 @@ impl CommAllocAtomic for super::external::ShmemExternAlloc {
             })
             .collect();
         ShmemAtomicFuture {
-            op: op,
+            op,
             dst: AtomicDst::All(remote_dst_addrs),
             spawned: false,
             scheduler: scheduler.clone(),

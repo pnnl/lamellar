@@ -221,7 +221,7 @@ impl CmdMsgBuffer {
             waiting_bufs: HashMap::new(),
             cur_buf: None,
             num_bufs: addrs.len(),
-            pe: pe,
+            pe,
         }
     }
     //#[tracing::instrument(skip_all, level = "debug")]

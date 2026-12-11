@@ -86,9 +86,9 @@ impl ShmemDistEmuComm {
                 BTreeAlloc::new("shmem_rt_mem".to_string()),
             )]),
             _init: AtomicBool::new(true),
-            num_pes: num_pes,
-            my_pe: my_pe,
-            allocator: allocator,
+            num_pes,
+            my_pe,
+            allocator,
         };
         shmem.runtime_allocs.write()[0]
             .1

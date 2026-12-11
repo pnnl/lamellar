@@ -1961,7 +1961,7 @@ impl CommAllocCollectiveScatter for ShmemAlloc {
         ShmemCollectiveScatterIntoBufferFuture {
             alloc: self.clone(),
             len,
-            result: result,
+            result,
             src_or_root_pe: src_or_root_pe.into(),
             spawned: false,
             scheduler: scheduler.clone(),
@@ -1982,7 +1982,7 @@ impl CommAllocCollectiveReduceScatter for ShmemAlloc {
     ) -> CollectiveReduceScatterOpHandle<T> {
         ShmemCollectiveReduceScatterFuture {
             alloc: self.clone(),
-            op: op,
+            op,
             index,
             len,
             result: (0..len / self.num_pes())
@@ -2005,7 +2005,7 @@ impl CommAllocCollectiveReduceScatter for ShmemAlloc {
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
         ShmemCollectiveReduceScatterIntoBufferFuture {
             alloc: self.clone(),
-            op: op,
+            op,
             index,
             len,
             result: dst,

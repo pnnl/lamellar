@@ -1399,7 +1399,7 @@ impl<T: Dist> AsyncFrom<UnsafeArray<T>> for NetworkAtomicArray<T> {
         Self::warn_if_no_nic_atomics(&array, &op_support);
         let collective_support = Self::detect_collective_support(&array);
         NetworkAtomicArray {
-            array: array,
+            array,
             orig_t: NetworkAtomicType::of::<T>(),
             op_support,
             collective_support,

@@ -1589,7 +1589,7 @@ impl<T: Dist> SubArray<T> for UnsafeArray<T> {
         // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { inner.data.mem_region.as_base::<T>() };
         UnsafeArray {
-            inner: inner,
+            inner,
             mem_region,
             atomic_support: self.atomic_support,
             collective_support: self.collective_support,

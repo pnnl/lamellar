@@ -773,8 +773,8 @@ impl ShmemAllocator {
             heap: Arc::new(ShmemHeap::new(num_pes, pe, job_id)),
             alloc_lock: Mutex::new(()),
             my_pe: pe,
-            num_pes: num_pes,
-            job_id: job_id,
+            num_pes,
+            job_id,
             allocs: Arc::new(RwLock::new(BTreeMap::new())),
         }
     }

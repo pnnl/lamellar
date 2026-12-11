@@ -831,8 +831,8 @@ impl ShmemDistEmuAllocator {
             },
             // barrier3: unsafe { base_ptr.add(std::mem::size_of::<AtomicUsize>() + std::mem::size_of::<usize>()) as *mut usize + std::mem::size_of::<usize>()*num_pes*2},
             my_pe: pe,
-            num_pes: num_pes,
-            job_id: job_id,
+            num_pes,
+            job_id,
             allocs: Arc::new(RwLock::new(vec![])),
         }
     }

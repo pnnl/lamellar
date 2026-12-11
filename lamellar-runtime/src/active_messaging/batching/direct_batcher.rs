@@ -79,7 +79,7 @@ impl DirectBatcher {
         let inner = Arc::new(DirectBatcherInner {
             pe_batch: batch,
             // team_all_batch: Mutex::new(HashMap::new()),
-            header_bytes: header_bytes,
+            header_bytes,
             stall_mark,
         });
 
@@ -584,7 +584,7 @@ impl DirectBatcher {
             AMS_EXECS.get(&am_header.am_id.get()).unwrap()(am_data_bytes, team.team.team_pe)
         };
         let req_data = ReqMetaData {
-            src: src,
+            src,
             dst: Some(team.team.world_pe),
             id: ReqId {
                 id: am_header.req_id.get() as usize,

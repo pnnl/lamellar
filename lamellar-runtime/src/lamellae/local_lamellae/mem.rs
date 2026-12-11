@@ -24,7 +24,7 @@ impl CommMem for LocalComm {
         let data_addr = data_ptr as usize;
         let alloc = Arc::new(LocalAlloc {
             ptr: data_ptr.cast::<u8>(),
-            layout: layout,
+            layout,
         });
         let mut allocs = self.allocs.lock();
         allocs.insert(data_addr, alloc.clone());

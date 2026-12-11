@@ -609,7 +609,9 @@ impl LamellarEnv for Arc<LamellarTeam> {
             .arch
             .team_pe(self.team.world_pe)
             // team creation returns a handle on every PE of the parent, members or not; check `team_pe_id()` first
-            .expect("my_pe() called on a team this PE is not a member of (check team_pe_id() first)")
+            .expect(
+                "my_pe() called on a team this PE is not a member of (check team_pe_id() first)",
+            )
     }
     fn num_pes(&self) -> usize {
         trace!(
@@ -1151,14 +1153,14 @@ impl LamellarTeamRT {
             world_pe,
             team_pe: Ok(world_pe),
             num_world_pes: num_pes,
-            num_pes: num_pes,
+            num_pes,
             team_counters,
-            world_counters: world_counters,
+            world_counters,
             id: 0,
             team_hash: 0, //easy id to look up for global
             sub_team_id_cnt: AtomicUsize::new(0),
-            barrier: barrier,
-            dropped: dropped,
+            barrier,
+            dropped,
             panic: panic.clone(),
             tid: std::thread::current().id(),
             // panic_info: Arc::new(Mutex::new(Vec::new())),
@@ -1411,7 +1413,7 @@ impl LamellarTeamRT {
                 world_pe: parent.world_pe,
                 num_world_pes: parent.num_world_pes,
                 team_pe: archrt.team_pe(parent.world_pe),
-                num_pes: num_pes,
+                num_pes,
                 team_counters,
                 world_counters: parent.world_counters.clone(),
                 id,
@@ -2075,9 +2077,9 @@ impl Darc<LamellarTeamRT> {
         let req_data = ReqMetaData {
             src: self.world_pe,
             dst: None,
-            id: id,
+            id,
             lamellae: self.lamellae.clone(),
-            world: world,
+            world,
             team: self.clone(),
             // team_addr: Darc::into_raw_team(self.clone()).addr(),
         };
@@ -2666,7 +2668,7 @@ impl Darc<LamellarTeamRT> {
             inner: req,
             am: Some((Am::Local(req_data, func), 1)),
             _phantom: PhantomData,
-            thread: thread,
+            thread,
         }
     }
 
@@ -2720,9 +2722,9 @@ impl Darc<LamellarTeamRT> {
         let req_data = ReqMetaData {
             src: self.world_pe,
             dst: Some(self.world_pe),
-            id: id,
+            id,
             lamellae: self.lamellae.clone(),
-            world: world,
+            world,
             team: self.clone(),
             // team_addr: Darc::into_raw_team(self.clone()).addr(),
         };
@@ -2740,7 +2742,7 @@ impl Darc<LamellarTeamRT> {
             inner: req,
             am: None,
             _phantom: PhantomData,
-            thread: thread,
+            thread,
         }
     }
     // /// allocate a shared memory region from the asymmetric heap

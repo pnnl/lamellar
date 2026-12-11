@@ -99,9 +99,9 @@ impl ShmemComm {
             rt_fabric,
             rt_cursor: AtomicUsize::new(total_mem),
             _init: AtomicBool::new(true),
-            num_pes: num_pes,
-            my_pe: my_pe,
-            allocator: allocator,
+            num_pes,
+            my_pe,
+            allocator,
         }
     }
 

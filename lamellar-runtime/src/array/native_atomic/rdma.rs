@@ -1230,7 +1230,7 @@ impl<T: Dist> LamellarRdmaPut<T> for NativeAtomicArray<T> {
     ) {
         drop(self.spawn_am_local_tg(NativeAtomicInitPutBufferAm {
             array: self.clone(),
-            index: index,
+            index,
             buf: buf.into(),
         }));
     }
@@ -1404,7 +1404,7 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
     ) -> ArrayRdmaGetBufferHandle<T> {
         let req = self.exec_am_local(NativeAtomicInitGetBufferAm {
             array: self.clone(),
-            index: index,
+            index,
             len: num_elems,
         });
         ArrayRdmaGetBufferHandle {
@@ -1427,7 +1427,7 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
         let req = self.exec_am_local(NativeAtomicInitGetIntoBufferAm {
             array: self.clone(),
-            index: index,
+            index,
             buf: Mutex::new(data),
         });
         ArrayRdmaGetIntoBufferHandle {

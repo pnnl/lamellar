@@ -1161,7 +1161,7 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
     ) -> ArrayRdmaPutHandle<T> {
         let am = self.exec_am_local(NetworkAtomicInitPutBufferAm {
             array: self.clone(),
-            index: index,
+            index,
             buf: buf.into(),
         });
         ArrayRdmaPutHandle {
@@ -1179,7 +1179,7 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
     ) {
         drop(self.spawn_am_local_tg(NetworkAtomicInitPutBufferAm {
             array: self.clone(),
-            index: index,
+            index,
             buf: buf.into(),
         }));
     }
@@ -1328,7 +1328,7 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
     ) -> ArrayRdmaGetBufferHandle<T> {
         let req = self.exec_am_local(NetworkAtomicInitGetBufferAm {
             array: self.clone(),
-            index: index,
+            index,
             len: num_elems,
         });
         ArrayRdmaGetBufferHandle {
@@ -1351,7 +1351,7 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
         let req = self.exec_am_local(NetworkAtomicInitGetIntoBufferAm {
             array: self.clone(),
-            index: index,
+            index,
             buf: Mutex::new(data),
         });
         ArrayRdmaGetIntoBufferHandle {

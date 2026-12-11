@@ -1080,7 +1080,7 @@ impl<T: Dist> LamellarRdmaPut<T> for LocalLockArray<T> {
     ) {
         drop(self.spawn_am_local_tg(InitPutBufferAm {
             array: self.clone(),
-            index: index,
+            index,
             buf: buf.into(),
         }));
     }
