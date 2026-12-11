@@ -1008,7 +1008,12 @@ pub(crate) struct LamellarTeamRT {
     _pin: std::marker::PhantomPinned,
 }
 
-unsafe impl Send for LamellarTeamRT {}
+// Every field is `Send + Sync`, so the team is too without a hand-written impl (there used to be an `unsafe impl
+// Send`); this keeps it that way.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<LamellarTeamRT>();
+};
 
 // A team is itself held in a `Darc`, created over the team it was split from (the parent for a sub-team). `Darc`'s
 // `LamellarEnv::my_pe`/`num_pes` report that Darc's own PE set, and a method call on a `Darc<LamellarTeamRT>` finds the trait
@@ -1129,7 +1134,9 @@ impl LamellarTeamRT {
             alloc.clone(),
         );
         trace!(target: "lamellae_debug", "dropped memory region created lamellae cnt: {:?}", Arc::strong_count(&lamellae));
-        unsafe { dropped.as_mut_slice().fill(0) };
+        // SAFETY: the region was just allocated and no other PE writes this PE's `dropped` words until it drops the
+        // world (`put_dropped`), long after the construction barriers; zero is a valid `usize`.
+        unsafe { dropped.zero_local() };
 
         // let remote_ptr_alloc = lamellae
         //     .comm()
@@ -1375,7 +1382,9 @@ impl LamellarTeamRT {
                 parent_alloc.clone(),
             );
             trace!(target: "lamellae_debug", "subteam hash_buf created lamellae cnt: {:?}", Arc::strong_count(&parent.lamellae));
-            unsafe { dropped.as_mut_slice().fill(0) };
+            // SAFETY: the region was just allocated; the other parent PEs write their hash words into it only after the
+            // `parent.barrier()` below, so nothing else accesses it yet. Zero is a valid `usize`.
+            unsafe { dropped.zero_local() };
 
             let s = Instant::now();
             parent.barrier();
@@ -1385,6 +1394,9 @@ impl LamellarTeamRT {
             trace!("subteam putting hash vals {:?}", hash);
             if let Ok(parent_world_pe) = parent.arch.team_pe(parent.world_pe) {
                 for world_pe in parent.arch.team_iter() {
+                    // SAFETY: `parent_world_pe` is this PE's index in the parent, below the region's `parent.num_pes`
+                    // words; word `parent_world_pe` of every PE's region is written only by this PE, and the owners
+                    // only read it, atomically (`check_hash_vals`).
                     unsafe {
                         dropped
                             .put(world_pe, parent_world_pe, hash as usize)
@@ -1434,9 +1446,10 @@ impl LamellarTeamRT {
                 _pin: PhantomPinned,
             };
             trace!(target: "lamellae_debug", "subteam RT team created lamellae cnt: {:?}", Arc::strong_count(&parent.lamellae));
-            unsafe {
-                team.dropped.as_mut_slice().fill(0);
-            }
+            // SAFETY: every parent PE finished its hash puts (`.block()`) and its `check_hash_vals` before the barrier
+            // above, and no PE writes the `dropped` words again before the team-wide barrier in the team's drop
+            // (`put_dropped` follows it). Zero is a valid `usize`.
+            unsafe { team.dropped.zero_local() };
             // let team = Arc::pin(team);
             // unsafe {
             //     let pinned_team = Pin::into_inner_unchecked(team.clone()).clone();
@@ -1575,6 +1588,9 @@ impl LamellarTeamRT {
                 // temp_slice[my_index] = 1;
                 for world_pe in self.arch.team_iter() {
                     // if world_pe != self.world_pe {
+                    // SAFETY: `my_index` is this PE's index in the parent, below the region's `parent.num_pes` words;
+                    // only this PE writes that word on every PE, and the owners only read it atomically
+                    // (`drop_barrier`).
                     unsafe {
                         let _ = self.dropped.put_unmanaged(world_pe, my_index, 1usize);
                     }
@@ -1589,6 +1605,8 @@ impl LamellarTeamRT {
                 // temp_slice[self.world_pe] = 1;
                 for world_pe in self.arch.team_iter() {
                     // if world_pe != self.world_pe {
+                    // SAFETY: the world region has one word per world PE, so `self.world_pe` is in range; only this PE
+                    // writes that word on every PE, and the owners only read it atomically (`drop_barrier`).
                     unsafe {
                         let _ = self.dropped.put_unmanaged(world_pe, self.world_pe, 1usize);
                     }
@@ -1985,6 +2003,8 @@ impl Darc<LamellarTeamRT> {
         let req_ptr = Arc::into_raw(req_result);
         for _ in 0..(self.num_pes - 1) {
             // -1 because of the arc we turned into raw
+            // SAFETY: `req_ptr` came from `Arc::into_raw` just above, and the count that call handed over keeps the
+            // allocation alive here.
             unsafe { Arc::increment_strong_count(req_ptr) } //each pe will return a result (which we turn back into an arc)
         }
         // println!("strong count recv: {:?} ",Arc::strong_count(&req));
@@ -2057,6 +2077,8 @@ impl Darc<LamellarTeamRT> {
         let req_ptr = Arc::into_raw(req_result);
         for _ in 0..(self.num_pes - 1) {
             // -1 because of the arc we turned into raw
+            // SAFETY: `req_ptr` came from `Arc::into_raw` just above, and the count that call handed over keeps the
+            // allocation alive here.
             unsafe { Arc::increment_strong_count(req_ptr) } //each pe will return a result (which we turn back into an arc)
         }
         // println!("strong count recv: {:?} ",Arc::strong_count(&req));
@@ -2133,6 +2155,8 @@ impl Darc<LamellarTeamRT> {
         let req_ptr = Arc::into_raw(req_result);
         for _ in 0..(self.num_pes - 1) {
             // -1 because of the arc we turned into raw
+            // SAFETY: `req_ptr` came from `Arc::into_raw` just above, and the count that call handed over keeps the
+            // allocation alive here.
             unsafe { Arc::increment_strong_count(req_ptr) } //each pe will return a result (which we turn back into an arc)
         }
         // println!("strong count recv: {:?} ",Arc::strong_count(&req));
@@ -2427,6 +2451,8 @@ impl Darc<LamellarTeamRT> {
         let req_ptr = Arc::into_raw(req_result);
         for _ in 0..(self.num_pes - 1) {
             // -1 because of the arc we turned into raw
+            // SAFETY: `req_ptr` came from `Arc::into_raw` just above, and the count that call handed over keeps the
+            // allocation alive here.
             unsafe { Arc::increment_strong_count(req_ptr) } //each pe will return a result (which we turn back into an arc)
         }
         let id = ReqId {

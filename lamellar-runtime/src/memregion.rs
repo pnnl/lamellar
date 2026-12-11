@@ -1924,6 +1924,23 @@ impl<T: Remote> MemoryRegion<T> {
         word.load(order)
     }
 
+    /// Sets every byte of the local allocation to zero, through the raw address (no `&mut [T]` over the region is
+    /// formed). No-op for a remote region.
+    ///
+    /// # Safety
+    /// Nothing else (local code or a remote PE's RDMA/atomic) may read or write the region while this runs, and
+    /// all-zero bytes must be a valid `T`.
+    pub(crate) unsafe fn zero_local(&self) {
+        if self.mode == Mode::Remote {
+            return;
+        }
+        // SAFETY: `as_mut_ptr` only casts the allocation's address; nothing is dereferenced here.
+        let base = unsafe { self.alloc.as_mut_ptr::<u8>() };
+        // SAFETY: a non-remote region's allocation is local and valid for `num_bytes()` bytes; the caller excludes
+        // every other access while it is written and guarantees zero bytes are a valid `T`.
+        unsafe { std::ptr::write_bytes(base, 0, self.alloc.num_bytes()) };
+    }
+
     //#[tracing::instrument(skip_all, level = "debug")]
     ///
     /// # Safety
