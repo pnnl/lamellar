@@ -29,8 +29,7 @@ impl CommMem for ShmemComm {
         let inner_alloc = match alloc_type {
             AllocationType::Sub(pes) => {
                 if pes.contains(&self.my_pe) {
-                    let ret = unsafe { self.allocator.alloc(size, align, &pes) };
-                    ret
+                    unsafe { self.allocator.alloc(size, align, &pes) }
                 } else {
                     return Err(AllocError::IdError(self.my_pe));
                 }

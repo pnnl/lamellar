@@ -399,8 +399,8 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
                 let typed = unsafe { mem_region.clone().to_base::<R>() };
                 // SAFETY: the owning PE wrote the results before its AM replied (the reply produced `mem_region`), nothing writes
                 // the region afterwards, and the read stays inside it; `mem_region` is kept alive until the read completes.
-                let data = unsafe { typed.get(0).block() };
-                data
+
+                unsafe { typed.get(0).block() }
             }
             FetchOpState::Rdma(op_handle, mem_region) => {
                 let data = op_handle.block();
@@ -421,8 +421,8 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
                 let typed = unsafe { mem_region.clone().to_base::<R>() };
                 // SAFETY: the owning PE wrote the results before its AM replied (the reply produced `mem_region`), nothing writes
                 // the region afterwards, and the read stays inside it; `mem_region` is kept alive until the read completes.
-                let data = unsafe { typed.get(0).block() };
-                data
+
+                unsafe { typed.get(0).block() }
             }
         }
     }

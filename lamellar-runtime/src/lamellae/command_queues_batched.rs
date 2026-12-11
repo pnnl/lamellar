@@ -1249,8 +1249,8 @@ impl InnerCQ {
         lamellae: &Arc<Lamellae>,
     ) -> Vec<CmdMsg> {
         // trace!("getting cmd buf from {}", src);
-        let data = self.get_data(src, cmd, msg_id, lamellae).await;
-        data
+
+        self.get_data(src, cmd, msg_id, lamellae).await
     }
 }
 

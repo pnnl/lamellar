@@ -381,7 +381,8 @@ impl<T: Dist + 'static, A: LamellarArray<T>> OneSidedIter<T, A> {
         //             .expect("ptr is non null"),
         //     )
         // };
-        let iter = OneSidedIter {
+
+        OneSidedIter {
             array: array.clone(),
             // buf_0: LamellarBuffer::<T, Vec<T>>::from_vec(vec![Default::default(); buf_size]),
             buf_size,
@@ -389,9 +390,7 @@ impl<T: Dist + 'static, A: LamellarArray<T>> OneSidedIter<T, A> {
             buf_index: 0,
             // ptr: ptr,
             state: State::Finished,
-        };
-
-        iter
+        }
     }
 }
 

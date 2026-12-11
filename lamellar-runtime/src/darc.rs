@@ -1198,11 +1198,10 @@ impl<T> Darc<T> {
             .weak_local_cnt
             .fetch_add(1, Ordering::SeqCst);
 
-        let weak = WeakDarc {
+        WeakDarc {
             inner: the_darc.inner.clone(),
             src_pe: the_darc.src_pe,
-        };
-        weak
+        }
     }
 
     pub(crate) fn darc_addr(&self) -> usize {
@@ -2185,12 +2184,12 @@ impl<T> From<__NetworkDarc> for Darc<T> {
             inner.local_cnt.fetch_add(1, Ordering::SeqCst);
             let id = inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
             trace!(target:"darc_clone","darc from network darc id: {} {:?}", id, inner.as_ref());
-            let darc = Darc {
+
+            Darc {
                 inner,
                 src_pe: ndarc.orig_team_pe,
                 id,
-            };
-            darc
+            }
         } else {
             println!(
                 "ndarc: 0x{:x} {:?} {:?} {:?} ",

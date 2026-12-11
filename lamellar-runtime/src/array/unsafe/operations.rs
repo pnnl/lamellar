@@ -401,7 +401,8 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         // if self.inner.data.team.my_pe() == 0 {
         //     println!("max_local_size: {:?} index_size: {:?}", max_local_size, index_size);
         // }
-        let res = if v_len == 1 && i_len == 1 {
+
+        if v_len == 1 && i_len == 1 {
             //one to one
             self.single_val_single_index::<()>(
                 byte_array.clone(),
@@ -444,8 +445,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         } else {
             //no vals no indices
             VecDeque::new()
-        };
-        res
+        }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -735,8 +735,8 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                 scheduler.exec_task();
             }
         });
-        let res = std::mem::take(&mut *results.lock());
-        res
+
+        std::mem::take(&mut *results.lock())
     }
 
     // in general this type of operation will likely incur terrible cache performance, the obvious optimization is to apply the updates locally then send it over,
@@ -818,8 +818,8 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                 scheduler.exec_task();
             }
         });
-        let res = std::mem::take(&mut *results.lock());
-        res
+
+        std::mem::take(&mut *results.lock())
     }
 
     fn multi_val_multi_index<R: AmDist>(
@@ -941,8 +941,8 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                 scheduler.exec_task();
             }
         });
-        let res = std::mem::take(&mut *results.lock());
-        res
+
+        std::mem::take(&mut *results.lock())
     }
 
     fn single_val_single_index<R: AmDist>(

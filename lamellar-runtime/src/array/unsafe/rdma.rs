@@ -1271,8 +1271,8 @@ impl<T: Dist> UnsafeArray<T> {
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
             // SAFETY: the checked global-index mapping identifies this region element; the caller
             // excludes source writes and the lower blocking operation completes its receive.
-            let res = unsafe { self.mem_region.blocking_get(self.world_pe(pe), offset) };
-            res
+
+            unsafe { self.mem_region.blocking_get(self.world_pe(pe), offset) }
         } else {
             panic!("index out of bounds in LamellarArray put");
         }

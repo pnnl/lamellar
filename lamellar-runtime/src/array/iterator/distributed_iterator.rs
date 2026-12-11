@@ -1092,8 +1092,6 @@ impl<T: Dist + 'static, A: LamellarArray<T> + SyncSend + DistIteratorLauncher + 
     IndexedDistributedIterator for DistIterMut<'static, T, A>
 {
     fn iterator_index(&self, index: usize) -> Option<usize> {
-        let g_index = self.data.subarray_index_from_local(index, 1);
-
-        g_index
+        self.data.subarray_index_from_local(index, 1)
     }
 }

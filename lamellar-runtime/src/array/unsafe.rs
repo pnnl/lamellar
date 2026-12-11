@@ -2142,13 +2142,10 @@ impl UnsafeArrayInner {
                     };
                     Some((pe, offset))
                 }
-                Distribution::Cyclic => {
-                    let res = Some((
-                        global_index % self.data.num_pes,
-                        global_index / self.data.num_pes,
-                    ));
-                    res
-                }
+                Distribution::Cyclic => Some((
+                    global_index % self.data.num_pes,
+                    global_index / self.data.num_pes,
+                )),
             }
         } else {
             None

@@ -69,7 +69,8 @@ impl LamellarArchEnum {
     {
         assert!(arch.num_pes() > 0);
         let any_arch = &arch as &dyn std::any::Any;
-        let arch_enum = if let Some(strided) = any_arch.downcast_ref::<StridedArch>() {
+
+        if let Some(strided) = any_arch.downcast_ref::<StridedArch>() {
             LamellarArchEnum::StridedArch(*strided)
         } else if let Some(blocked) = any_arch.downcast_ref::<BlockedArch>() {
             LamellarArchEnum::BlockedArch(*blocked)
@@ -77,8 +78,7 @@ impl LamellarArchEnum {
             LamellarArchEnum::GlobalArch(*global)
         } else {
             LamellarArchEnum::Dynamic(Arc::new(arch))
-        };
-        arch_enum
+        }
     }
 }
 // It might be worth using the enum_dispatch crate for this?
