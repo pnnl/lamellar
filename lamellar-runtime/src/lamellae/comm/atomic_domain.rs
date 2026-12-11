@@ -57,60 +57,81 @@ unsafe fn load<F: Copy>(lib: *mut c_void, name: &CStr) -> Option<F> {
 /// The atomic capability of every RDMA device on this node, or `None` if libibverbs cannot be loaded. An empty list means
 /// the library loaded and found no device.
 fn probe_devices() -> Option<Vec<(String, IbAtomicCap)>> {
-    // SAFETY: `dlopen`/`dlsym` are given valid NUL-terminated names, every symbol is bound to the signature documented in
-    // rdma-core's verbs.h, the device list and each context are released before returning, and the attribute buffer is
-    // larger than `struct ibv_device_attr` and zero-initialised, so `ibv_query_device` writes inside it and the read at
-    // `ATOMIC_CAP_OFFSET` is in bounds.
-    unsafe {
-        let lib = libc::dlopen(
+    // SAFETY: the name is a NUL-terminated literal; the handle is kept for the life of the process (never closed).
+    let lib = unsafe {
+        libc::dlopen(
             c"libibverbs.so.1".as_ptr(),
             libc::RTLD_NOW | libc::RTLD_LOCAL,
-        );
-        if lib.is_null() {
-            return None;
-        }
-        let get_list = load::<GetDeviceList>(lib, c"ibv_get_device_list")?;
-        let free_list = load::<FreeDeviceList>(lib, c"ibv_free_device_list")?;
-        let name_of = load::<GetDeviceName>(lib, c"ibv_get_device_name")?;
-        let open = load::<OpenDevice>(lib, c"ibv_open_device")?;
-        let close = load::<CloseDevice>(lib, c"ibv_close_device")?;
-        let query = load::<QueryDevice>(lib, c"ibv_query_device")?;
-
-        let mut count: c_int = 0;
-        let list = get_list(&raw mut count);
-        if list.is_null() {
-            return Some(Vec::new());
-        }
-        let mut devices = Vec::new();
-        for i in 0..count.max(0) as usize {
-            let device = *list.add(i);
-            let ctx = open(device);
-            if ctx.is_null() {
-                continue;
-            }
-            let mut attr = [0u64; ATTR_BUFFER_BYTES / 8];
-            if query(ctx, attr.as_mut_ptr().cast()) == 0 {
-                let raw = attr
-                    .as_ptr()
-                    .cast::<u8>()
-                    .add(ATOMIC_CAP_OFFSET)
-                    .cast::<i32>()
-                    .read_unaligned();
-                let cap = match raw {
-                    1 => IbAtomicCap::Hca,
-                    2 => IbAtomicCap::Glob,
-                    _ => IbAtomicCap::None,
-                };
-                let name = CStr::from_ptr(name_of(device))
-                    .to_string_lossy()
-                    .into_owned();
-                devices.push((name, cap));
-            }
-            close(ctx);
-        }
-        free_list(list);
-        Some(devices)
+        )
+    };
+    if lib.is_null() {
+        return None;
     }
+    // SAFETY: `lib` is a `dlopen` handle and each type below is the symbol's signature in rdma-core's verbs.h.
+    let get_list = unsafe { load::<GetDeviceList>(lib, c"ibv_get_device_list") }?;
+    // SAFETY: as above.
+    let free_list = unsafe { load::<FreeDeviceList>(lib, c"ibv_free_device_list") }?;
+    // SAFETY: as above.
+    let name_of = unsafe { load::<GetDeviceName>(lib, c"ibv_get_device_name") }?;
+    // SAFETY: as above.
+    let open = unsafe { load::<OpenDevice>(lib, c"ibv_open_device") }?;
+    // SAFETY: as above.
+    let close = unsafe { load::<CloseDevice>(lib, c"ibv_close_device") }?;
+    // SAFETY: as above.
+    let query = unsafe { load::<QueryDevice>(lib, c"ibv_query_device") }?;
+
+    let mut count: c_int = 0;
+    // SAFETY: `count` is a valid out-pointer; the list is freed below.
+    let list = unsafe { get_list(&raw mut count) };
+    if list.is_null() {
+        return Some(Vec::new());
+    }
+    let mut devices = Vec::new();
+    for i in 0..count.max(0) as usize {
+        // SAFETY: the list holds `count` device pointers (`i < count`) and stays valid until `free_list`.
+        let slot = unsafe { list.add(i) };
+        // SAFETY: as above.
+        let device = unsafe { *slot };
+        // SAFETY: `device` comes from the live list; the context is closed below.
+        let ctx = unsafe { open(device) };
+        if ctx.is_null() {
+            continue;
+        }
+        let mut attr = [0u64; ATTR_BUFFER_BYTES / 8];
+        // SAFETY: `ctx` is an open context and the zeroed buffer is larger than `struct ibv_device_attr`, so the
+        // query writes inside it.
+        if unsafe { query(ctx, attr.as_mut_ptr().cast()) } == 0 {
+            const { assert!(ATOMIC_CAP_OFFSET + 4 <= ATTR_BUFFER_BYTES) };
+            let bytes = &bytemuck_free_bytes(&attr)[ATOMIC_CAP_OFFSET..ATOMIC_CAP_OFFSET + 4];
+            let raw = i32::from_ne_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            let cap = match raw {
+                1 => IbAtomicCap::Hca,
+                2 => IbAtomicCap::Glob,
+                _ => IbAtomicCap::None,
+            };
+            // SAFETY: `device` is from the live list.
+            let name_ptr = unsafe { name_of(device) };
+            let name = if name_ptr.is_null() {
+                format!("device{i}")
+            } else {
+                // SAFETY: non-null names from `ibv_get_device_name` are NUL-terminated and live with the list.
+                unsafe { CStr::from_ptr(name_ptr) }
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            devices.push((name, cap));
+        }
+        // SAFETY: `ctx` was opened above and is not used again.
+        unsafe { close(ctx) };
+    }
+    // SAFETY: `list` came from `get_list` and no device pointer from it is used after this.
+    unsafe { free_list(list) };
+    Some(devices)
+}
+
+/// The bytes of a `u64` buffer, without `unsafe` (native byte order, as the C struct is laid out).
+fn bytemuck_free_bytes(words: &[u64]) -> Vec<u8> {
+    words.iter().flat_map(|w| w.to_ne_bytes()).collect()
 }
 
 /// The devices of this node, probed once per process.

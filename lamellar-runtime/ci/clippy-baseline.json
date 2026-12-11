@@ -185,7 +185,7 @@
  "clippy::undocumented_unsafe_blocks|src/barrier": 2,
  "clippy::undocumented_unsafe_blocks|src/darc": 14,
  "clippy::undocumented_unsafe_blocks|src/lamellae": 2,
- "clippy::undocumented_unsafe_blocks|src/lamellae/comm": 11,
+ "clippy::undocumented_unsafe_blocks|src/lamellae/comm": 3,
  "clippy::undocumented_unsafe_blocks|src/lamellae/command_queues": 8,
  "clippy::undocumented_unsafe_blocks|src/lamellae/command_queues_batched": 10,
  "clippy::undocumented_unsafe_blocks|src/lamellae/command_queues_get_eager": 10,

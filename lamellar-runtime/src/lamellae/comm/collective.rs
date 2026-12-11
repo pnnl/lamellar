@@ -2012,6 +2012,9 @@ pub(crate) fn reduce_scatter_dst<T>(result: &mut [T], len: usize, num_pes: usize
     feature = "enable-libfabric-basic",
     feature = "enable-libfabric"
 ))]
+///
+/// The padding elements are all-zero bytes, so `T` must be a type for which that is a valid value; the callers only
+/// use it for the numeric types `rust_type_to_fi_type` admits.
 pub(crate) fn broadcast_padded<T, R>(
     buf: &mut [T],
     ranks: usize,
@@ -2026,13 +2029,18 @@ pub(crate) fn broadcast_padded<T, R>(
         let mut padded: Vec<std::mem::MaybeUninit<T>> = (0..padded_len)
             .map(|_| std::mem::MaybeUninit::<T>::zeroed())
             .collect();
+        // SAFETY: `padded` holds `padded_len >= len` elements, `buf` is a live slice of `len`, and a fresh `Vec`
+        // cannot overlap it; `MaybeUninit<T>` has the layout of `T`.
         unsafe {
             std::ptr::copy_nonoverlapping(buf.as_ptr(), padded.as_mut_ptr().cast::<T>(), len);
         }
+        // SAFETY: the first `len` elements are copies of valid `T`s and the rest are zero bytes, valid for the numeric
+        // types this is used with (see the doc comment); `padded` outlives the slice and is not otherwise accessed.
         let padded_slice =
             unsafe { std::slice::from_raw_parts_mut(padded.as_mut_ptr().cast::<T>(), padded_len) };
         let result = post(padded_slice, true);
         if !is_root {
+            // SAFETY: as above: `padded` holds at least `len` initialized elements and does not overlap `buf`.
             unsafe {
                 std::ptr::copy_nonoverlapping(padded.as_ptr().cast::<T>(), buf.as_mut_ptr(), len);
             }
@@ -2137,7 +2145,10 @@ pub(crate) fn local_reduce<T: crate::Remote>(op: &ReduceOp, acc: &mut [T], src: 
     macro_rules! int {
         ($t:ty) => {{
             let acc =
+                // SAFETY: the macro is only expanded under a `TypeId` check that `T` is `$t`, so this reborrows `acc`
+                // at its own type.
                 unsafe { std::slice::from_raw_parts_mut(acc.as_mut_ptr().cast::<$t>(), acc.len()) };
+            // SAFETY: as above, for `src`.
             let src = unsafe { std::slice::from_raw_parts(src.as_ptr().cast::<$t>(), src.len()) };
             let it = acc.iter_mut().zip(src.iter());
             match op {
@@ -2155,7 +2166,10 @@ pub(crate) fn local_reduce<T: crate::Remote>(op: &ReduceOp, acc: &mut [T], src: 
     macro_rules! float {
         ($t:ty) => {{
             let acc =
+                // SAFETY: the macro is only expanded under a `TypeId` check that `T` is `$t`, so this reborrows `acc`
+                // at its own type.
                 unsafe { std::slice::from_raw_parts_mut(acc.as_mut_ptr().cast::<$t>(), acc.len()) };
+            // SAFETY: as above, for `src`.
             let src = unsafe { std::slice::from_raw_parts(src.as_ptr().cast::<$t>(), src.len()) };
             let it = acc.iter_mut().zip(src.iter());
             match op {

@@ -55,7 +55,10 @@ pub(crate) struct RawBlock {
     pub(crate) token: usize,
 }
 
+// SAFETY: a `RawBlock` is a plain description (address, length, token) of registered memory owned by the backing for
+// the life of the process; the pool hands each block to one user at a time, so it may move between threads.
 unsafe impl Send for RawBlock {}
+// SAFETY: `&RawBlock` only exposes the copyable fields; dereferencing `ptr` is the holder's (unsafe) business.
 unsafe impl Sync for RawBlock {}
 
 /// Where a backend's staging memory comes from.

@@ -38,9 +38,17 @@ pub(crate) struct CommSlice<T> {
 
 impl<T> CommSlice<T> {
     pub(crate) fn as_slice(&self) -> &[T] {
+        // SAFETY: every `CommSlice` producer guarantees the memory holds `len` valid `T`s, aligned and alive while the slice
+        // (or a clone) exists (the type invariants above). Reading a get destination while a transfer
+        // into it is in flight is excluded by the third invariant, not by this fn (BE-SLICE1).
         unsafe { std::slice::from_raw_parts(self.as_ptr(), self.len()) }
     }
+    /// # Safety
+    /// No other reference to the memory may be live while the returned slice is, and no transfer may be in flight
+    /// on it.
     pub(crate) unsafe fn as_mut_slice(&mut self) -> &mut [T] {
+        // SAFETY: every `CommSlice` producer guarantees the memory holds `len` valid `T`s, aligned and alive while the slice
+        // (or a clone) exists (the type invariants above). The caller guarantees exclusivity.
         unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.len()) }
     }
     pub(crate) unsafe fn as_casted_slice<R>(&self) -> Option<&[R]> {
@@ -405,12 +413,17 @@ impl<T> CommAllocRdma for CommSlice<T> {
 impl<T> std::ops::Deref for CommSlice<T> {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
+        // SAFETY: every `CommSlice` producer guarantees the memory holds `len` valid `T`s, aligned and alive while the slice
+        // (or a clone) exists (the type invariants above). As for `as_slice` (BE-SLICE1).
         unsafe { std::slice::from_raw_parts(self.as_ptr(), self.len()) }
     }
 }
 
 impl<T> std::ops::DerefMut for CommSlice<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: every `CommSlice` producer guarantees the memory holds `len` valid `T`s, aligned and alive while the slice
+        // (or a clone) exists (the type invariants above). Exclusivity rests on `&mut self`
+        // only as far as no clone or sub-slice aliases it, which this safe impl does not check (BE-SLICE1).
         unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.len()) }
     }
 }
