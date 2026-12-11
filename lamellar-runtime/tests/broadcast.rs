@@ -72,7 +72,8 @@ macro_rules! create_sum_all_tests {
 create_sum_all_tests!(
     (AtomicArray, GlobalLockArray),
     ("Block", "Cyclic"),
-    (u8),
+    // u128 takes the GenericAtomicArray path, u8 the NativeAtomicArray one
+    (u8, u128),
     (2, 4),
     (4, 20, 128)
 );

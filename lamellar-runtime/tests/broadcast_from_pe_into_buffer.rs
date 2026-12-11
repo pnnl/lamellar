@@ -70,7 +70,8 @@ macro_rules! create_broadcast_from_pe_into_buffer_tests {
 create_broadcast_from_pe_into_buffer_tests!(
     (AtomicArray, GlobalLockArray),
     ("Block", "Cyclic"),
-    (u8),
+    // u128 takes the GenericAtomicArray path, u8 the NativeAtomicArray one
+    (u8, u128),
     (2, 4),
     (4, 20, 128)
 );
