@@ -98,7 +98,6 @@ pub trait AccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     fn store<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
             .initiate_op(val, index, ArrayOpCmd::Store, self.as_lamellar_byte_array())
-            .into()
     }
 
     /// Equivalent to calling [`Self::store`] and immediately blocking the calling thread until the operation completes.
@@ -340,7 +339,6 @@ pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     unsafe fn store<'a>(&self, index: usize, val: T) -> ArrayOpHandle<T> {
         self.inner_array()
             .initiate_op(val, index, ArrayOpCmd::Store, self.as_lamellar_byte_array())
-            .into()
     }
 
     /// Equivalent to calling [`Self::store`] (unsafe) and immediately blocking the calling thread until the operation completes.

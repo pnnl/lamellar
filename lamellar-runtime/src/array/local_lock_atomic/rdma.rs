@@ -1253,7 +1253,7 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
         _: Sealed,
     ) -> ArrayRdmaGetBufferHandle<T> {
         let req = self.exec_am_local(LocalLockInitGetBufferAm {
-            array: self.sub_array(index..index + num_elems).clone().into(),
+            array: self.sub_array(index..index + num_elems).clone(),
             // index: index,
             // len: num_elems,
         });
@@ -1276,7 +1276,7 @@ impl<T: Dist> LamellarRdmaGet<T> for LocalLockArray<T> {
         _: Sealed,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
         let req = self.exec_am_local(LocalLockInitGetIntoBufferAm {
-            array: self.sub_array(index..index + data.len()).clone().into(),
+            array: self.sub_array(index..index + data.len()).clone(),
             // index: index,
             buf: Mutex::new(data),
         });
@@ -1471,12 +1471,7 @@ impl<T: Dist + 'static> LamellarAm for LocalLockInitGetBufferAm<T> {
         let buf =
             unsafe { lamellar::team.alloc_one_sided_mem_region_uninit::<T>(self.array.len()) };
         let mut bufs = vec![];
-        for pe in self
-            .array
-            .array
-            .pes_for_range(0, self.array.len())
-            .into_iter()
-        {
+        for pe in self.array.array.pes_for_range(0, self.array.len()) {
             let len = self.array.array.inner.num_elems_pe(pe);
             let temp_buf = buf.sub_region(cur_index..cur_index + len);
 
@@ -1576,7 +1571,7 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm for LocalLockInitGetI
     async fn exec(self) {
         let mut reqs = vec![];
         let mut buf = self.buf.lock().split_off(0);
-        for pe in self.array.array.pes_for_range(0, buf.len()).into_iter() {
+        for pe in self.array.array.pes_for_range(0, buf.len()) {
             // println!("pe {:?}",pe);
             let remote_am = LocalLockRemoteGetIntoBufferAm {
                 array: self.array.clone().into(),
@@ -1769,12 +1764,7 @@ impl<T: Dist + 'static> LamellarAm for InitPutBufferAm<T> {
         match self.array.array.inner.distribution {
             Distribution::Block => {
                 let mut cur_index = 0;
-                for pe in self
-                    .array
-                    .array
-                    .pes_for_range(self.index, self.buf.len())
-                    .into_iter()
-                {
+                for pe in self.array.array.pes_for_range(self.index, self.buf.len()) {
                     if let Some(len) = self.array.array.num_elements_on_pe_for_range(
                         pe,
                         self.index,
@@ -1799,12 +1789,7 @@ impl<T: Dist + 'static> LamellarAm for InitPutBufferAm<T> {
                 let num_pes = ArrayExecAm::team_rt(&self.array).num_pes();
                 let mut pe_u8_vecs: HashMap<usize, Vec<u8>> = HashMap::new();
                 let buf_slice = self.buf.as_slice();
-                for pe in self
-                    .array
-                    .array
-                    .pes_for_range(self.index, self.buf.len())
-                    .into_iter()
-                {
+                for pe in self.array.array.pes_for_range(self.index, self.buf.len()) {
                     if let Some(len) = self.array.array.num_elements_on_pe_for_range(
                         pe,
                         self.index,

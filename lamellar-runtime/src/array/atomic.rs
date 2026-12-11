@@ -791,8 +791,8 @@ impl<T: Dist> SubArray<T> for AtomicArray<T> {
     }
     fn global_index(&self, sub_index: usize) -> usize {
         match self {
-            AtomicArray::NativeAtomicArray(array) => array.global_index(sub_index).into(),
-            AtomicArray::GenericAtomicArray(array) => array.global_index(sub_index).into(),
+            AtomicArray::NativeAtomicArray(array) => array.global_index(sub_index),
+            AtomicArray::GenericAtomicArray(array) => array.global_index(sub_index),
         }
     }
 }

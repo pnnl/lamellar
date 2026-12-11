@@ -2240,7 +2240,6 @@ impl Darc<LamellarTeamRT> {
             am: Some((Am::Remote(req_data, func), 1)),
             _phantom: PhantomData,
         }
-        .into()
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -2310,7 +2309,6 @@ impl Darc<LamellarTeamRT> {
             am: None,
             _phantom: PhantomData,
         }
-        .into()
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -2526,7 +2524,6 @@ impl Darc<LamellarTeamRT> {
             am: Some((Am::Remote(req_data, am), 1)),
             _phantom: PhantomData,
         }
-        .into()
     }
 
     #[expect(dead_code)]
@@ -2594,7 +2591,6 @@ impl Darc<LamellarTeamRT> {
             am: None,
             _phantom: PhantomData,
         }
-        .into()
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]

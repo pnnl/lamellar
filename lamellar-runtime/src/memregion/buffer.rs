@@ -246,8 +246,7 @@ impl<T: Remote> LamellarBuffer<T, SharedMemoryRegion<T>> {
         let len = mem_region.len();
         let lamellae = mem_region.lamellae();
         LamellarBuffer {
-            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(mem_region))).into())
-                .unwrap(),
+            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(mem_region)))).unwrap(),
             range: 0..len,
             lamellae,
             _phantom: PhantomData,
@@ -294,8 +293,7 @@ impl<T: Remote> LamellarBuffer<T, OneSidedMemoryRegion<T>> {
         let len = mem_region.len();
         let lamellae = mem_region.lamellae();
         LamellarBuffer {
-            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(mem_region))).into())
-                .unwrap(),
+            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(mem_region)))).unwrap(),
             range: 0..len,
             lamellae,
             _phantom: PhantomData,
@@ -329,9 +327,9 @@ impl<T: Remote> LamellarBuffer<T, UnregisteredSlice<T>> {
             _phantom: PhantomData,
         };
         LamellarBuffer {
-            data: NonNull::new(
-                Box::into_raw(Box::new(BufferInner::new(UnregisteredSlice(slice)))).into(),
-            )
+            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(
+                UnregisteredSlice(slice),
+            ))))
             .unwrap(),
             range: 0..len,
             lamellae,
@@ -351,8 +349,7 @@ impl<T: Remote> LamellarBuffer<T, CommSlice<T>> {
         let len = comm_slice.len();
         trace!(target: "lamellae_debug", "creating LamellarBuffer from CommSlice with len {:?} lamellae cnt: {:?}", len, Arc::strong_count(&lamellae));
         LamellarBuffer {
-            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(comm_slice))).into())
-                .unwrap(),
+            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(comm_slice)))).unwrap(),
             range: 0..len,
             lamellae,
             _phantom: PhantomData,
@@ -395,7 +392,7 @@ impl<T: Remote> LamellarBuffer<T, Vec<T>> {
         let len = vec.len();
         let lamellae = team.into().team.lamellae.clone();
         LamellarBuffer {
-            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(vec))).into()).unwrap(),
+            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(vec)))).unwrap(),
             range: 0..len,
             lamellae,
             _phantom: PhantomData,
@@ -405,7 +402,7 @@ impl<T: Remote> LamellarBuffer<T, Vec<T>> {
         let len = vec.len();
         trace!(target: "lamellae_debug", "creating LamellarBuffer from Vec with len {:?} lamellae cnt: {:?}", len, Arc::strong_count(&lamellae));
         LamellarBuffer {
-            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(vec))).into()).unwrap(),
+            data: NonNull::new(Box::into_raw(Box::new(BufferInner::new(vec)))).unwrap(),
             range: 0..len,
             lamellae,
             _phantom: PhantomData,

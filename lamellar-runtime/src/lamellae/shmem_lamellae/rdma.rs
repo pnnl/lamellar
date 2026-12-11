@@ -344,7 +344,7 @@ impl CommAllocRdma for ShmemAlloc {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         ShmemFuture {
-            op: Op::Put(src.into(), CommAllocAddr(self.pe_base_offset(pe) + offset)),
+            op: Op::Put(src, CommAllocAddr(self.pe_base_offset(pe) + offset)),
             spawned: false,
             scheduler: scheduler.clone(),
         }
@@ -647,7 +647,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         ShmemFuture {
-            op: Op::Put(src.into(), CommAllocAddr(self.start() + offset)),
+            op: Op::Put(src, CommAllocAddr(self.start() + offset)),
             spawned: false,
             scheduler: scheduler.clone(),
         }
@@ -947,7 +947,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         ShmemFuture {
-            op: Op::Put(src.into(), CommAllocAddr(self.pe_base_offset(pe) + offset)),
+            op: Op::Put(src, CommAllocAddr(self.pe_base_offset(pe) + offset)),
             spawned: false,
             scheduler: scheduler.clone(),
         }

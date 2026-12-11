@@ -326,7 +326,7 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         ShmemDistEmuFuture {
-            op: Op::Put(src.into(), CommAllocAddr(self.pe_base_offset(pe) + offset)),
+            op: Op::Put(src, CommAllocAddr(self.pe_base_offset(pe) + offset)),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -633,7 +633,7 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         ShmemDistEmuFuture {
-            op: Op::Put(src.into(), CommAllocAddr(self.start() + offset)),
+            op: Op::Put(src, CommAllocAddr(self.start() + offset)),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,

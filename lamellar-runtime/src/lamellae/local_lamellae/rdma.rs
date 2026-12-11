@@ -295,7 +295,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         LocalFuture {
             alloc: self.clone(),
             index: offset, //no need to go to bytes since local lamellae, we can reason in number of T
-            op: AllocOp::Put(src.into()),
+            op: AllocOp::Put(src),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,

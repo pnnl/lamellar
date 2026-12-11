@@ -1636,7 +1636,7 @@ pub trait ActiveMessaging {
         <I as IntoIterator>::Item: Future + Send,
         <<I as IntoIterator>::Item as Future>::Output: Send,
     {
-        join_all(iter.into_iter())
+        join_all(iter)
     }
 
     #[doc(alias("One-sided", "onesided"))]

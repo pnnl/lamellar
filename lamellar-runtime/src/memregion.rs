@@ -1034,11 +1034,9 @@ impl<T: Remote> MemoryRegion<T> {
             addr, pe, num_bytes
         );
         let mem_region = Ok(MemoryRegion {
-            alloc: lamellae.comm().one_sided_alloc_from_remote_pe_and_addr(
-                pe,
-                addr.into(),
-                num_bytes,
-            ),
+            alloc: lamellae
+                .comm()
+                .one_sided_alloc_from_remote_pe_and_addr(pe, addr, num_bytes),
             coll_sync_alloc: None,
             coll_ticket: Arc::new(AtomicUsize::new(0)),
             coll_now_serving: Arc::new(CollTicketGate::default()),

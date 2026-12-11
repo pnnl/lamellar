@@ -431,7 +431,6 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                 BatchReturnType::None,
                 index_size,
             )
-            .into()
         } else if v_len > 1 && i_len > 1 {
             //many vals many indices
             self.multi_val_multi_index::<()>(
@@ -691,9 +690,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                             reqs.push((req, new_res_buffer));
                         }
                     }
-                    for (pe, (mut buff, res_buff)) in
-                        buffs.into_iter().zip(res_buffs.into_iter()).enumerate()
-                    {
+                    for (pe, (mut buff, res_buff)) in buffs.into_iter().zip(res_buffs).enumerate() {
                         if buff.len() > 0 {
                             let am = SingleValMultiIndex::new(
                                 byte_array2.clone(),
@@ -870,9 +867,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                         .map(|_| Vec::with_capacity(init_elems))
                         .collect();
                     let mut reqs: Vec<(AmHandle<R>, Vec<usize>)> = Vec::new();
-                    for (ii, (idx, val)) in
-                        index_vec.into_iter().zip(vals_vec.into_iter()).enumerate()
-                    {
+                    for (ii, (idx, val)) in index_vec.into_iter().zip(vals_vec).enumerate() {
                         let j = ii + start_i;
                         let (pe, local_index) = match the_array.pe_and_offset_for_global_index(idx)
                         {
@@ -905,9 +900,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                             reqs.push((req, new_res_buffer));
                         }
                     }
-                    for (pe, (mut buff, res_buff)) in
-                        buffs.into_iter().zip(res_buffs.into_iter()).enumerate()
-                    {
+                    for (pe, (mut buff, res_buff)) in buffs.into_iter().zip(res_buffs).enumerate() {
                         if buff.len() > 0 {
                             let am = MultiValMultiIndex::new(
                                 byte_array2.clone(),
@@ -1068,7 +1061,7 @@ impl SingleValMultiIndex {
         };
         indices.clear();
         Self {
-            array: array.into(),
+            array,
             indices: indices_mr,
             indices_u8,
             val,
@@ -1182,7 +1175,7 @@ impl MultiValSingleIndex {
         };
 
         Self {
-            array: array.into(),
+            array,
             idx: index,
             vals,
             val_u8,
@@ -1284,7 +1277,7 @@ impl MultiValMultiIndex {
         };
         idxs_vals.clear(); // ensure the buffer is empty and can be reused by the caller if they want
         Self {
-            array: array.into(),
+            array,
             idxs_vals: idx_vals_mr,
             idx_vals_u8,
             op: op.into(),

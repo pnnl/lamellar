@@ -1616,12 +1616,7 @@ impl<T: Dist + 'static> LamellarAm for GenericAtomicInitGetBufferAm<T> {
         // written every element of it; it is not exposed before that.
         let buf = unsafe { lamellar::team.alloc_one_sided_mem_region_uninit::<T>(self.len) };
         let mut bufs = vec![];
-        for pe in self
-            .array
-            .array
-            .pes_for_range(self.index, self.len)
-            .into_iter()
-        {
+        for pe in self.array.array.pes_for_range(self.index, self.len) {
             if let Some(len) = self
                 .array
                 .array
@@ -1773,12 +1768,7 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
     async fn exec(self) {
         let mut reqs = vec![];
         let mut buf = self.buf.lock().split_off(0);
-        for pe in self
-            .array
-            .array
-            .pes_for_range(self.index, buf.len())
-            .into_iter()
-        {
+        for pe in self.array.array.pes_for_range(self.index, buf.len()) {
             // println!("pe {:?}",pe);
             let remote_am = GenericAtomicRemoteGetIntoBufferAm {
                 array: self.array.clone().into(),
@@ -1940,12 +1930,7 @@ impl<T: Dist + 'static> LamellarAm for InitPutBufferAm<T> {
         match self.array.array.inner.distribution {
             Distribution::Block => {
                 let mut cur_index = 0;
-                for pe in self
-                    .array
-                    .array
-                    .pes_for_range(self.index, self.buf.len())
-                    .into_iter()
-                {
+                for pe in self.array.array.pes_for_range(self.index, self.buf.len()) {
                     if let Some(len) = self.array.array.num_elements_on_pe_for_range(
                         pe,
                         self.index,
@@ -1970,12 +1955,7 @@ impl<T: Dist + 'static> LamellarAm for InitPutBufferAm<T> {
                 let num_pes = ArrayExecAm::team_rt(&self.array).num_pes();
                 let mut pe_u8_vecs: HashMap<usize, Vec<u8>> = HashMap::new();
                 let buf_slice = self.buf.as_slice();
-                for pe in self
-                    .array
-                    .array
-                    .pes_for_range(self.index, self.buf.len())
-                    .into_iter()
-                {
+                for pe in self.array.array.pes_for_range(self.index, self.buf.len()) {
                     if let Some(len) = self.array.array.num_elements_on_pe_for_range(
                         pe,
                         self.index,

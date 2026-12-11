@@ -2095,7 +2095,7 @@ pub(crate) async fn do_reduce_scatter_in_buffer<T, A, B: AsLamellarBuffer<T>>(
     result
         .as_mut_slice()
         .iter_mut()
-        .zip(res.into_iter())
+        .zip(res)
         .for_each(|(dst, src)| {
             *dst = src;
         });
@@ -2175,7 +2175,7 @@ pub(crate) async fn do_reduce_scatter_comparison_in_buffer<T, A, B: AsLamellarBu
     result
         .as_mut_slice()
         .iter_mut()
-        .zip(res.into_iter())
+        .zip(res)
         .for_each(|(dst, src)| {
             *dst = src;
         });
@@ -2222,7 +2222,7 @@ pub(crate) async fn do_reduce_scatter_bitwise_in_buffer<T, A, B: AsLamellarBuffe
     result
         .as_mut_slice()
         .iter_mut()
-        .zip(res.into_iter())
+        .zip(res)
         .for_each(|(dst, src)| {
             *dst = src;
         });
