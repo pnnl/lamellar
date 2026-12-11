@@ -451,13 +451,13 @@ impl<R: Dist> Future for ArrayFetchOpHandle<R> {
                 let rdma = unsafe { typed.get(0) };
                 this.state.set(FetchOpState::Rdma(rdma, Some(mem_region)));
                 cx.waker().wake_by_ref();
-                return Poll::Pending;
+                Poll::Pending
             }
             FetchOpStateProj::Rdma(req, _mem_region) => req.poll(cx),
             FetchOpStateProj::Network(req) => req.poll(cx),
             FetchOpStateProj::AmLaunched(req) => {
                 let mut result = ready!(req.poll(cx));
-                return Poll::Ready(result.pop().unwrap());
+                Poll::Ready(result.pop().unwrap())
             }
             // FetchOpStateProj::ByteLaunched(req) => {
             //     let bytes = ready!(req.poll(cx));
@@ -473,7 +473,7 @@ impl<R: Dist> Future for ArrayFetchOpHandle<R> {
                 let rdma = unsafe { typed.get(0) };
                 this.state.set(FetchOpState::Rdma(rdma, Some(mem_region)));
                 cx.waker().wake_by_ref();
-                return Poll::Pending;
+                Poll::Pending
             }
         }
     }
@@ -1011,7 +1011,7 @@ impl<R: Dist + PartialEq> Future for ArrayResultOpHandle<R> {
                 let rdma = unsafe { typed.get(0) };
                 this.state.set(ResultOpState::Rdma(rdma, Some(mem_region)));
                 cx.waker().wake_by_ref();
-                return Poll::Pending;
+                Poll::Pending
             }
             ResultOpStateProj::Rdma(req, _mem_region) => req.poll(cx),
             ResultOpStateProj::Network(req) => req.poll(cx),
@@ -1036,7 +1036,7 @@ impl<R: Dist + PartialEq> Future for ArrayResultOpHandle<R> {
                 let rdma = unsafe { typed.get(0) };
                 this.state.set(ResultOpState::Rdma(rdma, Some(mem_region)));
                 cx.waker().wake_by_ref();
-                return Poll::Pending;
+                Poll::Pending
             }
         }
     }

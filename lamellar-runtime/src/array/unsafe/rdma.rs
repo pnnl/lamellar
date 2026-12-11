@@ -2282,7 +2282,7 @@ impl UnsafeArrayInner {
                         return Box::new(start_pe..=end_pe);
                     }
                 }
-                return Box::new(0..0);
+                Box::new(0..0)
             }
             Distribution::Cyclic => {
                 let global_start = self.offset + index;
@@ -2295,7 +2295,7 @@ impl UnsafeArrayInner {
                         break;
                     }
                 }
-                return Box::new(pes.into_iter());
+                Box::new(pes.into_iter())
             }
         }
     }

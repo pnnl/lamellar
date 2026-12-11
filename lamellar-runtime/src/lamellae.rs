@@ -148,15 +148,9 @@ impl Default for Backend {
                     _ => { panic!("unable to set ucx backend, recompile with 'enable-ucx' feature") }
                 }
             }
-            "shmem-dist-emu" => {
-                return Backend::ShmemDistEmu;
-            }
-            "shmem" => {
-                return Backend::Shmem;
-            }
-            "local" => {
-                return Backend::Local;
-            }
+            "shmem-dist-emu" => Backend::ShmemDistEmu,
+            "shmem" => Backend::Shmem,
+            "local" => Backend::Local,
             _ => {
                 panic!("unknown backend: {}", config().backend);
             }

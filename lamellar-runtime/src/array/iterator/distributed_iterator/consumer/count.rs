@@ -154,9 +154,7 @@ impl Future for InnerDistIterCountHandle {
                 let mut global_cnt =
                     Box::pin(Self::async_reduce_remote_counts(*cnt, this.team.clone()));
                 match Future::poll(global_cnt.as_mut(), cx) {
-                    Poll::Ready(count) => {
-                        return Poll::Ready(count);
-                    }
+                    Poll::Ready(count) => Poll::Ready(count),
                     Poll::Pending => {
                         *this.state = InnerState::Counting(global_cnt);
                         Poll::Pending

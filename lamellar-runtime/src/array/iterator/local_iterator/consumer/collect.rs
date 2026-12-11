@@ -229,18 +229,16 @@ impl<T: Dist + ArrayOps, A: AsyncTeamFrom<(Vec<T>, Distribution)> + SyncSend + '
                     this.team.clone(),
                 ));
                 match Future::poll(collect.as_mut(), cx) {
-                    Poll::Ready(a) => {
-                        return Poll::Ready(a);
-                    }
+                    Poll::Ready(a) => Poll::Ready(a),
                     Poll::Pending => {
                         *this.state = InnerState::Collecting(collect);
-                        return Poll::Pending;
+                        Poll::Pending
                     }
                 }
             }
             InnerState::Collecting(collect) => {
                 let a = ready!(Future::poll(collect.as_mut(), cx));
-                return Poll::Ready(a);
+                Poll::Ready(a)
             }
         }
     }

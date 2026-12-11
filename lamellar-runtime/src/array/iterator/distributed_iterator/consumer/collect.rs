@@ -234,12 +234,10 @@ impl<T: Dist + ArrayOps, A: AsyncTeamFrom<(Vec<T>, Distribution)> + SyncSend + '
                 ));
 
                 match Future::poll(collect.as_mut(), cx) {
-                    Poll::Ready(a) => {
-                        return Poll::Ready(a);
-                    }
+                    Poll::Ready(a) => Poll::Ready(a),
                     Poll::Pending => {
                         *this.state = InnerState::Collecting(collect);
-                        return Poll::Pending;
+                        Poll::Pending
                     }
                 }
             }

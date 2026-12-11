@@ -657,7 +657,7 @@ impl InnerCQ {
                 // shutdown
             }
         }
-        return false;
+        false
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]

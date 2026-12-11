@@ -241,13 +241,13 @@ impl LamellarAlloc for BTreeAlloc {
         let upper_size = size + align - 1; //max size we would need
         //find smallest memory segment greater than or equal to size
         if let Some((_, _)) = free_entries.sizes.range_mut(upper_size..).next() {
-            return true;
+            true
         } else {
             free_entries.merge();
             if let Some((_, _)) = free_entries.sizes.range_mut(upper_size..).next() {
                 return true;
             }
-            return false;
+            false
         }
     }
 
@@ -427,10 +427,10 @@ impl<T: Copy> LamellarAlloc for ObjAlloc<T> {
         let &(ref lock, ref cvar) = &*self.free_entries;
         let mut free_entries = lock.lock();
         if let Some(addr) = free_entries.pop() {
-            return Some(addr);
+            Some(addr)
         } else {
             cvar.wait_for(&mut free_entries, std::time::Duration::from_millis(1));
-            return None;
+            None
         }
     }
 

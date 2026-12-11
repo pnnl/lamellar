@@ -166,19 +166,19 @@ fn default_ucx_shard_mode() -> String {
 fn default_backend() -> String {
     // Several backends can be compiled in at once; this is the order in which the default is picked.
     if cfg!(feature = "enable-libfabric") {
-        return "libfabric".to_owned();
+        "libfabric".to_owned()
     } else if cfg!(feature = "enable-rofi-c") {
-        return "rofi_c".to_owned();
+        "rofi_c".to_owned()
     } else if cfg!(feature = "enable-libfabric-basic") {
-        return "libfabric-basic".to_owned();
+        "libfabric-basic".to_owned()
     } else if cfg!(feature = "enable-libfabric-safe-basic") {
-        return "libfabric-safe-basic".to_owned();
+        "libfabric-safe-basic".to_owned()
     } else if cfg!(feature = "enable-ucx") {
-        return "ucx".to_owned();
+        "ucx".to_owned()
     } else if cfg!(feature = "enable-ucx-basic") {
-        return "ucx-basic".to_owned();
+        "ucx-basic".to_owned()
     } else {
-        return "local".to_owned();
+        "local".to_owned()
     }
 }
 
