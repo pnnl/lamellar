@@ -249,8 +249,13 @@ pub struct DarcInner<T> {
     drop: Option<fn(&mut T) -> bool>,
     valid: AtomicBool,
 }
-unsafe impl<T> Send for DarcInner<T> {} //we cant create DarcInners without going through the Darc interface which enforces  Sync+Send
-unsafe impl<T> Sync for DarcInner<T> {} //we cant create DarcInners without going through the Darc interface which enforces  Sync+Send
+// SAFETY: a DarcInner is reached only through a `Darc`, `WeakDarc`, `DarcCommPtr` or `DroppedWaitAM`, which carry
+// the bounds on `T` (see their impls; the gaps are BE-DARC1/BE-DARC2). Its own state is atomics, registered-memory
+// slices that peers write by RDMA and this PE reads atomically, and pointers to the team's DarcInner, a `Barrier` and
+// `AMCounters`, all `Send + Sync` and kept alive until the inner is freed in `DroppedWaitAM`.
+unsafe impl<T> Send for DarcInner<T> {}
+// SAFETY: see the `Send` impl above.
+unsafe impl<T> Sync for DarcInner<T> {}
 
 /// Distributed atomic reference counter
 ///
@@ -404,7 +409,12 @@ pub struct WeakDarc<T: 'static> {
     inner: DarcCommPtr<T>,
     src_pe: usize,
 }
+// SAFETY: NOT fully justified, see BE-DARC2. A WeakDarc gives no access to `T` itself, but `upgrade` turns it into a
+// `Darc<T>`, so like `std::sync::Weak` it is sound to move or share only when `T: Send + Sync`. `Darc::new` requires
+// that; `GlobalRwDarc::into_darc` does not (it needs only `T: Send`), so a `!Sync` item can be reached from two
+// threads through a WeakDarc sent to another thread and upgraded there.
 unsafe impl<T: Send> Send for WeakDarc<T> {}
+// SAFETY: see the `Send` impl above (BE-DARC2).
 unsafe impl<T: Sync> Sync for WeakDarc<T> {}
 
 #[lamellar_prof::prof]
@@ -689,7 +699,7 @@ impl<T: 'static> DarcInner<T> {
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
-    async fn block_on_outstanding(mut inner: DarcCommPtr<T>, state: DarcMode, extra_cnt: usize) {
+    async fn block_on_outstanding(inner: DarcCommPtr<T>, state: DarcMode, extra_cnt: usize) {
         trace!(
             "[{:?}] entering block_on_outstanding {:?} {:?}",
             std::thread::current().id(),
@@ -803,8 +813,12 @@ impl<T: 'static> DarcInner<T> {
                 );
                 outstanding_refs = false;
                 // these hopefully all get set to non zero later otherwise we still need to wait
-                for id in inner.mode_barrier_slice.iter_mut() {
-                    *id = 0;
+                // Atomic stores, not `&mut` through the shared `DarcInner`: other tasks on this PE hold the same
+                // inner, and peers put into these words after the barrier below.
+                for pe in 0..inner.mode_barrier_slice.len() {
+                    inner
+                        .mode_barrier_slice
+                        .atomic_store_usize(pe, 0, Ordering::SeqCst);
                 }
                 let old_barrier_id = barrier_id; //we potentially will set barrier_id to 0 but want to maintiain the previously highest value
                 while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
@@ -915,8 +929,12 @@ impl<T: 'static> DarcInner<T> {
                     inner.as_ref()
                 );
 
-                for id in inner.mode_barrier_slice.iter_mut() {
-                    outstanding_refs |= *id == 0;
+                // Peers' puts into these words completed before the barrier above (CORE-9: read them atomically).
+                for pe in 0..inner.mode_barrier_slice.len() {
+                    outstanding_refs |= inner
+                        .mode_barrier_slice
+                        .atomic_load_usize(pe, Ordering::SeqCst)
+                        == 0;
                 }
 
                 barrier_id = old_barrier_id + 1;
@@ -1864,7 +1882,12 @@ impl<T: 'static> std::fmt::Debug for DroppedWaitAM<T> {
     }
 }
 
+// SAFETY: the AM runs `T`'s drop hook and destructor on whichever worker executes it, which needs `T: Send`. It is
+// created only by `Drop for Darc<T>`, and every safely constructed `Darc<T>` has `T: Send` (`Darc::new` needs
+// `Send + Sync`, `GlobalRwDarc::into_darc` `Send`); the bound cannot be written here because that `Drop` impl must stay
+// unbounded. Its other fields are the team Darc and a `DarcCommPtr`, both `Send + Sync`.
 unsafe impl<T> Send for DroppedWaitAM<T> {}
+// SAFETY: see the `Send` impl above; the AM is consumed by `exec` and gives out no shared access to `T`.
 unsafe impl<T> Sync for DroppedWaitAM<T> {}
 
 pub(crate) struct DarcCommPtr<T> {
@@ -1877,7 +1900,10 @@ impl<T> std::fmt::Debug for DarcCommPtr<T> {
     }
 }
 
+// SAFETY: a DarcCommPtr is the registered allocation holding a `DarcInner<T>` (an `Arc`'d `CommAllocInner`) and gives
+// out only `&DarcInner<T>` (there is no `DerefMut`), so it is as thread-safe as `DarcInner<T>` (see its impls).
 unsafe impl<T> Send for DarcCommPtr<T> {}
+// SAFETY: see the `Send` impl above.
 unsafe impl<T> Sync for DarcCommPtr<T> {}
 
 // #[lamellar_prof::prof]
@@ -1928,12 +1954,6 @@ impl<T> std::ops::Deref for DarcCommPtr<T> {
     fn deref(&self) -> &Self::Target {
         // SAFETY: the allocation is live and initialized with a DarcInner<T>.
         unsafe { self.as_ptr().as_ref().unwrap() }
-    }
-}
-impl<T> std::ops::DerefMut for DarcCommPtr<T> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: the allocation is live and initialized with a DarcInner<T>.
-        unsafe { self.as_mut_ptr().as_mut().unwrap() }
     }
 }
 

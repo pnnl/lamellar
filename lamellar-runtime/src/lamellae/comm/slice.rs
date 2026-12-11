@@ -427,3 +427,27 @@ impl<T> std::ops::DerefMut for CommSlice<T> {
         unsafe { std::slice::from_raw_parts_mut(self.as_mut_ptr(), self.len()) }
     }
 }
+
+impl CommSlice<usize> {
+    /// Writes element `index` atomically: the store counterpart of [`atomic_load_usize`](Self::atomic_load_usize),
+    /// for words in registered memory that other PEs also put to or read. Unlike a write through `DerefMut`, it forms
+    /// no `&mut` over memory other handles may be using.
+    pub(crate) fn atomic_store_usize(
+        &self,
+        index: usize,
+        val: usize,
+        order: std::sync::atomic::Ordering,
+    ) {
+        assert!(
+            index < self.len(),
+            "CommSlice index {index} out of range (len {})",
+            self.len()
+        );
+        // SAFETY: `index < self.len()` (checked above), so the offset stays inside this slice's allocation.
+        let slot = unsafe { self.as_mut_ptr().add(index) };
+        // SAFETY: `slot` is a live, aligned `usize` inside this slice's allocation, derived from the allocation's
+        // address, not from a reference.
+        let word = unsafe { std::sync::atomic::AtomicUsize::from_ptr(slot) };
+        word.store(val, order);
+    }
+}

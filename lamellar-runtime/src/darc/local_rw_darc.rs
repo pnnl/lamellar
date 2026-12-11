@@ -107,8 +107,15 @@ pub struct LocalRwDarc<T: 'static> {
     pub(crate) darc: Darc<Arc<RwLock<T>>>, //we need to wrap WrLock in an Arc so we get access to ArcReadGuard and ArcWriteGuard
 }
 
-unsafe impl<T: Send> Send for LocalRwDarc<T> {} //we are protecting internally with an WrLock
-unsafe impl<T: Send> Sync for LocalRwDarc<T> {} //we are protecting internally with an WrLock
+// SAFETY: the item sits behind a `RwLock`, which needs `T: Send + Sync` to be shared. These impls ask only `T: Send`,
+// but every method that reaches the item (`read`, `write`, `into_darc`, `into_globalrw`) is in an
+// `impl<T: Sync + Send>` block, so for a `!Sync` item (made by `GlobalRwDarc::into_localrw`) the handle can be
+// moved, cloned and dropped (the last drop needs only `T: Send`) and, the one exception, formatted: the derived
+// `Debug` goes through `Darc`'s `Debug`, which reads the item under a shared lock, so two threads formatting a
+// `LocalRwDarc<RefCell<_>>` race on the borrow flag. Tightening the bounds is part of BE-DARC1.
+unsafe impl<T: Send> Send for LocalRwDarc<T> {}
+// SAFETY: see the `Send` impl above.
+unsafe impl<T: Send> Sync for LocalRwDarc<T> {}
 
 impl<T> LamellarEnv for LocalRwDarc<T> {
     fn my_pe(&self) -> usize {

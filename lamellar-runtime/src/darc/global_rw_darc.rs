@@ -43,7 +43,11 @@ pub(crate) struct DistRwLock<T> {
     data: std::cell::UnsafeCell<T>,
 }
 
+// SAFETY: `Send` with `T: Send` as for `RwLock<T>`. `Sync` is NOT fully justified (BE-DARC1): like `RwLock<T>` it
+// needs `T: Send + Sync`, because read guards on several threads share `&T`; with only `T: Send` a `Cell`-like item can
+// be raced through `GlobalRwDarc::read`.
 unsafe impl<T: Send> Send for DistRwLock<T> {}
+// SAFETY: see the `Send` impl above (BE-DARC1).
 unsafe impl<T: Send> Sync for DistRwLock<T> {}
 
 /// # Safety
@@ -549,8 +553,11 @@ pub struct GlobalRwDarc<T: 'static> {
     pub(crate) darc: Darc<DistRwLock<T>>,
 }
 
-unsafe impl<T: Send> Send for GlobalRwDarc<T> {} //protected internally by rwlock
-unsafe impl<T: Send> Sync for GlobalRwDarc<T> {} //protected internally by rwlock
+// SAFETY: access to the item goes through the `DistRwLock`, so the bounds are those of `DistRwLock<T>` (see there):
+// sound for `Send`, while `Sync` with only `T: Send` is the BE-DARC1 gap (concurrent readers share `&T`).
+unsafe impl<T: Send> Send for GlobalRwDarc<T> {}
+// SAFETY: see the `Send` impl above (BE-DARC1).
+unsafe impl<T: Send> Sync for GlobalRwDarc<T> {}
 
 impl<T> LamellarEnv for GlobalRwDarc<T> {
     fn my_pe(&self) -> usize {
