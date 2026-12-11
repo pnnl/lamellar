@@ -140,9 +140,8 @@ struct InnerCQ {
     recv_slots: Arc<Vec<SlotPtr>>,
     alloc_buffer: Arc<Vec<Mutex<CommSlice<CmdMsg>>>>,
     panic_buffer: Arc<Mutex<CommSlice<CmdMsg>>>,
-    release_cmd: Arc<Box<CmdMsg>>,
-    clear_cmd: Arc<Box<CmdMsg>>,
-    free_cmd: Arc<Box<CmdMsg>>,
+    clear_cmd: CmdMsg,
+    free_cmd: CmdMsg,
     comm: Arc<Comm>,
     scheduler: Arc<Scheduler>,
     my_pe: usize,
@@ -162,9 +161,6 @@ impl InnerCQ {
         recv_buffer_alloc: CommAlloc,
         alloc_buffer_alloc: CommAlloc,
         panic_buffer_alloc: CommAlloc,
-        release_cmd_alloc: CommAlloc,
-        clear_cmd_alloc: CommAlloc,
-        free_cmd_alloc: CommAlloc,
         comm: Arc<Comm>,
         scheduler: Arc<Scheduler>,
         my_pe: usize,
@@ -224,30 +220,36 @@ impl InnerCQ {
         }
         trace!("panic_buffer init {:?}", panic_buffer);
 
-        let mut release_cmd = unsafe { Box::from_raw(release_cmd_alloc.as_mut_ptr::<CmdMsg>()) };
-        release_cmd.daddr = 1;
-        release_cmd.dsize = 1;
-        release_cmd.ack_addr = 0;
-        release_cmd.cmd = Cmd::Release;
-        release_cmd.msg_hash = 1;
+        let mut release_cmd = CmdMsg {
+            daddr: 1,
+            dsize: 1,
+            ack_addr: 0,
+            cmd: Cmd::Release,
+            msg_hash: 1,
+            ..CmdMsg::default()
+        };
         release_cmd.calc_hash();
         trace!("release_cmd init {:?}", release_cmd);
 
-        let mut clear_cmd = unsafe { Box::from_raw(clear_cmd_alloc.as_mut_ptr::<CmdMsg>()) };
-        clear_cmd.daddr = 0;
-        clear_cmd.dsize = 0;
-        clear_cmd.ack_addr = 0;
-        clear_cmd.cmd = Cmd::Clear;
-        clear_cmd.msg_hash = 0;
+        let mut clear_cmd = CmdMsg {
+            daddr: 0,
+            dsize: 0,
+            ack_addr: 0,
+            cmd: Cmd::Clear,
+            msg_hash: 0,
+            ..CmdMsg::default()
+        };
         clear_cmd.calc_hash();
         trace!("clear_cmd init {:?}", clear_cmd);
 
-        let mut free_cmd = unsafe { Box::from_raw(free_cmd_alloc.as_mut_ptr::<CmdMsg>()) };
-        free_cmd.daddr = 0;
-        free_cmd.dsize = 0;
-        free_cmd.ack_addr = 0;
-        free_cmd.cmd = Cmd::Free;
-        free_cmd.msg_hash = 0;
+        let mut free_cmd = CmdMsg {
+            daddr: 0,
+            dsize: 0,
+            ack_addr: 0,
+            cmd: Cmd::Free,
+            msg_hash: 0,
+            ..CmdMsg::default()
+        };
         free_cmd.calc_hash();
         trace!("free_cmd init {:?}", free_cmd);
 
@@ -258,9 +260,8 @@ impl InnerCQ {
             recv_slots: Arc::new(recv_slots),
             alloc_buffer: Arc::new(alloc_buffers),
             panic_buffer: Arc::new(Mutex::new(panic_buffer)),
-            release_cmd: Arc::new(release_cmd),
-            clear_cmd: Arc::new(clear_cmd),
-            free_cmd: Arc::new(free_cmd),
+            clear_cmd,
+            free_cmd,
             comm,
             scheduler,
             my_pe,
@@ -311,7 +312,7 @@ impl InnerCQ {
                     }
                     trace!("received cmd:{:?} from pe {} -- [{:?}]", cmd.cmd, src, cmd);
                     let res = Some(cmd);
-                    recv_buffer[0] = **self.clear_cmd;
+                    recv_buffer[0] = self.clear_cmd;
                     res
                 }
                 Cmd::Free | Cmd::Release => panic!("should not see free/release in recv buffer"),
@@ -410,7 +411,7 @@ impl InnerCQ {
                         .local_rt_alloc_from_local_addr(send_buf[0].daddr)
                         .expect("failed to find local alloc from addr");
                 }
-                send_buf[0] = **self.clear_cmd;
+                send_buf[0] = self.clear_cmd;
                 self.send_busy[dst].store(false, Ordering::Release);
             }
         }
@@ -446,7 +447,7 @@ impl InnerCQ {
                             .local_rt_alloc_from_local_addr(send_buf[0].daddr)
                             .expect("failed to find local alloc from addr");
                     }
-                    send_buf[0] = **self.clear_cmd;
+                    send_buf[0] = self.clear_cmd;
                     self.send_busy[dst].store(false, Ordering::Release);
                 }
 
@@ -708,21 +709,6 @@ impl Drop for InnerCQ {
     fn drop(&mut self) {
         trace!(target: "drop", "begin drop InnerCQ");
         debug!("dropping InnerCQ");
-        let old = std::mem::replace(
-            Arc::get_mut(&mut self.release_cmd).unwrap(),
-            Box::new(CmdMsg::default()),
-        );
-        let _ = Box::into_raw(old);
-        let old = std::mem::replace(
-            Arc::get_mut(&mut self.clear_cmd).unwrap(),
-            Box::new(CmdMsg::default()),
-        );
-        let _ = Box::into_raw(old);
-        let old = std::mem::replace(
-            Arc::get_mut(&mut self.free_cmd).unwrap(),
-            Box::new(CmdMsg::default()),
-        );
-        let _ = Box::into_raw(old);
         debug!("dropped InnerCQ");
         trace!(target: "drop", "end drop InnerCQ");
     }
@@ -734,6 +720,8 @@ struct CQGet {
     _recv_buffer: CommAlloc,
     _alloc_buffer: CommAlloc,
     _panic_buffer: CommAlloc,
+    // The release/clear/free messages are plain values in `InnerCQ` now; these allocations are no longer read but are
+    // kept so the runtime-heap allocation sequence (and so every later address, identical on all PEs) is unchanged.
     _release_cmd: CommAlloc,
     _clear_cmd: CommAlloc,
     _free_cmd: CommAlloc,
@@ -811,9 +799,6 @@ impl CQGet {
             recv_buffer.clone(),
             alloc_buffer.clone(),
             panic_buffer.clone(),
-            release_cmd.clone(),
-            clear_cmd.clone(),
-            free_cmd.clone(),
             comm.clone(),
             scheduler.clone(),
             my_pe,
