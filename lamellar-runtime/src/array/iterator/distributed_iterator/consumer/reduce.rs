@@ -372,7 +372,7 @@ where
         let mut iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
         match iter.next() {
             Some(mut accum) => {
-                while let Some(elem) = iter.next() {
+                for elem in iter {
                     accum = (self.op)(accum, elem);
                 }
                 Some(accum)

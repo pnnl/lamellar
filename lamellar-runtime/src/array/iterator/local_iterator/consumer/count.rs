@@ -245,9 +245,9 @@ where
     I: LocalIterator + 'static,
 {
     async fn exec(&self) -> usize {
-        let mut iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
+        let iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
         let mut count: usize = 0;
-        while let Some(_) = iter.next() {
+        for _ in iter {
             count += 1;
         }
         // println!("count: {} {:?}", count, std::thread::current().id());

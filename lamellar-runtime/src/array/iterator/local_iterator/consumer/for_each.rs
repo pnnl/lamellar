@@ -326,8 +326,8 @@ where
 {
     async fn exec(&self) {
         // println!("foreacham: {:?}", std::thread::current().id());
-        let mut iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
-        while let Some(elem) = iter.next() {
+        let iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
+        for elem in iter {
             (self.op)(elem);
         }
     }
@@ -354,8 +354,8 @@ where
     Fut: Future<Output = ()> + Send + 'static,
 {
     async fn exec(&self) {
-        let mut iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
-        while let Some(elem) = iter.next() {
+        let iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
+        for elem in iter {
             (self.op)(elem).await;
         }
     }

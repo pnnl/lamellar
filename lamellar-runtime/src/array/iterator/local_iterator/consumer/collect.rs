@@ -416,9 +416,9 @@ where
     A: AsyncTeamFrom<(Vec<B>, Distribution)> + SyncSend + Clone + 'static,
 {
     async fn exec(&self) -> Vec<(usize, B)> {
-        let mut iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
+        let iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
         let mut res = vec![];
-        while let Some((index, elem)) = iter.next() {
+        for (index, elem) in iter {
             res.push((index, elem.await));
         }
         res

@@ -248,7 +248,6 @@
  "clippy::useless_borrows_in_formatting|src/darc": 1,
  "clippy::useless_format|src/lamellar_team": 4,
  "clippy::useless_format|src/warnings": 1,
- "clippy::while_let_on_iterator|src/array/iterator": 10,
  "clippy::wrong_self_convention|src/array/iterator": 1,
  "clippy::wrong_self_convention|src/array/operations": 2,
  "clippy::wrong_self_convention|src/lamellae/shmem_dist_emu_lamellae": 1,
