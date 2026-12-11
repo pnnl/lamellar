@@ -1236,6 +1236,8 @@ impl LamellarTaskGroup {
             self.team.clone()
         };
         for _ in 0..(self.team.num_pes) {
+            // SAFETY: the pointer comes from `self.rt_multi_req`, which keeps the allocation alive here; the extra count is
+            // one per reply, given back by `Arc::from_raw` in `send_data_to_user_handle` (the reply's `ReqId::id` is this pointer).
             unsafe { Arc::increment_strong_count(Arc::as_ptr(&self.rt_multi_req)) }
             //each pe will return a result (which we turn back into an arc)
         }
@@ -1281,6 +1283,8 @@ impl LamellarTaskGroup {
         } else {
             self.team.clone()
         };
+        // SAFETY: the pointer comes from `self.rt_req`, which keeps the allocation alive here; the extra count is
+        // one per reply, given back by `Arc::from_raw` in `send_data_to_user_handle` (the reply's `ReqId::id` is this pointer).
         unsafe { Arc::increment_strong_count(Arc::as_ptr(&self.rt_req)) }
         let req_id = ReqId {
             id: self.id,
@@ -1329,6 +1333,8 @@ impl LamellarTaskGroup {
         } else {
             self.team.clone()
         };
+        // SAFETY: the pointer comes from `self.rt_local_req`, which keeps the allocation alive here; the extra count is
+        // one per reply, given back by `Arc::from_raw` in `send_data_to_user_handle` (the reply's `ReqId::id` is this pointer).
         unsafe { Arc::increment_strong_count(Arc::as_ptr(&self.rt_local_req)) }
         let req_id = ReqId {
             id: self.local_id,
@@ -1376,6 +1382,8 @@ impl LamellarTaskGroup {
             self.team.clone()
         };
         for _ in 0..(self.team.num_pes) {
+            // SAFETY: the pointer comes from `self.rt_multi_req`, which keeps the allocation alive here; the extra count is
+            // one per reply, given back by `Arc::from_raw` in `send_data_to_user_handle` (the reply's `ReqId::id` is this pointer).
             unsafe { Arc::increment_strong_count(Arc::as_ptr(&self.rt_multi_req)) }
         }
         let req_id = ReqId {
@@ -1420,6 +1428,8 @@ impl LamellarTaskGroup {
         } else {
             self.team.clone()
         };
+        // SAFETY: the pointer comes from `self.rt_req`, which keeps the allocation alive here; the extra count is
+        // one per reply, given back by `Arc::from_raw` in `send_data_to_user_handle` (the reply's `ReqId::id` is this pointer).
         unsafe { Arc::increment_strong_count(Arc::as_ptr(&self.rt_req)) }
         let req_id = ReqId {
             id: self.id,
@@ -1463,6 +1473,8 @@ impl LamellarTaskGroup {
         } else {
             self.team.clone()
         };
+        // SAFETY: the pointer comes from `self.rt_local_req`, which keeps the allocation alive here; the extra count is
+        // one per reply, given back by `Arc::from_raw` in `send_data_to_user_handle` (the reply's `ReqId::id` is this pointer).
         unsafe { Arc::increment_strong_count(Arc::as_ptr(&self.rt_local_req)) }
         let req_id = ReqId {
             id: self.local_id,

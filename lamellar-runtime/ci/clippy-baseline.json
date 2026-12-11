@@ -169,7 +169,6 @@
  "clippy::undocumented_unsafe_blocks|src/barrier": 2,
  "clippy::undocumented_unsafe_blocks|src/lamellae": 2,
  "clippy::undocumented_unsafe_blocks|src/lamellae/comm": 3,
- "clippy::undocumented_unsafe_blocks|src/lamellar_task_group": 6,
  "clippy::undocumented_unsafe_blocks|src/lamellar_world": 2,
  "clippy::undocumented_unsafe_blocks|src/scheduler": 10,
  "clippy::unimplemented|src/lamellae/shmem_dist_emu_lamellae": 1,
