@@ -190,27 +190,45 @@ unsafe fn try_claim(
 }
 
 /// Shared by the mailbox and every outstanding zero-copy view (free ring pushes)
+///
+/// Layout invariant every accessor relies on: `bases[pe]` is the start of PE `pe`'s mailbox portion
+/// (`geom.portion` bytes, `LINE`-aligned: the segment is allocated with `LINE` alignment) in `seg`, which every PE
+/// maps and which this struct keeps alive, so it outlives every view. All `geom.off_*` and strides are multiples of
+/// `LINE` (see `Geom::new`), and the PE indices are bounds-checked by `bases[..]` (and debug-checked for `src`).
 pub(crate) struct MailboxShared {
     geom: Geom,
     bases: Vec<usize>, // universal address of each PE's mailbox portion
     overflow: Mutex<Vec<(usize, u64)>>,
     overflow_len: AtomicUsize,
+    _seg: ShmemAlloc, // the collective segment `bases` point into; dropped with the last view
 }
 
 impl MailboxShared {
+    /// An `AtomicU64` at `addr`, an 8-aligned word of the mailbox segment.
+    ///
+    /// # Safety
+    /// `addr` must be a word of the segment that is only ever accessed atomically.
+    #[inline(always)]
+    unsafe fn word(&self, addr: usize) -> &AtomicU64 {
+        // SAFETY: the caller passes an 8-aligned word of the segment, which `self._seg` keeps mapped for the borrow.
+        unsafe { AtomicU64::from_ptr(addr as *mut u64) }
+    }
     #[inline(always)]
     fn ctl(&self, pe: usize) -> &Ctl {
+        // SAFETY: offset 0 of each portion is the `Ctl` line (two words, the second atomic); `_reserved` is never
+        // accessed, so a shared reference does not race.
         unsafe { &*(self.bases[pe] as *const Ctl) }
     }
     #[inline(always)]
     fn bell(&self, dst: usize, word: usize) -> &AtomicU64 {
-        unsafe {
-            AtomicU64::from_ptr((self.bases[dst] + self.geom.off_bells + word * 8) as *mut u64)
-        }
+        debug_assert!(word < self.geom.bell_words);
+        // SAFETY: a doorbell word of `dst`'s portion (`off_bells + word * 8`, `word < bell_words`), only accessed atomically.
+        unsafe { self.word(self.bases[dst] + self.geom.off_bells + word * 8) }
     }
     #[inline(always)]
     fn free_tail(&self, owner: usize) -> &AtomicU64 {
-        unsafe { AtomicU64::from_ptr((self.bases[owner] + self.geom.off_free) as *mut u64) }
+        // SAFETY: the first word of `owner`'s free-ring tail line, only accessed atomically.
+        unsafe { self.word(self.bases[owner] + self.geom.off_free) }
     }
     #[inline(always)]
     fn free_slots(&self, owner: usize) -> usize {
@@ -218,11 +236,9 @@ impl MailboxShared {
     }
     #[inline(always)]
     fn ring_tail(&self, dst: usize, src: usize) -> &AtomicU64 {
-        unsafe {
-            AtomicU64::from_ptr(
-                (self.bases[dst] + self.geom.off_rings + src * self.geom.ring_stride) as *mut u64,
-            )
-        }
+        debug_assert!(src < self.bases.len());
+        // SAFETY: the tail word of the `src` ring in `dst`'s portion, only accessed atomically.
+        unsafe { self.word(self.bases[dst] + self.geom.off_rings + src * self.geom.ring_stride) }
     }
     #[inline(always)]
     fn ring_slots(&self, dst: usize, src: usize) -> usize {
@@ -235,6 +251,9 @@ impl MailboxShared {
 
     #[inline(always)]
     fn stream(&self, dst: usize, src: usize) -> &StreamCtl {
+        debug_assert!(src < self.bases.len() && self.geom.stream_cap != 0);
+        // SAFETY: the two control lines of the `src` stream in `dst`'s portion; `StreamCtl` is atomics plus padding
+        // nobody accesses, so a shared reference does not race.
         unsafe {
             &*((self.bases[dst] + self.geom.off_streams + src * self.geom.stream_stride)
                 as *const StreamCtl)
@@ -247,11 +266,17 @@ impl MailboxShared {
 
     fn try_push_free(&self, owner: usize, addr: u64) -> bool {
         let mask = self.geom.free_mask;
+        // SAFETY: `free_slots(owner)` is `owner`'s free ring: `free_depth = mask + 1` slots of 16 bytes, each starting
+        // with its sequence word, LINE-aligned.
         match unsafe { try_claim(self.free_tail(owner), self.free_slots(owner), 16, mask) } {
             Some((pos, slot)) => {
-                let slot = unsafe { &mut *(slot as *mut FreeSlot) };
-                slot.addr = addr;
-                slot.seq.store(lap(pos, mask) + 1, Ordering::Release);
+                // Field writes through raw pointers: the owner polls `seq` concurrently, so no `&mut` to the slot.
+                let slot = slot as *mut FreeSlot;
+                // SAFETY: the claim makes this producer the only writer of the slot until it publishes `seq`; the
+                // owner reads `addr` only after observing that store (Release below / Acquire there).
+                unsafe { (*slot).addr = addr };
+                // SAFETY: `seq` is an atomic field of the claimed, mapped slot.
+                unsafe { &(*slot).seq }.store(lap(pos, mask) + 1, Ordering::Release);
                 true
             }
             None => false,
@@ -290,8 +315,10 @@ pub(crate) enum MailboxRelease {
     Owned(Vec<u8>),
 }
 
-// `MailboxShared` holds raw pointers into the mailbox segment, which outlives every view
+// SAFETY: `Remote` holds an `Arc<MailboxShared>`, whose addresses point into the segment it keeps alive and which it
+// only touches atomically or under its mutex; `Owned` is a `Vec<u8>`. Nothing is tied to a thread.
 unsafe impl Send for MailboxRelease {}
+// SAFETY: as for `Send`; the release runs once, from `Drop`.
 unsafe impl Sync for MailboxRelease {}
 
 impl Drop for MailboxRelease {
@@ -317,7 +344,6 @@ pub(crate) struct Mailbox {
     my_pe: usize,
     num_pes: usize,
     comm: Arc<Comm>,
-    _seg: ShmemAlloc,
     tmpl: ShmemAlloc, // views are derived from the rt reservation
     shared: Arc<MailboxShared>,
     consumer: Mutex<Consumer>,
@@ -353,6 +379,8 @@ impl Mailbox {
         let num_pes = shmem.num_pes();
         let geom = Geom::new(num_pes);
         // collective allocs come back zeroed, which is the initial state of every ring
+        // SAFETY: collective over every PE (this is called at the same point of init on all of them), with a portion
+        // size and alignment every PE computes alike from `num_pes`.
         let seg = unsafe {
             shmem
                 .allocator
@@ -364,14 +392,17 @@ impl Mailbox {
         // whichever peer's send happens to be the first write into a given ring slot.
         // No peer can reach these pages before every PE clears this barrier, so a
         // pre-touch here fully decides the physical placement.
-        unsafe {
-            let base = bases[my_pe] as *mut u8;
-            let mut off = 0usize;
-            while off < geom.portion {
-                std::ptr::write_volatile(base.add(off), 0u8);
-                off += SMALL_GRANULE;
-            }
+        let base = bases[my_pe] as *mut u8;
+        let mut off = 0usize;
+        while off < geom.portion {
+            // SAFETY: `off < portion`, inside this PE's portion.
+            let p = unsafe { base.add(off) };
+            // SAFETY: a byte of this PE's freshly allocated, zeroed portion, which no peer touches before the barrier
+            // below; writing 0 keeps it zeroed.
+            unsafe { std::ptr::write_volatile(p, 0u8) };
+            off += SMALL_GRANULE;
         }
+        // SAFETY: every PE reaches this barrier exactly once, at the same point of init.
         unsafe { shmem.allocator.barrier() };
         trace!(target: "shmem", "mailbox geom {:?}", geom);
         Mailbox {
@@ -379,12 +410,12 @@ impl Mailbox {
             num_pes,
             tmpl: shmem.rt_fabric.clone(),
             comm: comm.clone(),
-            _seg: seg,
             shared: Arc::new(MailboxShared {
                 geom,
                 bases,
                 overflow: Mutex::new(Vec::new()),
                 overflow_len: AtomicUsize::new(0),
+                _seg: seg,
             }),
             consumer: Mutex::new(Consumer {
                 heads: vec![0; num_pes],
@@ -405,9 +436,8 @@ impl Mailbox {
         let sh = &self.shared;
         let pos = sh.ring_tail(dst, self.my_pe).load(Ordering::Relaxed);
         let slot = sh.ring_slot(dst, self.my_pe, pos);
-        unsafe {
-            AtomicU64::from_ptr(slot as *mut u64).load(Ordering::Acquire) == lap(pos, sh.geom.mask)
-        }
+        // SAFETY: the sequence word that starts a slot of our ring in `dst`'s portion, only accessed atomically.
+        unsafe { sh.word(slot) }.load(Ordering::Acquire) == lap(pos, sh.geom.mask)
     }
 
     async fn claim(&self, dst: usize) -> (u64, usize) {
@@ -417,6 +447,8 @@ impl Mailbox {
         let mut spins = 0;
         let mut waited: Option<std::time::Instant> = None;
         loop {
+            // SAFETY: `slots` is our ring in `dst`'s portion: `depth = mask + 1` slots of `geom.slot` bytes, each
+            // starting with its sequence word, LINE-aligned.
             if let Some(c) = unsafe { try_claim(tail, slots, sh.geom.slot, sh.geom.mask) } {
                 if let (Some(st), Some(t)) = (&self.stats, waited) {
                     st[4].fetch_add(1, Ordering::Relaxed);
@@ -452,11 +484,17 @@ impl Mailbox {
         free: u64,
     ) {
         let sh = &self.shared;
-        let hdr = unsafe { &mut *(slot as *mut SlotHdr) };
-        hdr.meta = (kind << KIND_SHIFT) | len as u64;
-        hdr.ptr = ptr;
-        hdr.free = free;
-        hdr.seq.store(lap(pos, sh.geom.mask) + 1, Ordering::Release);
+        // Field writes through raw pointers: the consumer polls `seq` concurrently, so no `&mut` to the header.
+        let hdr = slot as *mut SlotHdr;
+        // SAFETY: `claim` made us the only writer of this slot until `seq` is published below; the consumer reads
+        // these fields only after its Acquire load sees that store.
+        unsafe { (*hdr).meta = (kind << KIND_SHIFT) | len as u64 };
+        // SAFETY: as above.
+        unsafe { (*hdr).ptr = ptr };
+        // SAFETY: as above.
+        unsafe { (*hdr).free = free };
+        // SAFETY: `seq` is the atomic first field of the claimed, mapped slot.
+        unsafe { &(*hdr).seq }.store(lap(pos, sh.geom.mask) + 1, Ordering::Release);
         self.ring_bell(dst);
     }
 
@@ -518,6 +556,9 @@ impl Mailbox {
             (t, t + len64)
         } else {
             let pad = wire::pad_hdr(rem as usize);
+            // SAFETY: the CAS reserved `[t, t + rem + len)` for us; the PAD header goes at `t`, and its `REC_HDR_LEN`
+            // bytes fit before the lap end (`rem >= REC_HDR_LEN`: a lap never ends in a shorter gap). The consumer
+            // reads it only after our `commit` store.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     pad.as_ptr(),
@@ -527,6 +568,8 @@ impl Mailbox {
             };
             (t + rem, t + rem + len64)
         };
+        // SAFETY: `[start, start + len)` is reserved for us and does not wrap (`fits`, or it starts a new lap), so it is
+        // `len` contiguous bytes of the ring's data; nobody else touches it until our `commit`.
         fill(unsafe {
             std::slice::from_raw_parts_mut((data + (start & (cap - 1)) as usize) as *mut u8, len)
         });
@@ -552,6 +595,9 @@ impl Mailbox {
     // src is an address (not a pointer) so the future stays Send; caller keeps it alive
     async fn send_inline(&self, src: usize, len: usize, dst: usize) {
         let (pos, slot) = self.claim(dst).await;
+        debug_assert!(len <= self.shared.geom.inline_cap());
+        // SAFETY: the caller keeps `len` bytes at `src` alive; `len <= inline_cap = slot - SLOT_HDR` (checked by `send`/
+        // `send_bytes`), so they fit the claimed slot's payload, which only we write until `publish`.
         unsafe {
             std::ptr::copy_nonoverlapping(src as *const u8, (slot + SLOT_HDR) as *mut u8, len)
         };
@@ -608,6 +654,7 @@ impl Mailbox {
             }
         };
         let ptr = alloc.as_comm_slice::<u8>().as_mut_ptr() as usize;
+        // SAFETY: `alloc` is a fresh `len`-byte rt allocation owned here, disjoint from `bytes`.
         unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, len) };
         let leaked = alloc.leak().expect("rt alloc must be leakable").0;
         self.send_ptr(ptr, len, leaked, dst).await;
@@ -625,13 +672,16 @@ impl Mailbox {
         let slots = sh.free_slots(self.my_pe);
         let mut n = 0;
         while n < FREE_BATCH {
-            let slot = unsafe { &*((slots + (*head & mask) as usize * 16) as *const FreeSlot) };
-            if slot.seq.load(Ordering::Acquire) != lap(*head, mask) + 1 {
+            let slot = (slots + (*head & mask) as usize * 16) as *const FreeSlot;
+            // SAFETY: a slot of our free ring (`free_depth` 16-byte slots); only its atomic `seq` is referenced.
+            let seq = unsafe { &(*slot).seq };
+            if seq.load(Ordering::Acquire) != lap(*head, mask) + 1 {
                 break;
             }
-            let addr = slot.addr as usize;
-            slot.seq
-                .store(lap(*head, mask) + sh.geom.free_depth, Ordering::Release);
+            // SAFETY: the producer wrote `addr` before its Release store of `seq`, observed above, and writes nothing
+            // until we hand the slot back below.
+            let addr = unsafe { (*slot).addr } as usize;
+            seq.store(lap(*head, mask) + sh.geom.free_depth, Ordering::Release);
             *head += 1;
             drop(
                 self.comm
@@ -670,27 +720,41 @@ impl Mailbox {
         for n in 0..DRAIN_BATCH {
             let h = c.heads[src];
             let slot = sh.ring_slot(self.my_pe, src, h);
-            let hdr = unsafe { &*(slot as *const SlotHdr) };
-            if hdr.seq.load(Ordering::Acquire) != lap(h, mask) + 1 {
+            let hdr = slot as *const SlotHdr;
+            // SAFETY: a slot of the `src` ring in our portion; only its atomic `seq` is referenced, the plain fields are
+            // read after the Acquire below.
+            let seq = unsafe { &(*hdr).seq };
+            if seq.load(Ordering::Acquire) != lap(h, mask) + 1 {
                 return (n, false);
             }
             c.heads[src] = h + 1;
             let released = lap(h, mask) + sh.geom.depth;
-            let kind = hdr.meta >> KIND_SHIFT;
-            let len = (hdr.meta & LEN_MASK) as usize;
+            // SAFETY: the producer wrote the header before its Release store of `seq` (observed above) and does not
+            // touch the slot again until we release it.
+            let meta = unsafe { (*hdr).meta };
+            let kind = meta >> KIND_SHIFT;
+            let len = (meta & LEN_MASK) as usize;
             let data = match kind {
                 // copy out so the slot frees at drain, not after the AM executes: holding
                 // it ties producer credit to consumer exec latency
                 KIND_INLINE => {
+                    assert!(
+                        len <= sh.geom.inline_cap(),
+                        "corrupt mailbox slot from pe {src}: inline len {len}"
+                    );
+                    // SAFETY: `len <= inline_cap` (asserted), so the payload is inside the slot; published as above.
                     let v =
                         unsafe { std::slice::from_raw_parts((slot + SLOT_HDR) as *const u8, len) }
                             .to_vec();
-                    hdr.seq.store(released, Ordering::Release);
+                    seq.store(released, Ordering::Release);
                     self.view(v.as_ptr() as usize, len, MailboxRelease::Owned(v))
                 }
                 KIND_PTR => {
-                    let (ptr, free) = (hdr.ptr as usize, hdr.free);
-                    hdr.seq.store(released, Ordering::Release);
+                    // SAFETY: published as above.
+                    let ptr = unsafe { (*hdr).ptr } as usize;
+                    // SAFETY: as above.
+                    let free = unsafe { (*hdr).free };
+                    seq.store(released, Ordering::Release);
                     self.view(
                         ptr,
                         len,
@@ -734,11 +798,17 @@ impl Mailbox {
         let first = len.min(cap - off);
         let mut v = Vec::with_capacity(SERIALIZE_HEADER_LEN + len);
         v.extend_from_slice(stream_header(src).as_bytes());
-        unsafe {
-            v.extend_from_slice(std::slice::from_raw_parts((base + off) as *const u8, first));
-            if first < len {
-                v.extend_from_slice(std::slice::from_raw_parts(base as *const u8, len - first));
-            }
+        // SAFETY: `[h, commit)` is committed (Acquire above) and at most `cap` bytes behind the producers, who do not
+        // reuse it until our `head` store below; `first = min(len, cap - off)` stays inside the ring's data, and the
+        // wrapped remainder starts at its base.
+        v.extend_from_slice(unsafe {
+            std::slice::from_raw_parts((base + off) as *const u8, first)
+        });
+        if first < len {
+            // SAFETY: as above.
+            v.extend_from_slice(unsafe {
+                std::slice::from_raw_parts(base as *const u8, len - first)
+            });
         }
         c.stream_heads[src] = commit;
         s.head.store(commit, Ordering::Release);
@@ -799,8 +869,9 @@ impl Mailbox {
             }
             for src in 0..self.num_pes {
                 let h = c.heads[src];
-                let hdr = unsafe { &*(sh.ring_slot(self.my_pe, src, h) as *const SlotHdr) };
-                if hdr.seq.load(Ordering::Acquire) == lap(h, sh.geom.mask) + 1 {
+                let hdr = sh.ring_slot(self.my_pe, src, h) as *const SlotHdr;
+                // SAFETY: a slot of the `src` ring in our portion; only its atomic `seq` is referenced.
+                if unsafe { &(*hdr).seq }.load(Ordering::Acquire) == lap(h, sh.geom.mask) + 1 {
                     return false;
                 }
                 if sh.geom.stream_cap != 0 {
@@ -813,10 +884,9 @@ impl Mailbox {
         }
         let head = *self.free_head.lock();
         let mask = sh.geom.free_mask;
-        let slot = unsafe {
-            &*((sh.free_slots(self.my_pe) + (head & mask) as usize * 16) as *const FreeSlot)
-        };
-        slot.seq.load(Ordering::Acquire) != lap(head, mask) + 1
+        let slot = (sh.free_slots(self.my_pe) + (head & mask) as usize * 16) as *const FreeSlot;
+        // SAFETY: a slot of our free ring; only its atomic `seq` is referenced.
+        unsafe { &(*slot).seq }.load(Ordering::Acquire) != lap(head, mask) + 1
     }
 
     pub(crate) fn send_panic(&self) {
