@@ -1228,6 +1228,10 @@ impl<T> Darc<T> {
         // SAFETY: `barrier` came from `Box::into_raw`; ownership is reclaimed exactly once.
         let _ = unsafe { Box::from_raw(this.inner().barrier) };
         trace!("into_inner after barrier");
+        // as the Drop path does: this Darc is gone on this PE, so stop resolving handles to it before its allocation
+        // is released. (The Drop path's wait for `weak_local_cnt == 0` is not needed here: the only caller is world
+        // teardown, on the world team's Darc, of which the runtime never makes a WeakDarc and users cannot.)
+        LIVE_DARCS.write().remove(&this.inner().uid);
         {
             // SAFETY: `this` is ManuallyDrop and never used again, so moving the DarcCommPtr out of it leaves exactly
             // one owner; dropping it at the end of this scope releases the allocation.
