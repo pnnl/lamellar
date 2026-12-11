@@ -1,3 +1,4 @@
+use crate::lamellae::comm::atomic::AtomicOpType;
 use std::{
     collections::HashMap,
     mem::MaybeUninit,
@@ -1374,19 +1375,18 @@ impl OptOfi {
         }
     }
 
-    pub(crate) fn atomic_op_avail<T: 'static>(&self, op: AtomicOp<T>) -> bool {
+    pub(crate) fn atomic_op_avail<T: 'static>(&self, op: AtomicOpType) -> bool {
         let op_kind = match op {
-            AtomicOp::Min(_) | AtomicOp::FetchMin(_) => AtomicOpKind::Min,
-            AtomicOp::Max(_) | AtomicOp::FetchMax(_) => AtomicOpKind::Max,
-            AtomicOp::Sum(_) | AtomicOp::FetchSum(_) => AtomicOpKind::Sum,
-            AtomicOp::Sub(_) | AtomicOp::FetchSub(_) => AtomicOpKind::Sum, // Sub can be implemented as Add with negative value
-            AtomicOp::Prod(_) | AtomicOp::FetchProd(_) => AtomicOpKind::Prod,
-            AtomicOp::BitOr(_) | AtomicOp::FetchBitOr(_) => AtomicOpKind::BitOr,
-            AtomicOp::BitXor(_) | AtomicOp::FetchBitXor(_) => AtomicOpKind::BitXor,
-            AtomicOp::BitAnd(_) | AtomicOp::FetchBitAnd(_) => AtomicOpKind::BitAnd,
-            AtomicOp::Read(_) => AtomicOpKind::Read,
-            AtomicOp::Write(_) => AtomicOpKind::Write,
-            AtomicOp::Cas => AtomicOpKind::Cas,
+            AtomicOpType::Min | AtomicOpType::FetchMin => AtomicOpKind::Min,
+            AtomicOpType::Max | AtomicOpType::FetchMax => AtomicOpKind::Max,
+            AtomicOpType::Sum | AtomicOpType::FetchSum => AtomicOpKind::Sum,
+            AtomicOpType::Prod | AtomicOpType::FetchProd => AtomicOpKind::Prod,
+            AtomicOpType::BitOr | AtomicOpType::FetchBitOr => AtomicOpKind::BitOr,
+            AtomicOpType::BitXor | AtomicOpType::FetchBitXor => AtomicOpKind::BitXor,
+            AtomicOpType::BitAnd | AtomicOpType::FetchBitAnd => AtomicOpKind::BitAnd,
+            AtomicOpType::Read => AtomicOpKind::Read,
+            AtomicOpType::Write => AtomicOpKind::Write,
+            AtomicOpType::Cas => AtomicOpKind::Cas,
         };
 
         let id = std::any::TypeId::of::<T>();

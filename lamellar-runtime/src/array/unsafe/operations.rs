@@ -338,9 +338,10 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
 
 impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     pub(crate) fn dummy_val(&self) -> T {
-        // SAFETY: one element is copied out by value, only as a probe value for the backend's atomic/collective
-        // support checks. That needs no PE to be writing local element 0 at this moment, which nothing here
-        // enforces (open BE-MR1 follow-up: probe without reading the array). Panics on an empty local part.
+        // SAFETY: one element is copied out by value, only as the placeholder operand that the `Load` paths in
+        // read_only.rs and network_atomic/operations.rs must pass (the load ignores it). That needs no PE to be
+        // writing local element 0 at this moment, which nothing here enforces (open BE-MR1 follow-up: a value-free
+        // `Load` path). Panics on an empty local part.
         let local = unsafe { self.mem_region.as_slice() };
         local[0]
     }

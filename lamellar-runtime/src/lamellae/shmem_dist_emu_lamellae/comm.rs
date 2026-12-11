@@ -3,7 +3,8 @@ use crate::{
     lamellae::{
         CollectiveOpKind,
         comm::{
-            AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown, atomic::atomic_type_supported,
+            AtomicOpType, CommInfo, CommMem, CommProgress, CommShutdown,
+            atomic::atomic_type_supported,
         },
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
@@ -145,7 +146,7 @@ impl CommInfo for ShmemDistEmuComm {
     fn atomic_avail<T: 'static>(&self) -> bool {
         atomic_type_supported::<T>()
     }
-    fn atomic_op_avail<T: 'static>(&self, _op: AtomicOp<T>) -> bool {
+    fn atomic_op_avail<T: 'static>(&self, _op: AtomicOpType) -> bool {
         atomic_type_supported::<T>()
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {

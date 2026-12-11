@@ -466,8 +466,63 @@ pub(crate) enum AtomicOp<T> {
     FetchBitAnd(Pin<Box<T>>),
     #[allow(unused)]
     Read(Pin<Box<T>>), // ucx requires us to do a fetch-add with an addend of 0 in order to do a remote read, so we can use the FetchSum variant with an addend of 0 for that case, but we want to be able to distinguish that from an actual fetch-add operation where the addend is 0, so we have a separate Read variant for that case
+    // Only matched since the capability checks take `AtomicOpType`; dropping it touches every backend's atomic paths, so it
+    // goes with the backend merges (C-2).
+    #[expect(dead_code, reason = "no longer constructed; see the comment above")]
     // Compare-and-swap  we have a CAS variant to report if the backend supports native CAS, but the actual old and new values will be passed directly to the CommAllocAtomic::atomic_compare_exchange method rather than being stored in the AtomicOp variant
     Cas,
+}
+
+/// The operation of an [`AtomicOp`] without its operand: what the capability checks (`CommInfo::atomic_op_avail`) take,
+/// so asking whether a backend supports an op for `T` needs no `T` value. There is no `Sub`: every backend implements
+/// subtraction as a sum of the negated operand, so `Sub`/`FetchSub` map to `Sum`/`FetchSum`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AtomicOpType {
+    Min,
+    Max,
+    Sum,
+    Prod,
+    BitOr,
+    BitXor,
+    BitAnd,
+    Write,
+    FetchMin,
+    FetchMax,
+    FetchSum,
+    FetchProd,
+    FetchBitOr,
+    FetchBitXor,
+    FetchBitAnd,
+    Read,
+    Cas,
+}
+
+impl<T> AtomicOp<T> {
+    /// This op's [`AtomicOpType`].
+    #[cfg(feature = "enable-rofi-c")]
+    pub(crate) fn op_type(&self) -> AtomicOpType {
+        match self {
+            AtomicOp::Min(_) => AtomicOpType::Min,
+            AtomicOp::Max(_) => AtomicOpType::Max,
+            AtomicOp::Sum(_) => AtomicOpType::Sum,
+            AtomicOp::Sub(_) => AtomicOpType::Sum,
+            AtomicOp::Prod(_) => AtomicOpType::Prod,
+            AtomicOp::BitOr(_) => AtomicOpType::BitOr,
+            AtomicOp::BitXor(_) => AtomicOpType::BitXor,
+            AtomicOp::BitAnd(_) => AtomicOpType::BitAnd,
+            AtomicOp::Write(_) => AtomicOpType::Write,
+            AtomicOp::FetchMin(_) => AtomicOpType::FetchMin,
+            AtomicOp::FetchMax(_) => AtomicOpType::FetchMax,
+            AtomicOp::FetchSum(_) => AtomicOpType::FetchSum,
+            AtomicOp::FetchSub(_) => AtomicOpType::FetchSum,
+            AtomicOp::FetchProd(_) => AtomicOpType::FetchProd,
+            AtomicOp::FetchBitOr(_) => AtomicOpType::FetchBitOr,
+            AtomicOp::FetchBitXor(_) => AtomicOpType::FetchBitXor,
+            AtomicOp::FetchBitAnd(_) => AtomicOpType::FetchBitAnd,
+            AtomicOp::Read(_) => AtomicOpType::Read,
+            AtomicOp::Cas => AtomicOpType::Cas,
+        }
+    }
 }
 
 impl<T> std::fmt::Debug for AtomicOp<T> {

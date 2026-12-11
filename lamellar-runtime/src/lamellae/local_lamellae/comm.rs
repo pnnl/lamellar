@@ -3,7 +3,7 @@ use crate::{
     lamellae::{
         AllocError, AllocResult, CollectiveOpKind, CommAlloc, CommAllocAddr, CommAllocInner,
         comm::atomic::atomic_type_supported,
-        comm::{AtomicOp, CommInfo, CommProgress, CommShutdown},
+        comm::{AtomicOpType, CommInfo, CommProgress, CommShutdown},
     },
 };
 
@@ -191,7 +191,7 @@ impl CommInfo for LocalComm {
     fn atomic_avail<T: 'static>(&self) -> bool {
         atomic_type_supported::<T>()
     }
-    fn atomic_op_avail<T: 'static>(&self, _op: AtomicOp<T>) -> bool {
+    fn atomic_op_avail<T: 'static>(&self, _op: AtomicOpType) -> bool {
         atomic_type_supported::<T>()
     }
 

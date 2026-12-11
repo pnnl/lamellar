@@ -2,7 +2,7 @@ use crate::{
     Backend,
     lamellae::{
         AllocationType, CollectiveOpKind,
-        comm::{AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown},
+        comm::{AtomicOpType, CommInfo, CommMem, CommProgress, CommShutdown},
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
@@ -102,8 +102,8 @@ impl CommInfo for UcxBasicComm {
     fn atomic_avail<T: 'static>(&self) -> bool {
         self.ucx.atomic_avail::<T>()
     }
-    fn atomic_op_avail<T: 'static>(&self, op: AtomicOp<T>) -> bool {
-        self.ucx.atomic_op_avail(&op)
+    fn atomic_op_avail<T: 'static>(&self, op: AtomicOpType) -> bool {
+        self.ucx.atomic_op_avail::<T>(op)
     }
     fn atomic_domain(&self) -> crate::lamellae::AtomicDomain {
         crate::lamellae::ucx_atomic_domain()

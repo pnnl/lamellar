@@ -360,7 +360,7 @@ pub(crate) trait CommInfo {
     fn atomic_avail<T: 'static>(&self) -> bool
     where
         Self: Sized;
-    fn atomic_op_avail<T: 'static>(&self, _op: AtomicOp<T>) -> bool
+    fn atomic_op_avail<T: 'static>(&self, _op: AtomicOpType) -> bool
     where
         Self: Sized,
     {

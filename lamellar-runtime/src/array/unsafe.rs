@@ -20,7 +20,7 @@ use crate::barrier::BarrierHandle;
 use crate::darc::{Darc, DarcMode};
 use crate::env_var::config;
 use crate::lamellae::collective::ReduceOp;
-use crate::lamellae::{AllocationType, AtomicOp, CollectiveOpKind, CommInfo, CommProgress};
+use crate::lamellae::{AllocationType, AtomicOpType, CollectiveOpKind, CommInfo, CommProgress};
 use crate::lamellar_team::{IntoLamellarTeam, LamellarTeamRT};
 use crate::memregion::{Dist, MemoryRegion};
 use crate::scheduler::LamellarTask;
@@ -194,14 +194,10 @@ impl<'de, T: Dist + 'static> serde::Deserialize<'de> for UnsafeArray<T> {
         let inner = array.array;
         // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { inner.data.mem_region.as_base::<T>() };
-        // SAFETY: one element is copied out by value, only as a probe value for the backend's atomic/collective
-        // support checks. That needs no PE to be writing local element 0 during this conversion, which nothing here
-        // enforces (open BE-MR1 follow-up: probe without reading the array). Panics on an empty local part.
-        let sample = unsafe { mem_region.as_slice() }[0];
         let atomic_support =
-            UnsafeArray::<T>::detect_atomic_support(inner.data.team.lamellae.comm(), sample);
+            UnsafeArray::<T>::detect_atomic_support(inner.data.team.lamellae.comm());
         let collective_support =
-            UnsafeArray::<T>::detect_collective_support(inner.data.team.lamellae.comm(), sample);
+            UnsafeArray::<T>::detect_collective_support(inner.data.team.lamellae.comm());
 
         Ok(UnsafeArray {
             inner,
@@ -440,8 +436,8 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
                 sub: false,
             },
             mem_region,
-            atomic_support: Self::detect_atomic_support(team.lamellae.comm(), T::default()),
-            collective_support: Self::detect_collective_support(team.lamellae.comm(), T::default()),
+            atomic_support: Self::detect_atomic_support(team.lamellae.comm()),
+            collective_support: Self::detect_collective_support(team.lamellae.comm()),
             phantom: PhantomData,
         };
 
@@ -457,41 +453,33 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
     }
 }
 impl<T: Dist + 'static> UnsafeArray<T> {
-    pub(crate) fn detect_atomic_support(
-        comm: &crate::lamellae::Comm,
-        sample: T,
-    ) -> UnsafeAtomicOpSupport {
+    pub(crate) fn detect_atomic_support(comm: &crate::lamellae::Comm) -> UnsafeAtomicOpSupport {
         UnsafeAtomicOpSupport {
-            load: comm
-                // SAFETY: an all-zero `T: Dist` is a valid value used only as a probe for atomic-op availability.
-                .atomic_op_avail::<T>(AtomicOp::Read(unsafe { Box::pin(std::mem::zeroed()) })),
-            store: comm.atomic_op_avail::<T>(AtomicOp::Write(Box::pin(sample))),
-            swap: comm.atomic_op_avail::<T>(AtomicOp::Write(Box::pin(sample))),
-            cas: comm.atomic_op_avail::<T>(AtomicOp::Cas),
-            add: comm.atomic_op_avail::<T>(AtomicOp::Sum(Box::pin(sample))),
-            fetch_add: comm.atomic_op_avail::<T>(AtomicOp::FetchSum(Box::pin(sample))),
-            prod: comm.atomic_op_avail::<T>(AtomicOp::Prod(Box::pin(sample))),
-            fetch_prod: comm.atomic_op_avail::<T>(AtomicOp::FetchProd(Box::pin(sample))),
-            bit_or: comm.atomic_op_avail::<T>(AtomicOp::BitOr(Box::pin(sample))),
-            fetch_bit_or: comm.atomic_op_avail::<T>(AtomicOp::FetchBitOr(Box::pin(sample))),
-            bit_xor: comm.atomic_op_avail::<T>(AtomicOp::BitXor(Box::pin(sample))),
-            fetch_bit_xor: comm.atomic_op_avail::<T>(AtomicOp::FetchBitXor(Box::pin(sample))),
-            bit_and: comm.atomic_op_avail::<T>(AtomicOp::BitAnd(Box::pin(sample))),
-            fetch_bit_and: comm.atomic_op_avail::<T>(AtomicOp::FetchBitAnd(Box::pin(sample))),
-            min: minmax_hw_type_ok::<T>()
-                && comm.atomic_op_avail::<T>(AtomicOp::Min(Box::pin(sample))),
+            load: comm.atomic_op_avail::<T>(AtomicOpType::Read),
+            store: comm.atomic_op_avail::<T>(AtomicOpType::Write),
+            swap: comm.atomic_op_avail::<T>(AtomicOpType::Write),
+            cas: comm.atomic_op_avail::<T>(AtomicOpType::Cas),
+            add: comm.atomic_op_avail::<T>(AtomicOpType::Sum),
+            fetch_add: comm.atomic_op_avail::<T>(AtomicOpType::FetchSum),
+            prod: comm.atomic_op_avail::<T>(AtomicOpType::Prod),
+            fetch_prod: comm.atomic_op_avail::<T>(AtomicOpType::FetchProd),
+            bit_or: comm.atomic_op_avail::<T>(AtomicOpType::BitOr),
+            fetch_bit_or: comm.atomic_op_avail::<T>(AtomicOpType::FetchBitOr),
+            bit_xor: comm.atomic_op_avail::<T>(AtomicOpType::BitXor),
+            fetch_bit_xor: comm.atomic_op_avail::<T>(AtomicOpType::FetchBitXor),
+            bit_and: comm.atomic_op_avail::<T>(AtomicOpType::BitAnd),
+            fetch_bit_and: comm.atomic_op_avail::<T>(AtomicOpType::FetchBitAnd),
+            min: minmax_hw_type_ok::<T>() && comm.atomic_op_avail::<T>(AtomicOpType::Min),
             fetch_min: minmax_hw_type_ok::<T>()
-                && comm.atomic_op_avail::<T>(AtomicOp::FetchMin(Box::pin(sample))),
-            max: minmax_hw_type_ok::<T>()
-                && comm.atomic_op_avail::<T>(AtomicOp::Max(Box::pin(sample))),
+                && comm.atomic_op_avail::<T>(AtomicOpType::FetchMin),
+            max: minmax_hw_type_ok::<T>() && comm.atomic_op_avail::<T>(AtomicOpType::Max),
             fetch_max: minmax_hw_type_ok::<T>()
-                && comm.atomic_op_avail::<T>(AtomicOp::FetchMax(Box::pin(sample))),
+                && comm.atomic_op_avail::<T>(AtomicOpType::FetchMax),
         }
     }
 
     pub(crate) fn detect_collective_support(
         comm: &crate::lamellae::Comm,
-        _sample: T,
     ) -> UnsafeCollectiveSupport {
         UnsafeCollectiveSupport {
             barrier: comm.collective_avail::<()>(CollectiveOpKind::Barrier),
@@ -1268,15 +1256,11 @@ impl<T: Dist + 'static> From<__UnsafeByteArray> for UnsafeArray<T> {
         let inner = array.inner;
         // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { inner.data.mem_region.as_base::<T>() };
-        // SAFETY: one element is copied out by value, only as a probe value for the backend's atomic/collective
-        // support checks. That needs no PE to be writing local element 0 during this conversion, which nothing here
-        // enforces (open BE-MR1 follow-up: probe without reading the array). Panics on an empty local part.
-        let sample = unsafe { mem_region.as_slice() }[0];
         let atomic_support =
-            UnsafeArray::<T>::detect_atomic_support(inner.data.team.lamellae.comm(), sample);
+            UnsafeArray::<T>::detect_atomic_support(inner.data.team.lamellae.comm());
 
         let collective_support =
-            UnsafeArray::<T>::detect_collective_support(inner.data.team.lamellae.comm(), sample);
+            UnsafeArray::<T>::detect_collective_support(inner.data.team.lamellae.comm());
         UnsafeArray {
             inner,
             mem_region,
@@ -1291,16 +1275,10 @@ impl<T: Dist + 'static> From<&__UnsafeByteArray> for UnsafeArray<T> {
     fn from(array: &__UnsafeByteArray) -> Self {
         // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { array.inner.data.mem_region.as_base::<T>() };
-        // SAFETY: one element is copied out by value, only as a probe value for the backend's atomic/collective
-        // support checks. That needs no PE to be writing local element 0 during this conversion, which nothing here
-        // enforces (open BE-MR1 follow-up: probe without reading the array). Panics on an empty local part.
-        let sample = unsafe { mem_region.as_slice() }[0];
         let atomic_support =
-            UnsafeArray::<T>::detect_atomic_support(array.inner.data.team.lamellae.comm(), sample);
-        let collective_support = UnsafeArray::<T>::detect_collective_support(
-            array.inner.data.team.lamellae.comm(),
-            sample,
-        );
+            UnsafeArray::<T>::detect_atomic_support(array.inner.data.team.lamellae.comm());
+        let collective_support =
+            UnsafeArray::<T>::detect_collective_support(array.inner.data.team.lamellae.comm());
         UnsafeArray {
             inner: array.inner.clone(),
             mem_region,

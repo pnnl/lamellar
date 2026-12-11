@@ -1,3 +1,4 @@
+use crate::lamellae::comm::atomic::AtomicOpType;
 mod context;
 mod endpoint;
 mod error;
@@ -571,25 +572,23 @@ impl UcxWorld {
         }
     }
 
-    pub(crate) fn atomic_op_avail<T: 'static>(&self, op: &AtomicOp<T>) -> bool {
+    pub(crate) fn atomic_op_avail<T: 'static>(&self, op: AtomicOpType) -> bool {
         if !self.atomic_avail::<T>() {
             return false;
         }
         matches!(
             op,
-            AtomicOp::Read(_)
-                | AtomicOp::Write(_)
-                | AtomicOp::Cas
-                | AtomicOp::Sum(_)
-                | AtomicOp::Sub(_)
-                | AtomicOp::BitOr(_)
-                | AtomicOp::BitXor(_)
-                | AtomicOp::BitAnd(_)
-                | AtomicOp::FetchSum(_)
-                | AtomicOp::FetchSub(_)
-                | AtomicOp::FetchBitOr(_)
-                | AtomicOp::FetchBitXor(_)
-                | AtomicOp::FetchBitAnd(_)
+            AtomicOpType::Read
+                | AtomicOpType::Write
+                | AtomicOpType::Cas
+                | AtomicOpType::Sum
+                | AtomicOpType::BitOr
+                | AtomicOpType::BitXor
+                | AtomicOpType::BitAnd
+                | AtomicOpType::FetchSum
+                | AtomicOpType::FetchBitOr
+                | AtomicOpType::FetchBitXor
+                | AtomicOpType::FetchBitAnd
         )
     }
 

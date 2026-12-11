@@ -17,7 +17,7 @@ use crate::array::r#unsafe::UnsafeCollectiveSupport;
 use crate::array::*;
 use crate::barrier::BarrierHandle;
 use crate::darc::DarcMode;
-use crate::lamellae::{AtomicOp, CommInfo};
+use crate::lamellae::{AtomicOpType, CommInfo};
 use crate::lamellar_team::{IntoLamellarTeam, LamellarTeamRT};
 use crate::memregion::Dist;
 use crate::scheduler::LamellarTask;
@@ -1256,39 +1256,35 @@ impl<T: Dist> NetworkAtomicArray<T> {
 
     pub(crate) fn detect_op_support(array: &UnsafeArray<T>) -> UnsafeAtomicOpSupport {
         let comm = array.inner.data.team.lamellae.comm();
-        let dummy_val = array.dummy_val();
         UnsafeAtomicOpSupport {
-            load: comm
-                // SAFETY: `T: Dist` is plain data for which the all-zero bit pattern is valid.
-                .atomic_op_avail::<T>(AtomicOp::Read(unsafe { Box::pin(std::mem::zeroed()) })),
-            store: comm.atomic_op_avail::<T>(AtomicOp::Write(Box::pin(dummy_val))),
-            swap: comm.atomic_op_avail::<T>(AtomicOp::Write(Box::pin(dummy_val))),
-            cas: comm.atomic_op_avail::<T>(AtomicOp::Cas),
-            add: comm.atomic_op_avail::<T>(AtomicOp::Sum(Box::pin(dummy_val))),
-            fetch_add: comm.atomic_op_avail::<T>(AtomicOp::Sum(Box::pin(dummy_val))),
-            prod: comm.atomic_op_avail::<T>(AtomicOp::Prod(Box::pin(dummy_val))),
-            fetch_prod: comm.atomic_op_avail::<T>(AtomicOp::Prod(Box::pin(dummy_val))),
-            bit_or: comm.atomic_op_avail::<T>(AtomicOp::BitOr(Box::pin(dummy_val))),
-            fetch_bit_or: comm.atomic_op_avail::<T>(AtomicOp::BitOr(Box::pin(dummy_val))),
-            bit_xor: comm.atomic_op_avail::<T>(AtomicOp::BitXor(Box::pin(dummy_val))),
-            fetch_bit_xor: comm.atomic_op_avail::<T>(AtomicOp::BitXor(Box::pin(dummy_val))),
-            bit_and: comm.atomic_op_avail::<T>(AtomicOp::BitAnd(Box::pin(dummy_val))),
-            fetch_bit_and: comm.atomic_op_avail::<T>(AtomicOp::BitAnd(Box::pin(dummy_val))),
+            load: comm.atomic_op_avail::<T>(AtomicOpType::Read),
+            store: comm.atomic_op_avail::<T>(AtomicOpType::Write),
+            swap: comm.atomic_op_avail::<T>(AtomicOpType::Write),
+            cas: comm.atomic_op_avail::<T>(AtomicOpType::Cas),
+            add: comm.atomic_op_avail::<T>(AtomicOpType::Sum),
+            fetch_add: comm.atomic_op_avail::<T>(AtomicOpType::Sum),
+            prod: comm.atomic_op_avail::<T>(AtomicOpType::Prod),
+            fetch_prod: comm.atomic_op_avail::<T>(AtomicOpType::Prod),
+            bit_or: comm.atomic_op_avail::<T>(AtomicOpType::BitOr),
+            fetch_bit_or: comm.atomic_op_avail::<T>(AtomicOpType::BitOr),
+            bit_xor: comm.atomic_op_avail::<T>(AtomicOpType::BitXor),
+            fetch_bit_xor: comm.atomic_op_avail::<T>(AtomicOpType::BitXor),
+            bit_and: comm.atomic_op_avail::<T>(AtomicOpType::BitAnd),
+            fetch_bit_and: comm.atomic_op_avail::<T>(AtomicOpType::BitAnd),
             min: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
-                && comm.atomic_op_avail::<T>(AtomicOp::Min(Box::pin(dummy_val))),
+                && comm.atomic_op_avail::<T>(AtomicOpType::Min),
             fetch_min: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
-                && comm.atomic_op_avail::<T>(AtomicOp::FetchMin(Box::pin(dummy_val))),
+                && comm.atomic_op_avail::<T>(AtomicOpType::FetchMin),
             max: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
-                && comm.atomic_op_avail::<T>(AtomicOp::Max(Box::pin(dummy_val))),
+                && comm.atomic_op_avail::<T>(AtomicOpType::Max),
             fetch_max: crate::array::r#unsafe::minmax_hw_type_ok::<T>()
-                && comm.atomic_op_avail::<T>(AtomicOp::FetchMax(Box::pin(dummy_val))),
+                && comm.atomic_op_avail::<T>(AtomicOpType::FetchMax),
         }
     }
 
     pub(crate) fn detect_collective_support(array: &UnsafeArray<T>) -> UnsafeCollectiveSupport {
         let comm = array.inner.data.team.lamellae.comm();
-        let dummy_val = array.dummy_val();
-        UnsafeArray::detect_collective_support(comm, dummy_val)
+        UnsafeArray::<T>::detect_collective_support(comm)
     }
 }
 

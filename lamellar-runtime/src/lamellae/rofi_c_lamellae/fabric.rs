@@ -63,9 +63,9 @@ impl RofiC {
     }
     pub(crate) fn atomic_op_avail<T: 'static>(
         &self,
-        op: &crate::lamellae::comm::atomic::AtomicOp<T>,
+        op: crate::lamellae::comm::atomic::AtomicOpType,
     ) -> bool {
-        crate::lamellae::rofi_c_lamellae::rofi::rofi_c_atomic_op_avail(op)
+        crate::lamellae::rofi_c_lamellae::rofi::rofi_c_atomic_op_avail::<T>(op)
     }
     pub(crate) fn alloc(
         &self,

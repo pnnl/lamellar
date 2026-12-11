@@ -2,7 +2,9 @@ use crate::{
     Backend,
     lamellae::{
         AllocationType, CollectiveOpKind,
-        comm::{AtomicOp, CommInfo, CommMem, CommProgress, CommShutdown, background_progress_due},
+        comm::{
+            AtomicOpType, CommInfo, CommMem, CommProgress, CommShutdown, background_progress_due,
+        },
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
 };
@@ -131,7 +133,7 @@ impl CommInfo for LibfabricComm {
     fn atomic_domain(&self) -> crate::lamellae::AtomicDomain {
         crate::lamellae::libfabric_atomic_domain()
     }
-    fn atomic_op_avail<T: 'static>(&self, op: AtomicOp<T>) -> bool {
+    fn atomic_op_avail<T: 'static>(&self, op: AtomicOpType) -> bool {
         self.ofi.atomic_op_avail::<T>(op)
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {

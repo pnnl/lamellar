@@ -1,3 +1,4 @@
+use crate::lamellae::comm::atomic::AtomicOpType;
 use libfabric::{
     av::{AddressVector, AddressVectorBuilder, AvInAddress},
     av_set::AddressVectorSetBuilder,
@@ -1002,25 +1003,25 @@ impl Ofi {
         }
     }
 
-    pub(crate) fn atomic_op_avail<T: 'static>(&self, op: LamellarAtomicOp<T>) -> bool {
+    pub(crate) fn atomic_op_avail<T: 'static>(&self, op: AtomicOpType) -> bool {
         let op_kind = match op {
-            LamellarAtomicOp::Min(_) => AtomicOpKind::Min,
-            LamellarAtomicOp::Max(_) => AtomicOpKind::Max,
-            LamellarAtomicOp::Sum(_) | LamellarAtomicOp::Sub(_) => AtomicOpKind::Sum, // Sub can be implemented as Add with negative value
-            LamellarAtomicOp::Prod(_) => AtomicOpKind::Prod,
-            LamellarAtomicOp::BitOr(_) => AtomicOpKind::BitOr,
-            LamellarAtomicOp::BitXor(_) => AtomicOpKind::BitXor,
-            LamellarAtomicOp::BitAnd(_) => AtomicOpKind::BitAnd,
-            LamellarAtomicOp::Read(_) => AtomicOpKind::Read,
-            LamellarAtomicOp::Write(_) => AtomicOpKind::Write,
-            LamellarAtomicOp::Cas => AtomicOpKind::Cas,
-            LamellarAtomicOp::FetchMin(_) => AtomicOpKind::Min,
-            LamellarAtomicOp::FetchMax(_) => AtomicOpKind::Max,
-            LamellarAtomicOp::FetchSum(_) | LamellarAtomicOp::FetchSub(_) => AtomicOpKind::Sum,
-            LamellarAtomicOp::FetchProd(_) => AtomicOpKind::Prod,
-            LamellarAtomicOp::FetchBitOr(_) => AtomicOpKind::BitOr,
-            LamellarAtomicOp::FetchBitXor(_) => AtomicOpKind::BitXor,
-            LamellarAtomicOp::FetchBitAnd(_) => AtomicOpKind::BitAnd,
+            AtomicOpType::Min => AtomicOpKind::Min,
+            AtomicOpType::Max => AtomicOpKind::Max,
+            AtomicOpType::Sum => AtomicOpKind::Sum, // Sub is a Sum of the negated value
+            AtomicOpType::Prod => AtomicOpKind::Prod,
+            AtomicOpType::BitOr => AtomicOpKind::BitOr,
+            AtomicOpType::BitXor => AtomicOpKind::BitXor,
+            AtomicOpType::BitAnd => AtomicOpKind::BitAnd,
+            AtomicOpType::Read => AtomicOpKind::Read,
+            AtomicOpType::Write => AtomicOpKind::Write,
+            AtomicOpType::Cas => AtomicOpKind::Cas,
+            AtomicOpType::FetchMin => AtomicOpKind::Min,
+            AtomicOpType::FetchMax => AtomicOpKind::Max,
+            AtomicOpType::FetchSum => AtomicOpKind::Sum,
+            AtomicOpType::FetchProd => AtomicOpKind::Prod,
+            AtomicOpType::FetchBitOr => AtomicOpKind::BitOr,
+            AtomicOpType::FetchBitXor => AtomicOpKind::BitXor,
+            AtomicOpType::FetchBitAnd => AtomicOpKind::BitAnd,
         };
 
         let id = std::any::TypeId::of::<T>();

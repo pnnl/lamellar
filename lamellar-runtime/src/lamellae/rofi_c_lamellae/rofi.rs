@@ -1,7 +1,7 @@
 extern crate libc;
 
 use crate::lamellae::comm::CollectiveOpKind;
-use crate::lamellae::comm::atomic::AtomicOp;
+use crate::lamellae::comm::atomic::{AtomicOp, AtomicOpType};
 use crate::lamellae::comm::collective::ReduceOp;
 use crate::lamellae::{AllocError, AllocResult, AllocationType, RdmaError, RdmaResult};
 
@@ -235,32 +235,32 @@ fn get_rofi_c_dt<T: 'static>() -> Option<rofisys::rofi_datatype_t> {
     }
 }
 
-fn rofi_c_op<T: 'static>(op: &AtomicOp<T>) -> Option<rofisys::rofi_atomic_op_t> {
+fn rofi_c_op(op: AtomicOpType) -> Option<rofisys::rofi_atomic_op_t> {
     match op {
-        AtomicOp::Min(_) | AtomicOp::FetchMin(_) => {
+        AtomicOpType::Min | AtomicOpType::FetchMin => {
             Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_MIN)
         }
-        AtomicOp::Max(_) | AtomicOp::FetchMax(_) => {
+        AtomicOpType::Max | AtomicOpType::FetchMax => {
             Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_MAX)
         }
-        AtomicOp::Sum(_) | AtomicOp::Sub(_) | AtomicOp::FetchSum(_) | AtomicOp::FetchSub(_) => {
+        AtomicOpType::Sum | AtomicOpType::FetchSum => {
             Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_SUM)
         }
-        AtomicOp::Prod(_) | AtomicOp::FetchProd(_) => {
+        AtomicOpType::Prod | AtomicOpType::FetchProd => {
             Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_PROD)
         }
-        AtomicOp::BitOr(_) | AtomicOp::FetchBitOr(_) => {
+        AtomicOpType::BitOr | AtomicOpType::FetchBitOr => {
             Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_BOR)
         }
-        AtomicOp::BitXor(_) | AtomicOp::FetchBitXor(_) => {
+        AtomicOpType::BitXor | AtomicOpType::FetchBitXor => {
             Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_BXOR)
         }
-        AtomicOp::BitAnd(_) | AtomicOp::FetchBitAnd(_) => {
+        AtomicOpType::BitAnd | AtomicOpType::FetchBitAnd => {
             Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_BAND)
         }
-        AtomicOp::Read(_) => Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_READ),
-        AtomicOp::Cas => Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_CSWAP),
-        AtomicOp::Write(_) => Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_WRITE),
+        AtomicOpType::Read => Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_READ),
+        AtomicOpType::Cas => Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_CSWAP),
+        AtomicOpType::Write => Some(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_WRITE),
     }
 }
 
@@ -378,27 +378,26 @@ pub(crate) fn rofi_c_atomic_avail<T: 'static>() -> bool {
     (unsafe { rofisys::rofi_has_atomics() != 0 }) && get_rofi_c_dt::<T>().is_some()
 }
 
-pub(crate) fn rofi_c_atomic_op_avail<T: 'static>(op: &AtomicOp<T>) -> bool {
+pub(crate) fn rofi_c_atomic_op_avail<T: 'static>(op: AtomicOpType) -> bool {
     if unsafe { rofisys::rofi_has_atomics() } == 0 {
         return false;
     }
     if let Some(dt) = get_rofi_c_dt::<T>() {
         match op {
-            AtomicOp::Cas => unsafe {
+            AtomicOpType::Cas => unsafe {
                 rofisys::rofi_query_compare_atomic(
                     dt,
                     rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_CSWAP,
                 ) == 0
             },
-            AtomicOp::Read(_)
-            | AtomicOp::FetchMin(_)
-            | AtomicOp::FetchMax(_)
-            | AtomicOp::FetchSum(_)
-            | AtomicOp::FetchSub(_)
-            | AtomicOp::FetchProd(_)
-            | AtomicOp::FetchBitOr(_)
-            | AtomicOp::FetchBitXor(_)
-            | AtomicOp::FetchBitAnd(_) => {
+            AtomicOpType::Read
+            | AtomicOpType::FetchMin
+            | AtomicOpType::FetchMax
+            | AtomicOpType::FetchSum
+            | AtomicOpType::FetchProd
+            | AtomicOpType::FetchBitOr
+            | AtomicOpType::FetchBitXor
+            | AtomicOpType::FetchBitAnd => {
                 if let Some(rop) = rofi_c_op(op) {
                     unsafe { rofisys::rofi_query_fetch_atomic(dt, rop) == 0 }
                 } else {
@@ -424,7 +423,7 @@ pub(crate) fn rofi_c_atomic_op<T: Copy + 'static>(
     pe: usize,
 ) -> RdmaResult {
     let dt = get_rofi_c_dt::<T>().expect("type should be atomic");
-    let rop = rofi_c_op(op).expect("atomic op unsupported by rofi-c");
+    let rop = rofi_c_op(op.op_type()).expect("atomic op unsupported by rofi-c");
     let value = operand_ptr(op);
     let mut ret = unsafe {
         rofisys::rofi_atomic_op(
@@ -459,7 +458,7 @@ pub(crate) fn rofi_c_atomic_fetch<T: Copy + 'static>(
     pe: usize,
 ) -> RdmaResult {
     let dt = get_rofi_c_dt::<T>().expect("type should be atomic");
-    let rop = rofi_c_op(op).expect("atomic op unsupported by rofi-c");
+    let rop = rofi_c_op(op.op_type()).expect("atomic op unsupported by rofi-c");
     let value = operand_ptr(op);
     let mut ret = unsafe {
         rofisys::rofi_atomic_fetch(

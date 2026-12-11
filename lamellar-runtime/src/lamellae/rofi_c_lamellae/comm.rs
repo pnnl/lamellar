@@ -2,7 +2,7 @@ use crate::{
     Backend,
     lamellae::{
         AllocationType,
-        comm::atomic::AtomicOp,
+        comm::atomic::AtomicOpType,
         comm::{CollectiveOpKind, CommInfo, CommMem, CommProgress, CommShutdown},
     },
     lamellar_alloc::{BTreeAlloc, LamellarAlloc},
@@ -107,8 +107,8 @@ impl CommInfo for RofiCComm {
     {
         self.rofi_c.atomic_avail::<T>()
     }
-    fn atomic_op_avail<T: 'static>(&self, op: AtomicOp<T>) -> bool {
-        self.rofi_c.atomic_op_avail(&op)
+    fn atomic_op_avail<T: 'static>(&self, op: AtomicOpType) -> bool {
+        self.rofi_c.atomic_op_avail::<T>(op)
     }
     fn atomic_domain(&self) -> crate::lamellae::AtomicDomain {
         crate::lamellae::rofi_c_lamellae::rofi::rofi_c_atomic_domain()
