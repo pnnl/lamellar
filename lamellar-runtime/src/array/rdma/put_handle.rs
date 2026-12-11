@@ -142,55 +142,49 @@ impl<T: Dist> Future for ArrayRdmaPutHandle<T> {
 
         let res = match &mut this.state {
             ArrayRdmaPutState::LocalAmPut(req) => {
-                if let Poll::Ready(_) = Pin::new(req).poll(cx) {
+                if Pin::new(req).poll(cx).is_ready() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
                 }
             }
             ArrayRdmaPutState::RemoteAmPut(req) => {
-                if let Poll::Ready(_) = Pin::new(req).poll(cx) {
+                if Pin::new(req).poll(cx).is_ready() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
                 }
             }
             ArrayRdmaPutState::RemoteAmPutAll(req) => {
-                if let Poll::Ready(_) = Pin::new(req).poll(cx) {
+                if Pin::new(req).poll(cx).is_ready() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
                 }
             }
             ArrayRdmaPutState::StoreOp(req) => {
-                if let Poll::Ready(_) = Pin::new(req).poll(cx) {
+                if Pin::new(req).poll(cx).is_ready() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
                 }
             }
             ArrayRdmaPutState::RdmaPut(req) => {
-                if let Poll::Ready(_) = Pin::new(req).poll(cx) {
+                if Pin::new(req).poll(cx).is_ready() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
                 }
             }
             ArrayRdmaPutState::AtomicPut(req) => {
-                if let Poll::Ready(_) = Pin::new(req).poll(cx) {
+                if Pin::new(req).poll(cx).is_ready() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
                 }
             }
             ArrayRdmaPutState::MultiRdmaPut(reqs) => {
-                reqs.retain_mut(|req| {
-                    if let Poll::Ready(_) = Pin::new(req).poll(cx) {
-                        false
-                    } else {
-                        true
-                    }
-                });
+                reqs.retain_mut(|req| !Pin::new(req).poll(cx).is_ready());
                 if reqs.is_empty() {
                     Poll::Ready(())
                 } else {

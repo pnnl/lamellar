@@ -181,7 +181,7 @@ impl Barrier {
     }
 
     fn print_bar(&self) {
-        if let Some(_) = &self.barrier_mem_region {
+        if self.barrier_mem_region.is_some() {
             let buffs = self
                 .barrier_buf
                 .iter()
@@ -737,20 +737,8 @@ impl LamellarRequest for BarrierHandle {
         self.launched = true;
         match self.state {
             State::Waiting => false,
-            State::RoundInit(round) => {
-                if round < self.num_rounds {
-                    false
-                } else {
-                    true
-                }
-            }
-            State::RoundInProgress(round, _) => {
-                if round < self.num_rounds {
-                    false
-                } else {
-                    true
-                }
-            }
+            State::RoundInit(round) => round >= self.num_rounds,
+            State::RoundInProgress(round, _) => round >= self.num_rounds,
         }
     }
 

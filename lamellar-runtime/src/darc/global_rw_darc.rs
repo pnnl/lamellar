@@ -123,9 +123,10 @@ impl<T> DistRwLock<T> {
         // );
     }
     async fn async_writer_lock(&self, pe: usize) {
-        while let Err(_) =
-            self.writer
-                .compare_exchange(self.team.num_pes, pe, Ordering::SeqCst, Ordering::SeqCst)
+        while self
+            .writer
+            .compare_exchange(self.team.num_pes, pe, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
         {
             crate::utils::yield_now().await;
         }

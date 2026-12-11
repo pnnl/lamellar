@@ -105,11 +105,7 @@ impl CmdMsg {
     }
     //#[tracing::instrument(skip_all, level = "debug")]
     fn check_hash(&self) -> bool {
-        if self.cmd_hash == self.hash() && self.cmd_hash != 0 {
-            true
-        } else {
-            false
-        }
+        self.cmd_hash == self.hash() && self.cmd_hash != 0
     }
 }
 
@@ -602,9 +598,10 @@ impl InnerCQ {
 
     //#[tracing::instrument(skip_all, level = "debug")]
     async fn check_alloc(&self, print: bool) {
-        if let Ok(_) =
-            self.pending_alloc
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        if self
+            .pending_alloc
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
         {
             if print {
                 trace!("checking alloc buffer");
@@ -803,12 +800,10 @@ impl InnerCQ {
                     break;
                 }
                 if !im_waiting {
-                    if let Ok(_) = self.send_waiting[dst].compare_exchange_weak(
-                        false,
-                        true,
-                        Ordering::SeqCst,
-                        Ordering::Relaxed,
-                    ) {
+                    if self.send_waiting[dst]
+                        .compare_exchange_weak(false, true, Ordering::SeqCst, Ordering::Relaxed)
+                        .is_ok()
+                    {
                         debug!("im waiting to send to dst({dst}) {:?}", data);
                         //ensure only a single task is waiting per destination
                         im_waiting = true;
@@ -843,12 +838,11 @@ impl InnerCQ {
     // because we are probably deadlocking on this lock...
     //#[tracing::instrument(skip_all, level = "debug")]
     async fn send_alloc(&self, min_size: usize) {
-        if let Ok(_) = self.pending_alloc.compare_exchange_weak(
-            false,
-            true,
-            Ordering::SeqCst,
-            Ordering::Relaxed,
-        ) {
+        if self
+            .pending_alloc
+            .compare_exchange_weak(false, true, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+        {
             let prev_cnt = self.comm.num_pool_allocs();
 
             if !self
@@ -1478,7 +1472,7 @@ impl CQBatched {
             .cq
             .comm
             .rt_alloc_uninit(vec_data.len(), std::mem::align_of::<u8>());
-        while let Err(_) = data {
+        while data.is_err() {
             crate::utils::yield_now().await;
             data = self
                 .cq

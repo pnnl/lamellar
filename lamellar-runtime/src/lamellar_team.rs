@@ -1280,7 +1280,7 @@ impl LamellarTeamRT {
         self.lamellae.comm().barrier();
         if self.panic.load(Ordering::SeqCst) == 0 {
             // what does it mean if we drop a parent team while a sub_team is valid?
-            if let None = &self.parent {
+            if self.parent.is_none() {
                 trace!(target: "drop","shutdown lamellae, going to shutdown scheduler");
                 self.scheduler.begin_shutdown();
                 self.put_dropped();

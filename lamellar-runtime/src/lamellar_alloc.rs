@@ -121,7 +121,7 @@ impl LamellarAlloc for BTreeAlloc {
     fn malloc(&self, size: usize, align: usize) -> usize {
         let mut val = self.try_malloc(size, align);
         let mut timer = std::time::Instant::now();
-        while let None = val {
+        while val.is_none() {
             val = self.try_malloc(size, align);
             if timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
                 println!(
@@ -412,7 +412,7 @@ impl<T: Copy> LamellarAlloc for ObjAlloc<T> {
 
     fn malloc(&self, size: usize, align: usize) -> usize {
         let mut val = self.try_malloc(size, align);
-        while let None = val {
+        while val.is_none() {
             val = self.try_malloc(size, align);
         }
         val.unwrap()
@@ -442,7 +442,7 @@ impl<T: Copy> LamellarAlloc for ObjAlloc<T> {
         );
         let (lock, _cvar) = &*self.free_entries;
         let free_entries = lock.lock();
-        if free_entries.len() > 1 { true } else { false }
+        free_entries.len() > 1
     }
 
     fn free(&self, addr: usize) -> Result<(), usize> {

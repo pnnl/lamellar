@@ -345,16 +345,14 @@ impl InnerCQ {
 
     fn available_to_send(&self, pe: usize) -> bool {
         let send_buf = self.send_buffer[pe].lock_blocking();
-        if send_buf[0].hash() == self.clear_cmd.hash() {
-            return true;
-        }
-        false
+        send_buf[0].hash() == self.clear_cmd.hash()
     }
 
     async fn check_alloc(&self, print: bool) {
-        if let Ok(_) =
-            self.pending_alloc
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        if self
+            .pending_alloc
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
         {
             if print {
                 trace!("checking alloc buffer");
@@ -484,12 +482,11 @@ impl InnerCQ {
     }
 
     async fn send_alloc(&self, min_size: usize) {
-        if let Ok(_) = self.pending_alloc.compare_exchange_weak(
-            false,
-            true,
-            Ordering::SeqCst,
-            Ordering::Relaxed,
-        ) {
+        if self
+            .pending_alloc
+            .compare_exchange_weak(false, true, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+        {
             let prev_cnt = self.comm.num_pool_allocs();
             if !self
                 .comm
@@ -972,7 +969,7 @@ impl CQGetEager {
             .cq
             .comm
             .rt_alloc_uninit(vec_data.len(), std::mem::align_of::<u8>());
-        while let Err(_) = data {
+        while data.is_err() {
             crate::utils::yield_now().await;
             data = self
                 .cq

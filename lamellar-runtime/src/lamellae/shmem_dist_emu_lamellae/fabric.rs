@@ -943,12 +943,11 @@ impl ShmemDistEmuAllocator {
 
         if sub_alloc_pe_id == 0 {
             // SAFETY: `self.mutex` is non-null (base of the shared `alloc` segment, kept mapped by `_shmem`) and points to an aligned `AtomicIsize` that is only accessed atomically.
-            while let Err(_) = unsafe { self.mutex.as_ref() }.unwrap().compare_exchange(
-                0,
-                1,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
+            while unsafe { self.mutex.as_ref() }
+                .unwrap()
+                .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
                 std::thread::yield_now();
             }
             // SAFETY: `self.id` points to an aligned `AtomicUsize` inside the shared `alloc` segment, which `_shmem` keeps mapped for the life of `self`, and it is only accessed atomically.

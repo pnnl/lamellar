@@ -1032,7 +1032,7 @@ impl SingleValMultiIndex {
                         .team()
                         .try_alloc_one_sided_mem_region_uninit(indices.len())
                 };
-                while let None = mem_region {
+                while mem_region.is_none() {
                     // println!("Failed to allocate mem region, retrying...");
                     // async_io::Timer::after(std::time::Duration::from_millis(10)).await;
                     crate::utils::yield_now().await;
@@ -1144,7 +1144,7 @@ impl MultiValSingleIndex {
                         .team()
                         .try_alloc_one_sided_mem_region_uninit::<T>(val.len())
                 };
-                while let None = mem_region {
+                while mem_region.is_none() {
                     // println!("Failed to allocate mem region, retrying...");
                     // async_io::Timer::after(std::time::Duration::from_millis(10)).await;
                     crate::utils::yield_now().await;
@@ -1234,7 +1234,7 @@ impl MultiValMultiIndex {
         index_size: usize,
     ) -> Self {
         let scalar_type = ScalarType::get_type::<T>();
-        let (idx_vals_mr, idx_vals_u8) = if let Some(_) = &scalar_type {
+        let (idx_vals_mr, idx_vals_u8) = if scalar_type.is_some() {
             if idxs_vals.len() < config().scalar_inline_threshold {
                 // SAFETY: `idxs_vals` is a live Vec, so `as_ptr()`/`len()` describe `len` initialized elements; `to_vec` copies them.
                 let inline = unsafe {
@@ -1248,7 +1248,7 @@ impl MultiValMultiIndex {
                         .team()
                         .try_alloc_one_sided_mem_region_uninit(idxs_vals.len())
                 };
-                while let None = mem_region {
+                while mem_region.is_none() {
                     // println!("Failed to allocate mem region, retrying...");
                     // async_io::Timer::after(std::time::Duration::from_millis(10)).await;
                     crate::utils::yield_now().await;
