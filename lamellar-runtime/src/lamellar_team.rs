@@ -608,7 +608,8 @@ impl LamellarEnv for Arc<LamellarTeam> {
         self.team
             .arch
             .team_pe(self.team.world_pe)
-            .expect("PE is apart of team")
+            // team creation returns a handle on every PE of the parent, members or not; check `team_pe_id()` first
+            .expect("my_pe() called on a team this PE is not a member of (check team_pe_id() first)")
     }
     fn num_pes(&self) -> usize {
         trace!(

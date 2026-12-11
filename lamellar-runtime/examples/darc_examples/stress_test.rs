@@ -82,17 +82,21 @@ fn main() {
             (num_pes as f64 / 2.0).ceil() as usize, //num_pes in team
         ))
         .unwrap(); //okay to unwrap because we are creating a sub_team of the world (i.e. my_pe guaranteed to be in the parent or the subteam)
+    // the odd PEs are 1, 3, 5, ...: floor(num_pes / 2) of them (ceil would name a PE past the end for odd num_pes)
     let odd_team = world
         .create_team_from_arch(StridedArch::new(
-            1,                                      // start pe
-            2,                                      // stride
-            (num_pes as f64 / 2.0).ceil() as usize, //num pes in team
+            1,           // start pe
+            2,           // stride
+            num_pes / 2, //num pes in team
         ))
         .unwrap(); //okay to unwrap because we are creating a sub_team of the world (i.e. my_pe guaranteed to be in the parent or the subteam)
+    let first_half_pes = Uniform::try_from(0..first_half_team.num_pes()).unwrap();
+    let odd_pes = Uniform::try_from(0..odd_team.num_pes()).unwrap();
     let s = Instant::now();
     let width = 5;
     for _i in 0..width {
-        let pe = pes.sample(&mut rng) / 2; //since both teams consist of half the number of pes as the world
+        // each team's PEs are numbered 0..its own size (ceil(num_pes/2) and floor(num_pes/2), equal only for even num_pes)
+        let pe = first_half_pes.sample(&mut rng);
         let _ = first_half_team.spawn_am_pe(
             pe,
             DataAM {
@@ -102,6 +106,7 @@ fn main() {
                 path: vec![my_pe],
             },
         );
+        let pe = odd_pes.sample(&mut rng);
         let _ = odd_team.spawn_am_pe(
             pe,
             DataAM {

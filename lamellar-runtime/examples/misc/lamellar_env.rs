@@ -49,7 +49,9 @@ fn main() {
     println!("environment from GlobalLockArray");
     print_env(&array);
     if let Some(team) = &team {
-        if world.my_pe() % 2 == 0 {
+        // every PE of the world gets a team handle; only members may query it (an even PE is not a member when
+        // the team is smaller than the number of even PEs, e.g. PE 2 with 3 PEs and num_pes / 2 = 1)
+        if team.team_pe_id().is_ok() {
             println!("environment from team");
             print_env(team);
         }
