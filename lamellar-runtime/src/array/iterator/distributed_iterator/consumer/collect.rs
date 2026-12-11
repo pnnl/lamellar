@@ -37,8 +37,8 @@ impl<I: InnerIter, A> InnerIter for Collect<I, A> {
     fn iter_clone(&self, _s: Sealed) -> Self {
         Collect {
             iter: self.iter.iter_clone(Sealed),
-            distribution: self.distribution.clone(),
-            _phantom: self._phantom.clone(),
+            distribution: self.distribution,
+            _phantom: self._phantom,
         }
     }
 }
@@ -56,8 +56,8 @@ where
     fn init(&self, start: usize, cnt: usize) -> Self {
         Collect {
             iter: self.iter.init(start, cnt, Sealed),
-            distribution: self.distribution.clone(),
-            _phantom: self._phantom.clone(),
+            distribution: self.distribution,
+            _phantom: self._phantom,
         }
     }
     fn next(&mut self) -> Option<Self::Item> {
@@ -101,8 +101,8 @@ impl<I: InnerIter, A, B> InnerIter for CollectAsync<I, A, B> {
     fn iter_clone(&self, _s: Sealed) -> Self {
         CollectAsync {
             iter: self.iter.iter_clone(Sealed),
-            distribution: self.distribution.clone(),
-            _phantom: self._phantom.clone(),
+            distribution: self.distribution,
+            _phantom: self._phantom,
         }
     }
 }
@@ -121,8 +121,8 @@ where
     fn init(&self, start: usize, cnt: usize) -> Self {
         CollectAsync {
             iter: self.iter.init(start, cnt, Sealed),
-            distribution: self.distribution.clone(),
-            _phantom: self._phantom.clone(),
+            distribution: self.distribution,
+            _phantom: self._phantom,
         }
     }
     fn next(&mut self) -> Option<Self::Item> {
@@ -162,8 +162,8 @@ where
     fn clone(&self) -> Self {
         CollectAsync {
             iter: self.iter.clone(),
-            distribution: self.distribution.clone(),
-            _phantom: self._phantom.clone(),
+            distribution: self.distribution,
+            _phantom: self._phantom,
         }
     }
 }

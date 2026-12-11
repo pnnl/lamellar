@@ -278,7 +278,7 @@ impl InnerCQ {
     // Check recv_buffer[src * N + slot] for an incoming Tx. Returns and clears the slot.
     fn ready(&self, src: usize, slot: usize) -> Option<CmdMsg> {
         let mut recv_buffer = self.recv_buffer[src * N + slot].write();
-        let cmd = recv_buffer[0].clone();
+        let cmd = recv_buffer[0];
         if cmd.check_hash() {
             match cmd.cmd {
                 Cmd::Clear => None,
@@ -290,7 +290,7 @@ impl InnerCQ {
                         "received cmd:{:?} from pe {} slot {} -- [{:?}]",
                         cmd.cmd, src, slot, cmd
                     );
-                    let res = Some(cmd.clone());
+                    let res = Some(cmd);
                     recv_buffer[0] = **self.clear_cmd;
                     res
                 }
@@ -405,7 +405,7 @@ impl InnerCQ {
                     self.sent_cnt.load(Ordering::SeqCst),
                     self.recv_cnt.load(Ordering::SeqCst),
                     (0..N)
-                        .map(|s| self.send_buffer[dst * N + s].lock_blocking()[0].clone())
+                        .map(|s| self.send_buffer[dst * N + s].lock_blocking()[0])
                         .collect::<Vec<_>>(),
                 );
                 stall_timer = std::time::Instant::now();
@@ -433,7 +433,7 @@ impl InnerCQ {
                         send_buf[0].cmd = Cmd::Tx;
                         send_buf[0].calc_hash();
 
-                        let cmd_clone = send_buf[0].clone();
+                        let cmd_clone = send_buf[0];
                         let put_bytes = send_buf[0].as_bytes().len();
                         // Release lock before PUT so the slot (now Tx) is visible promptly.
                         drop(send_buf);

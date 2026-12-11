@@ -182,7 +182,7 @@ where
                 }
                 if let Some(val) = val {
                     let mut reducing = Box::pin(Self::async_reduce_remote_vals(
-                        val.clone(),
+                        val,
                         this.team.clone(),
                         this.op.clone(),
                     ));

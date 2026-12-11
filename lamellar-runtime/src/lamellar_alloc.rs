@@ -156,7 +156,7 @@ impl LamellarAlloc for BTreeAlloc {
 
                 //if no more address exist with this size, mark it as removable from the free_entries size map
                 if addrs.is_empty() {
-                    remove_size = Some(free_size.clone());
+                    remove_size = Some(*free_size);
                 }
 
                 if let Some(a) = addr {

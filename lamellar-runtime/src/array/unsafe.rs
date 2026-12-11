@@ -428,7 +428,7 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
         let array = UnsafeArray {
             inner: UnsafeArrayInner {
                 data,
-                distribution: distribution.clone(),
+                distribution,
                 orig_elem_per_pe: elem_per_pe,
                 orig_remaining_elems: remaining_elems,
                 elem_size: std::mem::size_of::<T>(),

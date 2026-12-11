@@ -427,8 +427,8 @@ impl Clone for LamellarWorld {
             team_rt: self.team_rt.clone(),
             // teams: self.teams.clone(),
             _counters: self._counters.clone(),
-            my_pe: self.my_pe.clone(),
-            num_pes: self.num_pes.clone(),
+            my_pe: self.my_pe,
+            num_pes: self.num_pes,
             ref_cnt: self.ref_cnt.clone(),
         }
     }

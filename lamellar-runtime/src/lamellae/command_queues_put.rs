@@ -301,7 +301,7 @@ impl InnerCQ {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn ready(&self, src: usize) -> Option<CmdMsg> {
         let mut recv_buffer = self.recv_buffer[src].write();
-        let cmd = recv_buffer[0].clone();
+        let cmd = recv_buffer[0];
         if cmd.check_hash() {
             match cmd.cmd {
                 Cmd::Clear => None,
@@ -310,7 +310,7 @@ impl InnerCQ {
                     //     return None;
                     // }
                     trace!("received cmd:{:?} from pe {} -- [{:?}]", cmd.cmd, src, cmd);
-                    let res = Some(cmd.clone());
+                    let res = Some(cmd);
                     recv_buffer[0] = **self.clear_cmd;
                     res
                 }
@@ -417,7 +417,7 @@ impl InnerCQ {
                     let recv_buffer = self.recv_buffer[self.my_pe].read();
                     stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
                     debug!("sending tx to dst({dst}) {:?}", send_buf[0]);
-                    let send_cmd = send_buf[0].clone();
+                    let send_cmd = send_buf[0];
                     drop(send_buf);
                     let num_bytes = send_cmd.as_bytes().len();
                     let _ = recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0);
@@ -455,7 +455,7 @@ impl InnerCQ {
                 let maybe_ready = {
                     let send_buf = send_buffer[dst].read();
                     if send_buf[0].cmd == Cmd::Ready && send_buf[0].check_hash() {
-                        Some(send_buf[0].clone())
+                        Some(send_buf[0])
                     } else {
                         None
                     }
@@ -512,7 +512,7 @@ impl InnerCQ {
                     let recv_buffer = self.recv_buffer[self.my_pe].read();
                     stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
                     debug!("sending tx to dst({dst}) {:?}", send_buf[0]);
-                    let send_cmd = send_buf[0].clone();
+                    let send_cmd = send_buf[0];
                     drop(send_buf);
                     let num_bytes = send_cmd.as_bytes().len();
                     let _ = recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0);
@@ -552,7 +552,7 @@ impl InnerCQ {
                 let maybe_ready = {
                     let send_buf = send_buffer[dst].read();
                     if send_buf[0].cmd == Cmd::Ready && send_buf[0].check_hash() {
-                        Some(send_buf[0].clone())
+                        Some(send_buf[0])
                     } else {
                         None
                     }

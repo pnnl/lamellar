@@ -474,7 +474,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LamellarBuffer<T, B> {
         }; //+ 2 as we technically creating two new buffers and dropping this one
         assert!(at <= self.len());
         let left = LamellarBuffer {
-            data: self.data.clone(),
+            data: self.data,
             range: self.range.start..(self.range.start + at),
             lamellae: self.lamellae.clone(),
             _phantom: PhantomData,

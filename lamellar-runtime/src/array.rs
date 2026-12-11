@@ -681,7 +681,7 @@ impl<T: Dist> TeamFrom<&T> for LamellarArrayRdmaInput<T> {
         // SAFETY: `dst` is the region's only element, uninitialized and private to this function; `write` initializes
         // it without reading or dropping the old contents (the previous `as_mut_slice()[0] = ..` formed a `&mut [T]`
         // over uninitialized memory).
-        unsafe { dst.write(val.clone()) };
+        unsafe { dst.write(*val) };
         LamellarArrayRdmaInput::LocalMemRegion(buf)
     }
 }

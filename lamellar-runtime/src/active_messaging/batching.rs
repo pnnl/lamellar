@@ -76,7 +76,7 @@ pub(crate) static BATCHER_AM_PE_SEND_CNTS: LazyLock<BatcherStatMap> = LazyLock::
             }
             pe_map.insert(i, t);
         }
-        m.insert(stat_type.clone(), pe_map);
+        m.insert(*stat_type, pe_map);
     }
     BatcherStatMap(m)
 });
@@ -100,7 +100,7 @@ pub(crate) static BATCHER_AM_PE_RECV_CNTS: LazyLock<BatcherStatMap> = LazyLock::
             }
             pe_map.insert(i, t);
         }
-        m.insert(stat_type.clone(), pe_map);
+        m.insert(*stat_type, pe_map);
     }
     BatcherStatMap(m)
 });

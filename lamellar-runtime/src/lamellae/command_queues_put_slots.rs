@@ -372,7 +372,7 @@ impl InnerCQ {
                     send_buf[0].cmd = Cmd::Tx;
                     send_buf[0].calc_hash();
 
-                    let send_cmd = send_buf[0].clone();
+                    let send_cmd = send_buf[0];
                     let num_bytes = send_cmd.as_bytes().len();
                     drop(send_buf);
 
@@ -407,7 +407,7 @@ impl InnerCQ {
                 let maybe_ready = {
                     let send_buf = send_buffer[dst * N + s].read();
                     if send_buf[0].cmd == Cmd::Ready && send_buf[0].check_hash() {
-                        Some(send_buf[0].clone())
+                        Some(send_buf[0])
                     } else {
                         None
                     }
@@ -457,7 +457,7 @@ impl InnerCQ {
                     send_buf[0].cmd = Cmd::Tx;
                     send_buf[0].calc_hash();
 
-                    let send_cmd = send_buf[0].clone();
+                    let send_cmd = send_buf[0];
                     let num_bytes = send_cmd.as_bytes().len();
                     drop(send_buf);
 
@@ -491,7 +491,7 @@ impl InnerCQ {
                 let maybe_ready = {
                     let send_buf = send_buffer[dst * N + s].read();
                     if send_buf[0].cmd == Cmd::Ready && send_buf[0].check_hash() {
-                        Some(send_buf[0].clone())
+                        Some(send_buf[0])
                     } else {
                         None
                     }
@@ -969,7 +969,7 @@ impl CQPutSlots {
                     let cmd_opt = {
                         let buf = self.cq.recv_buffer[src * N + slot_idx].read();
                         if buf[0].cmd == Cmd::Tx && buf[0].check_hash() {
-                            Some(buf[0].clone())
+                            Some(buf[0])
                         } else {
                             None
                         }

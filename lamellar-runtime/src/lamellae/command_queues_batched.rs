@@ -564,7 +564,7 @@ impl InnerCQ {
     fn ready(&self, src: usize) -> Option<CmdMsg> {
         // let mut recv_buffer = self.recv_buffer[src].write_blocking(); //.await;
         let mut recv_buffer = self.recv_buffer[src].write();
-        let cmd = recv_buffer[0].clone();
+        let cmd = recv_buffer[0];
         if cmd.check_hash() {
             match cmd.cmd {
                 Cmd::Clear => None,
@@ -574,7 +574,7 @@ impl InnerCQ {
                         return None;
                     }
                     trace!("received  cmd:{:?} from pe {} -- [{:?}]", cmd.cmd, src, cmd);
-                    let res = Some(cmd.clone());
+                    let res = Some(cmd);
                     let cmd = &mut recv_buffer[0];
                     cmd.daddr = 0;
                     cmd.dsize = 0;
@@ -679,7 +679,7 @@ impl InnerCQ {
                     stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
                     debug!("sending cmd to dst({dst}) {:?}", send_buf[0]);
 
-                    let send_cmd = send_buf[0].clone();
+                    let send_cmd = send_buf[0];
                     let _ = recv_buffer.put_unmanaged::<CmdMsg>(
                         // &self.scheduler,
                         // vec![],
