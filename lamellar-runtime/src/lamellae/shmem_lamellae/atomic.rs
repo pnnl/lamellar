@@ -184,39 +184,69 @@ macro_rules! with_int_type {
     }};
 }
 
+/// Panics unless `dst` is aligned for `T`. Atomics on a misaligned address are UB (and a split lock on x86). The
+/// element offsets the callers compute are multiples of `size_of::<T>()`, but the base of a `to_base` view or a byte
+/// sub-region need not be aligned for the type the op is issued at.
+#[inline(always)]
+fn assert_atomic_aligned<T>(dst: &CommAllocAddr) {
+    assert!(
+        dst.0.is_multiple_of(std::mem::align_of::<T>()),
+        "atomic op on address {:#x} not aligned for {}",
+        dst.0,
+        std::any::type_name::<T>()
+    );
+}
+
+/// # Safety
+/// `dst` must lie inside a live shared-heap allocation with at least `size_of::<T>()` bytes from it (the callers
+/// bounds-check `offset` against `num_bytes()`), and that memory must only be accessed atomically while shared.
+/// Alignment is checked here.
 #[inline]
-fn shm_atomic_op<T: Remote>(op: &AtomicOp<T>, dst: &CommAllocAddr) {
-    // T == A in the taken arm, so the casts are identities
-    with_int_type!(T, A => unsafe {
-        A::op(
-            &*std::ptr::from_ref::<AtomicOp<T>>(op).cast::<AtomicOp<A>>(),
-            dst.as_mut_ptr::<A>(),
-        )
+unsafe fn shm_atomic_op<T: Remote>(op: &AtomicOp<T>, dst: &CommAllocAddr) {
+    assert_atomic_aligned::<T>(dst);
+    with_int_type!(T, A => {
+        // SAFETY: `T == A` in the taken arm (exact TypeId match), so this is an identity cast of a live reference.
+        let op = unsafe { &*std::ptr::from_ref::<AtomicOp<T>>(op).cast::<AtomicOp<A>>() };
+        // SAFETY: the caller guarantees `dst` is valid and only accessed atomically; alignment was asserted above.
+        unsafe { A::op(op, dst.as_mut_ptr::<A>()) }
     })
 }
 
+/// # Safety
+/// As for [`shm_atomic_op`].
 #[inline]
-fn shm_atomic_fetch_op<T: Remote>(op: &AtomicOp<T>, dst: &CommAllocAddr) -> T {
-    with_int_type!(T, A => unsafe {
-        let old = A::fetch_op(
-            &*std::ptr::from_ref::<AtomicOp<T>>(op).cast::<AtomicOp<A>>(),
-            dst.as_mut_ptr::<A>(),
-        );
-        std::mem::transmute_copy::<A, T>(&old)
+unsafe fn shm_atomic_fetch_op<T: Remote>(op: &AtomicOp<T>, dst: &CommAllocAddr) -> T {
+    assert_atomic_aligned::<T>(dst);
+    with_int_type!(T, A => {
+        // SAFETY: `T == A` in the taken arm (exact TypeId match), so this is an identity cast of a live reference.
+        let op = unsafe { &*std::ptr::from_ref::<AtomicOp<T>>(op).cast::<AtomicOp<A>>() };
+        // SAFETY: the caller guarantees `dst` is valid and only accessed atomically; alignment was asserted above.
+        let old = unsafe { A::fetch_op(op, dst.as_mut_ptr::<A>()) };
+        // SAFETY: `T == A`, so this copies a value to its own type.
+        unsafe { std::mem::transmute_copy::<A, T>(&old) }
     })
 }
 
+/// # Safety
+/// As for [`shm_atomic_op`].
 #[inline]
-fn shm_atomic_compare_exchange<T: Remote>(current: T, new: T, dst: &CommAllocAddr) -> Result<T, T> {
-    with_int_type!(T, A => unsafe {
-        match A::cas(
-            std::mem::transmute_copy::<T, A>(&current),
-            std::mem::transmute_copy::<T, A>(&new),
-            dst.as_mut_ptr::<A>(),
-        ) {
-            Ok(old) => Ok(std::mem::transmute_copy::<A, T>(&old)),
-            Err(old) => Err(std::mem::transmute_copy::<A, T>(&old)),
-        }
+unsafe fn shm_atomic_compare_exchange<T: Remote>(
+    current: T,
+    new: T,
+    dst: &CommAllocAddr,
+) -> Result<T, T> {
+    assert_atomic_aligned::<T>(dst);
+    with_int_type!(T, A => {
+        // SAFETY: `T == A` in the taken arm (exact TypeId match): each transmute_copy copies a value to its own type.
+        let current = unsafe { std::mem::transmute_copy::<T, A>(&current) };
+        // SAFETY: as above.
+        let new = unsafe { std::mem::transmute_copy::<T, A>(&new) };
+        // SAFETY: the caller guarantees `dst` is valid and only accessed atomically; alignment was asserted above.
+        let res = unsafe { A::cas(current, new, dst.as_mut_ptr::<A>()) };
+        // SAFETY: `T == A`, as above.
+        res.map(|old| unsafe { std::mem::transmute_copy::<A, T>(&old) })
+            // SAFETY: `T == A`, as above.
+            .map_err(|old| unsafe { std::mem::transmute_copy::<A, T>(&old) })
     })
 }
 
@@ -236,10 +266,12 @@ pub(crate) struct ShmemAtomicFuture<T> {
 impl<T: Remote> ShmemAtomicFuture<T> {
     fn exec_op(&mut self) {
         match &self.dst {
-            AtomicDst::One(dst) => shm_atomic_op(&self.op, dst),
+            // SAFETY: every constructor asserted `offset + size_of::<T>() <= num_bytes()` for each `dst`.
+            AtomicDst::One(dst) => unsafe { shm_atomic_op(&self.op, dst) },
             AtomicDst::All(dsts) => {
                 for dst in dsts {
-                    shm_atomic_op(&self.op, dst);
+                    // SAFETY: as above.
+                    unsafe { shm_atomic_op(&self.op, dst) };
                 }
             }
         }
@@ -275,7 +307,7 @@ impl<T> From<ShmemAtomicFuture<T>> for AtomicOpHandle<T> {
 impl<T: Remote> Future for ShmemAtomicFuture<T> {
     type Output = ();
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        // no field is structurally pinned
+        // SAFETY: no field is `#[pin]`, so nothing is structurally pinned, and the value is not moved out of.
         let this = unsafe { self.get_unchecked_mut() };
         if !this.spawned {
             this.exec_op();
@@ -295,18 +327,21 @@ pub(crate) struct ShmemAtomicFetchFuture<T> {
 
 impl<T: Remote> ShmemAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
-        self.result = MaybeUninit::new(shm_atomic_fetch_op(&self.op, &self.dst));
+        // SAFETY: the constructor asserted `offset + size_of::<T>() <= num_bytes()` for `dst`.
+        self.result = MaybeUninit::new(unsafe { shm_atomic_fetch_op(&self.op, &self.dst) });
         self.spawned = true;
     }
 
     pub(crate) fn block(mut self) -> T {
         self.exec_op();
+        // SAFETY: `exec_op` just initialized `result`.
         unsafe { self.result.assume_init() }
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
         self.exec_op();
         self.scheduler
+            // SAFETY: `exec_op` just initialized `result`.
             .ready_task(unsafe { self.result.assume_init() })
     }
 }
@@ -331,10 +366,12 @@ impl<T> From<ShmemAtomicFetchFuture<T>> for AtomicFetchOpHandle<T> {
 impl<T: Remote> Future for ShmemAtomicFetchFuture<T> {
     type Output = T;
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // SAFETY: no field is `#[pin]`, so nothing is structurally pinned, and the value is not moved out of.
         let this = unsafe { self.get_unchecked_mut() };
         if !this.spawned {
             this.exec_op();
         }
+        // SAFETY: `result` is initialized: just now, or by the `exec_op` that set `spawned`.
         Poll::Ready(unsafe { this.result.assume_init() })
     }
 }
@@ -351,11 +388,9 @@ pub(crate) struct ShmemAtomicCompareExchangeFuture<T> {
 
 impl<T: Remote> ShmemAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
-        self.result = Some(shm_atomic_compare_exchange(
-            self.current,
-            self.new,
-            &self.dst,
-        ));
+        // SAFETY: the constructor asserted `offset + size_of::<T>() <= num_bytes()` for `dst`.
+        self.result =
+            Some(unsafe { shm_atomic_compare_exchange(self.current, self.new, &self.dst) });
         self.spawned = true;
     }
 
@@ -397,6 +432,7 @@ impl<T: Remote> Future for ShmemAtomicCompareExchangeFuture<T> {
     type Output = Result<T, T>;
 
     fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // SAFETY: no field is `#[pin]`, so nothing is structurally pinned, and the value is not moved out of.
         let this = unsafe { self.get_unchecked_mut() };
         if !this.spawned {
             this.exec_op();
@@ -441,14 +477,16 @@ impl CommAllocAtomic for ShmemAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr));
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr)) };
     }
     fn atomic_op_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr));
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr)) };
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -479,7 +517,8 @@ impl CommAllocAtomic for ShmemAlloc {
         for pe in 0..self.num_pes() {
             let remote_dst_base = self.pe_base_offset_rel(pe);
             let remote_dst_addr = remote_dst_base + offset;
-            shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr));
+            // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+            unsafe { shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr)) };
         }
     }
     fn atomic_fetch_op<T: Remote>(
@@ -514,7 +553,8 @@ impl CommAllocAtomic for ShmemAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr))
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr)) }
     }
     fn atomic_compare_exchange<T: Remote + PartialEq>(
         &self,
@@ -551,7 +591,8 @@ impl CommAllocAtomic for ShmemAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_compare_exchange(current, new, &CommAllocAddr(remote_dst_addr))
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_compare_exchange(current, new, &CommAllocAddr(remote_dst_addr)) }
     }
 }
 
@@ -597,7 +638,8 @@ impl CommAllocAtomic for OneSidedShmemAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.start();
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr));
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr)) };
     }
     fn atomic_op_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
         assert_eq!(
@@ -609,7 +651,8 @@ impl CommAllocAtomic for OneSidedShmemAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.start();
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr));
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr)) };
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -665,7 +708,8 @@ impl CommAllocAtomic for OneSidedShmemAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.start();
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr))
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr)) }
     }
     fn atomic_compare_exchange<T: Remote + PartialEq>(
         &self,
@@ -710,7 +754,8 @@ impl CommAllocAtomic for OneSidedShmemAlloc {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_addr = self.start() + offset;
-        shm_atomic_compare_exchange(current, new, &CommAllocAddr(remote_dst_addr))
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_compare_exchange(current, new, &CommAllocAddr(remote_dst_addr)) }
     }
 }
 
@@ -747,14 +792,16 @@ impl CommAllocAtomic for super::external::ShmemExternAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr));
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr)) };
     }
     fn atomic_op_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr));
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr)) };
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -785,7 +832,8 @@ impl CommAllocAtomic for super::external::ShmemExternAlloc {
         for pe in 0..self.num_pes() {
             let remote_dst_base = self.pe_base_offset_rel(pe);
             let remote_dst_addr = remote_dst_base + offset;
-            shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr));
+            // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+            unsafe { shm_atomic_op(&op, &CommAllocAddr(remote_dst_addr)) };
         }
     }
     fn atomic_fetch_op<T: Remote>(
@@ -820,7 +868,8 @@ impl CommAllocAtomic for super::external::ShmemExternAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr))
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr)) }
     }
     fn atomic_compare_exchange<T: Remote + PartialEq>(
         &self,
@@ -857,6 +906,7 @@ impl CommAllocAtomic for super::external::ShmemExternAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
-        shm_atomic_compare_exchange(current, new, &CommAllocAddr(remote_dst_addr))
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { shm_atomic_compare_exchange(current, new, &CommAllocAddr(remote_dst_addr)) }
     }
 }
