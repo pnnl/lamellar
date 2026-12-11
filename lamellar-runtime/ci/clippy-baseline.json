@@ -148,7 +148,6 @@
  "clippy::needless_bool|src/lamellae/command_queues_put": 1,
  "clippy::needless_bool|src/lamellae/command_queues_put_eager": 1,
  "clippy::needless_bool|src/lamellar_alloc": 1,
- "clippy::needless_borrowed_reference|src/lamellar_alloc": 13,
  "clippy::needless_borrow|src/active_messaging": 18,
  "clippy::needless_borrow|src/array/collective": 11,
  "clippy::needless_borrow|src/array/iterator": 4,

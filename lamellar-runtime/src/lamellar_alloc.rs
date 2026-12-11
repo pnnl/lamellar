@@ -109,7 +109,7 @@ impl LamellarAlloc for BTreeAlloc {
         // println!("init: {:?} {:x} {:?}", self.id, start_addr, size);
         self.start_addr = start_addr;
         self.max_size = size;
-        let &(ref lock, ref _cvar) = &*self.free_entries;
+        let (lock, _cvar) = &*self.free_entries;
         let mut free_entries = lock.lock();
         let mut temp = IndexSet::new();
         temp.insert(start_addr);
@@ -139,7 +139,7 @@ impl LamellarAlloc for BTreeAlloc {
     }
 
     fn try_malloc(&self, size: usize, align: usize) -> Option<usize> {
-        let &(ref lock, ref cvar) = &*self.free_entries;
+        let (lock, cvar) = &*self.free_entries;
         let mut free_entries = lock.lock();
         // println!("before: {:?}", free_entries);
         let mut addr: Option<usize> = None;
@@ -203,7 +203,7 @@ impl LamellarAlloc for BTreeAlloc {
         addr = if let Some(a) = addr {
             let padding = calc_padding(a, align);
             let full_size = size + padding;
-            let &(ref lock, ref _cvar) = &*self.allocated_addrs;
+            let (lock, _cvar) = &*self.allocated_addrs;
             let mut allocated_addrs = lock.lock();
             allocated_addrs.insert(a + padding, (size, padding));
 
@@ -236,7 +236,7 @@ impl LamellarAlloc for BTreeAlloc {
     }
 
     fn fake_malloc(&self, size: usize, align: usize) -> bool {
-        let &(ref lock, ref _cvar) = &*self.free_entries;
+        let (lock, _cvar) = &*self.free_entries;
         let mut free_entries = lock.lock();
         let upper_size = size + align - 1; //max size we would need
         //find smallest memory segment greater than or equal to size
@@ -252,7 +252,7 @@ impl LamellarAlloc for BTreeAlloc {
     }
 
     fn free(&self, addr: usize) -> Result<(), usize> {
-        let &(ref lock, ref _cvar) = &*self.allocated_addrs;
+        let (lock, _cvar) = &*self.allocated_addrs;
         let mut allocated_addrs = lock.lock();
         // println!("trying to free: {:x?} {:?}", addr, addr);
         if let Some((size, padding)) = allocated_addrs.remove(&addr) {
@@ -265,7 +265,7 @@ impl LamellarAlloc for BTreeAlloc {
             let mut temp_addr = unpadded_addr;
             let mut temp_size = full_size;
             let mut remove = Vec::new();
-            let &(ref lock, ref cvar) = &*self.free_entries;
+            let (lock, cvar) = &*self.free_entries;
             let mut free_entries = lock.lock();
             if let Some((faddr, (fsize, fpadding))) =
                 free_entries.addrs.range(..temp_addr).next_back()
@@ -352,7 +352,7 @@ impl LamellarAlloc for BTreeAlloc {
     }
 
     fn find(&self, addr: usize) -> Option<usize> {
-        let &(ref lock, ref _cvar) = &*self.allocated_addrs;
+        let (lock, _cvar) = &*self.allocated_addrs;
         let allocated_addrs = lock.lock();
         // println!("trying to free: {:x?} {:?}", addr, addr);
         if let Some((size, _padding)) = allocated_addrs.get(&addr) {
@@ -402,7 +402,7 @@ impl<T: Copy> LamellarAlloc for ObjAlloc<T> {
         let padding = calc_padding(start_addr, align);
         self.start_addr = start_addr + padding;
         self.max_size = size;
-        let &(ref lock, ref _cvar) = &*self.free_entries;
+        let (lock, _cvar) = &*self.free_entries;
         let mut free_entries = lock.lock();
         *free_entries = ((start_addr + padding)..(start_addr + size))
             .step_by(std::mem::size_of::<T>())
@@ -424,7 +424,7 @@ impl<T: Copy> LamellarAlloc for ObjAlloc<T> {
             size, 1,
             "ObjAlloc does not currently support multiobject allocations"
         );
-        let &(ref lock, ref cvar) = &*self.free_entries;
+        let (lock, cvar) = &*self.free_entries;
         let mut free_entries = lock.lock();
         if let Some(addr) = free_entries.pop() {
             Some(addr)
@@ -440,13 +440,13 @@ impl<T: Copy> LamellarAlloc for ObjAlloc<T> {
             size, 1,
             "ObjAlloc does not currently support multiobject allocations"
         );
-        let &(ref lock, ref _cvar) = &*self.free_entries;
+        let (lock, _cvar) = &*self.free_entries;
         let free_entries = lock.lock();
         if free_entries.len() > 1 { true } else { false }
     }
 
     fn free(&self, addr: usize) -> Result<(), usize> {
-        let &(ref lock, ref cvar) = &*self.free_entries;
+        let (lock, cvar) = &*self.free_entries;
         let mut free_entries = lock.lock();
         free_entries.push(addr);
         cvar.notify_all();
@@ -455,7 +455,7 @@ impl<T: Copy> LamellarAlloc for ObjAlloc<T> {
 
     fn find(&self, addr: usize) -> Option<usize> {
         assert!(addr < self.num_entries);
-        let &(ref lock, ref _cvar) = &*self.free_entries;
+        let (lock, _cvar) = &*self.free_entries;
         let free_entries = lock.lock();
         match free_entries.iter().position(|x| *x == addr) {
             Some(_i) => None, //means its available to be allocated
@@ -464,7 +464,7 @@ impl<T: Copy> LamellarAlloc for ObjAlloc<T> {
     }
 
     fn space_avail(&self) -> usize {
-        let &(ref lock, ref _cvar) = &*self.free_entries;
+        let (lock, _cvar) = &*self.free_entries;
         let free_entries = lock.lock();
         free_entries.len()
     }
