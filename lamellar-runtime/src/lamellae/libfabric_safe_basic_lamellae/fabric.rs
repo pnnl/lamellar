@@ -187,11 +187,6 @@ impl LibfabricSafeBasicMem {
     fn as_slice(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.as_ptr(), self.len()) }
     }
-
-    #[expect(dead_code)]
-    fn as_mut_slice(&self) -> &mut [u8] {
-        unsafe { std::slice::from_raw_parts_mut(self.as_ptr(), self.len()) }
-    }
 }
 
 use crate::lamellae::comm::staging_rt::{RtStaging, RtStagingPool};
@@ -2552,7 +2547,22 @@ impl LibfabricSafeBasicAlloc {
         decrement_ref_count(ref_count)
     }
 
+    /// Views this whole allocation as `&mut [T]`.
+    ///
+    /// # Safety
+    ///
+    /// The `&mut` comes from `&self` because the memory belongs to the network registration rather than to this
+    /// handle, so the borrow checker cannot enforce exclusivity; the caller must. For the lifetime of the returned
+    /// slice no other reference into the allocation may be live, and nothing else may write to it: no other local
+    /// thread and no remote PE (puts and atomics from other PEs land in this memory). The start of the allocation must
+    /// be aligned for `T`, and every bit pattern in it must be a valid `T`.
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "registered memory is shared with the network; exclusivity is the caller's obligation, see # Safety"
+    )]
     pub(crate) unsafe fn as_mut_slice<T: Copy>(&self) -> &mut [T] {
+        // SAFETY: `start()..start() + num_bytes()` is this allocation's live registered range and the length is rounded
+        // down to whole `T`s; alignment, validity and exclusivity are the caller's obligation per this fn's contract.
         unsafe {
             std::slice::from_raw_parts_mut(
                 self.start() as *mut T,

@@ -202,9 +202,9 @@ impl UcxBarrier {
                 // let _recv_pe = (my_pe as i64
                 //     - i as i64 * (n as i64 + 1).pow(round as u32))
                 // .rem_euclid(num_pes as i64);
-                let barrier_vec = unsafe { barrier_alloc.as_mut_slice::<usize>() };
-
-                while my_barrier > barrier_vec[round * n + i - 1] {
+                while my_barrier
+                    > barrier_alloc.atomic_load_usize(round * n + i - 1, Ordering::SeqCst)
+                {
                     barrier_alloc.progress_all();
                     std::thread::yield_now();
                 }
@@ -762,7 +762,10 @@ impl UcxWorld {
             size: size,
             inner: mem_handle.clone(),
         };
-        mem.as_mut_slice::<u8>().fill(0);
+        // SAFETY: `mem.addr..mem.addr + mem.size` is the segment registered just above and is live; byte writes need
+        // no alignment, and no Rust reference into it exists yet. Zeroed through the pointer rather than a `&mut`
+        // slice because peers already hold this segment's key.
+        unsafe { std::ptr::write_bytes(mem.addr as *mut u8, 0, mem.size) };
 
         let alloc = UcxAlloc::new(
             mem,
@@ -2808,8 +2811,51 @@ impl UcxAlloc {
         }
     }
 
+    /// Reads `usize` element `index` of this allocation as an atomic, for a word another PE writes through the network.
+    ///
+    /// A plain read of registered memory (through `as_slice`/`as_mut_slice` and indexing) is an ordinary Rust read:
+    /// the compiler may assume nothing else changes the value and hoist it out of a loop, so a `while vec[i] <
+    /// expected` wait on a remotely written word is undefined behaviour and may never exit (review finding CORE-9,
+    /// same fix as `CommSlice::atomic_load_usize`).
+    pub(crate) fn atomic_load_usize(
+        &self,
+        index: usize,
+        order: std::sync::atomic::Ordering,
+    ) -> usize {
+        let len = self.mem.size / std::mem::size_of::<usize>();
+        assert!(
+            index < len,
+            "atomic_load_usize index {index} out of range (len {len})"
+        );
+        assert!(
+            self.mem.addr.is_multiple_of(std::mem::align_of::<usize>()),
+            "atomic_load_usize on an allocation not aligned for usize"
+        );
+        let base = self.mem.addr as *mut usize;
+        // SAFETY: `index < len` (checked above), so the offset stays inside this allocation's live registered range.
+        let slot = unsafe { base.add(index) };
+        // SAFETY: `slot` is a live, `usize`-aligned (checked above) slot inside this allocation, taken from the
+        // allocation's address rather than from a reference.
+        let word = unsafe { std::sync::atomic::AtomicUsize::from_ptr(slot) };
+        word.load(order)
+    }
+
+    /// Views this whole allocation as `&mut [T]`.
+    ///
+    /// # Safety
+    ///
+    /// The `&mut` comes from `&self` because the memory belongs to the network registration rather than to this
+    /// handle, so the borrow checker cannot enforce exclusivity; the caller must. For the lifetime of the returned
+    /// slice no other reference into the allocation may be live, and nothing else may write to it: no other local
+    /// thread and no remote PE (puts and atomics from other PEs land in this memory). The start of the allocation must
+    /// be aligned for `T`, and every bit pattern in it must be a valid `T`.
+    #[expect(
+        clippy::mut_from_ref,
+        reason = "registered memory is shared with the network; exclusivity is the caller's obligation, see # Safety"
+    )]
     pub(crate) unsafe fn as_mut_slice<T>(&self) -> &mut [T] {
-        self.mem.as_mut_slice()
+        // SAFETY: forwards this fn's contract unchanged to `MemoryHandle::as_mut_slice`.
+        unsafe { self.mem.as_mut_slice() }
     }
 
     pub(crate) unsafe fn as_slice<T>(&self) -> &[T] {
