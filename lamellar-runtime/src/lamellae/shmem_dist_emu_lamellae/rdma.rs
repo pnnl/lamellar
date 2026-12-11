@@ -1,4 +1,5 @@
 use std::{
+    mem::MaybeUninit,
     pin::Pin,
     sync::{
         Arc,
@@ -50,25 +51,21 @@ impl<T: Remote> ShmemDistEmuFuture<T> {
             src.len(),
             src.len() * std::mem::size_of::<T>()
         );
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                src.as_ptr().cast::<u8>(),
-                dst.as_mut_ptr::<T>().cast::<u8>(),
-                src.len() * std::mem::size_of::<T>(),
-            )
-        };
+        // SAFETY: every constructor of `Op::PutBuf`/`Op::PutAllBuf` asserted `offset + src.num_bytes() <= num_bytes()`
+        // for the allocation `dst` points into. `put_copy` handles a region put into itself (overlap).
+        unsafe { crate::lamellae::shmem_lamellae::rdma::put_copy(src, *dst) };
     }
 
     fn exec_op(&mut self) {
         match &mut self.op {
-            Op::Put(src, dst) => unsafe {
-                dst.as_mut_ptr::<T>().write_unaligned(*src);
-            },
+            // SAFETY: the constructor asserted `offset + size_of::<T>() <= num_bytes()` for `dst`'s allocation.
+            Op::Put(src, dst) => unsafe { dst.as_mut_ptr::<T>().write_unaligned(*src) },
             Op::PutBuf(src, dst) => {
                 ShmemDistEmuFuture::inner_put_buf(src, dst);
             }
             Op::PutAll(src, dsts) => {
                 for dst in dsts {
+                    // SAFETY: as for `Op::Put`, for each PE of the allocation.
                     unsafe { dst.as_mut_ptr::<T>().write_unaligned(*src) };
                 }
             }
@@ -129,7 +126,7 @@ pub(crate) struct ShmemDistEmuGetFuture<T> {
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
-    result: Box<T>,
+    result: MaybeUninit<T>, // written by exec_at; T: Copy so never needs dropping
 }
 
 impl<T: Remote> ShmemDistEmuGetFuture<T> {
@@ -141,22 +138,25 @@ impl<T: Remote> ShmemDistEmuGetFuture<T> {
         // the fence(Release) in put_unmanaged/exec_op to guarantee the payload
         // write is visible before we read it here.
         fence(Ordering::SeqCst);
-        unsafe {
-            *self.result = self.src.as_ptr::<T>().read_unaligned();
-        }
+        // SAFETY: the constructor asserted `offset + size_of::<T>() <= num_bytes()`, and `alloc` keeps the allocation
+        // alive; the region holds valid `T`s per the memregion RDMA contract (the caller excludes racing writers).
+        self.result = MaybeUninit::new(unsafe { self.src.as_ptr::<T>().read_unaligned() });
         self.spawned = true;
     }
 
     pub(crate) fn block(mut self) -> T {
         self.exec_at();
-        *self.result
+        // SAFETY: `exec_at` just initialized `result`.
+        unsafe { self.result.assume_init() }
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
         self.exec_at();
+        // SAFETY: `exec_at` just initialized `result`.
+        let result = unsafe { self.result.assume_init() };
         let counters = self.counters.clone();
         self.scheduler
             .clone()
-            .spawn_task(async move { *self.result }, counters)
+            .spawn_task(async move { result }, counters)
     }
 }
 
@@ -183,7 +183,8 @@ impl<T: Remote> Future for ShmemDistEmuGetFuture<T> {
         if !self.spawned {
             self.exec_at();
         }
-        Poll::Ready(*self.result)
+        // SAFETY: `result` is initialized: just now, or by the `exec_at` that set `spawned`.
+        Poll::Ready(unsafe { self.result.assume_init() })
     }
 }
 #[pin_project(PinnedDrop)]
@@ -202,13 +203,17 @@ impl<T: Remote> ShmemDistEmuGetBufferFuture<T> {
     fn exec_at(&mut self) {
         trace!("getting src: {:?} ", self.src);
         fence(Ordering::SeqCst);
+        // SAFETY: the constructor asserted `offset + len * size_of::<T>() <= num_bytes()` for `src` and allocated
+        // `result` with capacity `len`; a fresh `Vec` cannot overlap the shared heap. `alloc` keeps the source alive.
         unsafe {
-            std::ptr::copy(
-                self.src.as_ptr::<T>().cast::<u8>(),
-                self.result.as_mut_ptr().cast::<u8>(),
-                self.len * std::mem::size_of::<T>(),
-            );
-        }
+            std::ptr::copy_nonoverlapping(
+                self.src.as_ptr::<T>(),
+                self.result.as_mut_ptr(),
+                self.len,
+            )
+        };
+        // SAFETY: the copy above initialized all `len` elements, within capacity.
+        unsafe { self.result.set_len(self.len) };
         self.spawned = true;
     }
 
@@ -266,6 +271,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuGetIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
         fence(Ordering::SeqCst);
         let dst = self.buffer.as_mut_slice();
+        // SAFETY: the constructor asserted `offset + dst.len() * size_of::<T>() <= num_bytes()` for `src`; `dst` is an
+        // exclusive borrow of the buffer, valid for `size_of_val(dst)` writes. `ptr::copy` allows overlap.
         unsafe {
             std::ptr::copy(
                 self.src.as_ptr::<T>().cast::<u8>(),
@@ -346,9 +353,8 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let dst = CommAllocAddr(self.pe_base_offset(pe) + offset);
-        unsafe {
-            dst.as_mut_ptr::<T>().write_unaligned(src);
-        }
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { dst.as_mut_ptr::<T>().write_unaligned(src) };
         fence(Ordering::SeqCst);
     }
     fn put_buffer<T: Remote>(
@@ -380,13 +386,8 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
         let src = src.into();
         assert!(offset + src.len() * std::mem::size_of::<T>() <= self.num_bytes());
         let dst = CommAllocAddr(self.pe_base_offset(pe) + offset);
-        if !(src.contains(&dst) || src.contains(&(dst + src.num_bytes()))) {
-            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), src.len()) };
-        } else {
-            unsafe {
-                std::ptr::copy(src.as_ptr(), dst.as_mut_ptr(), src.len());
-            }
-        }
+        // SAFETY: the offset was bounds-checked against `num_bytes()` above.
+        unsafe { crate::lamellae::shmem_lamellae::rdma::put_copy(&src, dst) };
         fence(Ordering::SeqCst);
     }
     fn put_all<T: Remote>(
@@ -420,9 +421,8 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
             let real_dst_base = self.pe_base_offset_rel(pe);
             let real_dst_addr = real_dst_base + offset;
             let dst = CommAllocAddr(real_dst_addr);
-            unsafe {
-                dst.as_mut_ptr::<T>().write_unaligned(src);
-            }
+            // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above; `dst` is this allocation on PE `pe`.
+            unsafe { dst.as_mut_ptr::<T>().write_unaligned(src) };
         }
         fence(Ordering::SeqCst);
     }
@@ -463,13 +463,8 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
             let real_dst_base = self.pe_base_offset_rel(pe);
             let real_dst_addr = real_dst_base + offset;
             let dst = CommAllocAddr(real_dst_addr);
-            if !(src.contains(&dst) || src.contains(&(dst + src.num_bytes()))) {
-                unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), src.len()) };
-            } else {
-                unsafe {
-                    std::ptr::copy(src.as_ptr(), dst.as_mut_ptr(), src.len());
-                }
-            }
+            // SAFETY: the offset was bounds-checked against `num_bytes()` above.
+            unsafe { crate::lamellae::shmem_lamellae::rdma::put_copy(&src, dst) };
         }
         fence(Ordering::SeqCst);
     }
@@ -491,7 +486,7 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: MaybeUninit::uninit(),
         }
         .into()
     }
@@ -502,6 +497,8 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
         let remote_src_base = self.pe_base_offset(pe);
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
         fence(Ordering::SeqCst);
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above; the region holds valid `T`s per the
+        // memregion RDMA contract.
         unsafe { remote_src_addr.as_ptr::<T>().read_unaligned() }
     }
 
@@ -524,7 +521,7 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::with_capacity(len),
         }
         .into()
     }
@@ -539,15 +536,15 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
         assert!(offset + len * std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.pe_base_offset(pe);
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
-        let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
+        let mut dst: Vec<T> = Vec::with_capacity(len);
         fence(Ordering::SeqCst);
+        // SAFETY: `offset + len * size_of::<T>() <= num_bytes()` was asserted above and `dst` was just allocated with
+        // capacity `len`, so the ranges are valid and disjoint.
         unsafe {
-            std::ptr::copy(
-                remote_src_addr.as_ptr::<T>().cast::<u8>(),
-                dst.as_mut_ptr().cast::<u8>(),
-                len * std::mem::size_of::<T>(),
-            );
-        }
+            std::ptr::copy_nonoverlapping(remote_src_addr.as_ptr::<T>(), dst.as_mut_ptr(), len)
+        };
+        // SAFETY: all `len` elements were initialized by the copy above.
+        unsafe { dst.set_len(len) };
         dst
     }
 
@@ -586,6 +583,8 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
         let remote_src_base = self.pe_base_offset(pe);
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
         fence(Ordering::SeqCst);
+        // SAFETY: `offset + dst.len() * size_of::<T>() <= num_bytes()` was asserted above; `dst` is owned here and
+        // valid for that many writes. `ptr::copy` allows overlap.
         unsafe {
             std::ptr::copy(
                 remote_src_addr.as_ptr::<T>().cast::<u8>(),
@@ -606,6 +605,8 @@ impl CommAllocRdma for ShmemDistEmuAlloc {
         let remote_src_base = self.pe_base_offset(pe);
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
         fence(Ordering::SeqCst);
+        // SAFETY: `offset + dst.len() * size_of::<T>() <= num_bytes()` was asserted above; `dst` is owned here and
+        // valid for that many writes. `ptr::copy` allows overlap.
         unsafe {
             std::ptr::copy(
                 remote_src_addr.as_ptr::<T>().cast::<u8>(),
@@ -658,9 +659,8 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let dst = CommAllocAddr(self.start() + offset);
-        unsafe {
-            dst.as_mut_ptr::<T>().write_unaligned(src);
-        }
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above.
+        unsafe { dst.as_mut_ptr::<T>().write_unaligned(src) };
         fence(Ordering::SeqCst);
     }
     fn put_buffer<T: Remote>(
@@ -702,13 +702,8 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
         let src = src.into();
         assert!(offset + src.len() * std::mem::size_of::<T>() <= self.num_bytes());
         let dst = CommAllocAddr(self.start() + offset);
-        if !(src.contains(&dst) || src.contains(&(dst + src.num_bytes()))) {
-            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst.as_mut_ptr(), src.len()) };
-        } else {
-            unsafe {
-                std::ptr::copy(src.as_ptr(), dst.as_mut_ptr(), src.len());
-            }
-        }
+        // SAFETY: the offset was bounds-checked against `num_bytes()` above.
+        unsafe { crate::lamellae::shmem_lamellae::rdma::put_copy(&src, dst) };
         fence(Ordering::SeqCst);
     }
     fn put_all<T: Remote>(
@@ -762,7 +757,7 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: MaybeUninit::uninit(),
         }
         .into()
     }
@@ -778,6 +773,8 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
         let remote_src_base = self.start();
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
         fence(Ordering::SeqCst);
+        // SAFETY: `offset + size_of::<T>() <= num_bytes()` was asserted above; the region holds valid `T`s per the
+        // memregion RDMA contract.
         unsafe { remote_src_addr.as_ptr::<T>().read_unaligned() }
     }
 
@@ -805,7 +802,7 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::with_capacity(len),
         }
         .into()
     }
@@ -825,15 +822,15 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
         assert!(offset + len * std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.start();
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
-        let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
+        let mut dst: Vec<T> = Vec::with_capacity(len);
         fence(Ordering::SeqCst);
+        // SAFETY: `offset + len * size_of::<T>() <= num_bytes()` was asserted above and `dst` was just allocated with
+        // capacity `len`, so the ranges are valid and disjoint.
         unsafe {
-            std::ptr::copy(
-                remote_src_addr.as_ptr::<T>().cast::<u8>(),
-                dst.as_mut_ptr().cast::<u8>(),
-                len * std::mem::size_of::<T>(),
-            );
-        }
+            std::ptr::copy_nonoverlapping(remote_src_addr.as_ptr::<T>(), dst.as_mut_ptr(), len)
+        };
+        // SAFETY: all `len` elements were initialized by the copy above.
+        unsafe { dst.set_len(len) };
         dst
     }
 
@@ -882,6 +879,8 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
         let remote_src_base = self.start();
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
         fence(Ordering::SeqCst);
+        // SAFETY: `offset + dst.len() * size_of::<T>() <= num_bytes()` was asserted above; `dst` is owned here and
+        // valid for that many writes. `ptr::copy` allows overlap.
         unsafe {
             std::ptr::copy(
                 remote_src_addr.as_ptr::<T>().cast::<u8>(),
@@ -907,6 +906,8 @@ impl CommAllocRdma for OneSidedShmemDistEmuAlloc {
         let remote_src_base = self.start();
         let remote_src_addr = CommAllocAddr(remote_src_base + offset);
         fence(Ordering::SeqCst);
+        // SAFETY: `offset + dst.len() * size_of::<T>() <= num_bytes()` was asserted above; `dst` is owned here and
+        // valid for that many writes. `ptr::copy` allows overlap.
         unsafe {
             std::ptr::copy(
                 remote_src_addr.as_ptr::<T>().cast::<u8>(),

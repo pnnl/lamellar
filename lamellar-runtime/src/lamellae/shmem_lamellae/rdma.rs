@@ -77,7 +77,7 @@ unsafe fn copy_bytes(src: *const u8, dst: *mut u8, n: usize) {
 /// # Safety
 /// `dst` must be valid for writes of `src.num_bytes()` bytes (the callers bounds-check the offset against the
 /// allocation) and no reference to those bytes may be live.
-unsafe fn put_copy<T: Remote>(src: &MemregionRdmaInputInner<T>, dst: CommAllocAddr) {
+pub(crate) unsafe fn put_copy<T: Remote>(src: &MemregionRdmaInputInner<T>, dst: CommAllocAddr) {
     // Both ranges are `src.num_bytes()` long, so they overlap exactly when one contains the start of the other; the
     // `dst + n` probe covers `dst` starting below `src` (half-open `contains`).
     let overlap = src.contains(&dst) || src.contains(&(dst + src.num_bytes()));
