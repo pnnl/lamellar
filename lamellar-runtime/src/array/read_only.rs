@@ -135,7 +135,10 @@ impl<T: Dist + ArrayOps + Default> ReadOnlyArray<T> {
     /// println!("PE{my_pe} data: {slice:?}");
     ///```
     pub fn local_as_slice(&self) -> &[T] {
-        unsafe { self.array.local_as_mut_slice() }
+        // SAFETY: a `ReadOnlyArray`'s data is never written while any `ReadOnlyArray` handle exists (it has no write
+        // operations, and converting it to a writable array waits for every handle to drop), which is the contract
+        // `UnsafeArray::local_as_slice` asks for.
+        unsafe { self.array.local_as_slice() }
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -157,7 +160,10 @@ impl<T: Dist + ArrayOps + Default> ReadOnlyArray<T> {
     /// println!("PE{my_pe} data: {slice:?}");
     ///```
     pub fn local_data(&self) -> &[T] {
-        unsafe { self.array.local_as_mut_slice() }
+        // SAFETY: a `ReadOnlyArray`'s data is never written while any `ReadOnlyArray` handle exists (it has no write
+        // operations, and converting it to a writable array waits for every handle to drop), which is the contract
+        // `UnsafeArray::local_as_slice` asks for.
+        unsafe { self.array.local_as_slice() }
     }
 
     #[doc(alias = "Collective")]

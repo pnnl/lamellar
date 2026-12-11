@@ -954,6 +954,8 @@ pub struct AtomicLocalData<T: Dist> {
 
 // SAFETY: `cache` points into the local memory of `array`, which this handle keeps alive, and all access through it is atomic.
 unsafe impl<T: Dist> Send for AtomicLocalData<T> {}
+// SAFETY: as for `Send`: shared use from several threads performs only atomic accesses (or, for the generic
+// variant, accesses under the per-element mutex).
 unsafe impl<T: Dist> Sync for AtomicLocalData<T> {}
 
 /// An iterator over the elements in an [AtomicLocalData].

@@ -1103,6 +1103,8 @@ impl<T: AmDist> crate::lamellar_request::LamellarRequest for ArrayReduceHandle<T
 impl<T: AmDist> Future for ArrayReduceHandle<T> {
     type Output = Option<T>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        // SAFETY: nothing is moved out of `this`: `req` is only used in place through `&mut` method calls, and the
+        // handle is never re-pinned elsewhere.
         let this = unsafe { self.get_unchecked_mut() };
         match this.req.ready_or_set_waker(cx.waker()) {
             true => Poll::Ready(Self::deserialize(this.req.val())),

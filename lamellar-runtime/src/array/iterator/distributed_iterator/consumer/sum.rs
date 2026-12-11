@@ -99,12 +99,15 @@ where
             crate::darc::DarcMode::UnsafeArray,
         )
         .await;
+        // SAFETY: `local_sums` is a fresh UnsafeArray with one element per PE; before the barrier below each PE writes only its
+        // own element, and nothing reads it yet.
         unsafe {
             local_sums.local_as_mut_slice()[0] = local_sum;
         };
         local_sums.async_barrier().await;
         // let buffered_iter = unsafe { local_sums.buffered_onesided_iter(self.team.num_pes) };
         // buffered_iter.into_iter().map(|&e| e).sum()
+        // SAFETY: after the barrier no PE writes `local_sums` again, so the reduction reads stable elements.
         unsafe {
             local_sums
                 .sum()

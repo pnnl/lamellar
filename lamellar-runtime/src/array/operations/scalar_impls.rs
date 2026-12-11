@@ -43,8 +43,13 @@ impl ScalarValBuf {
     /// For the `Rdma` variant the caller must uphold the safety contract of `get_buffer`, and `num_elems` elements of `T` must lie within the region.
     pub(crate) async unsafe fn get_typed<T: Remote>(&self, num_elems: usize) -> Vec<T> {
         match self {
-            // SAFETY: the caller of `get_typed` upholds the `get_buffer` contract; `num_elems` is the caller-supplied element count for this region.
-            Self::Rdma(r) => unsafe { r.clone().to_base::<T>().get_buffer(0, num_elems).await },
+            Self::Rdma(r) => {
+                // SAFETY: the caller guarantees `num_elems` elements of `T` lie within the region, so the `T` view keeps
+                // whole elements.
+                let typed = unsafe { r.clone().to_base::<T>() };
+                // SAFETY: the caller of `get_typed` upholds the `get_buffer` contract; `num_elems` is the caller-supplied element count for this region.
+                unsafe { typed.get_buffer(0, num_elems) }.await
+            }
             Self::Inline(v) => v
                 .chunks_exact(std::mem::size_of::<T>())
                 // SAFETY: `chunks_exact` yields chunks of exactly size_of::<T>() bytes and `read_unaligned` needs no alignment; `T` is plain data.
@@ -908,14 +913,10 @@ pub(crate) struct UsizeSingleValMultiIdxAm {
 impl LamellarAM for UsizeSingleValMultiIdxAm {
     async fn exec(&self) {
         let num_bytes = self.indices.len();
+        // SAFETY: the index region holds packed u32 indices, so a `u32` view keeps whole elements.
+        let typed = unsafe { self.indices.clone().to_base::<u32>() };
         // SAFETY: the index region holds `num_bytes` bytes of packed u32 indices, so `num_bytes / 4` elements are in bounds; nothing writes it concurrently.
-        let indices = unsafe {
-            self.indices
-                .clone()
-                .to_base::<u32>()
-                .get_buffer(0, num_bytes / 4)
-                .await
-        };
+        let indices = unsafe { typed.get_buffer(0, num_bytes / 4) }.await;
         // let bytes = unsafe { self.indices.get_buffer(0, num_bytes).await };
         // // let indices = PackedIndicies::slice_as_iter::<usize>(self.idx_size, bytes);
         // let indices= unsafe {

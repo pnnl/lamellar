@@ -954,12 +954,12 @@ impl<T: Dist + 'static, A: LamellarArray<T> + DistIteratorLauncher + SyncSend + 
         if self.cur_i < self.end_i {
             // println!("{:?} DistIter next cur: {:?} end {:?} Some left",std::thread::current().id(),self.cur_i,self.end_i);
             self.cur_i += 1;
-            unsafe {
-                self.data
-                    .local_as_ptr()
-                    .offset((self.cur_i - 1) as isize)
-                    .as_ref()
-            }
+            // SAFETY: `cur_i - 1 < end_i <= num_elems_local()` (`init` clamps the range, and iterators built outside a
+            // consumer have an empty one), so the offset stays inside this PE's local data.
+            let elem = unsafe { self.data.local_as_ptr().add(self.cur_i - 1) };
+            // SAFETY: `elem` is a live, initialized element; UnsafeArray iterators come from `unsafe fn` constructors
+            // whose callers take on the aliasing contract. The `'static` item lifetime is open finding ARR-1.
+            unsafe { elem.as_ref() }
         } else {
             // println!("{:?} DistIter next cur: {:?} end {:?} Done",std::thread::current().id(),self.cur_i,self.end_i);
             None
@@ -1063,14 +1063,13 @@ impl<T: Dist + 'static, A: LamellarArray<T> + SyncSend + DistIteratorLauncher + 
     fn next(&mut self) -> Option<Self::Item> {
         if self.cur_i < self.end_i {
             self.cur_i += 1;
-            unsafe {
-                Some(
-                    &mut *self
-                        .data
-                        .local_as_mut_ptr()
-                        .offset((self.cur_i - 1) as isize),
-                )
-            }
+            // SAFETY: `cur_i - 1 < end_i <= num_elems_local()` (`init` clamps the range, and iterators built outside a
+            // consumer have an empty one), so the offset stays inside this PE's local data.
+            let elem = unsafe { self.data.local_as_mut_ptr().add(self.cur_i - 1) };
+            // SAFETY: `elem` is a live, initialized element yielded once by this iterator, and the schedules hand each
+            // index to one iterator; UnsafeArray iterators come from `unsafe fn` constructors whose callers take on
+            // the aliasing contract. The `'static` item lifetime is open finding ARR-1.
+            Some(unsafe { &mut *elem })
         } else {
             None
         }

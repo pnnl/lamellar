@@ -53,6 +53,8 @@ where
     fn init(&mut self) {
         let array = self.array();
         let size = std::cmp::min(self.chunk_size, array.len() - self.index);
+        // SAFETY: `size <= array.len() - index`, so the range is in bounds (and `get_buffer` checks it); the access
+        // contract is the array type's, as for `OneSidedIter`.
         let new_req = unsafe { array.get_buffer(self.index, size, Sealed).spawn() };
         self.index += size;
         self.state = ChunkState::Pending(new_req);
@@ -66,6 +68,8 @@ where
                 if self.index < array.len() {
                     //prefetch
                     let size = std::cmp::min(self.chunk_size, array.len() - self.index);
+                    // SAFETY: `size <= array.len() - index`, so the range is in bounds (and `get_buffer` checks it); the access
+                    // contract is the array type's, as for `OneSidedIter`.
                     let new_req = unsafe { array.get_buffer(self.index, size, Sealed).spawn() };
                     self.index += size;
                     self.state = ChunkState::Pending(new_req);
@@ -88,6 +92,8 @@ where
                     if *this.index < array.len() {
                         //prefetch
                         let size = std::cmp::min(*this.chunk_size, array.len() - *this.index);
+                        // SAFETY: `size <= array.len() - index`, so the range is in bounds (and `get_buffer` checks it); the access
+                        // contract is the array type's, as for `OneSidedIter`.
                         let new_req =
                             unsafe { array.get_buffer(*this.index, size, Sealed).spawn() };
                         *this.index += size;

@@ -20,16 +20,12 @@ pub(crate) fn write_slot<T: Copy>(bytes: &mut [u8], slot: usize, value: T) {
         end <= bytes.len(),
         "cyclic put slot {slot} is outside the staging buffer"
     );
+    // SAFETY: `start < end <= bytes.len()` (checked above), so the offset stays inside `bytes`.
+    let dst = unsafe { bytes.as_mut_ptr().add(start) };
     // SAFETY: `start..end` was checked to lie inside `bytes`, which is exclusively borrowed here, so the
     // destination is valid for a write of `size_of::<T>()` bytes. `write_unaligned` has no alignment
     // requirement and never reads or drops the previous bytes; `T: Copy` means no ownership is duplicated.
-    unsafe {
-        bytes
-            .as_mut_ptr()
-            .add(start)
-            .cast::<T>()
-            .write_unaligned(value)
-    }
+    unsafe { dst.cast::<T>().write_unaligned(value) }
 }
 
 #[cfg(test)]

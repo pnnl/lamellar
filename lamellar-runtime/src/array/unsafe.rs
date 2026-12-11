@@ -239,10 +239,11 @@ impl __UnsafeByteArray {
         reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
     )]
     pub unsafe fn mut_local_data<T: Dist>(&self) -> &mut [T] {
-        // SAFETY: the caller guarantees exclusive access and that `T` is the array's element type, so the
+        // SAFETY: the caller guarantees exclusive access to this PE's local data (this fn's contract).
+        let u8_slice = unsafe { self.inner.local_as_mut_slice() };
+        // SAFETY: the caller guarantees that `T` is the array's element type, so the
         // buffer holds whole, properly aligned `T`s (checked below in debug builds).
         unsafe {
-            let u8_slice = self.inner.local_as_mut_slice();
             debug_assert!(
                 u8_slice.as_ptr().cast::<T>().is_aligned(),
                 "local data is not aligned for the requested element type"
@@ -566,8 +567,10 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// }
     ///```
     pub unsafe fn local_as_slice(&self) -> &[T] {
-        // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
-        unsafe { self.local_as_mut_slice() }
+        // SAFETY: `local_raw_slice` is this PE's live local elements (the range `local_as_mut_slice` covers), and the
+        // caller upholds this fn's contract that nothing writes them while the slice lives. Going through the raw
+        // pointer forms no `&mut`, so several concurrent readers no longer each create one over the same memory.
+        unsafe { &*self.local_raw_slice() }
     }
 
     #[doc(alias("One-sided", "onesided"))]

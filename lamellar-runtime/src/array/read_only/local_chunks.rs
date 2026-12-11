@@ -66,12 +66,12 @@ impl<T: Dist + 'static> LocalIterator for ReadOnlyLocalChunks<T> {
             //     "start_i {} end_i {} self.index {} self.end_index {}",
             //     start_i, end_i, self.index, self.end_index
             // );
-            Some(unsafe {
-                std::slice::from_raw_parts_mut(
-                    self.array.array.local_as_mut_ptr().offset(start_i as isize),
-                    end_i - start_i,
-                )
-            })
+            // SAFETY: `start_i < end_i <= end_index`, inside the local data, so the offset stays in bounds.
+            let chunk = unsafe { self.array.array.local_as_mut_ptr().add(start_i) };
+            // SAFETY: `chunk..chunk + (end_i - start_i)` is inside the local data (above) and a ReadOnlyArray is never
+            // written while a handle exists. A shared slice is built directly: the previous `from_raw_parts_mut` formed a
+            // `&mut` over memory other readers may be borrowing at the same time.
+            Some(unsafe { std::slice::from_raw_parts(chunk, end_i - start_i) })
         } else {
             None
         }

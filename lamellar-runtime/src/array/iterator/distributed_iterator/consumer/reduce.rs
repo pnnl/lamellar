@@ -113,10 +113,13 @@ where
             crate::darc::DarcMode::UnsafeArray,
         )
         .await;
+        // SAFETY: `local_vals` is a fresh UnsafeArray with one element per PE; before the barrier below each PE writes only its
+        // own element, and nothing reads it yet.
         unsafe {
             local_vals.local_as_mut_slice()[0] = local_val;
         };
         local_vals.async_barrier().await;
+        // SAFETY: after the barrier no PE writes `local_vals` again, so the one-sided reads see stable elements.
         let buffered_iter = unsafe { local_vals.buffered_onesided_iter(team.num_pes) };
         let mut stream = buffered_iter.into_stream();
         let first = stream.next().await?;
