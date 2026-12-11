@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use lamellar::array::prelude::*;
 use lamellar::darc::prelude::*;
+use lamellar::memregion::LamellarBuffer;
 
 /// The one-PE Local world shared by every runtime test in this binary. A process may build only one
 /// `LamellarWorld` (`LamellarWorldBuilder::build` asserts on a second), so the first test to need it builds it
@@ -188,6 +189,121 @@ fn arr11_generic_atomic_sub_array_lock_table_covers_the_allocation() {
     assert_eq!(local.at(2).load(), 2.5);
     assert_eq!(local.at(0).fetch_add(1.0), 0.5);
     assert_eq!(local.at(0).load(), 1.5);
+}
+
+/// The text of a caught panic, for the tests that check which check fired.
+fn panic_text(payload: Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+/// ARR-6 (read, FIXED by H-12): the cyclic put and get paths never compared the transfer with the (sub-)array's
+/// length; the block paths did. On a cyclic sub-array a transfer that ran past the end of the window reached the
+/// parent's elements outside it: a get returned them and a put overwrote them. The get is reachable from safe code
+/// through `ReadOnlyArray::get_buffer`. Both distributions must refuse the transfer. The block case passed before
+/// the fix and is the control.
+#[test]
+fn arr6_sub_array_get_stays_inside_the_window() {
+    let world = local_world();
+    for dist in [Distribution::Block, Distribution::Cyclic] {
+        let array: UnsafeArray<usize> = UnsafeArray::new(world, 20, dist).block();
+        // SAFETY: the array was just created and this is the only handle and the only PE.
+        unsafe {
+            for (i, elem) in array.local_as_mut_slice().iter_mut().enumerate() {
+                *elem = i;
+            }
+        }
+        let read_only = array.into_read_only().block();
+        // a window of 3 elements, asked for 10, through the safe read-only API
+        let window = read_only.sub_array(5..8);
+        let got = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            window.get_buffer(0, 10).block()
+        }));
+        match got {
+            Err(payload) => {
+                let msg = panic_text(payload);
+                assert!(
+                    msg.contains("out of bounds"),
+                    "{dist:?}: get_buffer(0, 10) on a 3-element window panicked, but not with a bounds message: {msg:?}"
+                );
+            }
+            Ok(data) => panic!(
+                "{dist:?}: get_buffer(0, 10) on a 3-element window returned {} elements: {data:?}",
+                data.len()
+            ),
+        }
+    }
+}
+
+/// ARR-6, the put side: a put that runs past the end of a cyclic sub-array must be refused, and must leave the
+/// parent's elements past the window untouched.
+#[test]
+fn arr6_sub_array_put_stays_inside_the_window() {
+    let world = local_world();
+    for dist in [Distribution::Block, Distribution::Cyclic] {
+        let array: UnsafeArray<usize> = UnsafeArray::new(world, 20, dist).block();
+        let window = array.sub_array(5..8);
+        let put = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: one PE, no other handle is in use while the put runs.
+            unsafe { window.put_buffer(0, vec![7usize; 10]).block() }
+        }));
+        // SAFETY: the put has finished (or never started); nothing else accesses the array.
+        let local = unsafe { array.local_as_slice() }.to_vec();
+        assert!(
+            put.is_err(),
+            "{dist:?}: put_buffer of 10 elements into a 3-element window was accepted; local data now {local:?}"
+        );
+        assert_eq!(
+            local[8..15],
+            [0usize; 7],
+            "{dist:?}: elements past the window were overwritten"
+        );
+    }
+}
+
+/// ARR-12 (read, FIXED by H-12): zero-length transfers and zero-length arrays. The block put and get paths computed
+/// `index + count - 1`, which underflows when `count` is 0, so an empty transfer panicked (in a release build with
+/// an index of 2^64 - 1). A zero-length Block array panicked on `local_data()`, because the start of its local
+/// window was looked up with `expect("array len should be greater than 0")`. An empty transfer at any index up to
+/// the length now moves nothing, like an empty slice range; one starting past the length still panics.
+#[test]
+fn arr12_zero_length_transfers_and_arrays() {
+    let world = local_world();
+    for dist in [Distribution::Block, Distribution::Cyclic] {
+        let array: UnsafeArray<usize> = UnsafeArray::new(world, 20, dist).block();
+        for index in [0, 7, 20] {
+            // SAFETY: one PE; empty transfers touch no element.
+            unsafe {
+                assert!(
+                    array.get_buffer(index, 0).block().is_empty(),
+                    "{dist:?}: get_buffer({index}, 0)"
+                );
+                array.put_buffer(index, Vec::<usize>::new()).block();
+                array
+                    .get_into_buffer(index, LamellarBuffer::from_vec(world, Vec::<usize>::new()))
+                    .block();
+            }
+        }
+        let past_the_end = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: as above.
+            unsafe { array.get_buffer(21, 0).block() }
+        }));
+        assert!(
+            past_the_end.is_err(),
+            "{dist:?}: an empty get starting past the end of a 20-element array was accepted"
+        );
+
+        let empty: ReadOnlyArray<usize> = ReadOnlyArray::new(world, 0, dist).block();
+        assert_eq!(empty.len(), 0);
+        assert!(
+            empty.local_data().is_empty(),
+            "{dist:?}: zero-length array has local data"
+        );
+        assert!(empty.get_buffer(0, 0).block().is_empty());
+    }
 }
 
 /// CORE-1 (reproduced): a `WeakDarc` taken before `into_localrw` can still be upgraded afterwards. The

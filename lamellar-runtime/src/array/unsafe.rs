@@ -2534,9 +2534,12 @@ impl UnsafeArrayInner {
     pub(crate) fn local_start_index_for_pe(&self, pe: usize) -> usize {
         match self.distribution {
             Distribution::Block => {
-                let start_pe = self
-                    .pe_for_dist_index(0)
-                    .expect("array len should be greater than 0"); //index is relative to inner
+                // An empty (sub-)array has no element on any PE, so its local window is empty wherever it would start;
+                // 0 keeps the empty slice inside the allocation. This used to `expect` a first element and panicked on
+                // every local-data access to a zero-length Block array (review finding ARR-12).
+                let Some(start_pe) = self.pe_for_dist_index(0) else {
+                    return 0;
+                }; //index is relative to inner
                 if pe == start_pe {
                     //inner starts on this pe
                     let global_start = self.global_start_index_for_pe(pe);

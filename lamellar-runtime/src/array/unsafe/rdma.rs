@@ -37,13 +37,17 @@ impl<T: Dist> UnsafeArray<T> {
     ) -> Vec<RdmaHandle<T>> {
         let global_index = index + self.inner.offset;
         let buf = buf.into();
-        let Some(start_pe) = self.inner.pe_for_dist_index(index) else {
+        let range = crate::utils::checked_transfer_range(index, buf.len(), self.len(), "array put");
+        if range.is_empty() {
+            return Vec::new();
+        }
+        let Some(start_pe) = self.inner.pe_for_dist_index(range.start) else {
             panic!("index out of bounds {:?} len {:?}", index, self.len());
         };
-        let Some(end_pe) = self.inner.pe_for_dist_index(index + buf.len() - 1) else {
+        let Some(end_pe) = self.inner.pe_for_dist_index(range.end - 1) else {
             panic!(
                 "index out of bounds {:?} len {:?}",
-                index + buf.len() - 1,
+                range.end - 1,
                 self.len()
             );
         };
@@ -96,13 +100,17 @@ impl<T: Dist> UnsafeArray<T> {
     ) -> FuturesOrdered<RdmaGetBufferHandle<T>> {
         trace!("rdma_block_get_buffer index {index} num_elems {num_elems}");
         let global_index = index + self.inner.offset;
-        let Some(start_pe) = self.inner.pe_for_dist_index(index) else {
+        let range = crate::utils::checked_transfer_range(index, num_elems, self.len(), "array get");
+        if range.is_empty() {
+            return FuturesOrdered::new();
+        }
+        let Some(start_pe) = self.inner.pe_for_dist_index(range.start) else {
             panic!("index out of bounds {:?} len {:?}", index, self.len());
         };
-        let Some(end_pe) = self.inner.pe_for_dist_index(index + num_elems - 1) else {
+        let Some(end_pe) = self.inner.pe_for_dist_index(range.end - 1) else {
             panic!(
                 "index out of bounds {:?} len {:?}",
-                index + num_elems - 1,
+                range.end - 1,
                 self.len()
             );
         };
@@ -139,13 +147,17 @@ impl<T: Dist> UnsafeArray<T> {
         mut dst: LamellarBuffer<T, B>,
     ) -> FuturesOrdered<RdmaGetIntoBufferHandle<T, B>> {
         let global_index = index + self.inner.offset;
-        let Some(start_pe) = self.inner.pe_for_dist_index(index) else {
+        let range = crate::utils::checked_transfer_range(index, dst.len(), self.len(), "array get");
+        if range.is_empty() {
+            return FuturesOrdered::new();
+        }
+        let Some(start_pe) = self.inner.pe_for_dist_index(range.start) else {
             panic!("index out of bounds {:?} len {:?}", index, self.len());
         };
-        let Some(end_pe) = self.inner.pe_for_dist_index(index + dst.len() - 1) else {
+        let Some(end_pe) = self.inner.pe_for_dist_index(range.end - 1) else {
             panic!(
                 "index out of bounds {:?} len {:?}",
-                index + dst.len() - 1,
+                range.end - 1,
                 self.len()
             );
         };
@@ -185,13 +197,17 @@ impl<T: Dist> UnsafeArray<T> {
         mut dst: LamellarBuffer<T, B>,
     ) {
         let global_index = index + self.inner.offset;
-        let Some(start_pe) = self.inner.pe_for_dist_index(index) else {
+        let range = crate::utils::checked_transfer_range(index, dst.len(), self.len(), "array get");
+        if range.is_empty() {
+            return;
+        }
+        let Some(start_pe) = self.inner.pe_for_dist_index(range.start) else {
             panic!("index out of bounds {:?} len {:?}", index, self.len());
         };
-        let Some(end_pe) = self.inner.pe_for_dist_index(index + dst.len() - 1) else {
+        let Some(end_pe) = self.inner.pe_for_dist_index(range.end - 1) else {
             panic!(
                 "index out of bounds {:?} len {:?}",
-                index + dst.len() - 1,
+                range.end - 1,
                 self.len()
             );
         };
@@ -229,6 +245,8 @@ impl<T: Dist> UnsafeArray<T> {
     ) -> Vec<RdmaHandle<T>> {
         let global_index = index + self.inner.offset;
         let buf = buf.into();
+        // ARR-6: the striping below never looks at the (sub-)array's length, so check the transfer first.
+        crate::utils::checked_transfer_range(index, buf.len(), self.len(), "array put");
         let num_pes = self.inner.data.num_pes;
         let num_elems_pe = buf.len() / num_pes + 1; //we add plus one to ensure we allocate enough space
         let start_pe = global_index % num_pes;
@@ -276,6 +294,8 @@ impl<T: Dist> UnsafeArray<T> {
         index: usize, //global_index
         num_elems: usize,
     ) -> FuturesOrdered<RdmaGetBufferHandle<T>> {
+        // ARR-6: the shard arithmetic below never looks at the (sub-)array's length, so check the transfer first.
+        crate::utils::checked_transfer_range(index, num_elems, self.len(), "array get");
         let global_index = index + self.inner.offset;
         let num_pes = self.inner.data.num_pes;
         let start_pe = global_index % num_pes;

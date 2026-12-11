@@ -56,6 +56,81 @@ pub(crate) fn range_to_start_len<R: std::ops::RangeBounds<usize>>(
     (start, end - start)
 }
 
+/// Checks a transfer of `count` elements starting at `index` against a container of `len` elements and returns the
+/// element range it covers, `index..index + count`.
+///
+/// The transfer must lie inside the container: `index + count <= len`, with the sum computed without overflow. An
+/// empty transfer (`count == 0`) is accepted at any `index <= len`, like an empty slice range, and the caller then
+/// moves nothing. Before this helper existed the block transfer paths found their last element as
+/// `index + count - 1`, which underflows for an empty transfer (review finding ARR-12), and the cyclic paths did not
+/// compare the transfer with the length at all, so a transfer on a cyclic sub-array could run past the end of its
+/// window into the parent's elements (ARR-6). On failure the function panics with a message that names the transfer,
+/// the length and `what` (for example `"array put"`).
+#[track_caller]
+pub(crate) fn checked_transfer_range(
+    index: usize,
+    count: usize,
+    len: usize,
+    what: &str,
+) -> std::ops::Range<usize> {
+    match index.checked_add(count) {
+        Some(end) if end <= len => index..end,
+        _ => panic!(
+            "{what} of {count} element(s) at index {index} is out of bounds for length {len}"
+        ),
+    }
+}
+
+#[cfg(test)]
+mod transfer_range_tests {
+    use super::checked_transfer_range;
+
+    #[test]
+    fn transfers_inside_the_container_are_accepted() {
+        assert_eq!(checked_transfer_range(0, 10, 10, "array get"), 0..10);
+        assert_eq!(checked_transfer_range(3, 4, 10, "array get"), 3..7);
+        assert_eq!(checked_transfer_range(9, 1, 10, "array get"), 9..10);
+    }
+
+    /// ARR-12: an empty transfer is a no-op at any index up to and including the length, also on an empty container.
+    #[test]
+    fn empty_transfers_are_accepted_up_to_the_length() {
+        assert!(checked_transfer_range(0, 0, 10, "array put").is_empty());
+        assert!(checked_transfer_range(7, 0, 10, "array put").is_empty());
+        assert!(checked_transfer_range(10, 0, 10, "array put").is_empty());
+        assert!(checked_transfer_range(0, 0, 0, "array put").is_empty());
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "array get of 0 element(s) at index 11 is out of bounds for length 10"
+    )]
+    fn empty_transfer_past_the_length_panics() {
+        let _ = checked_transfer_range(11, 0, 10, "array get");
+    }
+
+    /// ARR-6: ten elements from a three-element window.
+    #[test]
+    #[should_panic(
+        expected = "array get of 10 element(s) at index 0 is out of bounds for length 3"
+    )]
+    fn transfer_running_past_the_end_panics() {
+        let _ = checked_transfer_range(0, 10, 3, "array get");
+    }
+
+    #[test]
+    #[should_panic(expected = "array put of 1 element(s) at index 0 is out of bounds for length 0")]
+    fn any_element_of_an_empty_container_panics() {
+        let _ = checked_transfer_range(0, 1, 0, "array put");
+    }
+
+    #[test]
+    #[should_panic(expected = "out of bounds for length 10")]
+    fn wrapping_sum_panics() {
+        let _ = checked_transfer_range(usize::MAX, 2, 10, "array get");
+    }
+}
+
 #[cfg(test)]
 mod range_tests {
     use super::range_to_start_len;
