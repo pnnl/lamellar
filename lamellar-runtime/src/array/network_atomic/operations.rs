@@ -1613,8 +1613,11 @@ macro_rules! ImplNetworkAtomicOps {
                 }
                 let mr = &data.array.array.mem_region;
                 // SAFETY: the caller guarantees `current`, `epsilon` and `val` points to a valid, aligned `$t` (`T` is `$t`, selected by its `TypeId`).
-                let (current_t, epsilon_t, val_t) =
-                    unsafe { (current.cast::<$t>().read(), epsilon.cast::<$t>().read(), val.cast::<$t>().read()) };
+                let current_t = unsafe { current.cast::<$t>().read() };
+                // SAFETY: as for `current`.
+                let epsilon_t = unsafe { epsilon.cast::<$t>().read() };
+                // SAFETY: as for `current`.
+                let val_t = unsafe { val.cast::<$t>().read() };
                 // Same contract as `native_atomic::operations::compare_exchange_epsilon` (which cannot be used here:
                 // the element lives on another PE and the only primitive is a remote CAS): swap iff
                 // `|stored - current| < eps`, with the distance taken as the unsigned `abs_diff` and `eps` converted to
@@ -1752,15 +1755,14 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         let nic = self.use_nic();
         let seen = std::cell::Cell::new(0usize);
         let op = |a: &A, i: usize, val: *const T, res: *mut T| {
-            // SAFETY: the callers pass pointers to live locals of type `T` (`val`, and `res` valid for writes) and a local
-            // element index `i` in range for `a`'s slice, as the `NetworkAtomicOps` contract requires.
-            unsafe {
-                if nic {
-                    self.warn_nic_batch(&seen);
-                    A::nic_local(self, i, kind, val, res)
-                } else {
-                    op(a, val, res)
-                }
+            if nic {
+                self.warn_nic_batch(&seen);
+                // SAFETY: the callers pass pointers to live locals of type `T` (`val`, and `res` valid for writes) and a
+                // local element index `i` in range for `a`'s slice, as the `NetworkAtomicOps` contract requires.
+                unsafe { A::nic_local(self, i, kind, val, res) }
+            } else {
+                // SAFETY: as for the NIC path; `a` is element `i` of this PE's slice of the atomic type `A`.
+                unsafe { op(a, val, res) }
             }
         };
         if let Some(results) = results.as_mut() {
@@ -1793,10 +1795,11 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         idx_vals
             .map(|(i, val)| {
                 let mut res = val;
-                // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
-                let success = unsafe {
-                    if nic {
-                        self.warn_nic_batch(&seen);
+                let success = if nic {
+                    self.warn_nic_batch(&seen);
+                    // SAFETY: `val`, `res` and `current` point to live locals of type `T`, and `i` is a local element
+                    // index, as the `NetworkAtomicOps` contract requires.
+                    unsafe {
                         A::nic_compare_exchange(
                             self,
                             i,
@@ -1804,9 +1807,10 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
                             &raw mut res,
                             &raw const current,
                         )
-                    } else {
-                        op(&data[i], &raw const val, &raw mut res, &raw const current)
                     }
+                } else {
+                    // SAFETY: `val`, `res` and `current` point to live locals of type `T`, as the `op` contract requires.
+                    unsafe { op(&data[i], &raw const val, &raw mut res, &raw const current) }
                 };
                 match success {
                     true => Ok(res),
@@ -1830,10 +1834,11 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
         idx_vals
             .map(|(i, val)| {
                 let mut res = val;
-                // SAFETY: `val`, `res` and `current`/`epsilon` point to live locals of type `T`, as the `op` contract requires.
-                let success = unsafe {
-                    if nic {
-                        self.warn_nic_batch(&seen);
+                let success = if nic {
+                    self.warn_nic_batch(&seen);
+                    // SAFETY: `val`, `res`, `current` and `epsilon` point to live locals of type `T`, and `i` is a local
+                    // element index, as the `NetworkAtomicOps` contract requires.
+                    unsafe {
                         A::nic_compare_exchange_epsilon(
                             self,
                             i,
@@ -1842,7 +1847,11 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
                             &raw const current,
                             &raw const epsilon,
                         )
-                    } else {
+                    }
+                } else {
+                    // SAFETY: `val`, `res`, `current` and `epsilon` point to live locals of type `T`, as the `op` contract
+                    // requires.
+                    unsafe {
                         op(
                             &data[i],
                             &raw const val,

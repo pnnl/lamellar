@@ -1595,7 +1595,9 @@ impl LamellarAm for NativeAtomicGetPeAm<T> {
         // addresses that element inside the local data.
         let elem_ptr = unsafe { self.array.array.ptr_for_local_index(self.local_index) };
         let mut result = vec![0u8; self.array.orig_t.size()];
-        self.array.orig_t.load(elem_ptr, result.as_mut_ptr());
+        // SAFETY: `elem_ptr` is this PE's element `local_index` (above), aligned and only accessed atomically; `result`
+        // holds exactly one element's bytes.
+        unsafe { self.array.orig_t.load(elem_ptr, result.as_mut_ptr()) };
         result
     }
 }
@@ -1683,17 +1685,18 @@ impl LamellarAm for NativeAtomicRemoteGetBufferAm {
                 .array
                 .local_elements_for_range(self.start_index, self.len)
         } {
-            let mut data = elems.to_vec();
+            let mut data = vec![0u8; elems.len()]; // filled by the atomic loads below
             let src_ptr = elems.as_mut_ptr();
             let dst_ptr = data.as_mut_ptr();
             for offset in (0..data.len()).step_by(self.array.orig_t.size()) {
-                self.array.orig_t.load(
-                    // SAFETY: `offset` steps by the element size and stays below `data.len()`; `elems` and its copy `data` have
-                    // the same length, so the pointer is inside the allocation it was derived from.
-                    unsafe { src_ptr.offset(offset as isize) },
-                    // SAFETY: same bound as the source pointer above.
-                    unsafe { dst_ptr.offset(offset as isize) },
-                );
+                // SAFETY: `offset` steps by the element size and stays below `data.len()`; `elems` and its copy `data` have
+                // the same length, so the pointer is inside the allocation it was derived from.
+                let src = unsafe { src_ptr.add(offset) };
+                // SAFETY: same bound as the source pointer above.
+                let dst = unsafe { dst_ptr.add(offset) };
+                // SAFETY: `src` is an element of this PE's atomic array memory (aligned, and only accessed atomically;
+                // the `&mut [u8]` view it came from is the open whole-slice aliasing item), and `dst` is inside `data`.
+                unsafe { self.array.orig_t.load(src, dst) };
             }
             data
         } else {
@@ -1732,10 +1735,11 @@ impl LamellarAm for NativeAtomicRemoteGetBufferPeAm {
         for i in 0..self.num_elems {
             // SAFETY: `i < num_elems`, and the assert above keeps `offset + num_elems` inside the local elements.
             let elem_ptr = unsafe { local_ptr.add(i * orig_t_size) };
-            self.array
-                .orig_t
-                // SAFETY: `data` was allocated with `num_elems * orig_t_size` bytes and `i < num_elems`.
-                .load(elem_ptr, unsafe { data.as_mut_ptr().add(i * orig_t_size) });
+            // SAFETY: `data` was allocated with `num_elems * orig_t_size` bytes and `i < num_elems`.
+            let dst = unsafe { data.as_mut_ptr().add(i * orig_t_size) };
+            // SAFETY: `elem_ptr` is a local element of this atomic array (aligned, only accessed atomically) and `dst`
+            // has room for one element's bytes.
+            unsafe { self.array.orig_t.load(elem_ptr, dst) };
         }
         // SAFETY: `self.buf` is the requester's one-sided region sized for `num_elems` elements and kept alive by the
         // requester until this AM completes; `data` holds exactly those elements' object bytes.
@@ -1849,17 +1853,18 @@ impl LamellarAm for NativeAtomicRemoteGetIntoBufferAm {
                 .local_elements_for_range(self.start_index, self.len)
         } {
             Some((elems, _indices)) => {
-                let mut data = elems.to_vec();
+                let mut data = vec![0u8; elems.len()]; // filled by the atomic loads below
                 let src_ptr = elems.as_mut_ptr();
                 let dst_ptr = data.as_mut_ptr();
                 for offset in (0..data.len()).step_by(self.array.orig_t.size()) {
-                    self.array.orig_t.load(
-                        // SAFETY: `offset` steps by the element size and stays below `data.len()`; `elems` and its copy `data` have
-                        // the same length, so the pointer is inside the allocation it was derived from.
-                        unsafe { src_ptr.offset(offset as isize) },
-                        // SAFETY: same bound as the source pointer above.
-                        unsafe { dst_ptr.offset(offset as isize) },
-                    );
+                    // SAFETY: `offset` steps by the element size and stays below `data.len()`; `elems` and its copy `data` have
+                    // the same length, so the pointer is inside the allocation it was derived from.
+                    let src = unsafe { src_ptr.add(offset) };
+                    // SAFETY: same bound as the source pointer above.
+                    let dst = unsafe { dst_ptr.add(offset) };
+                    // SAFETY: `src` is an element of this PE's atomic array memory (aligned, and only accessed atomically;
+                    // the `&mut [u8]` view it came from is the open whole-slice aliasing item), and `dst` is inside `data`.
+                    unsafe { self.array.orig_t.load(src, dst) };
                 }
                 data
             }
@@ -1891,10 +1896,11 @@ impl LamellarAm for NativeAtomicRemoteGetIntoBufferPeAm {
         for i in 0..self.num_elems {
             // SAFETY: `i < num_elems`, and the assert above keeps `offset + num_elems` inside the local elements.
             let elem_ptr = unsafe { local_ptr.add(i * orig_t_size) };
-            self.array
-                .orig_t
-                // SAFETY: `data` was allocated with `num_elems * orig_t_size` bytes and `i < num_elems`.
-                .load(elem_ptr, unsafe { data.as_mut_ptr().add(i * orig_t_size) });
+            // SAFETY: `data` was allocated with `num_elems * orig_t_size` bytes and `i < num_elems`.
+            let dst = unsafe { data.as_mut_ptr().add(i * orig_t_size) };
+            // SAFETY: `elem_ptr` is a local element of this atomic array (aligned, only accessed atomically) and `dst`
+            // has room for one element's bytes.
+            unsafe { self.array.orig_t.load(elem_ptr, dst) };
         }
         data
     }
@@ -2030,13 +2036,14 @@ impl LamellarAm for NativeAtomicRemotePutAm {
                 let src_ptr = self.data.as_ptr();
                 let dst_ptr = elems.as_mut_ptr();
                 for offset in (0..elems.len()).step_by(self.array.orig_t.size()) {
-                    self.array.orig_t.store(
-                        // SAFETY: `offset` steps by the element size below `elems.len()`, and `data` has the same length
-                        // as `elems` (asserted above), so both pointers stay in bounds.
-                        unsafe { src_ptr.offset(offset as isize) },
-                        // SAFETY: same bound as the source pointer above.
-                        unsafe { dst_ptr.offset(offset as isize) },
-                    );
+                    // SAFETY: `offset` steps by the element size below `elems.len()`, and `data` has the same length
+                    // as `elems` (asserted above), so both pointers stay in bounds.
+                    let src = unsafe { src_ptr.add(offset) };
+                    // SAFETY: same bound as the source pointer above.
+                    let dst = unsafe { dst_ptr.add(offset) };
+                    // SAFETY: `dst` is an element of this PE's atomic array memory (aligned, and only accessed atomically), and
+                    // `src` is inside the received bytes; `store` reads it unaligned.
+                    unsafe { self.array.orig_t.store(src, dst) };
                 }
             }
             None => {}
@@ -2062,13 +2069,14 @@ impl LamellarAm for NativeAtomicRemotePePutAm {
             .local_bytes_ptr(byte_start_index, self.data.len());
         let src_ptr = self.data.as_ptr();
         for offset in (0..self.data.len()).step_by(self.array.orig_t.size()) {
-            self.array.orig_t.store(
-                // SAFETY: `dst_ptr` is bounds-checked by `local_bytes_ptr` for `self.data.len()` bytes, and `offset` steps
-                // by the element size below that length, so both pointers stay inside their buffers.
-                unsafe { src_ptr.offset(offset as isize) },
-                // SAFETY: same bound as the source pointer above.
-                unsafe { dst_ptr.offset(offset as isize) },
-            );
+            // SAFETY: `dst_ptr` is bounds-checked by `local_bytes_ptr` for `self.data.len()` bytes, and `offset` steps
+            // by the element size below that length, so both pointers stay inside their buffers.
+            let src = unsafe { src_ptr.add(offset) };
+            // SAFETY: same bound as the source pointer above.
+            let dst = unsafe { dst_ptr.add(offset) };
+            // SAFETY: `dst` is an element of this PE's atomic array memory (aligned, and only accessed atomically), and
+            // `src` is inside the received bytes; `store` reads it unaligned.
+            unsafe { self.array.orig_t.store(src, dst) };
         }
     }
 }

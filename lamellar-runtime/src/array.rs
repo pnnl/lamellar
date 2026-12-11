@@ -673,12 +673,15 @@ impl<T: Dist> LamellarRead for &[T] {}
 impl<T: Dist> TeamFrom<&T> for LamellarArrayRdmaInput<T> {
     /// Constructs a single element [OneSidedMemoryRegion] and copies `val` into it
     fn team_from(val: &T, team: &Arc<LamellarTeam>) -> Self {
-        // fully written below
+        // SAFETY: the one element is written just below, before the region is returned or read.
         let buf: OneSidedMemoryRegion<T> =
             unsafe { team.team.alloc_one_sided_mem_region_uninit(1) };
-        unsafe {
-            buf.as_mut_slice()[0] = val.clone();
-        }
+        // SAFETY: obtaining the raw pointer creates no reference; the region is local to this PE (just allocated).
+        let dst = unsafe { buf.as_mut_ptr() }.expect("Data should exist on PE");
+        // SAFETY: `dst` is the region's only element, uninitialized and private to this function; `write` initializes
+        // it without reading or dropping the old contents (the previous `as_mut_slice()[0] = ..` formed a `&mut [T]`
+        // over uninitialized memory).
+        unsafe { dst.write(val.clone()) };
         LamellarArrayRdmaInput::LocalMemRegion(buf)
     }
 }
@@ -711,32 +714,26 @@ impl<T: Dist> TeamFrom<Vec<T>> for LamellarArrayRdmaInput<T> {
 impl<T: Dist> TeamFrom<&Vec<T>> for LamellarArrayRdmaInput<T> {
     /// Constructs a [OneSidedMemoryRegion] equal in length to `vals` and copies `vals` into it
     fn team_from(vals: &Vec<T>, team: &Arc<LamellarTeam>) -> Self {
-        // fully written below
+        // SAFETY: all `vals.len()` elements are written just below, before the region is returned or read.
         let buf: OneSidedMemoryRegion<T> =
             unsafe { team.team.alloc_one_sided_mem_region_uninit(vals.len()) };
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                vals.as_ptr(),
-                buf.as_mut_ptr().expect("Data should exist on PE"),
-                vals.len(),
-            );
-        }
+        // SAFETY: obtaining the raw pointer creates no reference; the region is local to this PE (just allocated).
+        let dst = unsafe { buf.as_mut_ptr() }.expect("Data should exist on PE");
+        // SAFETY: `dst` is the start of a fresh, private region of `vals.len()` elements, which cannot overlap `vals`.
+        unsafe { std::ptr::copy_nonoverlapping(vals.as_ptr(), dst, vals.len()) };
         LamellarArrayRdmaInput::LocalMemRegion(buf)
     }
 }
 impl<T: Dist> TeamFrom<&[T]> for LamellarArrayRdmaInput<T> {
     /// Constructs a [OneSidedMemoryRegion] equal in length to `vals` and copies `vals` into it
     fn team_from(vals: &[T], team: &Arc<LamellarTeam>) -> Self {
-        // fully written below
+        // SAFETY: all `vals.len()` elements are written just below, before the region is returned or read.
         let buf: OneSidedMemoryRegion<T> =
             unsafe { team.team.alloc_one_sided_mem_region_uninit(vals.len()) };
-        unsafe {
-            std::ptr::copy_nonoverlapping(
-                vals.as_ptr(),
-                buf.as_mut_ptr().expect("Data should exist on PE"),
-                vals.len(),
-            );
-        }
+        // SAFETY: obtaining the raw pointer creates no reference; the region is local to this PE (just allocated).
+        let dst = unsafe { buf.as_mut_ptr() }.expect("Data should exist on PE");
+        // SAFETY: `dst` is the start of a fresh, private region of `vals.len()` elements, which cannot overlap `vals`.
+        unsafe { std::ptr::copy_nonoverlapping(vals.as_ptr(), dst, vals.len()) };
         LamellarArrayRdmaInput::LocalMemRegion(buf)
     }
 }

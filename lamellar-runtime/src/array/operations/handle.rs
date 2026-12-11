@@ -394,7 +394,12 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
             // }
             FetchOpState::OneSidedMemoryRegionReq(req) => {
                 let mem_region = req.block();
-                let data = unsafe { mem_region.clone().to_base::<R>().get(0).block() };
+                // SAFETY: `mem_region` is the reply region the owning PE allocated for this op's results, whole `R` records
+                // from offset 0, so the `R` view keeps whole elements.
+                let typed = unsafe { mem_region.clone().to_base::<R>() };
+                // SAFETY: the owning PE wrote the results before its AM replied (the reply produced `mem_region`), nothing writes
+                // the region afterwards, and the read stays inside it; `mem_region` is kept alive until the read completes.
+                let data = unsafe { typed.get(0).block() };
                 data
             }
             FetchOpState::Rdma(op_handle, mem_region) => {
@@ -411,7 +416,12 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
             // }
             FetchOpState::OneSidedMemoryRegionLaunched(req) => {
                 let mem_region = req.block();
-                let data = unsafe { mem_region.clone().to_base::<R>().get(0).block() };
+                // SAFETY: `mem_region` is the reply region the owning PE allocated for this op's results, whole `R` records
+                // from offset 0, so the `R` view keeps whole elements.
+                let typed = unsafe { mem_region.clone().to_base::<R>() };
+                // SAFETY: the owning PE wrote the results before its AM replied (the reply produced `mem_region`), nothing writes
+                // the region afterwards, and the read stays inside it; `mem_region` is kept alive until the read completes.
+                let data = unsafe { typed.get(0).block() };
                 data
             }
         }
@@ -433,7 +443,12 @@ impl<R: Dist> Future for ArrayFetchOpHandle<R> {
             // }
             FetchOpStateProj::OneSidedMemoryRegionReq(req) => {
                 let mem_region = ready!(req.poll(cx));
-                let rdma = unsafe { mem_region.clone().to_base::<R>().get(0) };
+                // SAFETY: `mem_region` is the reply region the owning PE allocated for this op's results, whole `R` records
+                // from offset 0, so the `R` view keeps whole elements.
+                let typed = unsafe { mem_region.clone().to_base::<R>() };
+                // SAFETY: the owning PE wrote the results before its AM replied (the reply produced `mem_region`), nothing writes
+                // the region afterwards, and the read stays inside it; `mem_region` is kept alive until the read completes.
+                let rdma = unsafe { typed.get(0) };
                 this.state.set(FetchOpState::Rdma(rdma, Some(mem_region)));
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -450,7 +465,12 @@ impl<R: Dist> Future for ArrayFetchOpHandle<R> {
             // }
             FetchOpStateProj::OneSidedMemoryRegionLaunched(req) => {
                 let mem_region = ready!(req.poll(cx));
-                let rdma = unsafe { mem_region.clone().to_base::<R>().get(0) };
+                // SAFETY: `mem_region` is the reply region the owning PE allocated for this op's results, whole `R` records
+                // from offset 0, so the `R` view keeps whole elements.
+                let typed = unsafe { mem_region.clone().to_base::<R>() };
+                // SAFETY: the owning PE wrote the results before its AM replied (the reply produced `mem_region`), nothing writes
+                // the region afterwards, and the read stays inside it; `mem_region` is kept alive until the read completes.
+                let rdma = unsafe { typed.get(0) };
                 this.state.set(FetchOpState::Rdma(rdma, Some(mem_region)));
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -790,10 +810,13 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
                         match Future::poll(Pin::new(mem_region), cx) {
                             Poll::Ready(mem_region) => {
                                 let num_bytes = mem_region.len();
+                                // SAFETY: `mem_region` is the reply region the owning PE allocated for this op's results, whole `R` records
+                                // from offset 0, so the `R` view keeps whole elements.
+                                let typed = unsafe { mem_region.clone().to_base::<R>() };
+                                // SAFETY: the owning PE wrote the results before its AM replied (the reply produced `mem_region`), nothing writes
+                                // the region afterwards, and the read stays inside it; `mem_region` is kept alive until the read completes.
                                 let data_task = unsafe {
-                                    mem_region
-                                        .clone()
-                                        .to_base::<R>()
+                                    typed
                                         .get_buffer(0, num_bytes / std::mem::size_of::<R>())
                                         .spawn()
                                 };
@@ -980,7 +1003,12 @@ impl<R: Dist + PartialEq> Future for ArrayResultOpHandle<R> {
             // }
             ResultOpStateProj::OneSidedMemoryRegionReq(req) => {
                 let mem_region = ready!(req.poll(cx));
-                let rdma = unsafe { mem_region.clone().to_base::<Result<R, R>>().get(0) };
+                // SAFETY: `mem_region` is the reply region the owning PE allocated for this op's results, whole `Result<R, R>` records
+                // from offset 0, so the `Result<R, R>` view keeps whole elements.
+                let typed = unsafe { mem_region.clone().to_base::<Result<R, R>>() };
+                // SAFETY: the owning PE wrote the results before its AM replied (the reply produced `mem_region`), nothing writes
+                // the region afterwards, and the read stays inside it; `mem_region` is kept alive until the read completes.
+                let rdma = unsafe { typed.get(0) };
                 this.state.set(ResultOpState::Rdma(rdma, Some(mem_region)));
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -1000,7 +1028,12 @@ impl<R: Dist + PartialEq> Future for ArrayResultOpHandle<R> {
             // }
             ResultOpStateProj::OneSidedMemoryRegionLaunched(req) => {
                 let mem_region = ready!(req.poll(cx));
-                let rdma = unsafe { mem_region.clone().to_base::<Result<R, R>>().get(0) };
+                // SAFETY: `mem_region` is the reply region the owning PE allocated for this op's results, whole `Result<R, R>` records
+                // from offset 0, so the `Result<R, R>` view keeps whole elements.
+                let typed = unsafe { mem_region.clone().to_base::<Result<R, R>>() };
+                // SAFETY: the owning PE wrote the results before its AM replied (the reply produced `mem_region`), nothing writes
+                // the region afterwards, and the read stays inside it; `mem_region` is kept alive until the read completes.
+                let rdma = unsafe { typed.get(0) };
                 this.state.set(ResultOpState::Rdma(rdma, Some(mem_region)));
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -1338,10 +1371,13 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
                         match Future::poll(Pin::new(mem_region), cx) {
                             Poll::Ready(mem_region) => {
                                 let num_bytes = mem_region.len();
+                                // SAFETY: `mem_region` is the reply region the owning PE allocated for this op's results, whole `Result<R, R>` records
+                                // from offset 0, so the `Result<R, R>` view keeps whole elements.
+                                let typed = unsafe { mem_region.clone().to_base::<Result<R, R>>() };
+                                // SAFETY: the owning PE wrote the results before its AM replied (the reply produced `mem_region`), nothing writes
+                                // the region afterwards, and the read stays inside it; `mem_region` is kept alive until the read completes.
                                 let data_task = unsafe {
-                                    mem_region
-                                        .clone()
-                                        .to_base::<Result<R, R>>()
+                                    typed
                                         .get_buffer(
                                             0,
                                             num_bytes / std::mem::size_of::<Result<R, R>>(),

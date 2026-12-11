@@ -1052,12 +1052,11 @@ impl SingleValMultiIndex {
                 }
                 let mem_region = mem_region.unwrap();
                 // SAFETY: source holds `indices.len()` elements and the destination region was allocated for that many; they are distinct allocations.
+                let dst = unsafe { mem_region.as_mut_ptr() }
+                    .expect("a freshly allocated one-sided region is local to this PE");
+                // SAFETY: as above; `dst` is the start of that fresh region.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        indices.as_ptr(),
-                        mem_region.as_mut_ptr().unwrap(),
-                        indices.len(),
-                    );
+                    std::ptr::copy_nonoverlapping(indices.as_ptr(), dst, indices.len());
                 }
                 (Some(ScalarValBuf::Rdma(mem_region)), None)
             }
@@ -1164,11 +1163,14 @@ impl MultiValSingleIndex {
                     };
                 }
                 let mem_region = mem_region.unwrap();
-                // SAFETY: the region has `val.len()` elements and is written in full before `to_base::<u8>` reinterprets the same allocation as bytes.
-                let mem_region = unsafe {
-                    mem_region.as_mut_slice().copy_from_slice(&val);
-                    mem_region.to_base::<u8>()
-                };
+                // SAFETY: obtaining the raw pointer creates no reference; the region is local (just allocated).
+                let dst = unsafe { mem_region.as_mut_ptr() }
+                    .expect("a freshly allocated one-sided region is local to this PE");
+                // SAFETY: the region has `val.len()` uninitialized elements and is private to this function; copying
+                // through the pointer initializes all of them without forming a `&mut [T]` over uninitialized memory.
+                unsafe { std::ptr::copy_nonoverlapping(val.as_ptr(), dst, val.len()) };
+                // SAFETY: the region is now fully written, and the byte view covers the same allocation.
+                let mem_region = unsafe { mem_region.to_base::<u8>() };
                 (Some(ScalarValBuf::Rdma(mem_region)), None)
             }
         } else {
@@ -1266,12 +1268,11 @@ impl MultiValMultiIndex {
                 }
                 let mem_region = mem_region.unwrap();
                 // SAFETY: source holds `idxs_vals.len()` elements and the destination region was allocated for that many; they are distinct allocations.
+                let dst = unsafe { mem_region.as_mut_ptr() }
+                    .expect("a freshly allocated one-sided region is local to this PE");
+                // SAFETY: as above; `dst` is the start of that fresh region.
                 unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        idxs_vals.as_ptr(),
-                        mem_region.as_mut_ptr().unwrap(),
-                        idxs_vals.len(),
-                    );
+                    std::ptr::copy_nonoverlapping(idxs_vals.as_ptr(), dst, idxs_vals.len());
                 }
                 (Some(ScalarValBuf::Rdma(mem_region)), None)
             }
@@ -2646,6 +2647,7 @@ impl<T: ElementCompareEqOps + 'static> UnsafeCompareExchangeOps<T> for UnsafeArr
     ) -> ArrayResultOpHandle<T> {
         if let Some(offset) = self.local_offset_for(index) {
             let mut res = Ok(current);
+            // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
             unsafe {
                 self.local_rmw(offset, |old| {
                     if old == current {
@@ -2687,6 +2689,7 @@ impl<T: ElementCompareEqOps + 'static> UnsafeCompareExchangeOps<T> for UnsafeArr
     unsafe fn blocking_compare_exchange(&self, index: usize, current: T, new: T) -> Result<T, T> {
         if let Some(offset) = self.local_offset_for(index) {
             let mut res = Ok(current);
+            // SAFETY: `offset` came from `local_offset_for`, so it lies in this PE's segment; `UnsafeArray` promises no atomicity.
             unsafe {
                 self.local_rmw(offset, |old| {
                     if old == current {

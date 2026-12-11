@@ -78,6 +78,8 @@ impl<T: Dist> ArrayRdmaGetHandle<T> {
                             std::mem::size_of::<T>()
                         );
                     }
+                    // SAFETY: `data` is exactly `size_of::<T>()` bytes (checked above), the object bytes of one `T` read on the
+                    // owning PE (bit validity: ARR-PAD); `read_unaligned` needs no alignment from the byte buffer.
                     unsafe { std::ptr::read_unaligned(data.as_ptr().cast::<T>()) }
                 })
             }
@@ -121,6 +123,8 @@ impl<T: Dist> ArrayRdmaGetHandle<T> {
                 if data.len() != std::mem::size_of::<T>() {
                     panic!("Remote AM get returned incorrect number of bytes");
                 }
+                // SAFETY: `data` is exactly `size_of::<T>()` bytes (checked above), the object bytes of one `T` read on the
+                // owning PE (bit validity: ARR-PAD); `read_unaligned` needs no alignment from the byte buffer.
                 unsafe { std::ptr::read_unaligned(data.as_ptr().cast::<T>()) }
             }
             // ArrayRdmaGetState::LoadOp(req) => req.block(),
@@ -142,6 +146,8 @@ impl<T: Dist> Future for ArrayRdmaGetHandle<T> {
                     if data.len() != std::mem::size_of::<T>() {
                         panic!("Remote AM get returned incorrect number of bytes");
                     }
+                    // SAFETY: `data` is exactly `size_of::<T>()` bytes (checked above), the object bytes of one `T` read on the
+                    // owning PE (bit validity: ARR-PAD); `read_unaligned` needs no alignment from the byte buffer.
                     let value = unsafe { std::ptr::read_unaligned(data.as_ptr().cast::<T>()) };
                     Poll::Ready(value)
                 }
@@ -210,6 +216,8 @@ impl<T: Dist> ArrayRdmaGetBufferHandle<T> {
                 let task = req.spawn();
                 self.array.spawn(async move {
                     let _ = task.await;
+                    // SAFETY: `mr` is this handle's private receive region (allocated for this get, never exposed), and the AM that
+                    // writes every element of it has completed at this point, so nothing writes it while it is read.
                     unsafe { mr.as_slice().to_vec() }
                 })
             }
@@ -268,6 +276,8 @@ impl<T: Dist> ArrayRdmaGetBufferHandle<T> {
             ArrayRdmaGetBufferState::LocalAmGet(req) => req.block(),
             ArrayRdmaGetBufferState::RemoteAmGet(req, mr) => {
                 req.block();
+                // SAFETY: `mr` is this handle's private receive region (allocated for this get, never exposed), and the AM that
+                // writes every element of it has completed at this point, so nothing writes it while it is read.
                 unsafe { mr.as_slice().to_vec() }
             }
             ArrayRdmaGetBufferState::RdmaGet(req) => req.block(),
@@ -303,6 +313,8 @@ impl<T: Dist> Future for ArrayRdmaGetBufferHandle<T> {
             ArrayRdmaGetBufferStateProj::LocalAmGet(req) => req.poll(cx),
             ArrayRdmaGetBufferStateProj::RemoteAmGet(req, mr) => match req.poll(cx) {
                 Poll::Ready(_) => {
+                    // SAFETY: `mr` is this handle's private receive region (allocated for this get, never exposed), and the AM that
+                    // writes every element of it has completed at this point, so nothing writes it while it is read.
                     let data = unsafe { mr.as_slice().to_vec() };
                     Poll::Ready(data)
                 }
@@ -397,6 +409,9 @@ impl<T: Dist, B: AsLamellarBuffer<T> + 'static> ArrayRdmaGetIntoBufferHandle<T, 
                 self.array.spawn(async move {
                     let data = task.await;
                     let buf_slice = buf.as_mut_slice();
+                    // SAFETY: `buf_slice` is an exclusive `&mut [T]`; this byte view covers exactly its `len * size_of::<T>()` bytes
+                    // and takes over that borrow for the copy (`copy_from_slice` panics on a length mismatch). The bytes are object
+                    // bytes of `T` elements from the owning PE (bit validity: ARR-PAD).
                     let buf_slice_u8 = unsafe {
                         std::slice::from_raw_parts_mut(
                             buf_slice.as_mut_ptr().cast::<u8>(),
@@ -471,6 +486,9 @@ impl<T: Dist, B: AsLamellarBuffer<T> + 'static> ArrayRdmaGetIntoBufferHandle<T, 
             ArrayRdmaGetIntoBufferState::RemoteAmGet(mut buf, req) => {
                 let data = req.block();
                 let buf_slice = buf.as_mut_slice();
+                // SAFETY: `buf_slice` is an exclusive `&mut [T]`; this byte view covers exactly its `len * size_of::<T>()` bytes
+                // and takes over that borrow for the copy (`copy_from_slice` panics on a length mismatch). The bytes are object
+                // bytes of `T` elements from the owning PE (bit validity: ARR-PAD).
                 let buf_slice_u8 = unsafe {
                     std::slice::from_raw_parts_mut(
                         buf_slice.as_mut_ptr().cast::<u8>(),
@@ -519,6 +537,9 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayRdmaGetIntoBufferHandle<T,
             ArrayRdmaGetIntoBufferStateProj::RemoteAmGet(buf, req) => match req.poll(cx) {
                 Poll::Ready(data) => {
                     let buf_slice = buf.as_mut_slice();
+                    // SAFETY: `buf_slice` is an exclusive `&mut [T]`; this byte view covers exactly its `len * size_of::<T>()` bytes
+                    // and takes over that borrow for the copy (`copy_from_slice` panics on a length mismatch). The bytes are object
+                    // bytes of `T` elements from the owning PE (bit validity: ARR-PAD).
                     let buf_slice_u8 = unsafe {
                         std::slice::from_raw_parts_mut(
                             buf_slice.as_mut_ptr().cast::<u8>(),

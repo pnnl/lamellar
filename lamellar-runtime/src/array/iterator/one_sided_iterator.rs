@@ -416,11 +416,18 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
         // );
         // let temp_buf = self.buf_0.split(0);
         if self.buf_size == 1 {
+            // SAFETY: `get` bounds-checks `index` (it panics past the end). `LamellarRdmaGet` leaves the access
+            // contract to the array type (the safe array types meet it internally; `UnsafeArray` passes it to the user
+            // through `unsafe fn onesided_iter`).
             let req = unsafe { self.array.get(self.index, Sealed) };
             trace!("one sided iter init single get launched");
             self.state = State::SinglePending(req.spawn());
         } else {
             trace!("one sided iter init buffered get launched");
+            // SAFETY: `get_buffer` bounds-checks the range (`checked_transfer_range` panics past the end); `index` is
+            // not always 0 here, because `Skip::new` advances the iterator before `init` (see backlog ARR-OS1).
+            // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types meet it
+            // internally; `UnsafeArray` passes it to the user through `unsafe fn onesided_iter`).
             let req = unsafe { self.array.get_buffer(self.index, self.buf_size, Sealed) };
             // req.launch();
             self.state = State::BufferedPending(req.spawn());
@@ -438,6 +445,9 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                 self.index += 1;
                 if self.index < self.array.len() {
                     trace!("one sided iter next single get launched");
+                    // SAFETY: `index < array.len()` (checked above). `LamellarRdmaGet` leaves the access contract to
+                    // the array type (the safe array types meet it internally; `UnsafeArray` passes it to the user
+                    // through `unsafe fn onesided_iter`).
                     let req = unsafe { self.array.get(self.index, Sealed) };
                     self.state = State::SinglePending(req.spawn());
                 } else {
@@ -453,12 +463,9 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                 // if self.buf_0.try_reset() != true {
                 //     panic!("Cannot reset buffer as it is shared");
                 // }
-                let data_usize_slice = unsafe {
-                    std::slice::from_raw_parts(data.as_ptr().cast::<usize>(), data.len())
-                };
                 trace!(
-                    "one sided iter buffered pending got data {:?}",
-                    data_usize_slice
+                    "one sided iter buffered pending got {} elements",
+                    data.len()
                 );
                 let val = data[0];
                 self.state = State::Buffered(data);
@@ -468,12 +475,11 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                 Some(val)
             }
             State::Buffered(data) => {
-                let data_usize_slice = unsafe {
-                    std::slice::from_raw_parts(data.as_ptr().cast::<usize>(), data.len())
-                };
                 trace!(
-                    "one sided iter buffered next: index: {} buf_index: {} data: {:?}",
-                    self.index, self.buf_index, data_usize_slice
+                    "one sided iter buffered next: index: {} buf_index: {} buffered elements: {}",
+                    self.index,
+                    self.buf_index,
+                    data.len()
                 );
                 let val = data[self.buf_index];
                 self.index += 1;
@@ -488,6 +494,10 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                             // but safe with respect to the buf_0 as we have consumed all its content and this is the only reference
                             // let temp_buf = self.buf_0.split(0);
 
+                            // SAFETY: `index + buf_size < array.len()` (checked above), so the range is in bounds.
+                            // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types
+                            // meet it internally; `UnsafeArray` passes it to the user through `unsafe fn
+                            // onesided_iter`).
                             let req = unsafe {
                                 self.array
                                     .get_buffer(self.index, self.buf_size, Sealed)
@@ -502,6 +512,10 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                             // but safe with respect to the buf_0 as we have consumed all its content and this is the only reference
                             // sub_region is set to the remaining size of the array so we will not have an out of bounds issue
 
+                            // SAFETY: the request covers exactly the remaining `array.len() - index` elements.
+                            // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types
+                            // meet it internally; `UnsafeArray` passes it to the user through `unsafe fn
+                            // onesided_iter`).
                             let req = unsafe {
                                 self.array
                                     .get_buffer(self.index, self.array.len() - self.index, Sealed)
@@ -532,6 +546,9 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                     *this.index += 1;
                     // *this.buf_index += 1;
                     if *this.index < this.array.len() {
+                        // SAFETY: `index < array.len()` (checked above). `LamellarRdmaGet` leaves the access contract
+                        // to the array type (the safe array types meet it internally; `UnsafeArray` passes it to the
+                        // user through `unsafe fn onesided_iter`).
                         let req = unsafe { this.array.get(*this.index, Sealed).spawn() };
                         *this.state = State::SinglePending(req);
                     } else {
@@ -562,12 +579,20 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                         //need to get new data
                         *this.buf_index = 0;
                         let req = if *this.index + *this.buf_size < this.array.len() {
+                            // SAFETY: `index + buf_size < array.len()` (checked above), so the range is in bounds.
+                            // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types
+                            // meet it internally; `UnsafeArray` passes it to the user through `unsafe fn
+                            // onesided_iter`).
                             unsafe {
                                 this.array
                                     .get_buffer(*this.index, *this.buf_size, Sealed)
                                     .spawn()
                             }
                         } else {
+                            // SAFETY: the request covers exactly the remaining `array.len() - index` elements.
+                            // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types
+                            // meet it internally; `UnsafeArray` passes it to the user through `unsafe fn
+                            // onesided_iter`).
                             unsafe {
                                 this.array
                                     .get_buffer(*this.index, this.array.len() - *this.index, Sealed)
@@ -603,6 +628,9 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
         self.index += count;
         if self.buf_size == 1 {
             if self.index < self.array.len() {
+                // SAFETY: `index < array.len()` (checked above). `LamellarRdmaGet` leaves the access contract to the
+                // array type (the safe array types meet it internally; `UnsafeArray` passes it to the user through
+                // `unsafe fn onesided_iter`).
                 let req = unsafe { self.array.get(self.index, Sealed).spawn() };
                 self.state = State::SinglePending(req);
             } else {
@@ -621,6 +649,9 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                     // but safe with respect to the buf_0 as we have consumed all its content and self is the only reference
                     // let temp_buf = self.buf_0.split(0);
 
+                    // SAFETY: `index + buf_size < array.len()` (checked above), so the range is in bounds.
+                    // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types meet it
+                    // internally; `UnsafeArray` passes it to the user through `unsafe fn onesided_iter`).
                     let req = unsafe {
                         self.array
                             .get_buffer(self.index, self.buf_size, Sealed)
@@ -635,6 +666,9 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
                     // let temp_buf = self.buf_0.split(0);
                     // let _ = temp_buf.split(self.array.len() - self.index);
 
+                    // SAFETY: the request covers exactly the remaining `array.len() - index` elements.
+                    // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types meet it
+                    // internally; `UnsafeArray` passes it to the user through `unsafe fn onesided_iter`).
                     let req = unsafe {
                         self.array
                             .get_buffer(self.index, self.array.len() - self.index, Sealed)

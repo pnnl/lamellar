@@ -916,6 +916,7 @@ pub struct NativeAtomicElementRef<'a, T: Remote> {
 
 // SAFETY: `cache` points into the local memory of `array` (borrowed for 'a) and is only used for atomic accesses.
 unsafe impl<'a, T: Remote> Send for NativeAtomicElementRef<'a, T> {}
+// SAFETY: as for `Send`: shared use from several threads only performs atomic operations through `cache`.
 unsafe impl<'a, T: Remote> Sync for NativeAtomicElementRef<'a, T> {}
 
 impl<'a, T: Dist> NativeAtomicElementRef<'a, T> {
@@ -1904,118 +1905,194 @@ impl NativeAtomicType {
             NativeAtomicType::Usize => std::mem::size_of::<usize>(),
         }
     }
-    fn load(&self, src_addr: *mut u8, dst_addr: *mut u8) {
-        // SAFETY: callers pass valid, aligned addresses for the atomic type named by `self`.
-        unsafe {
-            match self {
-                NativeAtomicType::I8 => {
-                    let dst = &mut *dst_addr.cast::<i8>();
-                    let src = AtomicI8::from_ptr(src_addr.cast::<i8>());
-                    *dst = src.load(Ordering::SeqCst);
-                }
-                NativeAtomicType::I16 => {
-                    let dst = &mut *dst_addr.cast::<i16>();
-                    let src = AtomicI16::from_ptr(src_addr.cast::<i16>());
-                    *dst = src.load(Ordering::SeqCst);
-                }
-                NativeAtomicType::I32 => {
-                    let dst = &mut *dst_addr.cast::<i32>();
-                    let src = AtomicI32::from_ptr(src_addr.cast::<i32>());
-                    *dst = src.load(Ordering::SeqCst);
-                }
-                NativeAtomicType::I64 => {
-                    let dst = &mut *dst_addr.cast::<i64>();
-                    let src = AtomicI64::from_ptr(src_addr.cast::<i64>());
-                    *dst = src.load(Ordering::SeqCst);
-                }
-                NativeAtomicType::Isize => {
-                    let dst = &mut *dst_addr.cast::<isize>();
-                    let src = AtomicIsize::from_ptr(src_addr.cast::<isize>());
-                    *dst = src.load(Ordering::SeqCst);
-                }
-                NativeAtomicType::U8 => {
-                    let dst = &mut *dst_addr.cast::<u8>();
-                    let src = AtomicU8::from_ptr(src_addr.cast::<u8>());
-                    *dst = src.load(Ordering::SeqCst);
-                }
-                NativeAtomicType::U16 => {
-                    let dst = &mut *dst_addr.cast::<u16>();
-                    let src = AtomicU16::from_ptr(src_addr.cast::<u16>());
-                    *dst = src.load(Ordering::SeqCst);
-                }
-                NativeAtomicType::U32 => {
-                    let dst = &mut *dst_addr.cast::<u32>();
-                    let src = AtomicU32::from_ptr(src_addr.cast::<u32>());
-                    *dst = src.load(Ordering::SeqCst);
-                }
-                NativeAtomicType::U64 => {
-                    let dst = &mut *dst_addr.cast::<u64>();
-                    let src = AtomicU64::from_ptr(src_addr.cast::<u64>());
-                    *dst = src.load(Ordering::SeqCst);
-                }
-                NativeAtomicType::Usize => {
-                    let dst = &mut *dst_addr.cast::<usize>();
-                    let src = AtomicUsize::from_ptr(src_addr.cast::<usize>());
-                    *dst = src.load(Ordering::SeqCst);
-                }
+    /// Atomically loads the element at `src_addr` and writes its bytes to `dst_addr`.
+    ///
+    /// # Safety
+    /// `src_addr` must point to a live element of the integer type named by `self`, aligned for its atomic type
+    /// (array element memory is), and every concurrent access to it must be atomic. `dst_addr` must be valid for
+    /// writes of that many bytes; it needs no alignment.
+    unsafe fn load(&self, src_addr: *mut u8, dst_addr: *mut u8) {
+        match self {
+            NativeAtomicType::I8 => {
+                // SAFETY: `src_addr` is a live, aligned `i8` accessed only atomically (this fn's contract).
+                let src = unsafe { AtomicI8::from_ptr(src_addr.cast::<i8>()) };
+                // SAFETY: `dst_addr` is valid for an unaligned write of one `i8` (this fn's contract).
+                unsafe {
+                    dst_addr
+                        .cast::<i8>()
+                        .write_unaligned(src.load(Ordering::SeqCst))
+                };
+            }
+            NativeAtomicType::I16 => {
+                // SAFETY: `src_addr` is a live, aligned `i16` accessed only atomically (this fn's contract).
+                let src = unsafe { AtomicI16::from_ptr(src_addr.cast::<i16>()) };
+                // SAFETY: `dst_addr` is valid for an unaligned write of one `i16` (this fn's contract).
+                unsafe {
+                    dst_addr
+                        .cast::<i16>()
+                        .write_unaligned(src.load(Ordering::SeqCst))
+                };
+            }
+            NativeAtomicType::I32 => {
+                // SAFETY: `src_addr` is a live, aligned `i32` accessed only atomically (this fn's contract).
+                let src = unsafe { AtomicI32::from_ptr(src_addr.cast::<i32>()) };
+                // SAFETY: `dst_addr` is valid for an unaligned write of one `i32` (this fn's contract).
+                unsafe {
+                    dst_addr
+                        .cast::<i32>()
+                        .write_unaligned(src.load(Ordering::SeqCst))
+                };
+            }
+            NativeAtomicType::I64 => {
+                // SAFETY: `src_addr` is a live, aligned `i64` accessed only atomically (this fn's contract).
+                let src = unsafe { AtomicI64::from_ptr(src_addr.cast::<i64>()) };
+                // SAFETY: `dst_addr` is valid for an unaligned write of one `i64` (this fn's contract).
+                unsafe {
+                    dst_addr
+                        .cast::<i64>()
+                        .write_unaligned(src.load(Ordering::SeqCst))
+                };
+            }
+            NativeAtomicType::Isize => {
+                // SAFETY: `src_addr` is a live, aligned `isize` accessed only atomically (this fn's contract).
+                let src = unsafe { AtomicIsize::from_ptr(src_addr.cast::<isize>()) };
+                // SAFETY: `dst_addr` is valid for an unaligned write of one `isize` (this fn's contract).
+                unsafe {
+                    dst_addr
+                        .cast::<isize>()
+                        .write_unaligned(src.load(Ordering::SeqCst))
+                };
+            }
+            NativeAtomicType::U8 => {
+                // SAFETY: `src_addr` is a live, aligned `u8` accessed only atomically (this fn's contract).
+                let src = unsafe { AtomicU8::from_ptr(src_addr.cast::<u8>()) };
+                // SAFETY: `dst_addr` is valid for an unaligned write of one `u8` (this fn's contract).
+                unsafe {
+                    dst_addr
+                        .cast::<u8>()
+                        .write_unaligned(src.load(Ordering::SeqCst))
+                };
+            }
+            NativeAtomicType::U16 => {
+                // SAFETY: `src_addr` is a live, aligned `u16` accessed only atomically (this fn's contract).
+                let src = unsafe { AtomicU16::from_ptr(src_addr.cast::<u16>()) };
+                // SAFETY: `dst_addr` is valid for an unaligned write of one `u16` (this fn's contract).
+                unsafe {
+                    dst_addr
+                        .cast::<u16>()
+                        .write_unaligned(src.load(Ordering::SeqCst))
+                };
+            }
+            NativeAtomicType::U32 => {
+                // SAFETY: `src_addr` is a live, aligned `u32` accessed only atomically (this fn's contract).
+                let src = unsafe { AtomicU32::from_ptr(src_addr.cast::<u32>()) };
+                // SAFETY: `dst_addr` is valid for an unaligned write of one `u32` (this fn's contract).
+                unsafe {
+                    dst_addr
+                        .cast::<u32>()
+                        .write_unaligned(src.load(Ordering::SeqCst))
+                };
+            }
+            NativeAtomicType::U64 => {
+                // SAFETY: `src_addr` is a live, aligned `u64` accessed only atomically (this fn's contract).
+                let src = unsafe { AtomicU64::from_ptr(src_addr.cast::<u64>()) };
+                // SAFETY: `dst_addr` is valid for an unaligned write of one `u64` (this fn's contract).
+                unsafe {
+                    dst_addr
+                        .cast::<u64>()
+                        .write_unaligned(src.load(Ordering::SeqCst))
+                };
+            }
+            NativeAtomicType::Usize => {
+                // SAFETY: `src_addr` is a live, aligned `usize` accessed only atomically (this fn's contract).
+                let src = unsafe { AtomicUsize::from_ptr(src_addr.cast::<usize>()) };
+                // SAFETY: `dst_addr` is valid for an unaligned write of one `usize` (this fn's contract).
+                unsafe {
+                    dst_addr
+                        .cast::<usize>()
+                        .write_unaligned(src.load(Ordering::SeqCst))
+                };
             }
         }
     }
 
-    fn store(&self, src_addr: *const u8, dst_addr: *mut u8) {
-        // SAFETY: callers pass valid, aligned addresses for the atomic type named by `self`.
-        unsafe {
-            match self {
-                NativeAtomicType::I8 => {
-                    let dst = AtomicI8::from_ptr(dst_addr.cast::<i8>());
-                    let src = *src_addr.cast::<i8>();
-                    dst.store(src, Ordering::SeqCst);
-                }
-                NativeAtomicType::I16 => {
-                    let dst = AtomicI16::from_ptr(dst_addr.cast::<i16>());
-                    let src = *src_addr.cast::<i16>();
-                    dst.store(src, Ordering::SeqCst);
-                }
-                NativeAtomicType::I32 => {
-                    let dst = AtomicI32::from_ptr(dst_addr.cast::<i32>());
-                    let src = *src_addr.cast::<i32>();
-                    dst.store(src, Ordering::SeqCst);
-                }
-                NativeAtomicType::I64 => {
-                    let dst = AtomicI64::from_ptr(dst_addr.cast::<i64>());
-                    let src = *src_addr.cast::<i64>();
-                    dst.store(src, Ordering::SeqCst);
-                }
-                NativeAtomicType::Isize => {
-                    let dst = AtomicIsize::from_ptr(dst_addr.cast::<isize>());
-                    let src = *src_addr.cast::<isize>();
-                    dst.store(src, Ordering::SeqCst);
-                }
-                NativeAtomicType::U8 => {
-                    let dst = AtomicU8::from_ptr(dst_addr.cast::<u8>());
-                    let src = *src_addr.cast_mut();
-                    dst.store(src, Ordering::SeqCst);
-                }
-                NativeAtomicType::U16 => {
-                    let dst = AtomicU16::from_ptr(dst_addr.cast::<u16>());
-                    let src = *src_addr.cast::<u16>();
-                    dst.store(src, Ordering::SeqCst);
-                }
-                NativeAtomicType::U32 => {
-                    let dst = AtomicU32::from_ptr(dst_addr.cast::<u32>());
-                    let src = *src_addr.cast::<u32>();
-                    dst.store(src, Ordering::SeqCst);
-                }
-                NativeAtomicType::U64 => {
-                    let dst = AtomicU64::from_ptr(dst_addr.cast::<u64>());
-                    let src = *src_addr.cast::<u64>();
-                    dst.store(src, Ordering::SeqCst);
-                }
-                NativeAtomicType::Usize => {
-                    let dst = AtomicUsize::from_ptr(dst_addr.cast::<usize>());
-                    let src = *src_addr.cast::<usize>();
-                    dst.store(src, Ordering::SeqCst);
-                }
+    /// Reads one element's bytes from `src_addr` and atomically stores them at `dst_addr`.
+    ///
+    /// # Safety
+    /// `dst_addr` must point to a live element of the integer type named by `self`, aligned for its atomic type
+    /// (array element memory is), and every concurrent access to it must be atomic. `src_addr` must be valid for
+    /// reads of that many bytes; it needs no alignment.
+    unsafe fn store(&self, src_addr: *const u8, dst_addr: *mut u8) {
+        match self {
+            NativeAtomicType::I8 => {
+                // SAFETY: `src_addr` is valid for an unaligned read of one `i8` (this fn's contract).
+                let src = unsafe { src_addr.cast::<i8>().read_unaligned() };
+                // SAFETY: `dst_addr` is a live, aligned `i8` accessed only atomically (this fn's contract).
+                let dst = unsafe { AtomicI8::from_ptr(dst_addr.cast::<i8>()) };
+                dst.store(src, Ordering::SeqCst);
+            }
+            NativeAtomicType::I16 => {
+                // SAFETY: `src_addr` is valid for an unaligned read of one `i16` (this fn's contract).
+                let src = unsafe { src_addr.cast::<i16>().read_unaligned() };
+                // SAFETY: `dst_addr` is a live, aligned `i16` accessed only atomically (this fn's contract).
+                let dst = unsafe { AtomicI16::from_ptr(dst_addr.cast::<i16>()) };
+                dst.store(src, Ordering::SeqCst);
+            }
+            NativeAtomicType::I32 => {
+                // SAFETY: `src_addr` is valid for an unaligned read of one `i32` (this fn's contract).
+                let src = unsafe { src_addr.cast::<i32>().read_unaligned() };
+                // SAFETY: `dst_addr` is a live, aligned `i32` accessed only atomically (this fn's contract).
+                let dst = unsafe { AtomicI32::from_ptr(dst_addr.cast::<i32>()) };
+                dst.store(src, Ordering::SeqCst);
+            }
+            NativeAtomicType::I64 => {
+                // SAFETY: `src_addr` is valid for an unaligned read of one `i64` (this fn's contract).
+                let src = unsafe { src_addr.cast::<i64>().read_unaligned() };
+                // SAFETY: `dst_addr` is a live, aligned `i64` accessed only atomically (this fn's contract).
+                let dst = unsafe { AtomicI64::from_ptr(dst_addr.cast::<i64>()) };
+                dst.store(src, Ordering::SeqCst);
+            }
+            NativeAtomicType::Isize => {
+                // SAFETY: `src_addr` is valid for an unaligned read of one `isize` (this fn's contract).
+                let src = unsafe { src_addr.cast::<isize>().read_unaligned() };
+                // SAFETY: `dst_addr` is a live, aligned `isize` accessed only atomically (this fn's contract).
+                let dst = unsafe { AtomicIsize::from_ptr(dst_addr.cast::<isize>()) };
+                dst.store(src, Ordering::SeqCst);
+            }
+            NativeAtomicType::U8 => {
+                // SAFETY: `src_addr` is valid for an unaligned read of one `u8` (this fn's contract).
+                let src = unsafe { src_addr.cast::<u8>().read_unaligned() };
+                // SAFETY: `dst_addr` is a live, aligned `u8` accessed only atomically (this fn's contract).
+                let dst = unsafe { AtomicU8::from_ptr(dst_addr.cast::<u8>()) };
+                dst.store(src, Ordering::SeqCst);
+            }
+            NativeAtomicType::U16 => {
+                // SAFETY: `src_addr` is valid for an unaligned read of one `u16` (this fn's contract).
+                let src = unsafe { src_addr.cast::<u16>().read_unaligned() };
+                // SAFETY: `dst_addr` is a live, aligned `u16` accessed only atomically (this fn's contract).
+                let dst = unsafe { AtomicU16::from_ptr(dst_addr.cast::<u16>()) };
+                dst.store(src, Ordering::SeqCst);
+            }
+            NativeAtomicType::U32 => {
+                // SAFETY: `src_addr` is valid for an unaligned read of one `u32` (this fn's contract).
+                let src = unsafe { src_addr.cast::<u32>().read_unaligned() };
+                // SAFETY: `dst_addr` is a live, aligned `u32` accessed only atomically (this fn's contract).
+                let dst = unsafe { AtomicU32::from_ptr(dst_addr.cast::<u32>()) };
+                dst.store(src, Ordering::SeqCst);
+            }
+            NativeAtomicType::U64 => {
+                // SAFETY: `src_addr` is valid for an unaligned read of one `u64` (this fn's contract).
+                let src = unsafe { src_addr.cast::<u64>().read_unaligned() };
+                // SAFETY: `dst_addr` is a live, aligned `u64` accessed only atomically (this fn's contract).
+                let dst = unsafe { AtomicU64::from_ptr(dst_addr.cast::<u64>()) };
+                dst.store(src, Ordering::SeqCst);
+            }
+            NativeAtomicType::Usize => {
+                // SAFETY: `src_addr` is valid for an unaligned read of one `usize` (this fn's contract).
+                let src = unsafe { src_addr.cast::<usize>().read_unaligned() };
+                // SAFETY: `dst_addr` is a live, aligned `usize` accessed only atomically (this fn's contract).
+                let dst = unsafe { AtomicUsize::from_ptr(dst_addr.cast::<usize>()) };
+                dst.store(src, Ordering::SeqCst);
             }
         }
     }

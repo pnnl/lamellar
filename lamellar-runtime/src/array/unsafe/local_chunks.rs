@@ -92,13 +92,10 @@ impl<T: Dist + 'static> LocalIterator for UnsafeLocalChunks<T> {
             //     "start_i {} end_i {} self.index {} self.end_index {}",
             //     start_i, end_i, self.index, self.end_index
             // );
+            // SAFETY: `start_i < end_i <= end_index`, inside the local data, so the offset stays in bounds.
+            let chunk = unsafe { self.array.local_as_mut_ptr().add(start_i) };
             // SAFETY: the slice covers `[start_i, end_i)` within the local data (`end_i <= end_index`); the caller of `local_chunks_mut` accepted the aliasing contract.
-            Some(unsafe {
-                std::slice::from_raw_parts_mut(
-                    self.array.local_as_mut_ptr().offset(start_i as isize),
-                    end_i - start_i,
-                )
-            })
+            Some(unsafe { std::slice::from_raw_parts_mut(chunk, end_i - start_i) })
         } else {
             None
         }
@@ -156,13 +153,10 @@ impl<T: Dist + 'static> LocalIterator for UnsafeLocalChunksMut<T> {
             //     "start_i {} end_i {} self.index {} self.end_index {}",
             //     start_i, end_i, self.index, self.end_index
             // );
+            // SAFETY: `start_i < end_i <= end_index`, inside the local data, so the offset stays in bounds.
+            let chunk = unsafe { self.array.local_as_mut_ptr().add(start_i) };
             // SAFETY: the slice covers `[start_i, end_i)` within the local data (`end_i <= end_index`); the caller of `local_chunks` accepted the aliasing contract.
-            Some(unsafe {
-                std::slice::from_raw_parts_mut(
-                    self.array.local_as_mut_ptr().offset(start_i as isize),
-                    end_i - start_i,
-                )
-            })
+            Some(unsafe { std::slice::from_raw_parts_mut(chunk, end_i - start_i) })
         } else {
             None
         }

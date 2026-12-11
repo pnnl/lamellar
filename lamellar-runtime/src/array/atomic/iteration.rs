@@ -43,7 +43,10 @@ pub enum AtomicDistIterElement<'a, T: Dist> {
     Network(NetworkAtomicDistIterElement<'a, T>),
 }
 
+// SAFETY: every variant wraps an element type that is itself `Send` (`Native`/`Network`: atomic-only access;
+// `Generic`: access under the per-element mutex), and the enum adds no state of its own.
 unsafe impl<T: Dist> Send for AtomicDistIterElement<'_, T> {}
+// SAFETY: as for `Send`: every variant is `Sync` on its own.
 unsafe impl<T: Dist> Sync for AtomicDistIterElement<'_, T> {}
 
 impl<'a, T: Dist> AtomicDistIterElement<'a, T> {
@@ -490,6 +493,9 @@ fn next_atomic_element<T: Dist>(
 ) -> AtomicDistIterElement<'static, T> {
     match data {
         AtomicArray::NativeAtomicArray(arr) => {
+            // SAFETY: the only callers are the iterators' `next`, with `local_i < end_i <= num_elems_local()` (`init`
+            // clamps; public constructors start empty), so the offset stays inside this PE's local data. The `'static`
+            // element lifetime outlives the array: open finding ARR-1, not covered here.
             let value = unsafe { arr.local_as_ptr().add(local_i) };
             AtomicDistIterElement::Native(NativeAtomicDistIterElement {
                 value,
@@ -498,6 +504,8 @@ fn next_atomic_element<T: Dist>(
             })
         }
         AtomicArray::GenericAtomicArray(arr) => {
+            // SAFETY: `local_i` is in range as above; `generic_element_at` requires `arr` to outlive the element, which
+            // holds for the iteration (the iterator keeps `data`) but not for the `'static` lifetime: ARR-1.
             AtomicDistIterElement::Generic(unsafe { generic_element_at(arr, local_i) })
         }
     }

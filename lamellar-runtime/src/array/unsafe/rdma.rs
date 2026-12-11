@@ -129,11 +129,8 @@ impl<T: Dist> UnsafeArray<T> {
             if len > 0 {
                 // SAFETY: the enclosing unsafe read requires stable, valid source elements; the
                 // block mapping selects their registered segment and the request owns its result.
-                {
-                    rdma_requests.push_back(unsafe {
-                        self.mem_region.get_buffer(self.world_pe(pe), offset, len)
-                    })
-                };
+                let req = unsafe { self.mem_region.get_buffer(self.world_pe(pe), offset, len) };
+                rdma_requests.push_back(req);
                 buf_index += len;
                 dist_index += len;
             }
@@ -178,12 +175,11 @@ impl<T: Dist> UnsafeArray<T> {
                 dst = dsts.1;
                 // SAFETY: the enclosing read supplies stable source access and valid destination
                 // ownership. split produced this disjoint destination token, retained by the request.
-                {
-                    rdma_requests.push_back(unsafe {
-                        self.mem_region
-                            .get_into_buffer(self.world_pe(pe), offset, dsts.0)
-                    })
+                let req = unsafe {
+                    self.mem_region
+                        .get_into_buffer(self.world_pe(pe), offset, dsts.0)
                 };
+                rdma_requests.push_back(req);
                 buf_index += len;
                 dist_index += len;
             }
@@ -276,12 +272,11 @@ impl<T: Dist> UnsafeArray<T> {
                 } else {
                     // SAFETY: the enclosing put supplies the destination contract; the mapped,
                     // initialized shard moves into the managed request's existing ownership path.
-                    {
-                        rdma_requests.push(unsafe {
-                            self.mem_region
-                                .put_buffer(self.world_pe(pe), pe_index, data)
-                        })
+                    let req = unsafe {
+                        self.mem_region
+                            .put_buffer(self.world_pe(pe), pe_index, data)
                     };
+                    rdma_requests.push(req);
                 }
             }
         }
@@ -315,12 +310,11 @@ impl<T: Dist> UnsafeArray<T> {
             }
             // SAFETY: the enclosing read requires valid, stable source elements. Cyclic mapping
             // selects this PE's shard and the returned request owns its receive/result allocation.
-            {
-                rdma_requests.push_back(unsafe {
-                    self.mem_region
-                        .get_buffer(self.world_pe(pe), pe_index, pe_num_elems)
-                })
-            }
+            let req = unsafe {
+                self.mem_region
+                    .get_buffer(self.world_pe(pe), pe_index, pe_num_elems)
+            };
+            rdma_requests.push_back(req);
         }
         rdma_requests
     }
@@ -2307,9 +2301,12 @@ impl UnsafeArrayInner {
     }
 
     pub(crate) unsafe fn ptr_for_local_index(&self, index: usize) -> *mut u8 {
+        // SAFETY: obtaining the base pointer forms no reference; the caller's use of the result carries the aliasing
+        // obligations `local_as_mut_ptr` states.
+        let base = unsafe { self.local_as_mut_ptr() };
         // SAFETY: the caller supplies a local index whose scaled offset remains in the backing
         // allocation, and retains the allocation for any later pointer use. No reference is formed.
-        unsafe { self.local_as_mut_ptr().add(index * self.elem_size) }
+        unsafe { base.add(index * self.elem_size) }
     }
 
     /// # Safety
