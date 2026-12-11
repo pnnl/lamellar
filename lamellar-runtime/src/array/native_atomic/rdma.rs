@@ -1813,10 +1813,12 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm
                     } else {
                         let data_t_ptr = data.as_ptr().cast::<T>().cast_mut();
                         for i in 0..(data.len() / std::mem::size_of::<T>()) {
+                            // SAFETY: `i` is below the number of whole `T` elements in `data`, so the offset stays inside the reply.
+                            let src = unsafe { data_t_ptr.add(i) };
                             buf_slice[start_index + i * num_pes] =
-                                // SAFETY: `i` is below the number of whole `T` elements in `data`, so the unaligned read stays inside the
-                                // reply; the bytes are object bytes of a `T` element read on the remote PE.
-                                unsafe { std::ptr::read_unaligned(data_t_ptr.offset(i as isize)) };
+                                // SAFETY: `src` is inside the reply (above), and its bytes are object bytes of a `T` element read on
+                                // the remote PE; the read is unaligned because the reply is a byte buffer.
+                                unsafe { std::ptr::read_unaligned(src) };
                         }
                     }
                 }

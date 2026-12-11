@@ -1439,11 +1439,16 @@ impl LamellarAm for LocalLockGetPeAm<T> {
         // pointer and a shared byte view, never a mutable slice.
         // The view covers this sub-array's local allocation; the element selection is bounds checked.
         // Object-byte validity (including padding) remains the existing transfer-layer requirement.
-        let bytes = unsafe {
-            std::slice::from_raw_parts(
-                self.array.array.ptr_for_local_index(0),
-                self.array.array.inner.num_elems_local() * self.array.array.inner.elem_size,
-            )
+        let bytes = {
+            // SAFETY: index 0 is in this sub-array's local allocation, as `ptr_for_local_index` requires.
+            let base = unsafe { self.array.array.ptr_for_local_index(0) };
+            // SAFETY: as described above this block.
+            unsafe {
+                std::slice::from_raw_parts(
+                    base,
+                    self.array.array.inner.num_elems_local() * self.array.array.inner.elem_size,
+                )
+            }
         };
         let elem_size = self.array.array.inner.elem_size;
         bytes[self.local_index * elem_size..(self.local_index + 1) * elem_size].to_vec()
@@ -1498,7 +1503,9 @@ impl<T: Dist + 'static> LamellarAm for LocalLockInitGetBufferAm<T> {
                         // SAFETY: all shard writes completed above. Derive only a shared view of
                         // this live shard: as_slice() would first borrow the whole backing allocation
                         // mutably, conflicting with the other shard views retained in this Vec.
-                        unsafe { std::slice::from_raw_parts(buf.as_ptr().unwrap(), buf.len()) }
+                        let ptr = unsafe { buf.as_ptr() }.unwrap();
+                        // SAFETY: as above; `ptr..ptr + buf.len()` is this shard's live local data.
+                        unsafe { std::slice::from_raw_parts(ptr, buf.len()) }
                     })
                     .collect();
                 crate::array::rdma::cyclic_get::interleave(&shards, self.array.len())
@@ -1534,11 +1541,16 @@ impl LamellarAm for LocalLockRemoteGetBufferAm {
         // SAFETY: the read guard excludes writers while allowing concurrent shared reads.
         // Use a raw pointer, not local_data(), whose implementation first creates a mutable slice.
         // The length is this sub-array's local byte extent; raw object-byte validity is unchanged.
-        let data = unsafe {
-            std::slice::from_raw_parts(
-                self.array.array.ptr_for_local_index(0),
-                self.array.array.inner.num_elems_local() * self.array.array.inner.elem_size,
-            )
+        let data = {
+            // SAFETY: index 0 is in this sub-array's local allocation, as `ptr_for_local_index` requires.
+            let base = unsafe { self.array.array.ptr_for_local_index(0) };
+            // SAFETY: as described above this block.
+            unsafe {
+                std::slice::from_raw_parts(
+                    base,
+                    self.array.array.inner.num_elems_local() * self.array.array.inner.elem_size,
+                )
+            }
         };
 
         // SAFETY: non-owning source stays alive under the read guard until the awaited put completes.
@@ -1617,10 +1629,12 @@ impl<T: Dist + 'static, B: AsLamellarBuffer<T>> LamellarAm for LocalLockInitGetI
                     } else {
                         let data_t_ptr = data.as_ptr().cast::<T>().cast_mut();
                         for i in 0..(data.len() / std::mem::size_of::<T>()) {
+                            // SAFETY: `i` is below the number of whole `T` elements in `data`, so the offset stays inside the reply.
+                            let src = unsafe { data_t_ptr.add(i) };
                             buf_slice[start_index + i * num_pes] =
-                                // SAFETY: i is bounded by the whole T objects in this completed
-                                // response; read_unaligned needs no T alignment. No references escape.
-                                unsafe { std::ptr::read_unaligned(data_t_ptr.offset(i as isize)) };
+                                // SAFETY: `src` is inside the reply (above), and its bytes are object bytes of a `T` element read on
+                                // the remote PE; the read is unaligned because the reply is a byte buffer.
+                                unsafe { std::ptr::read_unaligned(src) };
                         }
                     }
                 }
@@ -1658,13 +1672,15 @@ impl LamellarAm for LocalLockRemoteGetIntoBufferAm {
         // SAFETY: only a shared view is formed under the read guard, which excludes writers.
         // local_data() would manufacture an overlapping mutable slice for concurrent readers.
         // The view is bounded to this sub-array; object-byte/padding validity is not changed here.
+        let base = unsafe { self.array.array.ptr_for_local_index(0) };
+        // SAFETY: as above; `base` is the start of this sub-array's local bytes.
         unsafe {
             std::slice::from_raw_parts(
-                self.array.array.ptr_for_local_index(0),
+                base,
                 self.array.array.inner.num_elems_local() * self.array.array.inner.elem_size,
             )
-            .to_vec()
         }
+        .to_vec()
     }
 }
 

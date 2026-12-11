@@ -94,11 +94,10 @@ impl<T: Dist> GenericAtomicElement<T> {
     pub fn swap(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] = val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] = val;
+        old
     }
 }
 impl<T: ElementArithmeticOps> GenericAtomicElement<T> {
@@ -117,11 +116,10 @@ impl<T: ElementArithmeticOps> GenericAtomicElement<T> {
     pub fn fetch_add(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] += val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] += val;
+        old
     }
     /// Atomically subtract `val` from the current value, returning the previous value
     ///
@@ -138,11 +136,10 @@ impl<T: ElementArithmeticOps> GenericAtomicElement<T> {
     pub fn fetch_sub(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] -= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] -= val;
+        old
     }
     /// Atomically multiply the current value by `val`, returning the previous value
     ///
@@ -159,11 +156,10 @@ impl<T: ElementArithmeticOps> GenericAtomicElement<T> {
     pub fn fetch_mul(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] *= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] *= val;
+        old
     }
     /// Atomically divide the current value by `val`, returning the previous value
     ///
@@ -180,11 +176,10 @@ impl<T: ElementArithmeticOps> GenericAtomicElement<T> {
     pub fn fetch_div(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] /= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] /= val;
+        old
     }
     /// Atomically compute the remainder of the current value divided by `val`, returning the previous value
     ///
@@ -201,11 +196,10 @@ impl<T: ElementArithmeticOps> GenericAtomicElement<T> {
     pub fn fetch_rem(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] %= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] %= val;
+        old
     }
 }
 
@@ -293,11 +287,10 @@ impl<T: ElementBitWiseOps + 'static> GenericAtomicElement<T> {
     pub fn fetch_and(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] &= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] &= val;
+        old
     }
     /// Atomically perform a bitwise OR of `val` and the current value, returning the previous value
     ///
@@ -314,11 +307,10 @@ impl<T: ElementBitWiseOps + 'static> GenericAtomicElement<T> {
     pub fn fetch_or(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] |= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] |= val;
+        old
     }
     /// Atomically perform a bitwise XOR of `val` and the current value, returning the previous value
     ///
@@ -335,11 +327,10 @@ impl<T: ElementBitWiseOps + 'static> GenericAtomicElement<T> {
     pub fn fetch_xor(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] ^= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] ^= val;
+        old
     }
 }
 
@@ -359,13 +350,12 @@ impl<T: std::cmp::PartialOrd + Dist> GenericAtomicElement<T> {
     pub fn fetch_max(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            if val > old {
-                self.array.__local_elems()[self.local_index] = val;
-            }
-            old
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        if val > old {
+            elems[self.local_index] = val;
         }
+        old
     }
     /// Atomically set the current value to the min of `val` and the current value, returning the previous value
     ///
@@ -382,13 +372,12 @@ impl<T: std::cmp::PartialOrd + Dist> GenericAtomicElement<T> {
     pub fn fetch_min(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            if val < old {
-                self.array.__local_elems()[self.local_index] = val;
-            }
-            old
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        if val < old {
+            elems[self.local_index] = val;
         }
+        old
     }
 }
 
@@ -408,11 +397,10 @@ impl<T: ElementShiftOps + 'static> GenericAtomicElement<T> {
     pub fn fetch_shl(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] <<= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] <<= val;
+        old
     }
     /// Atomically right-shift the current value by `val` bits, returning the previous value
     ///
@@ -429,11 +417,10 @@ impl<T: ElementShiftOps + 'static> GenericAtomicElement<T> {
     pub fn fetch_shr(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] >>= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] >>= val;
+        old
     }
 }
 
@@ -595,11 +582,10 @@ impl<'a, T: Dist> GenericAtomicElementRef<'a, T> {
     pub fn swap(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] = val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] = val;
+        old
     }
 }
 
@@ -621,11 +607,10 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicElementRef<'a, T> {
     pub fn fetch_add(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] += val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] += val;
+        old
     }
     /// Atomically subtract `val` from the current value, returning the previous value
     ///
@@ -644,11 +629,10 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicElementRef<'a, T> {
     pub fn fetch_sub(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] -= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] -= val;
+        old
     }
     /// Atomically multiply the current value by `val`, returning the previous value
     ///
@@ -667,11 +651,10 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicElementRef<'a, T> {
     pub fn fetch_mul(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] *= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] *= val;
+        old
     }
     /// Atomically divide the current value by `val`, returning the previous value
     ///
@@ -690,11 +673,10 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicElementRef<'a, T> {
     pub fn fetch_div(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] /= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] /= val;
+        old
     }
     /// Atomically compute the remainder of the current value divided by `val`, returning the previous value
     ///
@@ -713,11 +695,10 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicElementRef<'a, T> {
     pub fn fetch_rem(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] %= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] %= val;
+        old
     }
 }
 
@@ -812,11 +793,10 @@ impl<'a, T: ElementBitWiseOps + 'static> GenericAtomicElementRef<'a, T> {
     pub fn fetch_and(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] &= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] &= val;
+        old
     }
     /// Atomically perform a bitwise OR of `val` and the current value, returning the previous value
     ///
@@ -835,11 +815,10 @@ impl<'a, T: ElementBitWiseOps + 'static> GenericAtomicElementRef<'a, T> {
     pub fn fetch_or(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] |= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] |= val;
+        old
     }
     /// Atomically perform a bitwise XOR of `val` and the current value, returning the previous value
     ///
@@ -858,11 +837,10 @@ impl<'a, T: ElementBitWiseOps + 'static> GenericAtomicElementRef<'a, T> {
     pub fn fetch_xor(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] ^= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] ^= val;
+        old
     }
 }
 
@@ -884,13 +862,12 @@ impl<'a, T: std::cmp::PartialOrd + Dist + 'static> GenericAtomicElementRef<'a, T
     pub fn fetch_max(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            if val > old {
-                self.array.__local_elems()[self.local_index] = val;
-            }
-            old
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        if val > old {
+            elems[self.local_index] = val;
         }
+        old
     }
     /// Atomically set the current value to the min of `val` and the current value, returning the previous value
     ///
@@ -909,13 +886,12 @@ impl<'a, T: std::cmp::PartialOrd + Dist + 'static> GenericAtomicElementRef<'a, T
     pub fn fetch_min(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            if val < old {
-                self.array.__local_elems()[self.local_index] = val;
-            }
-            old
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        if val < old {
+            elems[self.local_index] = val;
         }
+        old
     }
 }
 
@@ -937,11 +913,10 @@ impl<'a, T: ElementShiftOps + 'static> GenericAtomicElementRef<'a, T> {
     pub fn fetch_shl(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] <<= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] <<= val;
+        old
     }
     /// Atomically right-shift the current value by `val` bits, returning the previous value
     ///
@@ -960,11 +935,10 @@ impl<'a, T: ElementShiftOps + 'static> GenericAtomicElementRef<'a, T> {
     pub fn fetch_shr(&self, val: T) -> T {
         let _lock = self.array.lock_index(self.local_index);
         // SAFETY: the per-element lock held in `_lock` serializes access to this element.
-        unsafe {
-            let old = self.array.__local_elems()[self.local_index];
-            self.array.__local_elems()[self.local_index] >>= val;
-            old
-        }
+        let mut elems = unsafe { self.array.__local_elems() };
+        let old = elems[self.local_index];
+        elems[self.local_index] >>= val;
+        old
     }
 }
 

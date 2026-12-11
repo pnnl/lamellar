@@ -110,6 +110,9 @@ impl<T: Dist> Deref for LocalLockMutLocalData<T> {
 }
 impl<T: Dist> DerefMut for LocalLockMutLocalData<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
+        // SAFETY: `self.lock_guard` is this array's local write guard, held for this struct's lifetime, so no other
+        // local or remote access to the PE's local data runs while the `&mut` exists (remote ops reach it only
+        // through AMs that take the same lock); the borrow is tied to `&mut self`.
         unsafe { &mut self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
     }
 }

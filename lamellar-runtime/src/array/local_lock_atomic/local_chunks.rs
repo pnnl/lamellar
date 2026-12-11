@@ -200,14 +200,16 @@ impl<T: Dist + 'static> LocalIterator for LocalLockLocalChunksMut<T> {
             //     "mut start_i {} end_i {} self.index {} self.end_index {}",
             //     start_i, end_i, self.index, self.end_index
             // );
+            // SAFETY: `start_i < end_i <= num_elems_local()` (`init` clamps `end_index`; the public constructor's
+            // range is empty), so the offset stays inside this PE's local data.
+            let chunk = unsafe { self.array.array.local_as_mut_ptr().add(start_i) };
             Some(LocalLockMutChunkLocalData {
                 //TODO we can probably do this similar to non mut way to avoid the unsafe...
-                data: unsafe {
-                    std::slice::from_raw_parts_mut(
-                        self.array.array.local_as_mut_ptr().offset(start_i as isize),
-                        end_i - start_i,
-                    )
-                },
+                // SAFETY: `chunk..chunk + (end_i - start_i)` lies inside the local data (above); every chunk holds a clone
+                // of the array's write guard, the chunks one iterator yields are disjoint, and the schedules hand each
+                // chunk index to one iterator, so this `&mut` is the only reference to these elements. The `'static`
+                // lifetime outlives the array itself: open finding ARR-1, not covered here.
+                data: unsafe { std::slice::from_raw_parts_mut(chunk, end_i - start_i) },
                 _index: 0,
                 _lock_guard: self.lock_guard.clone(),
             })

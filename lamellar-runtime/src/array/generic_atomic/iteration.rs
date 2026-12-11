@@ -255,11 +255,10 @@ impl<'a, T: Dist> GenericAtomicDistIterElement<'a, T> {
     pub fn swap(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            std::ptr::write(self.value.cast_mut(), val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), val) };
+        old
     }
 }
 
@@ -267,57 +266,52 @@ impl<'a, T: ElementArithmeticOps> GenericAtomicDistIterElement<'a, T> {
     pub fn fetch_add(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            let mut new_val = old;
-            new_val += val;
-            std::ptr::write(self.value.cast_mut(), new_val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        let mut new_val = old;
+        new_val += val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), new_val) };
+        old
     }
     pub fn fetch_sub(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            let mut new_val = old;
-            new_val -= val;
-            std::ptr::write(self.value.cast_mut(), new_val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        let mut new_val = old;
+        new_val -= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), new_val) };
+        old
     }
     pub fn fetch_mul(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            let mut new_val = old;
-            new_val *= val;
-            std::ptr::write(self.value.cast_mut(), new_val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        let mut new_val = old;
+        new_val *= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), new_val) };
+        old
     }
     pub fn fetch_div(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            let mut new_val = old;
-            new_val /= val;
-            std::ptr::write(self.value.cast_mut(), new_val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        let mut new_val = old;
+        new_val /= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), new_val) };
+        old
     }
     pub fn fetch_rem(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            let mut new_val = old;
-            new_val %= val;
-            std::ptr::write(self.value.cast_mut(), new_val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        let mut new_val = old;
+        new_val %= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), new_val) };
+        old
     }
 }
 
@@ -362,35 +356,32 @@ impl<'a, T: ElementBitWiseOps + 'static> GenericAtomicDistIterElement<'a, T> {
     pub fn fetch_and(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            let mut new_val = old;
-            new_val &= val;
-            std::ptr::write(self.value.cast_mut(), new_val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        let mut new_val = old;
+        new_val &= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), new_val) };
+        old
     }
     pub fn fetch_or(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            let mut new_val = old;
-            new_val |= val;
-            std::ptr::write(self.value.cast_mut(), new_val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        let mut new_val = old;
+        new_val |= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), new_val) };
+        old
     }
     pub fn fetch_xor(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            let mut new_val = old;
-            new_val ^= val;
-            std::ptr::write(self.value.cast_mut(), new_val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        let mut new_val = old;
+        new_val ^= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), new_val) };
+        old
     }
 }
 
@@ -398,24 +389,22 @@ impl<'a, T: ElementShiftOps + 'static> GenericAtomicDistIterElement<'a, T> {
     pub fn fetch_shl(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            let mut new_val = old;
-            new_val <<= val;
-            std::ptr::write(self.value.cast_mut(), new_val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        let mut new_val = old;
+        new_val <<= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), new_val) };
+        old
     }
     pub fn fetch_shr(&self, val: T) -> T {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let old = std::ptr::read(self.value);
-            let mut new_val = old;
-            new_val >>= val;
-            std::ptr::write(self.value.cast_mut(), new_val);
-            old
-        }
+        let old = unsafe { std::ptr::read(self.value) };
+        let mut new_val = old;
+        new_val >>= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), new_val) };
+        old
     }
 }
 
@@ -423,110 +412,100 @@ impl<'a, T: Dist + ElementArithmeticOps> AddAssign<T> for GenericAtomicDistIterE
     fn add_assign(&mut self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let mut tmp = std::ptr::read(self.value);
-            tmp += val;
-            std::ptr::write(self.value.cast_mut(), tmp);
-        }
+        let mut tmp = unsafe { std::ptr::read(self.value) };
+        tmp += val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), tmp) };
     }
 }
 impl<'a, T: Dist + ElementArithmeticOps> SubAssign<T> for GenericAtomicDistIterElement<'a, T> {
     fn sub_assign(&mut self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let mut tmp = std::ptr::read(self.value);
-            tmp -= val;
-            std::ptr::write(self.value.cast_mut(), tmp);
-        }
+        let mut tmp = unsafe { std::ptr::read(self.value) };
+        tmp -= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), tmp) };
     }
 }
 impl<'a, T: Dist + ElementArithmeticOps> MulAssign<T> for GenericAtomicDistIterElement<'a, T> {
     fn mul_assign(&mut self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let mut tmp = std::ptr::read(self.value);
-            tmp *= val;
-            std::ptr::write(self.value.cast_mut(), tmp);
-        }
+        let mut tmp = unsafe { std::ptr::read(self.value) };
+        tmp *= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), tmp) };
     }
 }
 impl<'a, T: Dist + ElementArithmeticOps> DivAssign<T> for GenericAtomicDistIterElement<'a, T> {
     fn div_assign(&mut self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let mut tmp = std::ptr::read(self.value);
-            tmp /= val;
-            std::ptr::write(self.value.cast_mut(), tmp);
-        }
+        let mut tmp = unsafe { std::ptr::read(self.value) };
+        tmp /= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), tmp) };
     }
 }
 impl<'a, T: Dist + ElementArithmeticOps> RemAssign<T> for GenericAtomicDistIterElement<'a, T> {
     fn rem_assign(&mut self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let mut tmp = std::ptr::read(self.value);
-            tmp %= val;
-            std::ptr::write(self.value.cast_mut(), tmp);
-        }
+        let mut tmp = unsafe { std::ptr::read(self.value) };
+        tmp %= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), tmp) };
     }
 }
 impl<'a, T: Dist + ElementBitWiseOps> BitAndAssign<T> for GenericAtomicDistIterElement<'a, T> {
     fn bitand_assign(&mut self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let mut tmp = std::ptr::read(self.value);
-            tmp &= val;
-            std::ptr::write(self.value.cast_mut(), tmp);
-        }
+        let mut tmp = unsafe { std::ptr::read(self.value) };
+        tmp &= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), tmp) };
     }
 }
 impl<'a, T: Dist + ElementBitWiseOps> BitOrAssign<T> for GenericAtomicDistIterElement<'a, T> {
     fn bitor_assign(&mut self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let mut tmp = std::ptr::read(self.value);
-            tmp |= val;
-            std::ptr::write(self.value.cast_mut(), tmp);
-        }
+        let mut tmp = unsafe { std::ptr::read(self.value) };
+        tmp |= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), tmp) };
     }
 }
 impl<'a, T: Dist + ElementBitWiseOps> BitXorAssign<T> for GenericAtomicDistIterElement<'a, T> {
     fn bitxor_assign(&mut self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let mut tmp = std::ptr::read(self.value);
-            tmp ^= val;
-            std::ptr::write(self.value.cast_mut(), tmp);
-        }
+        let mut tmp = unsafe { std::ptr::read(self.value) };
+        tmp ^= val;
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), tmp) };
     }
 }
 impl<'a, T: Dist + ElementShiftOps> ShlAssign<T> for GenericAtomicDistIterElement<'a, T> {
     fn shl_assign(&mut self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let mut tmp = std::ptr::read(self.value);
-            tmp.shl_assign(val);
-            std::ptr::write(self.value.cast_mut(), tmp);
-        }
+        let mut tmp = unsafe { std::ptr::read(self.value) };
+        tmp.shl_assign(val);
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), tmp) };
     }
 }
 impl<'a, T: Dist + ElementShiftOps> ShrAssign<T> for GenericAtomicDistIterElement<'a, T> {
     fn shr_assign(&mut self, val: T) {
         let _lock = self.lock.lock();
         // SAFETY: `self.value` points to a live element (see `element_at_local_index`) and `_lock` serializes access to it.
-        unsafe {
-            let mut tmp = std::ptr::read(self.value);
-            tmp.shr_assign(val);
-            std::ptr::write(self.value.cast_mut(), tmp);
-        }
+        let mut tmp = unsafe { std::ptr::read(self.value) };
+        tmp.shr_assign(val);
+        // SAFETY: same element, still under `_lock`, as the read above.
+        unsafe { std::ptr::write(self.value.cast_mut(), tmp) };
     }
 }
 
@@ -539,10 +518,13 @@ impl<'a, T: Dist + std::fmt::Debug> std::fmt::Debug for GenericAtomicDistIterEle
     }
 }
 
-// Safety: GenericAtomicDistIterElement<'static, T> is Send because:
+// SAFETY: GenericAtomicDistIterElement<'static, T> is Send because:
 // - lock: &'static Mutex<()> is Send + Sync
 // - value: *const T with PhantomData<&'static T> is Send when T: Sync (guaranteed by T: Dist)
 unsafe impl<T: Dist> Send for GenericAtomicDistIterElement<'_, T> {}
+// SAFETY: every method reads or writes `*value` only while holding `lock` (the same per-element mutex
+// `GenericAtomicArray::lock_index` returns), so use from several threads through `&self` is serialized; `T: Dist`
+// is `Send + Sync`.
 unsafe impl<T: Dist> Sync for GenericAtomicDistIterElement<'_, T> {}
 
 /// Construct a `GenericAtomicDistIterElement<'static, T>` for a given local index.

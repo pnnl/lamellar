@@ -131,13 +131,13 @@ impl<T: Dist + 'static> DistributedIterator for GlobalLockDistIter<T> {
     fn next(&mut self) -> Option<Self::Item> {
         if self.cur_i < self.end_i {
             self.cur_i += 1;
-            unsafe {
-                self.data
-                    .array
-                    .local_as_ptr()
-                    .offset((self.cur_i - 1) as isize)
-                    .as_ref()
-            }
+            // SAFETY: `cur_i - 1 < end_i <= num_elems_local()` (`init` clamps the range, and iterators built outside a
+            // consumer have an empty one), so the offset stays inside this PE's local data.
+            let elem = unsafe { self.data.array.local_as_ptr().add(self.cur_i - 1) };
+            // SAFETY: `elem` is a live, initialized element, and the consumer took the array's read guard (kept in
+            // `self.lock`) before scheduling the iteration, so no writer runs while the iteration reads it. The `'static`
+            // item lifetime outlives that guard: open finding ARR-1, not covered here.
+            unsafe { elem.as_ref() }
         } else {
             None
         }
@@ -176,13 +176,13 @@ impl<T: Dist + 'static> LocalIterator for GlobalLockLocalIter<T> {
     fn next(&mut self) -> Option<Self::Item> {
         if self.cur_i < self.end_i {
             self.cur_i += 1;
-            unsafe {
-                self.data
-                    .array
-                    .local_as_ptr()
-                    .offset((self.cur_i - 1) as isize)
-                    .as_ref()
-            }
+            // SAFETY: `cur_i - 1 < end_i <= num_elems_local()` (`init` clamps the range, and iterators built outside a
+            // consumer have an empty one), so the offset stays inside this PE's local data.
+            let elem = unsafe { self.data.array.local_as_ptr().add(self.cur_i - 1) };
+            // SAFETY: `elem` is a live, initialized element, and the consumer took the array's read guard (kept in
+            // `self.lock`) before scheduling the iteration, so no writer runs while the iteration reads it. The `'static`
+            // item lifetime outlives that guard: open finding ARR-1, not covered here.
+            unsafe { elem.as_ref() }
         } else {
             None
         }
@@ -314,15 +314,14 @@ impl<T: Dist + 'static> DistributedIterator for GlobalLockDistIterMut<T> {
     fn next(&mut self) -> Option<Self::Item> {
         if self.cur_i < self.end_i {
             self.cur_i += 1;
-            unsafe {
-                Some(
-                    &mut *self
-                        .data
-                        .array
-                        .local_as_mut_ptr()
-                        .offset((self.cur_i - 1) as isize),
-                )
-            }
+            // SAFETY: `cur_i - 1 < end_i <= num_elems_local()` (`init` clamps the range, and iterators built outside a
+            // consumer have an empty one), so the offset stays inside this PE's local data.
+            let elem = unsafe { self.data.array.local_as_mut_ptr().add(self.cur_i - 1) };
+            // SAFETY: `elem` is a live, initialized element; the consumer took the array's write guard (kept in
+            // `self.lock`) before scheduling the iteration, and the schedules in `IterScheduleIter` hand each local index
+            // to exactly one iterator, which yields it once, so this is the only reference to the element. The `'static`
+            // item lifetime outlives that guard: open finding ARR-1, not covered here.
+            Some(unsafe { &mut *elem })
         } else {
             None
         }
@@ -363,15 +362,14 @@ impl<T: Dist + 'static> LocalIterator for GlobalLockLocalIterMut<T> {
     fn next(&mut self) -> Option<Self::Item> {
         if self.cur_i < self.end_i {
             self.cur_i += 1;
-            unsafe {
-                Some(
-                    &mut *self
-                        .data
-                        .array
-                        .local_as_mut_ptr()
-                        .offset((self.cur_i - 1) as isize),
-                )
-            }
+            // SAFETY: `cur_i - 1 < end_i <= num_elems_local()` (`init` clamps the range, and iterators built outside a
+            // consumer have an empty one), so the offset stays inside this PE's local data.
+            let elem = unsafe { self.data.array.local_as_mut_ptr().add(self.cur_i - 1) };
+            // SAFETY: `elem` is a live, initialized element; the consumer took the array's write guard (kept in
+            // `self.lock`) before scheduling the iteration, and the schedules in `IterScheduleIter` hand each local index
+            // to exactly one iterator, which yields it once, so this is the only reference to the element. The `'static`
+            // item lifetime outlives that guard: open finding ARR-1, not covered here.
+            Some(unsafe { &mut *elem })
         } else {
             None
         }
