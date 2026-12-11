@@ -319,25 +319,6 @@ impl ShmemDistEmuAlloc {
         clippy::mut_from_ref,
         reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
     )]
-    pub(crate) unsafe fn as_mut_slice<T: Copy>(&self) -> &mut [T] {
-        unsafe {
-            std::slice::from_raw_parts_mut(
-                self.start() as *mut T,
-                self.num_bytes() / std::mem::size_of::<T>(),
-            )
-        }
-    }
-
-    #[expect(dead_code)]
-    pub(crate) unsafe fn as_slice<T: Copy>(&self) -> &[T] {
-        unsafe {
-            std::slice::from_raw_parts(
-                self.start() as *const T,
-                self.num_bytes() / std::mem::size_of::<T>(),
-            )
-        }
-    }
-
     pub(crate) fn start(&self) -> usize {
         self.data as usize
     }

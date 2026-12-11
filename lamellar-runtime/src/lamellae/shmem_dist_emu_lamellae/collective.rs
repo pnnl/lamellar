@@ -35,6 +35,7 @@ use crate::{
             RootOrLamellarBuffer, RootSrcOrBuffer, RootSrcOrLamellarBuffer,
             RootSrcOrLamellarBufferInner, ScatterInputInner, local_reduce,
         },
+        comm::atomic::atomic_type_supported,
         net_atomic_fetch_op,
         shmem_dist_emu_lamellae::fabric::ShmemDistEmuAlloc,
     },
@@ -58,6 +59,81 @@ fn spin_pause() {
         Some(f) => f(),
         None => std::thread::yield_now(),
     }
+}
+
+/// Panics unless `len` elements of `T` at element `index` lie inside one PE's copy of `alloc`.
+fn check_range<T>(alloc: &ShmemDistEmuAlloc, index: usize, len: usize) {
+    let end = index
+        .checked_add(len)
+        .and_then(|e| e.checked_mul(std::mem::size_of::<T>()));
+    assert!(
+        end.is_some_and(|e| e <= alloc.num_bytes()),
+        "collective range {index}..{index}+{len} exceeds the allocation ({} bytes)",
+        alloc.num_bytes()
+    );
+}
+
+/// This PE's `len` elements at element `index`, bounds-checked.
+///
+/// # Safety
+/// No PE may write those elements while the returned slice lives (the collective protocol orders every write before
+/// or after it with the barrier counter).
+unsafe fn my_elems<T: Remote>(alloc: &ShmemDistEmuAlloc, index: usize, len: usize) -> &[T] {
+    check_range::<T>(alloc, index, len);
+    // SAFETY: `index` elements in is inside this PE's allocation (checked above).
+    let start = unsafe { alloc.data.cast_const().cast::<T>().add(index) };
+    // SAFETY: the range lies inside this PE's allocation (checked above), which is aligned for the element type and
+    // mapped while `alloc` lives; `T: Remote` is `Copy` and the region holds `T`s written by the caller. The caller
+    // excludes writers for the slice's lifetime.
+    unsafe { std::slice::from_raw_parts(start, len) }
+}
+
+/// Overwrite this PE's elements at element `index` with `src`, bounds-checked. Uses `ptr::copy`, so `src` may itself
+/// live in the allocation.
+///
+/// # Safety
+/// No PE may read or write those elements concurrently, and no reference to them may be live.
+unsafe fn write_mine<T: Remote>(alloc: &ShmemDistEmuAlloc, index: usize, src: &[T]) {
+    check_range::<T>(alloc, index, src.len());
+    // SAFETY: in bounds (checked above) and aligned as for `my_elems`; the caller excludes other accesses.
+    let dst = unsafe { alloc.data.cast::<T>().add(index) };
+    // SAFETY: `dst` is valid for `src.len()` writes (checked above); `src` is a live slice; `ptr::copy` allows overlap.
+    unsafe { std::ptr::copy(src.as_ptr(), dst, src.len()) };
+}
+
+/// Address of the `len` elements at the collective index `pe` published, checked against the allocation size. The
+/// index is read from shared memory another process wrote, so it is validated rather than trusted.
+fn peer_coll_addr<T>(alloc: &ShmemDistEmuAlloc, pe: usize, len: usize) -> usize {
+    let index = alloc.coll_index(pe);
+    check_range::<T>(alloc, index, len);
+    alloc.pe_base_offset_rel(pe) + index * std::mem::size_of::<T>()
+}
+
+/// `len` elements at `addr` in a peer's copy of the allocation.
+///
+/// # Safety
+/// `addr` must come from `peer_coll_addr::<T>(.., len)` (or a sub-range of it), and no PE may write those elements
+/// while the returned slice lives.
+unsafe fn peer_elems<'a, T: Remote>(
+    _alloc: &'a ShmemDistEmuAlloc,
+    addr: usize,
+    len: usize,
+) -> &'a [T] {
+    // SAFETY: `peer_coll_addr` checked the range against the (symmetric) allocation size, so it lies inside the peer's
+    // mapping, which stays mapped while `alloc` lives; the allocation is aligned for `T`. The caller excludes writers.
+    unsafe { std::slice::from_raw_parts(addr as *const T, len) }
+}
+
+/// A result vector of `len` zeros. Callers gate on `collective_avail`, which for this backend admits only the integer
+/// types of `atomic_type_supported`, and all-zero is a valid integer.
+fn zeroed_result<T: Remote>(len: usize) -> Vec<T> {
+    assert!(
+        atomic_type_supported::<T>(),
+        "shmem-dist-emu collective on unsupported type {}",
+        std::any::type_name::<T>()
+    );
+    // SAFETY: `T` is one of the primitive integer types (asserted), for which the all-zero pattern is valid.
+    (0..len).map(|_| unsafe { std::mem::zeroed() }).collect()
 }
 
 /// Every PE reduces all PEs' `len` elements into `out`, by reading its peers' data in place. Unlike `reduce_to_root`
@@ -85,8 +161,9 @@ fn all_reduce_pull<T: Remote>(
         spin_pause();
     }
     for pe in 0..n {
-        let addr = alloc.pe_base_offset_rel(pe) + alloc.coll_index(pe) * std::mem::size_of::<T>();
-        let src = unsafe { std::slice::from_raw_parts(addr as *const T, len) };
+        let addr = peer_coll_addr::<T>(alloc, pe, len);
+        // SAFETY: from `peer_coll_addr`; between the arrive and done phases no PE changes its input.
+        let src = unsafe { peer_elems::<T>(alloc, addr, len) };
         if pe == 0 {
             out.copy_from_slice(src);
         } else {
@@ -117,9 +194,7 @@ fn reduce_to_root<T: Remote>(
     len: usize,
     op: &ReduceOp,
 ) -> Option<usize> {
-    let alloc_slice = unsafe { alloc.as_mut_slice() };
-    let my_slice = &mut alloc_slice[index..index + len];
-
+    check_range::<T>(alloc, index, len);
     if alloc.my_alloc_pe == root {
         alloc.coll_set_index(root, index);
         alloc.coll_inc_barrier();
@@ -129,7 +204,9 @@ fn reduce_to_root<T: Remote>(
         }
 
         if let Some(result) = result {
-            result.copy_from_slice(my_slice);
+            // SAFETY: every peer bumped the counter after its last atomic on these elements, and nobody writes them
+            // again until the caller restores them after the second barrier.
+            result.copy_from_slice(unsafe { my_elems::<T>(alloc, index, len) });
         }
         None
     } else {
@@ -137,13 +214,14 @@ fn reduce_to_root<T: Remote>(
             spin_pause();
         }
 
-        let remote_dst_address =
-            alloc.pe_base_offset_rel(root) + alloc.coll_index(root) * std::mem::size_of::<T>();
-        for (i, s) in my_slice.iter().enumerate() {
+        let remote_dst_address = peer_coll_addr::<T>(alloc, root, len);
+        // SAFETY: a non-root PE's input is only read by itself during a reduce; nobody writes it.
+        let mine = unsafe { my_elems::<T>(alloc, index, len) };
+        for (i, s) in mine.iter().enumerate() {
             let remote_dest = CommAllocAddr(remote_dst_address + i * std::mem::size_of::<T>());
             let atomic_op = reduce_to_atomic_op::<T>(*s, op);
-            let mut old: T = unsafe { std::mem::zeroed() };
-            net_atomic_fetch_op(&atomic_op, &remote_dest, &raw mut old);
+            let mut old = std::mem::MaybeUninit::<T>::uninit();
+            net_atomic_fetch_op(&atomic_op, &remote_dest, old.as_mut_ptr());
         }
         alloc.coll_inc_barrier();
 
@@ -329,17 +407,19 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveAllReduceInPlaceFu
         // stage the caller's (possibly off-alloc) buffer through this alloc's own shmem-backed scratch region, since
         // only the alloc's own memory is visible to the other PEs; the region's previous contents are put back once
         // every PE has finished reading
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let my_slice = &mut alloc_slice[0..len];
-        let saved: Vec<T> = my_slice.to_vec();
-        my_slice.copy_from_slice(self.result.as_slice());
+        let alloc = &self.alloc;
+        // SAFETY: no collective is in flight on this allocation yet, so nobody accesses its scratch region.
+        let saved: Vec<T> = unsafe { my_elems::<T>(alloc, 0, len) }.to_vec();
+        // SAFETY: as above.
+        unsafe { write_mine(alloc, 0, self.result.as_slice()) };
         all_reduce_pull(
-            &self.alloc,
+            alloc,
             0,
             len,
             &self.op,
             self.result.as_mut_slice(),
-            || my_slice.copy_from_slice(&saved),
+            // SAFETY: `before_return` runs once every PE has finished reading the staged input.
+            || unsafe { write_mine(alloc, 0, &saved) },
         );
         self.spawned = true;
     }
@@ -405,14 +485,12 @@ pub(crate) struct ShmemDistEmuCollectiveReduceFuture<T: Remote> {
 
 impl<T: Remote> ShmemDistEmuCollectiveReduceFuture<T> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
-        let mut to_replace: Vec<T> = (0..my_slice.len())
-            .map(|_| unsafe { std::mem::zeroed() })
-            .collect();
-        to_replace.copy_from_slice(my_slice);
         match &mut self.target {
             RootOrBuffer::Root(result) => {
+                // the peers' atomics accumulate into the root's input, so keep a copy to put back
+                // SAFETY: no peer touches the root's input before it publishes its index in `reduce_to_root`.
+                let to_replace: Vec<T> =
+                    unsafe { my_elems::<T>(&self.alloc, self.index, self.len) }.to_vec();
                 let _ = reduce_to_root(
                     self.alloc.my_alloc_pe,
                     &self.alloc,
@@ -426,7 +504,8 @@ impl<T: Remote> ShmemDistEmuCollectiveReduceFuture<T> {
                     spin_pause();
                 }
                 self.alloc.coll_reset_barrier();
-                my_slice.copy_from_slice(&to_replace);
+                // SAFETY: every PE is past the second barrier, so nobody reads or writes the root's input any more.
+                unsafe { write_mine(&self.alloc, self.index, &to_replace) };
             }
             RootOrBuffer::NotRoot(root) => {
                 let _ =
@@ -513,14 +592,12 @@ pub(crate) struct ShmemDistEmuCollectiveReduceIntoBufferFuture<T: Remote, B: AsL
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
-        let mut to_replace: Vec<T> = (0..my_slice.len())
-            .map(|_| unsafe { std::mem::zeroed() })
-            .collect();
-        to_replace.copy_from_slice(my_slice);
         match &mut self.target {
             RootOrLamellarBuffer::Root(result) => {
+                // the peers' atomics accumulate into the root's input, so keep a copy to put back
+                // SAFETY: no peer touches the root's input before it publishes its index in `reduce_to_root`.
+                let to_replace: Vec<T> =
+                    unsafe { my_elems::<T>(&self.alloc, self.index, self.len) }.to_vec();
                 let _ = reduce_to_root(
                     self.alloc.my_alloc_pe,
                     &self.alloc,
@@ -534,7 +611,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveReduceIntoBufferFu
                     spin_pause();
                 }
                 self.alloc.coll_reset_barrier();
-                my_slice.copy_from_slice(&to_replace);
+                // SAFETY: every PE is past the second barrier, so nobody reads or writes the root's input any more.
+                unsafe { write_mine(&self.alloc, self.index, &to_replace) };
             }
             RootOrLamellarBuffer::NotRoot(root) => {
                 let _ =
@@ -614,10 +692,9 @@ fn gather<T: Remote>(
 
     if let Some(result) = result {
         for pe in 0..alloc.num_pes() {
-            let remote_src_address =
-                alloc.pe_base_offset_rel(pe) + alloc.coll_index(pe) * std::mem::size_of::<T>();
-            let remote_src_slice =
-                unsafe { std::slice::from_raw_parts(remote_src_address as *const T, len) };
+            let remote_src_address = peer_coll_addr::<T>(alloc, pe, len);
+            // SAFETY: from `peer_coll_addr`; no PE changes its input before the root has reset the counter.
+            let remote_src_slice = unsafe { peer_elems::<T>(alloc, remote_src_address, len) };
             result[(pe * len)..((pe + 1) * len)].copy_from_slice(remote_src_slice);
         }
     }
@@ -1104,11 +1181,9 @@ fn broadcast_non_root_side<T: Remote>(
         spin_pause();
     }
 
-    let remote_src_address = alloc.pe_base_offset_rel(root_index)
-        + alloc.coll_index(root_index) * std::mem::size_of::<T>();
-
-    let remote_src_slice =
-        unsafe { std::slice::from_raw_parts(remote_src_address as *const T, len) };
+    let remote_src_address = peer_coll_addr::<T>(alloc, root_index, len);
+    // SAFETY: from `peer_coll_addr`; the root does not change its source before every PE has bumped the counter.
+    let remote_src_slice = unsafe { peer_elems::<T>(alloc, remote_src_address, len) };
     res.copy_from_slice(remote_src_slice);
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < alloc.num_pes() {
@@ -1268,11 +1343,10 @@ fn scatter_root_side<T: Remote>(
     len: usize,
     res: &mut [T],
 ) {
-    let alloc_slice = unsafe { alloc.as_mut_slice() };
     // the root is a receiver too: it takes the chunk for its own rank, like the other PEs
     let own = index + alloc.my_alloc_pe * len;
-    let my_slice = &mut alloc_slice[own..own + len];
-    res.copy_from_slice(my_slice);
+    // SAFETY: the scatter source is only read during the collective, by the root and its peers.
+    res.copy_from_slice(unsafe { my_elems::<T>(alloc, own, len) });
     alloc.coll_set_index(alloc.my_alloc_pe, index);
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < alloc.num_pes() {
@@ -1296,12 +1370,10 @@ fn scatter_non_root_side<T: Remote>(
         spin_pause();
     }
 
-    let remote_src_address = alloc.pe_base_offset_rel(root_index)
-        + alloc.coll_index(root_index) * std::mem::size_of::<T>();
-
-    let remote_src_slice = unsafe {
-        std::slice::from_raw_parts(remote_src_address as *const T, len * alloc.num_pes())
-    };
+    let total = len * alloc.num_pes();
+    let remote_src_address = peer_coll_addr::<T>(alloc, root_index, total);
+    // SAFETY: from `peer_coll_addr`; the scatter source is only read during the collective.
+    let remote_src_slice = unsafe { peer_elems::<T>(alloc, remote_src_address, total) };
     res.copy_from_slice(&remote_src_slice[alloc.my_alloc_pe * len..(alloc.my_alloc_pe + 1) * len]);
     alloc.coll_inc_barrier();
     while alloc.coll_get_barrier() < alloc.num_pes() {
@@ -1470,20 +1542,21 @@ pub(crate) struct ShmemDistEmuCollectiveReduceScatterFuture<T: Remote> {
 
 impl<T: Remote> ShmemDistEmuCollectiveReduceScatterFuture<T> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
-        let mut to_replace: Vec<T> = (0..my_slice.len())
-            .map(|_| unsafe { std::mem::zeroed() })
-            .collect();
-        to_replace.copy_from_slice(my_slice);
         let chunk_size = self.len / self.alloc.num_pes();
+        // PE 0 is the root; the peers' atomics accumulate into its input, so it keeps a copy to put back
+        let to_replace: Vec<T> = if self.alloc.my_alloc_pe == 0 {
+            // SAFETY: no peer touches the root's input before it publishes its index in `reduce_to_root`.
+            unsafe { my_elems::<T>(&self.alloc, self.index, self.len) }.to_vec()
+        } else {
+            Vec::new()
+        };
         let remote_dst_address =
             reduce_to_root::<T>(0, &self.alloc, None, self.index, self.len, &self.op);
         if self.alloc.my_alloc_pe == 0 {
-            self.result.copy_from_slice(
-                &my_slice[self.alloc.my_alloc_pe * chunk_size
-                    ..(self.alloc.my_alloc_pe + 1) * chunk_size],
-            );
+            // SAFETY: `reduce_to_root` returned after every peer's last atomic; until the second barrier the
+            // peers only read these elements. The root is PE 0, so its chunk starts at `index`.
+            self.result
+                .copy_from_slice(unsafe { my_elems::<T>(&self.alloc, self.index, chunk_size) });
             self.alloc.coll_inc_barrier();
 
             while self.alloc.coll_get_barrier() != 2 * self.alloc.num_pes() {
@@ -1491,15 +1564,17 @@ impl<T: Remote> ShmemDistEmuCollectiveReduceScatterFuture<T> {
             }
 
             self.alloc.coll_reset_barrier();
-            my_slice.copy_from_slice(&to_replace);
+            // SAFETY: every PE is past the second barrier, so nobody reads or writes the root's input any more.
+            unsafe { write_mine(&self.alloc, self.index, &to_replace) };
         } else {
             while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
                 spin_pause();
             }
 
-            let remote_dst_slice = unsafe {
-                std::slice::from_raw_parts(remote_dst_address.unwrap() as *const T, self.len)
-            };
+            // SAFETY: the address came from `peer_coll_addr` in `reduce_to_root`; the counter reached `num_pes`, so
+            // every atomic into the root's input is done, and the root restores it only after the second barrier.
+            let remote_dst_slice =
+                unsafe { peer_elems::<T>(&self.alloc, remote_dst_address.unwrap(), self.len) };
 
             self.result.copy_from_slice(
                 &remote_dst_slice[self.alloc.my_alloc_pe * chunk_size
@@ -1577,13 +1652,14 @@ pub(crate) struct ShmemDistEmuCollectiveReduceScatterIntoBufferFuture<
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveReduceScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let my_slice = &mut alloc_slice[self.index..self.index + self.len];
-        let mut to_replace: Vec<T> = (0..my_slice.len())
-            .map(|_| unsafe { std::mem::zeroed() })
-            .collect();
         let chunk_size = self.len / self.alloc.num_pes();
-        to_replace.copy_from_slice(my_slice);
+        // PE 0 is the root; the peers' atomics accumulate into its input, so it keeps a copy to put back
+        let to_replace: Vec<T> = if self.alloc.my_alloc_pe == 0 {
+            // SAFETY: no peer touches the root's input before it publishes its index in `reduce_to_root`.
+            unsafe { my_elems::<T>(&self.alloc, self.index, self.len) }.to_vec()
+        } else {
+            Vec::new()
+        };
         let remote_dst_address =
             reduce_to_root::<T>(0, &self.alloc, None, self.index, self.len, &self.op);
         if self.alloc.my_alloc_pe == 0 {
@@ -1592,10 +1668,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveReduceScatterIntoB
                 self.len,
                 self.alloc.num_pes(),
             )
-            .copy_from_slice(
-                &my_slice[self.alloc.my_alloc_pe * chunk_size
-                    ..(self.alloc.my_alloc_pe + 1) * chunk_size],
-            );
+            // SAFETY: `reduce_to_root` returned after every peer's last atomic; until the second barrier the
+            // peers only read these elements.
+            .copy_from_slice(unsafe { my_elems::<T>(&self.alloc, self.index, chunk_size) });
             self.alloc.coll_inc_barrier();
 
             while self.alloc.coll_get_barrier() != 2 * self.alloc.num_pes() {
@@ -1603,15 +1678,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemDistEmuCollectiveReduceScatterIntoB
             }
 
             self.alloc.coll_reset_barrier();
-            my_slice.copy_from_slice(&to_replace);
+            // SAFETY: every PE is past the second barrier, so nobody reads or writes the root's input any more.
+            unsafe { write_mine(&self.alloc, self.index, &to_replace) };
         } else {
             while self.alloc.coll_get_barrier() < self.alloc.num_pes() {
                 spin_pause();
             }
 
-            let remote_dst_slice = unsafe {
-                std::slice::from_raw_parts(remote_dst_address.unwrap() as *const T, self.len)
-            };
+            // SAFETY: the address came from `peer_coll_addr` in `reduce_to_root`; the counter reached `num_pes`, so
+            // every atomic into the root's input is done, and the root restores it only after the second barrier.
+            let remote_dst_slice =
+                unsafe { peer_elems::<T>(&self.alloc, remote_dst_address.unwrap(), self.len) };
             crate::lamellae::collective::reduce_scatter_dst(
                 self.result.as_mut_slice(),
                 self.len,
@@ -1693,7 +1770,7 @@ impl CommAllocCollectiveAllReduce for ShmemDistEmuAlloc {
             op,
             index,
             len,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: zeroed_result(len),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,
@@ -1756,7 +1833,7 @@ impl CommAllocCollectiveReduce for ShmemDistEmuAlloc {
         let target = if root_pe != self.my_alloc_pe {
             RootOrBuffer::NotRoot(root_pe)
         } else {
-            RootOrBuffer::Root((0..len).map(|_| unsafe { std::mem::zeroed() }).collect())
+            RootOrBuffer::Root(zeroed_result(len))
         };
         ShmemDistEmuCollectiveReduceFuture {
             alloc: self.clone(),
@@ -1804,10 +1881,7 @@ impl CommAllocCollectiveBroadcast for ShmemDistEmuAlloc {
     ) -> CollectiveBroadcastOpHandle<T> {
         let target = match src_or_pe {
             BroadcastInput::Root(index) => RootSrcOrBuffer::Root(index),
-            BroadcastInput::NotRoot(root) => RootSrcOrBuffer::NotRoot(
-                (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
-                root,
-            ),
+            BroadcastInput::NotRoot(root) => RootSrcOrBuffer::NotRoot(zeroed_result(len), root),
         };
         ShmemDistEmuCollectiveBroadcastFuture {
             alloc: self.clone(),
@@ -1851,11 +1925,7 @@ impl CommAllocCollectiveGather for ShmemDistEmuAlloc {
         let target = if root_pe != self.my_alloc_pe {
             RootOrBuffer::NotRoot(root_pe)
         } else {
-            RootOrBuffer::Root(
-                (0..len * self.num_pes())
-                    .map(|_| unsafe { std::mem::zeroed() })
-                    .collect(),
-            )
+            RootOrBuffer::Root(zeroed_result(len * self.num_pes()))
         };
         ShmemDistEmuCollectiveGatherFuture {
             alloc: self.clone(),
@@ -1901,9 +1971,7 @@ impl CommAllocCollectiveAllGather for ShmemDistEmuAlloc {
             alloc: self.clone(),
             index,
             len,
-            result: (0..len * self.num_pes())
-                .map(|_| unsafe { std::mem::zeroed() })
-                .collect(),
+            result: zeroed_result(len * self.num_pes()),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -1943,9 +2011,7 @@ impl CommAllocCollectiveAllToAll for ShmemDistEmuAlloc {
             alloc: self.clone(),
             index,
             len,
-            result: (0..len * self.num_pes())
-                .map(|_| unsafe { std::mem::zeroed() })
-                .collect(),
+            result: zeroed_result(len * self.num_pes()),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -1985,7 +2051,7 @@ impl CommAllocCollectiveScatter for ShmemDistEmuAlloc {
             alloc: self.clone(),
             len,
             src_or_root_pe: src_or_root_pe.into(),
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: zeroed_result(len),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -2027,9 +2093,7 @@ impl CommAllocCollectiveReduceScatter for ShmemDistEmuAlloc {
             op,
             index,
             len,
-            result: (0..len / self.num_pes())
-                .map(|_| unsafe { std::mem::zeroed() })
-                .collect(),
+            result: zeroed_result(len / self.num_pes()),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
