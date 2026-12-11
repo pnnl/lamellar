@@ -722,10 +722,6 @@ mod posix_ownership_tests {
 
     fn shm_create(name: &str, mode: libc::mode_t) -> i32 {
         let cname = std::ffi::CString::new(name).unwrap();
-        // The process umask would strip bits from a 0666 request; clear it for the call so the test object
-        // really has the mode it asks for, then restore it.
-        // SAFETY: `umask` only changes this process's creation mask and always succeeds.
-        let old = unsafe { libc::umask(0) };
         // SAFETY: `cname` is a live NUL-terminated string; the result is checked by the caller.
         let fd = unsafe {
             libc::shm_open(
@@ -734,8 +730,13 @@ mod posix_ownership_tests {
                 mode,
             )
         };
-        // SAFETY: as above.
-        unsafe { libc::umask(old) };
+        // The process umask strips bits from the creation mode (a 0666 request becomes 0644), so set the mode
+        // explicitly; `fchmod` is not subject to the umask. Changing the umask around `shm_open` instead raced with
+        // the other tests in this binary, which run on parallel threads and share the process-wide mask.
+        // SAFETY: `fd` is checked to be an open descriptor before use; `fchmod` touches only that object.
+        if fd >= 0 && unsafe { libc::fchmod(fd, mode) } != 0 {
+            panic!("fchmod failed: {}", std::io::Error::last_os_error());
+        }
         fd
     }
 
