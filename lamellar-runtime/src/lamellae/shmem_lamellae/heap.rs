@@ -212,7 +212,11 @@ pub(crate) struct ShmemHeap {
     xp: Option<XpmemState>,
 }
 
+// SAFETY: `ctl` and the window are process-wide mappings that live until `Drop`; everything shared through them is
+// atomic, or the `SymState` that is only touched under the cross-process `CtlHeader::lock`. The xpmem ids are plain
+// integers valid in any thread of this process.
 unsafe impl Send for ShmemHeap {}
+// SAFETY: as for `Send`; `&ShmemHeap` methods only use atomics or the lock.
 unsafe impl Sync for ShmemHeap {}
 
 impl std::fmt::Debug for ShmemHeap {
@@ -233,6 +237,8 @@ impl ShmemHeap {
         let window_len = region_len * num_pes;
         let ctl_len = ctl_len(num_pes);
 
+        // SAFETY: called once per PE at start-up; `num_pes`, `job_id`, `ctl_len` and `region_shift` are derived the
+        // same way on every PE (from the launcher's values and the shared config), and `ctl_len` covers a `CtlHeader`.
         let ctl = unsafe { Self::attach_ctl(num_pes, my_pe, job_id, ctl_len, region_shift) };
 
         // Backing decision, collective through the control segment, made before any region is
@@ -241,6 +247,8 @@ impl ShmemHeap {
         let want = xpmem_requested();
         let mut my_reason = String::new();
         if want {
+            // SAFETY: `ctl` is the control segment `attach_ctl` just mapped and validated; it stays mapped for the
+            // heap's life and the header holds only atomics, so a shared reference is fine across processes.
             let hdr = unsafe { &*ctl };
             hdr.xp_want.fetch_add(1, Ordering::AcqRel);
             if let Err(e) = Self::xpmem_available() {
@@ -251,6 +259,7 @@ impl ShmemHeap {
         let mut my_fd = if want {
             None
         } else {
+            // SAFETY: once per PE, at start-up, before the first barrier (just below).
             Some(unsafe { Self::create_region_file(job_id, my_pe, region_len) })
         };
 
@@ -272,8 +281,11 @@ impl ShmemHeap {
         let n_unusable = heap.hdr().xp_unusable.load(Ordering::Acquire);
         let mut backing_xpmem = n_want == num_pes && n_unusable == 0;
 
+        // SAFETY: `heap.ctl` is the mapping from `attach_ctl`, and every PE runs `new` collectively.
         heap.base = unsafe { heap.reserve_window() };
         if backing_xpmem {
+            // SAFETY: `ctl` is mapped and `base` is the job-wide reservation just agreed; nothing else uses the window
+            // yet (the heap is not shared until `new` returns).
             backing_xpmem = unsafe { heap.xpmem_init(&mut my_reason) };
             if !backing_xpmem && my_pe == 0 {
                 eprintln!(
@@ -301,22 +313,26 @@ impl ShmemHeap {
                 // fallback: PEs that asked for xpmem skipped file creation; n_want and the xpmem_init
                 // outcome are job-wide agreed, so every PE takes this branch together
                 if my_fd.is_none() {
+                    // SAFETY: this PE skipped creating its file (it asked for xpmem), so this is the only call, and it
+                    // precedes the barrier below that every PE passes before mapping.
                     my_fd = Some(unsafe { Self::create_region_file(job_id, my_pe, region_len) });
                 }
                 heap.barrier();
             }
+            // SAFETY: `base..base + window_len` is the PROT_NONE reservation (`xpmem_init` restores it on failure), and
+            // `my_fd` is this PE's open region file, handed over to be closed.
             unsafe { heap.map_regions(job_id, my_fd.unwrap()) };
         }
         heap.barrier();
 
         // every PE has mapped every file: names are no longer needed
-        unsafe {
-            if !backing_xpmem {
-                libc::shm_unlink(shm_name(job_id, &my_pe.to_string()).as_ptr());
-            }
-            if my_pe == 0 {
-                libc::shm_unlink(shm_name(job_id, "ctl").as_ptr());
-            }
+        if !backing_xpmem {
+            // SAFETY: `shm_unlink` takes a NUL-terminated name, which the temporary `CString` provides for the call.
+            unsafe { libc::shm_unlink(shm_name(job_id, &my_pe.to_string()).as_ptr()) };
+        }
+        if my_pe == 0 {
+            // SAFETY: as above.
+            unsafe { libc::shm_unlink(shm_name(job_id, "ctl").as_ptr()) };
         }
         if my_pe == 0 {
             info!(
@@ -339,6 +355,7 @@ impl ShmemHeap {
                 if let Err(e) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/xpmem") {
                     return Err(format!("cannot open /dev/xpmem: {e}"));
                 }
+                // SAFETY: `xpmem_version` takes no arguments and only queries the driver.
                 if unsafe { lamellar_xpmem_sys::xpmem_version() } < 0 {
                     return Err("xpmem_version() failed".to_string());
                 }
@@ -471,11 +488,10 @@ impl ShmemHeap {
                         "xpmem_attach(PE {pe}) returned {:#x}, wanted {want_addr:#x}",
                         att as usize
                     );
-                    // SAFETY: `att` is the attachment just made and `apid` the access permit it came from; each is released once.
-                    unsafe {
-                        xpmem_detach(att);
-                        xpmem_release(apid);
-                    }
+                    // SAFETY: `att` is the attachment just made; it is detached once, here.
+                    unsafe { xpmem_detach(att) };
+                    // SAFETY: `apid` is the access permit `att` came from; released once, here.
+                    unsafe { xpmem_release(apid) };
                     my_fail = true;
                     break;
                 }
@@ -495,11 +511,10 @@ impl ShmemHeap {
         // 4. job-wide fallback: detach/release everything, wait until every PE has done so, only then
         // remove our own segment (never while a peer might still be attached).
         for &(pe, apid) in &peers {
-            // SAFETY: `peers` only holds peers whose attachment at `region_base(pe)` and permit `apid` succeeded above.
-            unsafe {
-                xpmem_detach(self.region_base(pe) as *mut _);
-                xpmem_release(apid);
-            }
+            // SAFETY: `peers` only holds peers whose attachment at `region_base(pe)` succeeded above; detached once.
+            unsafe { xpmem_detach(self.region_base(pe) as *mut _) };
+            // SAFETY: and whose permit `apid` succeeded; released once.
+            unsafe { xpmem_release(apid) };
         }
         self.barrier_or_panic("xpmem fallback detach");
         if segid != -1 {
@@ -511,16 +526,16 @@ impl ShmemHeap {
 
     #[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
     fn segid_slot(&self, pe: usize) -> &AtomicU64 {
-        unsafe {
-            let p = self
-                .ctl
-                .cast::<u8>()
-                .add(std::mem::size_of::<CtlHeader>())
-                .add(self.num_pes * self.num_pes * std::mem::size_of::<CachePadded<AllocSlot>>())
-                .cast::<u64>();
-            // SAFETY: `pe < num_pes`, so the slot lies inside the control segment; it is `u64`-aligned and only accessed atomically.
-            AtomicU64::from_ptr(p.add(pe))
-        }
+        assert!(pe < self.num_pes);
+        let off = std::mem::size_of::<CtlHeader>()
+            + self.num_pes * self.num_pes * std::mem::size_of::<CachePadded<AllocSlot>>()
+            + pe * std::mem::size_of::<AtomicU64>();
+        // SAFETY: `ctl_len` covers the header, the `num_pes^2` slots and `num_pes` segids, and `pe < num_pes`, so the
+        // slot lies inside the control segment.
+        let p = unsafe { self.ctl.cast::<u8>().add(off) };
+        // SAFETY: inside the mapped segment (above), `u64`-aligned (header and padded slots are multiples of 8),
+        // mapped for the heap's life, and only accessed atomically.
+        unsafe { AtomicU64::from_ptr(p.cast::<u64>()) }
     }
 
     /// Barrier bounded by `timeout`; false on expiry (the barrier state is then unusable).
@@ -588,11 +603,8 @@ impl ShmemHeap {
                 errno_str()
             );
             // SAFETY: `fd` was just returned by a successful `shm_open` (asserted above) and is still open; `ftruncate` takes only the descriptor and a length.
-            assert!(
-                unsafe { libc::ftruncate(fd, len as libc::off_t) } == 0,
-                "ftruncate ctl failed: {}",
-                errno_str()
-            );
+            let rc = unsafe { libc::ftruncate(fd, len as libc::off_t) };
+            assert!(rc == 0, "ftruncate ctl failed: {}", errno_str());
             fd
         } else {
             let start = Instant::now();
@@ -676,11 +688,8 @@ impl ShmemHeap {
         assert!(fd >= 0, "shm_open({name:?}) failed: {}", errno_str());
         // sparse: only touched pages consume memory
         // SAFETY: `fd` was just returned by a successful `shm_open` (asserted above) and is still open; `ftruncate` takes only the descriptor and a length.
-        assert!(
-            unsafe { libc::ftruncate(fd, region_len as libc::off_t) } == 0,
-            "ftruncate region failed: {}",
-            errno_str()
-        );
+        let rc = unsafe { libc::ftruncate(fd, region_len as libc::off_t) };
+        assert!(rc == 0, "ftruncate region failed: {}", errno_str());
         fd
     }
 
@@ -879,15 +888,22 @@ impl ShmemHeap {
     }
 
     fn hdr(&self) -> &CtlHeader {
+        // SAFETY: `ctl` is the validated control segment, mapped until `Drop`; the header's fields are atomics, except
+        // `sym`, which is only reached through `lock()`.
         unsafe { &*self.ctl }
     }
 
     fn slot(&self, leader: usize, member: usize) -> &AllocSlot {
-        unsafe {
-            let slots = self.ctl.cast::<u8>().add(std::mem::size_of::<CtlHeader>())
-                as *const CachePadded<AllocSlot>;
-            &*slots.add(leader * self.num_pes + member)
-        }
+        assert!(leader < self.num_pes && member < self.num_pes);
+        // SAFETY: the slot table follows the header inside `ctl_len` (see `ctl_len`).
+        let slots = unsafe { self.ctl.cast::<u8>().add(std::mem::size_of::<CtlHeader>()) }
+            .cast::<CachePadded<AllocSlot>>()
+            .cast_const();
+        // SAFETY: `leader * num_pes + member < num_pes^2` (asserted), so this is inside the table.
+        let slot = unsafe { slots.add(leader * self.num_pes + member) };
+        // SAFETY: a mapped, all-atomic `AllocSlot`, aligned: the segment is page-aligned and `CtlHeader` contains
+        // `CachePadded` fields, so its size is a multiple of `CachePadded`'s alignment.
+        unsafe { &*slot }
     }
 
     /// Central sense-reversing (generation) barrier across all PEs.
@@ -914,6 +930,8 @@ impl ShmemHeap {
         });
         CtlGuard {
             heap: self,
+            // SAFETY: the cross-process lock was just taken, so this is the only reference to `sym` in any PE until
+            // the guard drops (Release); `sym` is plain integers, valid in any bit pattern a peer left.
             sym: unsafe { &mut (*self.ctl).sym },
         }
     }
@@ -973,18 +991,25 @@ impl ShmemHeap {
         if done {
             for &pe in pes {
                 let addr = (self.region_base(pe) + off) as *mut libc::c_void;
-                unsafe {
-                    if self.xp.is_some() && pe == self.my_pe {
-                        // anonymous private memory: DONTNEED returns fresh zero pages
-                        if libc::madvise(addr, len, libc::MADV_DONTNEED) != 0 {
-                            std::ptr::write_bytes(addr.cast::<u8>(), 0, len);
-                        }
-                    } else if self.xp.is_some() {
-                        // a peer's anonymous memory through xpmem: only its owner can drop pages
-                        std::ptr::write_bytes(addr.cast::<u8>(), 0, len);
-                    } else if libc::madvise(addr, len, libc::MADV_REMOVE) != 0 {
-                        std::ptr::write_bytes(addr.cast::<u8>(), 0, len);
+                // The offset range was released by every member (`done`), so no allocation covers it in any region:
+                // dropping or zeroing its pages races with nobody. `region_base(pe) + off .. + len` is inside the
+                // mapped window for every `pe` of the allocation.
+                let zero = || {
+                    // SAFETY: see above: mapped, writable, and unused by any PE.
+                    unsafe { std::ptr::write_bytes(addr.cast::<u8>(), 0, len) }
+                };
+                if self.xp.is_some() && pe == self.my_pe {
+                    // anonymous private memory: DONTNEED returns fresh zero pages
+                    // SAFETY: as above; `madvise` only drops this process's pages of that unused range.
+                    if unsafe { libc::madvise(addr, len, libc::MADV_DONTNEED) } != 0 {
+                        zero();
                     }
+                } else if self.xp.is_some() {
+                    // a peer's anonymous memory through xpmem: only its owner can drop pages
+                    zero();
+                // SAFETY: as above; `MADV_REMOVE` punches the unused range out of the shared tmpfs file.
+                } else if unsafe { libc::madvise(addr, len, libc::MADV_REMOVE) } != 0 {
+                    zero();
                 }
             }
             self.lock().free(off, len);
@@ -1004,13 +1029,16 @@ impl Drop for ShmemHeap {
             //     or may still be touching;
             //  4. on timeout (a peer is stuck or died) skip remove/munmap and leave the cleanup to
             //     process exit, which the module handles (release of the tgid's segs/aps/attaches).
-            unsafe {
-                use lamellar_xpmem_sys::*;
-                for &(pe, apid) in &xp.peers {
-                    xpmem_detach(self.region_base(pe) as *mut _);
-                    xpmem_release(apid);
-                }
-                let hdr = &*self.ctl;
+            use lamellar_xpmem_sys::*;
+            for &(pe, apid) in &xp.peers {
+                // SAFETY: `peers` holds exactly the attachments made at `region_base(pe)` and their permits; each is
+                // detached and released once, here, and nothing in this process uses the heap any more.
+                unsafe { xpmem_detach(self.region_base(pe) as *mut _) };
+                // SAFETY: as above.
+                unsafe { xpmem_release(apid) };
+            }
+            {
+                let hdr = self.hdr();
                 hdr.xp_detached.fetch_add(1, Ordering::AcqRel);
                 let start = Instant::now();
                 let mut all = false;
@@ -1023,10 +1051,12 @@ impl Drop for ShmemHeap {
                 }
                 if all {
                     if xp.segid != -1 {
-                        xpmem_remove(xp.segid);
+                        // SAFETY: our own segment, and every PE has announced it detached (waited for above).
+                        unsafe { xpmem_remove(xp.segid) };
                     }
                     if self.base != 0 {
-                        libc::munmap(self.base as *mut libc::c_void, self.window_len);
+                        // SAFETY: the window this heap reserved and mapped; nothing references it any more.
+                        unsafe { libc::munmap(self.base as *mut libc::c_void, self.window_len) };
                     }
                 } else {
                     eprintln!(
@@ -1034,16 +1064,18 @@ impl Drop for ShmemHeap {
                         self.my_pe
                     );
                 }
-                libc::munmap(self.ctl.cast::<libc::c_void>(), self.ctl_len);
             }
+            // SAFETY: the control segment this heap mapped; `hdr` above is out of scope and nothing else refers to it.
+            unsafe { libc::munmap(self.ctl.cast::<libc::c_void>(), self.ctl_len) };
             return;
         }
-        unsafe {
-            if self.base != 0 {
-                libc::munmap(self.base as *mut libc::c_void, self.window_len);
-            }
-            libc::munmap(self.ctl.cast::<libc::c_void>(), self.ctl_len);
+        if self.base != 0 {
+            // SAFETY: the window this heap reserved and mapped; every allocation holds an `Arc` to the heap, so none
+            // is alive when it drops.
+            unsafe { libc::munmap(self.base as *mut libc::c_void, self.window_len) };
         }
+        // SAFETY: the control segment this heap mapped; nothing refers to it any more.
+        unsafe { libc::munmap(self.ctl.cast::<libc::c_void>(), self.ctl_len) };
     }
 }
 

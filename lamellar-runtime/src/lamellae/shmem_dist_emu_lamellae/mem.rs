@@ -54,14 +54,19 @@ impl CommMem for ShmemDistEmuComm {
     /// shared memory in place and every PE maps every peer's copy). Needs the opt-in `LAMELLAR_SHMEM_EXTERNAL=1`,
     /// because it remaps the caller's memory.
     fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<CommAlloc> {
-        let inner_alloc = crate::lamellae::shmem_lamellae::external::register_with(
-            &|| unsafe { self.allocator.barrier() },
-            self.my_pe,
-            self.num_pes,
-            self.allocator.job_id(),
-            ptr,
-            len,
-        )?;
+        // SAFETY: every PE enters this collective registration, so each reaches the barrier the same number of times.
+        let barrier = || unsafe { self.allocator.barrier() };
+        // SAFETY: as in the shmem `register_external`: the caller is `MemoryRegion::try_new_external` (BE-EXT1).
+        let inner_alloc = unsafe {
+            crate::lamellae::shmem_lamellae::external::register_with(
+                &barrier,
+                self.my_pe,
+                self.num_pes,
+                self.allocator.job_id(),
+                ptr,
+                len,
+            )
+        }?;
         Ok(CommAlloc {
             inner_alloc: Arc::new(CommAllocInner::ShmemExternAlloc(inner_alloc)),
         })

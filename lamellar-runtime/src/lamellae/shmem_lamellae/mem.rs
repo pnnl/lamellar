@@ -29,11 +29,14 @@ impl CommMem for ShmemComm {
         let inner_alloc = match alloc_type {
             AllocationType::Sub(pes) => {
                 if pes.contains(&self.my_pe) {
+                    // SAFETY: `CommMem::alloc` is collective: every PE of `pes` makes the same call in the same order
+                    // (the team-level allocators are collective), and this PE is in `pes` (checked).
                     unsafe { self.allocator.alloc(size, align, &pes) }
                 } else {
                     return Err(AllocError::IdError(self.my_pe));
                 }
             }
+            // SAFETY: as above, over every PE.
             AllocationType::Global => unsafe {
                 self.allocator
                     .alloc(size, align, &(0..self.num_pes).collect::<Vec<_>>())
@@ -49,7 +52,10 @@ impl CommMem for ShmemComm {
     }
 
     fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<CommAlloc> {
-        let inner_alloc = self.allocator.register_external(ptr, len)?;
+        // SAFETY: `CommMem::register_external` is a safe trait fn; its one caller, `MemoryRegion::try_new_external`, is
+        // an `unsafe fn` whose contract gives an owned range that stays mapped. The third requirement (no other thread
+        // touches the range during the call) is not yet stated by the public contract: BE-EXT1.
+        let inner_alloc = unsafe { self.allocator.register_external(ptr, len) }?;
         Ok(CommAlloc {
             inner_alloc: Arc::new(CommAllocInner::ShmemExternAlloc(inner_alloc)),
         })
@@ -266,9 +272,8 @@ impl ShmemComm {
                             size,
                         )?;
                         if zero {
-                            unsafe {
-                                alloc.zeroize_bytes();
-                            }
+                            // SAFETY: `alloc` is the rt block just carved out for this call; nothing else refers to it.
+                            unsafe { alloc.zeroize_bytes() };
                         }
 
                         return Ok(CommAlloc {

@@ -78,6 +78,8 @@ impl ShmemComm {
             rt_len < region_len,
             "LAMELLAR_HEAP_SIZE ({total_mem} bytes) does not fit in the shmem region ({region_len} bytes), increase LAMELLAR_SHMEM_REGION"
         );
+        // SAFETY: every PE builds its `ShmemComm` at the same point of init, so they all make this allocation, first,
+        // with the same arguments.
         let rt_fabric = unsafe {
             allocator.alloc(
                 rt_len,
@@ -160,6 +162,7 @@ impl CommProgress for ShmemComm {
     fn wait_all(&self) {}
     //#[tracing::instrument(skip_all, level = "debug")]
     fn barrier(&self) {
+        // SAFETY: `CommProgress::barrier` is collective: every PE calls it the same number of times.
         unsafe { self.allocator.barrier() };
     }
 }

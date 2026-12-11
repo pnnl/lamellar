@@ -56,6 +56,8 @@ struct ExternInner {
 impl Drop for ExternInner {
     fn drop(&mut self) {
         for &(addr, len) in &self.peer_maps {
+            // SAFETY: a peer file mapping `register_with` created at `addr` and nothing else uses: every view of this
+            // allocation holds the `Arc` being dropped.
             unsafe { libc::munmap(addr as *mut libc::c_void, len) };
         }
     }
@@ -66,7 +68,10 @@ pub(crate) struct ShmemExternAlloc {
     inner: Arc<ExternInner>,
 }
 
+// SAFETY: `ExternInner` is addresses and lengths of mappings shared by every PE (process); data access goes through
+// the RDMA/atomic paths, whose unsafe callers exclude conflicting access, and the mappings are only removed in `Drop`.
 unsafe impl Send for ShmemExternAlloc {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for ShmemExternAlloc {}
 
 impl std::fmt::Debug for ShmemExternAlloc {
@@ -120,6 +125,7 @@ impl ShmemExternAlloc {
 }
 
 fn page_size() -> usize {
+    // SAFETY: `sysconf` only reads a configuration value.
     unsafe { libc::sysconf(libc::_SC_PAGESIZE) as usize }
 }
 
@@ -162,7 +168,12 @@ fn covered_until(maps: &[(usize, usize)], addr: usize) -> Option<usize> {
 
 /// Collectively make `len` bytes at `ptr` reachable by every PE (see the module docs). Every PE must call this, in the
 /// same order relative to other collective allocations. `ptr` may differ between PEs.
-pub(super) fn register(
+///
+/// # Safety
+/// `len` bytes at `ptr` must be memory this process owns, stay mapped while the returned allocation (and any copy on a
+/// peer) is alive, and not be accessed by any other thread of this process during the call: the range is copied into
+/// a shared file and the file mapped over it, so a concurrent write would race with the copy and be lost.
+pub(super) unsafe fn register(
     heap: &ShmemHeap,
     my_pe: usize,
     num_pes: usize,
@@ -170,13 +181,19 @@ pub(super) fn register(
     ptr: *mut u8,
     len: usize,
 ) -> AllocResult<ShmemExternAlloc> {
-    register_with(&|| heap.barrier(), my_pe, num_pes, job_id, ptr, len)
+    // SAFETY: the caller's contract is `register_with`'s.
+    unsafe { register_with(&|| heap.barrier(), my_pe, num_pes, job_id, ptr, len) }
 }
 
 /// Same as `register`, with the barrier over all PEs supplied by the caller. The original `shmem` lamellae use this: all
 /// the registration needs from its backend is a barrier, shared-memory files, and the fact that every PE is a process on
 /// this node. (The allocation it returns is the same type, so the RMA/atomic dispatch is shared.)
-pub(crate) fn register_with(
+///
+/// # Safety
+/// `len` bytes at `ptr` must be memory this process owns, stay mapped while the returned allocation (and any copy on a
+/// peer) is alive, and not be accessed by any other thread of this process during the call: the range is copied into
+/// a shared file and the file mapped over it, so a concurrent write would race with the copy and be lost.
+pub(crate) unsafe fn register_with(
     barrier: &dyn Fn(),
     my_pe: usize,
     num_pes: usize,
@@ -223,6 +240,7 @@ pub(crate) fn register_with(
     let my_name = name(my_pe);
     let rw = libc::PROT_READ | libc::PROT_WRITE;
 
+    // SAFETY: `my_name` is a NUL-terminated `CString` that outlives the call.
     let fd = unsafe {
         libc::shm_open(
             my_name.as_ptr(),
@@ -233,52 +251,64 @@ pub(crate) fn register_with(
     if fd < 0 {
         fatal("shm_open");
     }
+    // SAFETY: `fd` is the descriptor `shm_open` just returned (checked).
     if unsafe { libc::ftruncate(fd, map_len as libc::off_t) } != 0 {
         fatal("ftruncate");
     }
+    // SAFETY: a fresh mapping at an address the kernel picks, of the file just sized to `map_len`.
     let staging = unsafe { libc::mmap(std::ptr::null_mut(), map_len, rw, libc::MAP_SHARED, fd, 0) };
     if staging == libc::MAP_FAILED {
         fatal("mmap (staging)");
     }
     // Copy the live range into the shared file and map the file over it. Only locals are touched in between, because
     // anything written to the range after the copy would be lost.
-    unsafe {
-        // The file is fresh (all zero), so all-zero pages need not be copied. This keeps a large, mostly untouched range
-        // (for example a symmetric heap mapped anonymously) sparse instead of filling tmpfs with zeros. Only locals here.
-        let mut off = 0usize;
-        while off < map_len {
-            let src = (start + off) as *const u64;
-            let mut nonzero = false;
-            let mut i = 0usize;
-            while i < page / 8 {
-                if *src.add(i) != 0 {
-                    nonzero = true;
-                    break;
-                }
-                i += 1;
+    // The file is fresh (all zero), so all-zero pages need not be copied. This keeps a large, mostly untouched range
+    // (for example a symmetric heap mapped anonymously) sparse instead of filling tmpfs with zeros. Only locals here.
+    let mut off = 0usize;
+    while off < map_len {
+        let src = (start + off) as *const u64;
+        let mut nonzero = false;
+        let mut i = 0usize;
+        while i < page / 8 {
+            // SAFETY: `i < page / 8`, so this stays inside the current page of the range.
+            let w = unsafe { src.add(i) };
+            // SAFETY: `[start, start + map_len)` is private writable memory of this process (checked above),
+            // page-aligned, so every word of each page is readable; the caller guarantees no other thread writes it.
+            if unsafe { w.read() } != 0 {
+                nonzero = true;
+                break;
             }
-            if nonzero {
+            i += 1;
+        }
+        if nonzero {
+            // SAFETY: one page of the range (as above) into the same offset of the `map_len`-byte staging mapping.
+            unsafe {
                 std::ptr::copy_nonoverlapping(
                     src.cast::<u8>(),
                     (staging as usize + off) as *mut u8,
                     page,
-                );
-            }
-            off += page;
+                )
+            };
         }
-        let r = libc::mmap(
+        off += page;
+    }
+    // SAFETY: replaces exactly the checked range with the file now holding its contents; the caller owns the range
+    // and nothing else uses it during the call, so no live reference sees the switch.
+    let r = unsafe {
+        libc::mmap(
             start as *mut libc::c_void,
             map_len,
             rw,
             libc::MAP_SHARED | libc::MAP_FIXED,
             fd,
             0,
-        );
-        if r == libc::MAP_FAILED {
-            fatal("mmap over the external range (the original mapping is gone)");
-        }
-        libc::munmap(staging, map_len);
+        )
+    };
+    if r == libc::MAP_FAILED {
+        fatal("mmap over the external range (the original mapping is gone)");
     }
+    // SAFETY: the staging mapping created above, no longer used.
+    unsafe { libc::munmap(staging, map_len) };
 
     barrier(); // every PE has created, filled and remapped its file
 
@@ -286,24 +316,27 @@ pub(crate) fn register_with(
     let mut peer_maps = Vec::with_capacity(num_pes.saturating_sub(1));
     peer_base[my_pe] = start;
     for pe in (0..num_pes).filter(|pe| *pe != my_pe) {
+        // SAFETY: the temporary `CString` is NUL-terminated and lives for the call.
         let pfd = unsafe { libc::shm_open(name(pe).as_ptr(), libc::O_RDWR, 0) };
         if pfd < 0 {
             fatal("shm_open (peer)");
         }
+        // SAFETY: a fresh mapping at a kernel-chosen address of the peer's `map_len`-byte file.
         let m = unsafe { libc::mmap(std::ptr::null_mut(), map_len, rw, libc::MAP_SHARED, pfd, 0) };
         if m == libc::MAP_FAILED {
             fatal("mmap (peer)");
         }
+        // SAFETY: `pfd` is the descriptor opened above; the mapping stays valid after closing it.
         unsafe { libc::close(pfd) };
         peer_base[pe] = m as usize;
         peer_maps.push((m as usize, map_len));
     }
 
     barrier(); // every PE has mapped every other: the names can go
-    unsafe {
-        libc::shm_unlink(my_name.as_ptr());
-        libc::close(fd);
-    }
+    // SAFETY: `my_name` is a NUL-terminated `CString` that outlives the call.
+    unsafe { libc::shm_unlink(my_name.as_ptr()) };
+    // SAFETY: `fd` is our file's descriptor; the mapping over the range stays valid after closing it.
+    unsafe { libc::close(fd) };
 
     Ok(ShmemExternAlloc {
         inner: Arc::new(ExternInner {
