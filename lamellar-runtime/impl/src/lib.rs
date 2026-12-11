@@ -274,7 +274,7 @@ fn parse_am_inner(
                                 format!(
                                     "am specified in attribute {} does not match return type {}",
                                     return_am,
-                                    output.to_token_stream().to_string()
+                                    output.to_token_stream()
                                 ),
                             );
                             err.combine(syn::Error::new(
@@ -282,7 +282,7 @@ fn parse_am_inner(
                                 format!(
                                     "am specified in attribute {} does not match return type {}",
                                     return_am,
-                                    output.to_token_stream().to_string()
+                                    output.to_token_stream()
                                 ),
                             ));
                             return Err(err);
