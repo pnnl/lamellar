@@ -29,20 +29,22 @@ impl CommMem for ShmemDistEmuComm {
         let inner_alloc = match alloc_type {
             AllocationType::Sub(pes) => {
                 if pes.contains(&self.my_pe) {
+                    // SAFETY: `CommMem::alloc` is collective: every PE of `pes` makes the same call in the same order
+                    // (the team-level allocators are collective), and this PE is in `pes` (checked).
                     unsafe { self.allocator.alloc(size, align, &pes) }
                 } else {
                     return Err(AllocError::IdError(self.my_pe));
                 }
             }
+            // SAFETY: as above, over every PE.
             AllocationType::Global => unsafe {
                 self.allocator
                     .alloc(size, align, &(0..self.num_pes).collect::<Vec<_>>())
             },
             _ => panic!("unexpected allocation type {:?} in rofi_alloc", alloc_type),
         };
-        unsafe {
-            inner_alloc.zeroize_bytes();
-        }
+        // SAFETY: `inner_alloc` was just created by this call; nothing else refers to its bytes yet.
+        unsafe { inner_alloc.zeroize_bytes() };
 
         Ok(CommAlloc {
             inner_alloc: Arc::new(CommAllocInner::ShmemDistEmuAlloc(inner_alloc)),
@@ -294,9 +296,8 @@ impl ShmemDistEmuComm {
                     size,
                 )?;
                 if zero {
-                    unsafe {
-                        alloc.zeroize_bytes();
-                    }
+                    // SAFETY: `alloc` is the rt block just carved out for this call; nothing else refers to it.
+                    unsafe { alloc.zeroize_bytes() };
                 }
 
                 return Ok(CommAlloc {

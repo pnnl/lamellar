@@ -66,6 +66,8 @@ impl ShmemDistEmuComm {
         let mem_per_pe = total_mem; // / num_pes;
 
         let allocator = ShmemDistEmuAllocator::new(num_pes, my_pe, job_id);
+        // SAFETY: every PE builds its `ShmemDistEmuComm` at the same point of init, so they all make this allocation,
+        // first, with the same arguments.
         let alloc = unsafe {
             allocator.alloc(
                 mem_per_pe,
@@ -125,6 +127,7 @@ impl CommProgress for ShmemDistEmuComm {
     fn wait_all(&self) {}
     //#[tracing::instrument(skip_all, level = "debug")]
     fn barrier(&self) {
+        // SAFETY: `CommProgress::barrier` is collective: every PE calls it the same number of times.
         unsafe { self.allocator.barrier() };
     }
 }

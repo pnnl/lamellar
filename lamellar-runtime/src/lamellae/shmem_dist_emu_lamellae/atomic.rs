@@ -18,6 +18,7 @@ use super::Scheduler;
 use pin_project::{pin_project, pinned_drop};
 use std::{
     future::Future,
+    mem::MaybeUninit,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -84,7 +85,7 @@ impl<T: 'static> Future for ShmemDistEmuAtomicFuture<T> {
 pub(crate) struct ShmemDistEmuAtomicFetchFuture<T> {
     pub(super) op: AtomicOp<T>,
     pub(super) dst: CommAllocAddr,
-    pub(super) result: Box<T>,
+    pub(super) result: MaybeUninit<T>, // written by `net_atomic_fetch_op`; T: Copy so never needs dropping
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
@@ -92,26 +93,21 @@ pub(crate) struct ShmemDistEmuAtomicFetchFuture<T> {
 
 impl<T: Remote> ShmemDistEmuAtomicFetchFuture<T> {
     pub(crate) fn block(mut self) -> T {
-        net_atomic_fetch_op(
-            &self.op,
-            &self.dst,
-            std::ptr::from_mut::<T>(self.result.as_mut()),
-        );
+        net_atomic_fetch_op(&self.op, &self.dst, self.result.as_mut_ptr());
         self.spawned = true;
-        *self.result
+        // SAFETY: `net_atomic_fetch_op` writes the old value to `result` (or panics).
+        unsafe { self.result.assume_init() }
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
-        net_atomic_fetch_op(
-            &self.op,
-            &self.dst,
-            std::ptr::from_mut::<T>(self.result.as_mut()),
-        );
+        net_atomic_fetch_op(&self.op, &self.dst, self.result.as_mut_ptr());
         self.spawned = true;
+        // SAFETY: `net_atomic_fetch_op` writes the old value to `result` (or panics).
+        let result = unsafe { self.result.assume_init() };
         let counters = self.counters.clone();
         self.scheduler
             .clone()
-            .spawn_task(async move { *self.result }, counters)
+            .spawn_task(async move { result }, counters)
     }
 }
 
@@ -136,11 +132,12 @@ impl<T: Remote> Future for ShmemDistEmuAtomicFetchFuture<T> {
     type Output = T;
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            let res_ptr = std::ptr::from_mut::<T>(self.result.as_mut());
+            let res_ptr = self.result.as_mut_ptr();
             net_atomic_fetch_op(&self.op, &self.dst, res_ptr);
             *self.as_mut().project().spawned = true;
         }
-        Poll::Ready(*self.result)
+        // SAFETY: `result` was written by `net_atomic_fetch_op`: just now, or by the call that set `spawned`.
+        Poll::Ready(unsafe { self.result.assume_init() })
     }
 }
 
@@ -309,7 +306,7 @@ impl CommAllocAtomic for ShmemDistEmuAlloc {
         ShmemDistEmuAtomicFetchFuture {
             op,
             dst: CommAllocAddr(remote_dst_addr),
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: MaybeUninit::uninit(),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -327,9 +324,10 @@ impl CommAllocAtomic for ShmemDistEmuAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.pe_base_offset(pe);
         let remote_dst_addr = remote_dst_base + offset;
-        let mut result: T = unsafe { std::mem::zeroed() };
-        net_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr), &raw mut result);
-        result
+        let mut result = MaybeUninit::<T>::uninit();
+        net_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr), result.as_mut_ptr());
+        // SAFETY: `net_atomic_fetch_op` writes the old value to `result` (or panics).
+        unsafe { result.assume_init() }
     }
     fn atomic_compare_exchange<T: Remote + PartialEq>(
         &self,
@@ -460,7 +458,7 @@ impl CommAllocAtomic for OneSidedShmemDistEmuAlloc {
         ShmemDistEmuAtomicFetchFuture {
             op,
             dst: CommAllocAddr(remote_dst_addr),
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: MaybeUninit::uninit(),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -483,9 +481,10 @@ impl CommAllocAtomic for OneSidedShmemDistEmuAlloc {
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_dst_base = self.start();
         let remote_dst_addr = remote_dst_base + offset;
-        let mut result: T = unsafe { std::mem::zeroed() };
-        net_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr), &raw mut result);
-        result
+        let mut result = MaybeUninit::<T>::uninit();
+        net_atomic_fetch_op(&op, &CommAllocAddr(remote_dst_addr), result.as_mut_ptr());
+        // SAFETY: `net_atomic_fetch_op` writes the old value to `result` (or panics).
+        unsafe { result.assume_init() }
     }
     fn atomic_compare_exchange<T: Remote + PartialEq>(
         &self,
