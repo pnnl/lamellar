@@ -53,8 +53,23 @@ pub(crate) struct ShmemSegment {
     len: usize,
 }
 
+// SAFETY: `base_addr` addresses a mapping owned by `backing` that lives as long as the segment; nothing is tied to the
+// creating thread. Accesses through the pointer are the users' (unsafe) business; the only state touched through
+// `&ShmemSegment` is the `released` flag, an atomic.
 unsafe impl Send for ShmemSegment {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for ShmemSegment {}
+
+/// The segment's header word (the first `usize` of the mapping), through which the creator tells the attachers that
+/// the segment is initialised. Every process maps the segment at a page boundary, so the word is aligned.
+///
+/// # Safety
+/// `map` must be the start of a live mapping of at least `size_of::<usize>()` bytes that stays mapped while the
+/// returned reference is used; every process accesses the word only through this function.
+unsafe fn header_word<'a>(map: *mut u8) -> &'a std::sync::atomic::AtomicUsize {
+    // SAFETY: per the caller, `map` is a live page-aligned mapping of at least a usize, only accessed atomically.
+    unsafe { std::sync::atomic::AtomicUsize::from_ptr(map.cast::<usize>()) }
+}
 
 impl ShmemSegment {
     pub(crate) fn base_ptr(&self) -> *mut u8 {
@@ -71,9 +86,8 @@ impl ShmemSegment {
     pub(crate) fn unlink_name(&self) {
         if let Backing::Posix(shm) = &self.backing {
             if let Ok(name) = std::ffi::CString::new(shm.get_os_id()) {
-                unsafe {
-                    libc::shm_unlink(name.as_ptr());
-                }
+                // SAFETY: `name` is a live NUL-terminated string; a missing name only yields an ignored error.
+                unsafe { libc::shm_unlink(name.as_ptr()) };
             }
         }
     }
@@ -90,10 +104,11 @@ impl ShmemSegment {
         } = &self.backing
         {
             if !released.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                unsafe {
-                    lamellar_xpmem_sys::xpmem_detach(*att);
-                    lamellar_xpmem_sys::xpmem_release(*apid);
-                }
+                // SAFETY: `att` is this peer's attachment and the `released` swap makes this the only detach of it;
+                // the segment is not accessed afterwards (the caller's contract for `release_peer`, or drop).
+                unsafe { lamellar_xpmem_sys::xpmem_detach(*att) };
+                // SAFETY: `apid` came from `xpmem_get` and is released exactly once, after its last attachment.
+                unsafe { lamellar_xpmem_sys::xpmem_release(*apid) };
             }
         }
     }
@@ -110,12 +125,12 @@ impl Drop for Backing {
             } => {
                 // stop exporting, then free the pages (the UCX registration of this range was already dropped: `mem`
                 // is declared before the segments in UcxAlloc)
-                unsafe {
-                    if *segid != -1 {
-                        lamellar_xpmem_sys::xpmem_remove(*segid);
-                    }
-                    libc::munmap((*map).cast::<libc::c_void>(), *map_len);
+                if *segid != -1 {
+                    // SAFETY: `segid` is this owner's export, removed once (the backing is dropped once).
+                    unsafe { lamellar_xpmem_sys::xpmem_remove(*segid) };
                 }
+                // SAFETY: `map`/`map_len` are the mapping `create_xpmem_segment` made; nothing uses it after drop.
+                unsafe { libc::munmap((*map).cast::<libc::c_void>(), *map_len) };
             }
             Backing::XpmemPeer {
                 att,
@@ -123,10 +138,10 @@ impl Drop for Backing {
                 released,
             } => {
                 if !released.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                    unsafe {
-                        lamellar_xpmem_sys::xpmem_detach(*att);
-                        lamellar_xpmem_sys::xpmem_release(*apid);
-                    }
+                    // SAFETY: as in `release_peer`: the swap makes this the only detach and release.
+                    unsafe { lamellar_xpmem_sys::xpmem_detach(*att) };
+                    // SAFETY: as above.
+                    unsafe { lamellar_xpmem_sys::xpmem_release(*apid) };
                 }
             }
             _ => {}
@@ -138,11 +153,11 @@ impl Drop for Backing {
             side,
         } = self
         {
-            unsafe {
-                libc::munmap((*map).cast::<libc::c_void>(), *map_len);
-                if let Some(fd) = fd.take() {
-                    libc::close(fd);
-                }
+            // SAFETY: `map`/`map_len` are the mapping `attach_memfd` made; nothing uses it after drop.
+            unsafe { libc::munmap((*map).cast::<libc::c_void>(), *map_len) };
+            if let Some(fd) = fd.take() {
+                // SAFETY: the owner's descriptor, closed once (`take`).
+                unsafe { libc::close(fd) };
             }
             if let Some(side) = side.take() {
                 let _ = std::fs::remove_file(side);
@@ -171,10 +186,11 @@ pub(crate) fn set_pes_on_node(n: usize) {
 /// Capacity of the `/dev/shm` tmpfs in bytes (0 when it cannot be read).
 fn dev_shm_capacity() -> usize {
     static CAP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
-    *CAP.get_or_init(|| unsafe {
-        let mut st: libc::statvfs = std::mem::zeroed();
-        let path = b"/dev/shm\0";
-        if libc::statvfs(path.as_ptr().cast::<libc::c_char>(), &raw mut st) == 0 {
+    *CAP.get_or_init(|| {
+        // SAFETY: an all-zero bit pattern is a valid value for the plain-data C struct `libc::statvfs`.
+        let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: the path is a NUL-terminated literal and `st` a valid, exclusively borrowed `statvfs`.
+        if unsafe { libc::statvfs(c"/dev/shm".as_ptr(), &raw mut st) } == 0 {
             (st.f_blocks as usize).saturating_mul(st.f_frsize as usize)
         } else {
             0
@@ -198,6 +214,7 @@ fn xpmem_usable() -> bool {
         .write(true)
         .open("/dev/xpmem")
         .is_ok()
+        // SAFETY: `xpmem_version` takes no arguments and reports failure as a negative value.
         && unsafe { lamellar_xpmem_sys::xpmem_version() } >= 0
 }
 
@@ -276,6 +293,7 @@ pub(crate) const NO_TOKEN: u64 = 0;
 pub(crate) fn create_xpmem_segment(size: usize) -> (ShmemSegment, u64) {
     use lamellar_xpmem_sys::*;
     const HUGE: usize = 2 << 20;
+    // SAFETY: `sysconf` takes a plain integer name and cannot fail for `_SC_PAGESIZE`.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
     let len = size.max(1).div_ceil(page) * page;
     let huge = size >= HUGE;
@@ -284,6 +302,7 @@ pub(crate) fn create_xpmem_segment(size: usize) -> (ShmemSegment, u64) {
     } else {
         (len, 0)
     };
+    // SAFETY: an anonymous private mapping at a kernel-chosen address; the result is checked below.
     let raw = unsafe {
         libc::mmap(
             std::ptr::null_mut(),
@@ -302,21 +321,23 @@ pub(crate) fn create_xpmem_segment(size: usize) -> (ShmemSegment, u64) {
     }
     let map = if huge {
         let start = (raw as usize).div_ceil(HUGE) * HUGE;
-        unsafe {
-            // trim the alignment slack on both sides
-            if start > raw as usize {
-                libc::munmap(raw, start - raw as usize);
-            }
-            let tail = raw as usize + len + align - (start + len);
-            if tail > 0 {
-                libc::munmap((start + len) as *mut libc::c_void, tail);
-            }
-            libc::madvise(start as *mut libc::c_void, len, libc::MADV_HUGEPAGE);
+        // trim the alignment slack on both sides
+        if start > raw as usize {
+            // SAFETY: `raw..start` is the head of the mapping just made, outside the kept `start..start + len`.
+            unsafe { libc::munmap(raw, start - raw as usize) };
         }
+        let tail = raw as usize + len + align - (start + len);
+        if tail > 0 {
+            // SAFETY: the tail after `start + len` is the rest of that mapping, also outside the kept range.
+            unsafe { libc::munmap((start + len) as *mut libc::c_void, tail) };
+        }
+        // SAFETY: `start..start + len` is mapped (kept above); `madvise` is only a hint.
+        unsafe { libc::madvise(start as *mut libc::c_void, len, libc::MADV_HUGEPAGE) };
         start as *mut u8
     } else {
         raw.cast::<u8>()
     };
+    // SAFETY: `map..map + len` is this process's mapping, exported for the life of the backing (removed on drop).
     let segid = unsafe {
         xpmem_make(
             map.cast(),
@@ -376,38 +397,42 @@ fn try_attach_xpmem(token: u64, size: usize) -> Result<ShmemSegment, String> {
         return Err("owner could not xpmem_make its segment".to_string());
     }
     let segid = token as i64;
+    // SAFETY: `sysconf` takes a plain integer name and cannot fail for `_SC_PAGESIZE`.
     let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as usize;
     let mut len = size.max(1).div_ceil(page) * page;
     if size >= HUGE {
         len = len.div_ceil(HUGE) * HUGE; // the owner rounds its mapping up to 2 MiB
     }
     let err = || std::io::Error::last_os_error().to_string();
-    unsafe {
-        let apid = xpmem_get(
+    // SAFETY: plain integer arguments; the result is checked.
+    let apid = unsafe {
+        xpmem_get(
             segid,
             XPMEM_RDWR as i32,
             XPMEM_PERMIT_MODE as i32,
             std::ptr::null_mut(),
-        );
-        if apid == -1 {
-            return Err(format!("xpmem_get: {}", err()));
-        }
-        let att = xpmem_attach(xpmem_addr { apid, offset: 0 }, len, std::ptr::null_mut());
-        if att as isize == -1 {
-            let e = err();
-            xpmem_release(apid);
-            return Err(format!("xpmem_attach: {e}"));
-        }
-        Ok(ShmemSegment {
-            base_addr: att.cast::<u8>(),
-            backing: Backing::XpmemPeer {
-                att,
-                apid,
-                released: Default::default(),
-            },
-            len: size,
-        })
+        )
+    };
+    if apid == -1 {
+        return Err(format!("xpmem_get: {}", err()));
     }
+    // SAFETY: `apid` is a live access permit; the kernel picks the address; the result is checked.
+    let att = unsafe { xpmem_attach(xpmem_addr { apid, offset: 0 }, len, std::ptr::null_mut()) };
+    if att as isize == -1 {
+        let e = err();
+        // SAFETY: `apid` has no attachment and is not used again.
+        unsafe { xpmem_release(apid) };
+        return Err(format!("xpmem_attach: {e}"));
+    }
+    Ok(ShmemSegment {
+        base_addr: att.cast::<u8>(),
+        backing: Backing::XpmemPeer {
+            att,
+            apid,
+            released: Default::default(),
+        },
+        len: size,
+    })
 }
 
 /// A memfd segment regardless of the backing choice: its attachers close the descriptor right after mapping (a posix
@@ -448,6 +473,7 @@ fn attach_memfd(
     let key = format!("lamellar_{}_{}_{}", job_id, total, id);
     let side = PathBuf::from(format!("/dev/shm/{key}.memfd"));
     let map_fd = |fd: i32| -> *mut u8 {
+        // SAFETY: a shared mapping of `total` bytes of the open memfd `fd` at a kernel-chosen address; checked below.
         let p = unsafe {
             libc::mmap(
                 std::ptr::null_mut(),
@@ -469,6 +495,7 @@ fn attach_memfd(
 
     let (map, fd, side_owned) = if create {
         let cname = std::ffi::CString::new(key.clone()).unwrap();
+        // SAFETY: `cname` is a live NUL-terminated string; the result is checked.
         let fd = unsafe { libc::memfd_create(cname.as_ptr(), libc::MFD_CLOEXEC) };
         if fd < 0 {
             panic!(
@@ -476,6 +503,7 @@ fn attach_memfd(
                 std::io::Error::last_os_error()
             );
         }
+        // SAFETY: `fd` is the memfd just created.
         if unsafe { libc::ftruncate(fd, total as libc::off_t) } != 0 {
             panic!(
                 "ftruncate of memfd {key} to {total} bytes failed: {}",
@@ -483,9 +511,8 @@ fn attach_memfd(
             );
         }
         let map = map_fd(fd);
-        unsafe {
-            *map.cast::<usize>() = header;
-        }
+        // SAFETY: `map` is the start of the `total`-byte mapping just made, kept by the backing.
+        unsafe { header_word(map) }.store(header, std::sync::atomic::Ordering::Release);
         // publish only after the header is in place; write then rename so that readers never see a partial file
         let tmp = PathBuf::from(format!("{}.tmp", side.display()));
         std::fs::write(&tmp, format!("{} {}\n", std::process::id(), fd))
@@ -522,9 +549,12 @@ fn attach_memfd(
         (map, None, None) // `file` is closed here; the mapping keeps the memory alive
     };
 
-    while unsafe { std::ptr::read_volatile(map as *const usize) } != header {
+    // SAFETY: `map` is the start of the `total`-byte mapping, kept by the backing below.
+    let word = unsafe { header_word(map) };
+    while word.load(std::sync::atomic::Ordering::Acquire) != header {
         std::thread::yield_now();
     }
+    // SAFETY: `size_of::<usize>() + padding <= total`, so this stays inside the mapping.
     let base_addr = unsafe { map.add(std::mem::size_of::<usize>() + padding) };
     ShmemSegment {
         base_addr,
@@ -622,9 +652,10 @@ fn attach_posix(
             .create()
         {
             Ok(m) => {
-                unsafe {
-                    *m.as_ptr().cast::<usize>() = header;
-                }
+                // SAFETY: `m` maps `shmem_size >= size_of::<usize>()` bytes at a page boundary and lives in the
+                // returned segment.
+                unsafe { header_word(m.as_ptr()) }
+                    .store(header, std::sync::atomic::Ordering::Release);
                 m
             }
             Err(ShmemError::LinkExists) | Err(ShmemError::MappingIdExists) => panic!(
@@ -679,10 +710,13 @@ fn attach_posix(
         }
     };
 
-    while unsafe { *shmem.as_ptr().cast_const().cast::<usize>() } != header {
+    // SAFETY: `shmem` maps `shmem_size` bytes at a page boundary and moves into the returned segment.
+    let word = unsafe { header_word(shmem.as_ptr()) };
+    while word.load(std::sync::atomic::Ordering::Acquire) != header {
         std::thread::yield_now();
     }
 
+    // SAFETY: `size_of::<usize>() + padding <= shmem_size`, so this stays inside the mapping.
     let base_addr = unsafe { shmem.as_ptr().add(std::mem::size_of::<usize>() + padding) };
 
     ShmemSegment {
