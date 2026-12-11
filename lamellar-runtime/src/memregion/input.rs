@@ -149,9 +149,18 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
 
     pub(crate) fn as_slice(&self) -> &[T] {
         match self {
-            MemregionRdmaInputInner::LamellarMemRegion(m) => unsafe { m.as_slice() },
-            MemregionRdmaInputInner::SharedMemRegion(m) => unsafe { m.as_slice() },
-            MemregionRdmaInputInner::LocalMemRegion(m) => unsafe { m.as_slice() },
+            MemregionRdmaInputInner::LamellarMemRegion(m) => {
+                // SAFETY: memregion memory is only written through unsafe APIs (`put*`, `as_mut_slice`, `as_mut_ptr`) whose contracts forbid any other local or RDMA reference while they write; reading it as a transfer source is such a reference, so no write overlaps this borrow.
+                unsafe { m.as_slice() }
+            }
+            MemregionRdmaInputInner::SharedMemRegion(m) => {
+                // SAFETY: memregion memory is only written through unsafe APIs (`put*`, `as_mut_slice`, `as_mut_ptr`) whose contracts forbid any other local or RDMA reference while they write; reading it as a transfer source is such a reference, so no write overlaps this borrow.
+                unsafe { m.as_slice() }
+            }
+            MemregionRdmaInputInner::LocalMemRegion(m) => {
+                // SAFETY: memregion memory is only written through unsafe APIs (`put*`, `as_mut_slice`, `as_mut_ptr`) whose contracts forbid any other local or RDMA reference while they write; reading it as a transfer source is such a reference, so no write overlaps this borrow.
+                unsafe { m.as_slice() }
+            }
             MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => {
                 s.as_slice()
             }
@@ -181,18 +190,33 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
         let byte_len = self.len() * std::mem::size_of::<T>();
         let mut bytes = Vec::with_capacity(byte_len);
+        // SAFETY: `as_ptr` points at `len()` readable elements (see `as_slice`), the new Vec has capacity
+        // `byte_len`, and a fresh Vec cannot overlap the source.
         unsafe {
-            std::ptr::copy_nonoverlapping(self.as_ptr().cast::<u8>(), bytes.as_mut_ptr(), byte_len);
-            bytes.set_len(byte_len);
-        }
+            std::ptr::copy_nonoverlapping(self.as_ptr().cast::<u8>(), bytes.as_mut_ptr(), byte_len)
+        };
+        // SAFETY: the copy above initialised exactly `byte_len` bytes.
+        unsafe { bytes.set_len(byte_len) };
         bytes
     }
 
     pub(crate) fn as_ptr(&self) -> *const T {
         match self {
-            MemregionRdmaInputInner::LamellarMemRegion(m) => unsafe { m.as_ptr().unwrap() },
-            MemregionRdmaInputInner::SharedMemRegion(m) => unsafe { m.as_ptr().unwrap() },
-            MemregionRdmaInputInner::LocalMemRegion(m) => unsafe { m.as_ptr().unwrap() },
+            MemregionRdmaInputInner::LamellarMemRegion(m) => {
+                // SAFETY: only the address is taken here; reads through it are covered by the `as_slice`
+                // argument above.
+                unsafe { m.as_ptr() }.unwrap()
+            }
+            MemregionRdmaInputInner::SharedMemRegion(m) => {
+                // SAFETY: only the address is taken here; reads through it are covered by the `as_slice`
+                // argument above.
+                unsafe { m.as_ptr() }.unwrap()
+            }
+            MemregionRdmaInputInner::LocalMemRegion(m) => {
+                // SAFETY: only the address is taken here; reads through it are covered by the `as_slice`
+                // argument above.
+                unsafe { m.as_ptr() }.unwrap()
+            }
             MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => {
                 s.as_ptr()
             }
@@ -204,17 +228,20 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
     pub(crate) fn contains(&self, addr: &usize) -> bool {
         match self {
             MemregionRdmaInputInner::LamellarMemRegion(m) => {
-                let start = unsafe { m.as_ptr().unwrap() as usize };
+                // SAFETY: only the address is used, nothing is read through it.
+                let start = unsafe { m.as_ptr() }.unwrap() as usize;
                 let end = start + m.len() * std::mem::size_of::<T>();
                 (*addr >= start) && (*addr < end)
             }
             MemregionRdmaInputInner::SharedMemRegion(m) => {
-                let start = unsafe { m.as_ptr().unwrap() as usize };
+                // SAFETY: only the address is used, nothing is read through it.
+                let start = unsafe { m.as_ptr() }.unwrap() as usize;
                 let end = start + m.len() * std::mem::size_of::<T>();
                 (*addr >= start) && (*addr < end)
             }
             MemregionRdmaInputInner::LocalMemRegion(m) => {
-                let start = unsafe { m.as_ptr().unwrap() as usize };
+                // SAFETY: only the address is used, nothing is read through it.
+                let start = unsafe { m.as_ptr() }.unwrap() as usize;
                 let end = start + m.len() * std::mem::size_of::<T>();
                 (*addr >= start) && (*addr < end)
             }
@@ -369,34 +396,35 @@ impl<T: Remote> TeamFrom<MemregionRdmaInputInner<T>> for LamellarMemoryRegion<T>
             MemregionRdmaInputInner::SharedMemRegion(mr) => LamellarMemoryRegion::Shared(mr),
             MemregionRdmaInputInner::LocalMemRegion(mr) => LamellarMemoryRegion::Local(mr),
             MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => {
-                // fully written below
+                // SAFETY: every element is written by the copy below before the region is handed out.
                 let mem_region = unsafe { team.alloc_one_sided_mem_region_uninit(s.len()) };
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        s.as_ptr(),
-                        mem_region.as_mut_ptr().unwrap(),
-                        s.len(),
-                    )
-                };
+                // SAFETY: the region was just allocated on this PE and no other reference to it exists yet.
+                let dst = unsafe { mem_region.as_mut_ptr() }.unwrap();
+                // SAFETY: `s` is readable for `s.len()` elements (CommSlice invariant), `dst` is a fresh allocation of
+                // the same length, so they cannot overlap.
+                unsafe { std::ptr::copy_nonoverlapping(s.as_ptr(), dst, s.len()) };
                 mem_region.into()
             }
             MemregionRdmaInputInner::Owned(v) => {
-                // one element, written below
+                // SAFETY: the single element is written below before the region is handed out.
                 let mem_region = unsafe { team.alloc_one_sided_mem_region_uninit(1) };
-                unsafe { mem_region.as_mut_slice()[0] = v };
+                // SAFETY: the region was just allocated on this PE and no other reference to it exists yet.
+                let dst: *mut T =
+                    unsafe { mem_region.as_mut_ptr() }.expect("a new one-sided region is local");
+                // SAFETY: `dst` is valid and aligned for one `T`; a raw write avoids forming `&mut T` over the
+                // uninitialised element.
+                unsafe { dst.write(v) };
                 mem_region.into()
             }
             MemregionRdmaInputInner::ArcVec((v, r)) => {
                 let len = r.len();
-                // fully written below
+                // SAFETY: every element is written by the copy below before the region is handed out.
                 let mem_region = unsafe { team.alloc_one_sided_mem_region_uninit(len) };
-                unsafe {
-                    std::ptr::copy_nonoverlapping(
-                        v[r].as_ptr(),
-                        mem_region.as_mut_ptr().unwrap(),
-                        len,
-                    )
-                };
+                // SAFETY: the region was just allocated on this PE and no other reference to it exists yet.
+                let dst = unsafe { mem_region.as_mut_ptr() }.unwrap();
+                // SAFETY: `v[r]` is `len` initialised elements (indexing bounds-checks `r`), `dst` is a fresh
+                // allocation of `len` elements, so they cannot overlap.
+                unsafe { std::ptr::copy_nonoverlapping(v[r].as_ptr(), dst, len) };
                 mem_region.into()
             }
         }

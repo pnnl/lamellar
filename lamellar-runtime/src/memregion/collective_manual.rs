@@ -58,6 +58,50 @@ use crate::{
 // A region is a valid source for the Manual algorithms: they only need the position in the team, a barrier, a remote
 // read and the local window, all of which the region has. The region handed to them is the whole allocation (see
 // `SharedMemoryRegion::collective_ops`), so the indices they use are the absolute ones the native path also takes.
+/// `base + index`, after checking that `index..index + count` lies inside the `len` local elements at `base`.
+///
+/// The collective helpers below go through this instead of a slice over the whole region: other PEs (and the
+/// user's own RDMA) may be using the rest of the region while one range takes part in a collective, so only that
+/// range may be borrowed.
+fn range_ptr<T>(base: *mut T, len: usize, index: usize, count: usize) -> *mut T {
+    let end = index
+        .checked_add(count)
+        .expect("collective range overflows usize");
+    assert!(
+        end <= len,
+        "collective range {index}..{end} out of bounds (local length {len})"
+    );
+    base.wrapping_add(index)
+}
+
+/// Shared view of `count` elements at `ptr`.
+///
+/// # Safety
+/// `ptr` must come from [`range_ptr`] for a live region, and nothing may write those elements while the view lives.
+unsafe fn range_ref<'a, T>(ptr: *mut T, count: usize) -> &'a [T] {
+    // SAFETY: `range_ptr` checked that the `count` elements lie in the local allocation, which is aligned for `T`
+    // and initialised; the caller excludes writers.
+    unsafe { std::slice::from_raw_parts(ptr.cast_const(), count) }
+}
+
+/// Exclusive view of `count` elements at `ptr`.
+///
+/// # Safety
+/// `ptr` must come from [`range_ptr`] for a live region, and nothing else may read or write those elements while the
+/// view lives.
+unsafe fn range_mut<'a, T>(ptr: *mut T, count: usize) -> &'a mut [T] {
+    // SAFETY: as `range_ref`, and the caller guarantees no other access to the range.
+    unsafe { std::slice::from_raw_parts_mut(ptr, count) }
+}
+
+impl<T: Remote> SharedMemoryRegion<T> {
+    fn local_range(&self, index: usize, count: usize) -> *mut T {
+        // SAFETY: only the local address is taken; every dereference goes through `range_ref`/`range_mut`.
+        let base = unsafe { self.as_mut_ptr() }.expect("the PE is in the region's team");
+        range_ptr(base, self.len(), index, count)
+    }
+}
+
 impl<T: Remote> ManualCollectiveSource<T> for SharedMemoryRegion<T> {
     // These use the runtime team directly (`rt_team`) and not `self.mr.team()`: that builds a user-facing team handle,
     // and dropping the handle of a sub-team tears the team down (a barrier and its removal from the parent), so
@@ -84,15 +128,19 @@ impl<T: Remote> ManualCollectiveSource<T> for SharedMemoryRegion<T> {
         self.mr.inner().rt_team().async_barrier().await
     }
     fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
-        let window = unsafe { self.as_slice() };
-        buffer.copy_from_slice(&window[index..index + count]);
+        let src = self.local_range(index, count);
+        // SAFETY: the manual collective algorithms (`array/collective/algorithm.rs`) touch `index..index + count` on this PE only while no other PE reads or writes that range (partners read it after the round's sync signal or a barrier).
+        buffer.copy_from_slice(unsafe { range_ref(src, count) });
     }
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
-        let window = unsafe { self.as_mut_slice() };
-        window[index..index + count].copy_from_slice(data);
+        let dst = self.local_range(index, count);
+        // SAFETY: the manual collective algorithms (`array/collective/algorithm.rs`) touch `index..index + count` on this PE only while no other PE reads or writes that range (partners read it after the round's sync signal or a barrier).
+        unsafe { range_mut(dst, count) }.copy_from_slice(data);
     }
     async fn batch_load(&self, pe: usize, _num_pes: usize, start: usize, count: usize) -> Vec<T> {
         // `pe` is a rank in the region's team and the region's get addresses a world PE
+        // SAFETY: the partner's range is read only after its sync signal / barrier, while it does not write it
+        // (same algorithm argument as `copy_local_data`, from the reader's side).
         unsafe { self.get_buffer(self.world_pe(pe), start, count).await }
     }
 }
@@ -100,8 +148,9 @@ impl<T: Remote> ManualCollectiveSource<T> for SharedMemoryRegion<T> {
 // The reduction itself is the one the native shared-memory backends use, which handles every integer and float type.
 impl<T: Remote> ManualCollectiveUpdate<T> for SharedMemoryRegion<T> {
     fn update_local_data(&self, index: usize, count: usize, data: &[T], op: ReduceOp) {
-        let window = unsafe { self.as_mut_slice() };
-        local_reduce(&op, &mut window[index..index + count], data);
+        let dst = self.local_range(index, count);
+        // SAFETY: the manual collective algorithms (`array/collective/algorithm.rs`) touch `index..index + count` on this PE only while no other PE reads or writes that range (partners read it after the round's sync signal or a barrier).
+        local_reduce(&op, unsafe { range_mut(dst, count) }, data);
     }
 }
 impl<T: Remote> ManualCollectiveUpdateBitwise<T> for SharedMemoryRegion<T> {
@@ -127,6 +176,7 @@ pub(crate) struct ArrayRegionSource<T: Remote> {
 impl<T: Remote> Clone for ArrayRegionSource<T> {
     fn clone(&self) -> Self {
         Self {
+            // SAFETY: same element type, so the new handle views the allocation exactly as `self.mr` does.
             mr: unsafe { self.mr.as_base::<T>() },
             team: self.team.clone(),
         }
@@ -141,6 +191,14 @@ impl<T: Remote> ArrayRegionSource<T> {
     // `ActiveMessaging` methods before it dereferences to the team
     fn rt_team(&self) -> &LamellarTeamRT {
         &self.team
+    }
+    fn local_range(&self, index: usize, count: usize) -> *mut T {
+        let base = self
+            .mr
+            .as_casted_mut_ptr::<T>()
+            .expect("the array's region is local to this PE");
+        let len = self.mr.as_slice().len();
+        range_ptr(base, len, index, count)
     }
 }
 
@@ -163,15 +221,18 @@ impl<T: Remote> ManualCollectiveSource<T> for ArrayRegionSource<T> {
         self.rt_team().async_barrier().await
     }
     fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
-        let window = self.mr.as_slice();
-        buffer.copy_from_slice(&window[index..index + count]);
+        let src = self.local_range(index, count);
+        // SAFETY: the manual collective algorithms (`array/collective/algorithm.rs`) touch `index..index + count` on this PE only while no other PE reads or writes that range (partners read it after the round's sync signal or a barrier).
+        buffer.copy_from_slice(unsafe { range_ref(src, count) });
     }
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
-        let window = unsafe { self.mr.as_mut_slice() };
-        window[index..index + count].copy_from_slice(data);
+        let dst = self.local_range(index, count);
+        // SAFETY: the manual collective algorithms (`array/collective/algorithm.rs`) touch `index..index + count` on this PE only while no other PE reads or writes that range (partners read it after the round's sync signal or a barrier).
+        unsafe { range_mut(dst, count) }.copy_from_slice(data);
     }
     async fn batch_load(&self, pe: usize, _num_pes: usize, start: usize, count: usize) -> Vec<T> {
         // `pe` is a team PE of the array and the region's get addresses a world PE
+        // SAFETY: the partner's range is read only after its sync signal / barrier, while it does not write it.
         unsafe {
             self.mr
                 .get_buffer::<T>(self.world_pe(pe), start, count)
@@ -182,8 +243,9 @@ impl<T: Remote> ManualCollectiveSource<T> for ArrayRegionSource<T> {
 
 impl<T: Remote> ManualCollectiveUpdate<T> for ArrayRegionSource<T> {
     fn update_local_data(&self, index: usize, count: usize, data: &[T], op: ReduceOp) {
-        let window = unsafe { self.mr.as_mut_slice() };
-        local_reduce(&op, &mut window[index..index + count], data);
+        let dst = self.local_range(index, count);
+        // SAFETY: the manual collective algorithms (`array/collective/algorithm.rs`) touch `index..index + count` on this PE only while no other PE reads or writes that range (partners read it after the round's sync signal or a barrier).
+        local_reduce(&op, unsafe { range_mut(dst, count) }, data);
     }
 }
 impl<T: Remote> ManualCollectiveUpdateBitwise<T> for ArrayRegionSource<T> {

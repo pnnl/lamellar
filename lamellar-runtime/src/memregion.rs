@@ -1741,9 +1741,22 @@ impl<T: Remote> MemoryRegion<T> {
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
+    ///
+    /// Shared view of the local allocation (empty for a remote region). Built directly as `&[T]`, never through
+    /// `as_mut_slice`: a transient `&mut` over the whole allocation would invalidate other live views and race with
+    /// RDMA readers. Callers must not let anything write the allocation while the view lives (BE-MR1: make this
+    /// `unsafe`).
     pub(crate) fn as_slice(&self) -> &[T] {
-        // SAFETY: shared view of the local allocation; callers of this safe wrapper only read through it.
-        unsafe { self.as_mut_slice() }
+        if self.mode == Mode::Remote {
+            return &[];
+        }
+        // SAFETY: `as_mut_ptr` only casts the allocation's address; nothing is dereferenced here.
+        let base = unsafe { self.alloc.as_mut_ptr::<T>() }.cast_const();
+        // SAFETY: a non-remote region's allocation is local, valid for `num_bytes()` bytes, aligned for `T` and
+        // initialised; memregion memory is written only through unsafe APIs whose contracts exclude readers.
+        unsafe {
+            std::slice::from_raw_parts(base, self.alloc.num_bytes() / std::mem::size_of::<T>())
+        }
     }
 
     /// Reads element `index` of this (local) region as an atomic `usize`, for memory that another PE writes
@@ -1800,13 +1813,12 @@ impl<T: Remote> MemoryRegion<T> {
         //     self.alloc.num_bytes(),
         //     self.alloc.num_bytes() / std::mem::size_of::<T>()
         // );
+        // SAFETY: `as_mut_ptr` only casts the allocation's address; nothing is dereferenced here.
+        let base = unsafe { self.alloc.as_mut_ptr::<T>() };
         // SAFETY: a non-remote region's allocation is local, valid for `num_bytes()` bytes and aligned for `T`;
         // the caller guarantees no other reference aliases it (see the `# Safety` contract of this fn).
         unsafe {
-            std::slice::from_raw_parts_mut(
-                self.alloc.as_mut_ptr(),
-                self.alloc.num_bytes() / std::mem::size_of::<T>(),
-            )
+            std::slice::from_raw_parts_mut(base, self.alloc.num_bytes() / std::mem::size_of::<T>())
         }
     }
 
@@ -1838,13 +1850,12 @@ impl<T: Remote> MemoryRegion<T> {
         {
             return Err(MemRegionError::MemNotAlignedError);
         }
+        // SAFETY: `as_mut_ptr` only casts the allocation's address; nothing is dereferenced here.
+        let base = unsafe { self.alloc.as_mut_ptr::<R>() };
         // SAFETY: the allocation is local and valid for `num_bytes()` bytes; the check above ensures the byte length
         // is a multiple of `size_of::<R>()`; the caller guarantees no aliasing references exist.
         Ok(unsafe {
-            std::slice::from_raw_parts_mut(
-                self.alloc.as_mut_ptr(),
-                self.alloc.num_bytes() / std::mem::size_of::<R>(),
-            )
+            std::slice::from_raw_parts_mut(base, self.alloc.num_bytes() / std::mem::size_of::<R>())
         })
     }
     // //#[tracing::instrument(skip_all, level = "debug")]
