@@ -776,7 +776,7 @@ impl<T: Dist> TeamTryFrom<&T> for LamellarArrayRdmaInput<T> {
 
 impl<T: Dist> TeamTryFrom<Vec<T>> for LamellarArrayRdmaInput<T> {
     fn team_try_from(val: Vec<T>, team: &Arc<LamellarTeam>) -> Result<Self, anyhow::Error> {
-        if val.len() == 0 {
+        if val.is_empty() {
             Err(anyhow::anyhow!(
                 "Trying to create an empty LamellarArrayRdmaInput"
             ))
@@ -788,7 +788,7 @@ impl<T: Dist> TeamTryFrom<Vec<T>> for LamellarArrayRdmaInput<T> {
 
 impl<T: Dist> TeamTryFrom<&Vec<T>> for LamellarArrayRdmaInput<T> {
     fn team_try_from(val: &Vec<T>, team: &Arc<LamellarTeam>) -> Result<Self, anyhow::Error> {
-        if val.len() == 0 {
+        if val.is_empty() {
             Err(anyhow::anyhow!(
                 "Trying to create an empty LamellarArrayRdmaInput"
             ))
@@ -800,7 +800,7 @@ impl<T: Dist> TeamTryFrom<&Vec<T>> for LamellarArrayRdmaInput<T> {
 
 impl<T: Dist> TeamTryFrom<&[T]> for LamellarArrayRdmaInput<T> {
     fn team_try_from(val: &[T], team: &Arc<LamellarTeam>) -> Result<Self, anyhow::Error> {
-        if val.len() == 0 {
+        if val.is_empty() {
             Err(anyhow::anyhow!(
                 "Trying to create an empty LamellarArrayRdmaInput"
             ))

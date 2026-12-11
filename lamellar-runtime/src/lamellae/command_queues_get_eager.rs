@@ -960,7 +960,7 @@ impl CQGetEager {
             vec_data.len(),
             dst
         );
-        if vec_data.len() > 0
+        if !vec_data.is_empty()
             && vec_data.len() <= EAGER_DATA_SIZE
             && let Some(slot_idx) = self.cq.try_claim_eager_slot(dst)
         {

@@ -1702,7 +1702,7 @@ impl LamellarAm for NativeAtomicRemoteGetBufferAm {
         } else {
             vec![]
         };
-        if data.len() > 0 {
+        if !data.is_empty() {
             // SAFETY: `self.buf` is the requester's one-sided region for this PE's share of the get, kept alive by the
             // requester until this AM completes; `data` holds exactly the bytes read above. Elements travel as raw object
             // bytes, like every Block/PE transfer in this layer.

@@ -136,7 +136,7 @@ impl TeamAmBatcherInner {
             .entry(req_data.team.wire_key())
             // .entry(req_data.team.clone())
             .or_insert_with(|| HashMap::new());
-        if team_batch.len() == 0 {
+        if team_batch.is_empty() {
             temp_size += TEAM_HEADER_LEN;
             // println!(
             //     "[{:?}] adding team header {} {} {}",
@@ -147,7 +147,7 @@ impl TeamAmBatcherInner {
             // );
         }
         let am_batch = team_batch.entry(id).or_insert_with(|| Vec::new());
-        if am_batch.len() == 0 {
+        if am_batch.is_empty() {
             temp_size += BATCHED_AM_HEADER_LEN;
             // println!(
             //     "[{:?}] adding batched header {} {} {}",
@@ -583,10 +583,10 @@ impl TeamAmBatcher {
         // println!("[{:?}] create_tx_task", std::thread::current().id());
         let (am_batch, return_am_batch, non_am_batch, mut size) = batch.swap();
         if size > 0 {
-            if am_batch.len() > 0 {
+            if !am_batch.is_empty() {
                 size += BATCH_HEADER_LEN
             }
-            if return_am_batch.len() > 0 {
+            if !return_am_batch.is_empty() {
                 size += BATCH_HEADER_LEN
             }
 
@@ -634,7 +634,7 @@ impl TeamAmBatcher {
         _pe: Option<usize>,
     ) -> usize {
         let mut i = 0;
-        if am_batch.len() > 0 {
+        if !am_batch.is_empty() {
             let batch_header = BatchHeader {
                 cmd: Cmd::BatchedMsg,
                 cnt: am_batch.len(),

@@ -512,7 +512,7 @@ impl InnerCQ {
         debug!("want to send data {:?} {:x}", dst, hash);
 
         // Eager path: small messages that fit in a ring slot.
-        if data.len() > 0
+        if !data.is_empty()
             && data.len() <= EAGER_DATA_SIZE
             && let Some(slot_idx) = self.try_claim_eager_slot(dst)
         {
@@ -613,7 +613,7 @@ impl InnerCQ {
         debug!("want to send vec data {:?} {:x}", dst, hash);
 
         // Eager path: small Vec messages.
-        if data.len() > 0
+        if !data.is_empty()
             && data.len() <= EAGER_DATA_SIZE
             && let Some(slot_idx) = self.try_claim_eager_slot(dst)
         {

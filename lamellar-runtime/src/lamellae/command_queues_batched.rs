@@ -667,7 +667,7 @@ impl InnerCQ {
         cmd_buffer: &mut CmdMsgBuffer,
         printed: &mut bool,
     ) -> bool {
-        if self.pending_cmds.load(Ordering::SeqCst) == 0 || cmd_buffer.full_bufs.len() > 0 {
+        if self.pending_cmds.load(Ordering::SeqCst) == 0 || !cmd_buffer.full_bufs.is_empty() {
             let mut send_buf = self.send_buffer[dst].lock_blocking();
             if send_buf[0].hash() == self.clear_cmd.hash() {
                 cmd_buffer.flush_buffer(&mut send_buf[0]);

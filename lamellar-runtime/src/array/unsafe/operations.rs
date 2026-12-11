@@ -513,7 +513,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             } else {
                 VecDeque::new()
             };
-        if res.len() == 0 {
+        if res.is_empty() {
             return ArrayFetchBatchOpHandle::new_one_sided_memory_region(byte_array, res, 0);
         }
         ArrayFetchBatchOpHandle::new_one_sided_memory_region(

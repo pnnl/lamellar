@@ -257,7 +257,7 @@ impl<T: Dist> UnsafeArray<T> {
             pe_data[pe].push(buf.as_slice()[i]);
         }
         for (pe, data) in pe_data.into_iter().enumerate() {
-            if data.len() > 0 {
+            if !data.is_empty() {
                 let mut pe_index = pe_start_index;
                 if pe < start_pe {
                     pe_index += 1;

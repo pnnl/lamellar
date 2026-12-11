@@ -111,7 +111,7 @@ impl WorkStealingThread {
                     }
                     if worker.status.load(Ordering::SeqCst) == SchedulerStatus::Finished as u8
                         && timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout
-                        && (work_q.len() > 0 || worker.work_inj.len() > 0)
+                        && (!work_q.is_empty() || !worker.work_inj.is_empty())
                     {
                         println!(
                             "work_q size {:?} work inj size {:?} ", // num_tasks {:?}",

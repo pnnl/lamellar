@@ -1145,7 +1145,7 @@ impl<T: Dist + ArrayOps + Default> AsyncTeamFrom<(Vec<T>, Distribution)> for Uns
             crate::darc::DarcMode::UnsafeArray,
         )
         .await;
-        if local_vals.len() > 0 {
+        if !local_vals.is_empty() {
             // SAFETY: `my_start` plus `local_vals.len()` lies within the new array's size (sum of all PE contributions).
             unsafe { array.put_buffer(my_start, local_vals).await };
         }
@@ -1182,7 +1182,7 @@ impl<T: Dist + ArrayOps + Default> TeamFrom<(&Vec<T>, Distribution)> for UnsafeA
                 });
         }
         let array = UnsafeArray::<T>::new(team.clone(), size, distribution).block();
-        if local_vals.len() > 0 {
+        if !local_vals.is_empty() {
             // SAFETY: `my_start` plus `local_vals.len()` lies within the new array's size (sum of all PE contributions).
             array.block_on(unsafe { array.put_buffer(my_start, local_vals) });
         }
