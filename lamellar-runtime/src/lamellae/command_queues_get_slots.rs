@@ -648,7 +648,7 @@ impl InnerCQ {
         lamellae: &Arc<Lamellae>,
     ) -> SerializedData {
         trace!("getting cmd from {} of size {}", src, cmd.dsize);
-        let mut ser_data = self.comm.new_serialized_data(cmd.dsize as usize);
+        let mut ser_data = self.comm.new_serialized_data(cmd.dsize);
         let mut print = true;
 
         while ser_data.is_err() && self.active.load(Ordering::SeqCst) != CmdQStatus::Panic as u8 {
@@ -658,7 +658,7 @@ impl InnerCQ {
             }
             crate::utils::yield_now().await;
             self.send_alloc(cmd.dsize).await;
-            ser_data = self.comm.new_serialized_data(cmd.dsize as usize);
+            ser_data = self.comm.new_serialized_data(cmd.dsize);
         }
         let mut ser_data = ser_data.unwrap();
         self.get_serialized_data(src, cmd, &mut ser_data, msg_id, lamellae)

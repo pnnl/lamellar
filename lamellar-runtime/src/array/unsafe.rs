@@ -2272,7 +2272,7 @@ impl UnsafeArrayInner {
                     //the (sub)array starts before my pe
                     if (start as usize) < self.size {
                         //sub(array) exists on my node
-                        Some(global_start as usize + index)
+                        Some(global_start + index)
                     } else {
                         //sub array does not exist on my node
                         None

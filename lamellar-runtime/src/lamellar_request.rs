@@ -67,7 +67,7 @@ impl LamellarRequestResult {
         let mut added = false;
 
         if req.user_held() {
-            req.add_result(pe as usize, sub_id, data);
+            req.add_result(pe, sub_id, data);
             added = true;
         } else {
             // if the user dropped the handle we still need to handle if Darcs are returned

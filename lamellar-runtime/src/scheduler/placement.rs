@@ -49,12 +49,7 @@ pub(crate) fn record_node_pes(mut pes: Vec<usize>) {
 pub(crate) fn record_node_pes_from_pmi() -> Option<usize> {
     match crate::pmi_session::get() {
         Ok(pmi) => {
-            record_node_pes(
-                pmi.ranks_on_node(pmi.node())
-                    .into_iter()
-                    .map(|pe| pe as usize)
-                    .collect(),
-            );
+            record_node_pes(pmi.ranks_on_node(pmi.node()).into_iter().collect());
             Some(pmi.rank())
         }
         Err(error) => {

@@ -412,7 +412,7 @@ impl<I, T: Dist> IdxVal<I, T> {
                     // index width it used).
                     unsafe { records::<usize, T>(bytes) }
                         .iter()
-                        .map(|idx_val| (idx_val.index as usize, idx_val.val)),
+                        .map(|idx_val| (idx_val.index, idx_val.val)),
                 ) as Box<dyn Iterator<Item = (usize, T)>>,
             }
         }

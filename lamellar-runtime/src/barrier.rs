@@ -362,9 +362,8 @@ impl Barrier {
                 // }
                 self.barrier_buf[0].wait_rma(); // puts only; see do_send_round
                 for i in 1..=self.n {
-                    let team_recv_pe = ((my_index as isize
+                    let team_recv_pe = (my_index as isize
                         - (i as isize * (self.n as isize + 1).pow(round as u32) as isize))
-                        as isize)
                         .rem_euclid(self.num_pes as isize)
                         as isize;
                     let recv_pe = self.arch.single_iter(team_recv_pe as usize).next().unwrap();
@@ -568,9 +567,8 @@ impl BarrierHandle {
     fn do_recv_round(&self, round: usize, recv_pe_index: usize) -> Option<usize> {
         // trace!("do recv round {:?}", round);
         for i in recv_pe_index..=self.n {
-            let team_recv_pe = ((self.my_index as isize
+            let team_recv_pe = (self.my_index as isize
                 - (i as isize * (self.n as isize + 1).pow(round as u32) as isize))
-                as isize)
                 .rem_euclid(self.num_pes as isize) as isize;
             // let recv_pe = self.arch.single_iter(team_recv_pe as usize).next().unwrap();
             if team_recv_pe as usize != self.my_index {
