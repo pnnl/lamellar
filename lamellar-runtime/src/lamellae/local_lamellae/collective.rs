@@ -53,9 +53,8 @@ pub(crate) struct LocalCollectiveAllReduceFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveAllReduceFuture<T> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
-        self.result.copy_from_slice(my_slice);
+        // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+        self.result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
         self.spawned = true;
     }
 
@@ -116,9 +115,10 @@ pub(crate) struct LocalCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsLamel
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveAllReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
-        self.result.as_mut_slice().copy_from_slice(my_slice);
+        let dst = self.result.as_mut_slice();
+        assert_eq!(dst.len(), self.len, "collective buffer length");
+        // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+        unsafe { self.alloc.read_into::<T>(self.index, dst) };
         self.spawned = true;
     }
 
@@ -237,11 +237,10 @@ pub(crate) struct LocalCollectiveReduceFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveReduceFuture<T> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
         match &mut self.target {
             RootOrBuffer::Root(result) => {
-                result.copy_from_slice(my_slice);
+                // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+                *result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
             }
             RootOrBuffer::NotRoot(_) => {}
         }
@@ -315,11 +314,12 @@ pub(crate) struct LocalCollectiveReduceIntoBufferFuture<T: Remote, B: AsLamellar
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
         match &mut self.target {
             RootOrLamellarBuffer::Root(result) => {
-                result.as_mut_slice().copy_from_slice(my_slice);
+                let dst = result.as_mut_slice();
+                assert_eq!(dst.len(), self.len, "collective buffer length");
+                // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+                unsafe { self.alloc.read_into::<T>(self.index, dst) };
             }
             RootOrLamellarBuffer::NotRoot(_) => {}
         }
@@ -382,9 +382,8 @@ pub(crate) struct LocalCollectiveAllGatherFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveAllGatherFuture<T> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
-        self.result.copy_from_slice(my_slice);
+        // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+        self.result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
         self.spawned = true;
     }
 
@@ -445,9 +444,10 @@ pub(crate) struct LocalCollectiveAllGatherIntoBufferFuture<T: Remote, B: AsLamel
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveAllGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
-        self.result.as_mut_slice().copy_from_slice(my_slice);
+        let dst = self.result.as_mut_slice();
+        assert_eq!(dst.len(), self.len, "collective buffer length");
+        // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+        unsafe { self.alloc.read_into::<T>(self.index, dst) };
         self.spawned = true;
     }
 
@@ -509,11 +509,10 @@ pub(crate) struct LocalCollectiveGatherFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveGatherFuture<T> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
         match &mut self.target {
             RootOrBuffer::Root(result) => {
-                result.copy_from_slice(my_slice);
+                // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+                *result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
             }
             RootOrBuffer::NotRoot(_) => {}
         }
@@ -587,11 +586,12 @@ pub(crate) struct LocalCollectiveGatherIntoBufferFuture<T: Remote, B: AsLamellar
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
         match &mut self.target {
             RootOrLamellarBuffer::Root(result) => {
-                result.as_mut_slice().copy_from_slice(my_slice);
+                let dst = result.as_mut_slice();
+                assert_eq!(dst.len(), self.len, "collective buffer length");
+                // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+                unsafe { self.alloc.read_into::<T>(self.index, dst) };
             }
             RootOrLamellarBuffer::NotRoot(_) => {}
         }
@@ -654,9 +654,8 @@ pub(crate) struct LocalCollectiveAllToAllFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveAllToAllFuture<T> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
-        self.result.copy_from_slice(my_slice);
+        // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+        self.result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
         self.spawned = true;
     }
 
@@ -717,9 +716,10 @@ pub(crate) struct LocalCollectiveAllToAllIntoBufferFuture<T: Remote, B: AsLamell
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveAllToAllIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
-        self.result.as_mut_slice().copy_from_slice(my_slice);
+        let dst = self.result.as_mut_slice();
+        assert_eq!(dst.len(), self.len, "collective buffer length");
+        // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+        unsafe { self.alloc.read_into::<T>(self.index, dst) };
         self.spawned = true;
     }
 
@@ -910,9 +910,8 @@ pub(crate) struct LocalCollectiveScatterFuture<T: Remote> {
 impl<T: Remote> LocalCollectiveScatterFuture<T> {
     fn exec_op(&mut self) {
         if let ScatterInputInner::Root(index) = self.src_or_root_pe {
-            let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-            self.result
-                .copy_from_slice(&alloc_slice[index..index + self.len]);
+            // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+            self.result = unsafe { self.alloc.read_vec::<T>(index, self.len) };
         }
         self.spawned = true;
     }
@@ -975,10 +974,10 @@ pub(crate) struct LocalCollectiveScatterIntoBufferFuture<T: Remote, B: AsLamella
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
         if let ScatterInputInner::Root(index) = self.src_or_root_pe {
-            let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-            self.result
-                .as_mut_slice()
-                .copy_from_slice(&alloc_slice[index..index + self.len]);
+            let dst = self.result.as_mut_slice();
+            assert_eq!(dst.len(), self.len, "collective buffer length");
+            // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+            unsafe { self.alloc.read_into::<T>(index, dst) };
         }
         self.spawned = true;
     }
@@ -1041,9 +1040,8 @@ pub(crate) struct LocalCollectiveReduceScatterFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveReduceScatterFuture<T> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
-        self.result.copy_from_slice(my_slice);
+        // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+        self.result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
         self.spawned = true;
     }
 
@@ -1104,10 +1102,14 @@ pub(crate) struct LocalCollectiveReduceScatterIntoBufferFuture<T: Remote, B: AsL
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveReduceScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice::<T>() };
-        let my_slice = &alloc_slice[self.index..self.index + self.len];
-        crate::lamellae::collective::reduce_scatter_dst(self.result.as_mut_slice(), self.len, 1)
-            .copy_from_slice(my_slice);
+        let dst = crate::lamellae::collective::reduce_scatter_dst(
+            self.result.as_mut_slice(),
+            self.len,
+            1,
+        );
+        assert_eq!(dst.len(), self.len, "collective buffer length");
+        // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
+        unsafe { self.alloc.read_into::<T>(self.index, dst) };
         self.spawned = true;
     }
 
@@ -1171,7 +1173,7 @@ impl CommAllocCollectiveAllReduce for Arc<LocalAlloc> {
             alloc: self.clone(),
             index,
             len,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::new(),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,
@@ -1230,7 +1232,7 @@ impl CommAllocCollectiveReduce for Arc<LocalAlloc> {
         let target = if root_pe != 0 {
             RootOrBuffer::NotRoot(root_pe)
         } else {
-            RootOrBuffer::Root((0..len).map(|_| unsafe { std::mem::zeroed() }).collect())
+            RootOrBuffer::Root(Vec::new())
         };
         LocalCollectiveReduceFuture {
             alloc: self.clone(),
@@ -1278,7 +1280,7 @@ impl CommAllocCollectiveAllGather for Arc<LocalAlloc> {
             alloc: self.clone(),
             index,
             len,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::new(),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,
@@ -1319,7 +1321,7 @@ impl CommAllocCollectiveGather for Arc<LocalAlloc> {
         let target = if root_pe != 0 {
             RootOrBuffer::NotRoot(root_pe)
         } else {
-            RootOrBuffer::Root((0..len).map(|_| unsafe { std::mem::zeroed() }).collect())
+            RootOrBuffer::Root(Vec::new())
         };
         LocalCollectiveGatherFuture {
             alloc: self.clone(),
@@ -1366,7 +1368,7 @@ impl CommAllocCollectiveAllToAll for Arc<LocalAlloc> {
             alloc: self.clone(),
             index,
             len,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::new(),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,
@@ -1405,10 +1407,7 @@ impl CommAllocCollectiveBroadcast for Arc<LocalAlloc> {
     ) -> CollectiveBroadcastOpHandle<T> {
         let target = match src_or_root_pe {
             BroadcastInput::Root(index) => RootSrcOrBuffer::Root(index),
-            BroadcastInput::NotRoot(root) => RootSrcOrBuffer::NotRoot(
-                (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
-                root,
-            ),
+            BroadcastInput::NotRoot(root) => RootSrcOrBuffer::NotRoot(Vec::new(), root),
         };
         LocalCollectiveBroadcastFuture {
             target,
@@ -1450,7 +1449,7 @@ impl CommAllocCollectiveScatter for Arc<LocalAlloc> {
             alloc: self.clone(),
             len,
             src_or_root_pe: src_or_root_pe.into(),
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::new(),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,
@@ -1492,7 +1491,7 @@ impl CommAllocCollectiveReduceScatter for Arc<LocalAlloc> {
             alloc: self.clone(),
             index,
             len,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::new(),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,

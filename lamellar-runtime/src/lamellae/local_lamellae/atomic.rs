@@ -2,7 +2,7 @@ use crate::{
     LamellarTask, Remote,
     active_messaging::AMCounters,
     lamellae::{
-        CommAllocAddr, CommAllocAtomic,
+        CommAllocAtomic,
         comm::atomic::{
             AtomicCompareExchangeFuture, AtomicCompareExchangeOpHandle, AtomicFetchOpFuture,
             AtomicFetchOpHandle, AtomicOp, AtomicOpFuture, AtomicOpHandle,
@@ -18,6 +18,7 @@ use super::Scheduler;
 use pin_project::{pin_project, pinned_drop};
 use std::{
     future::Future,
+    mem::MaybeUninit,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -35,11 +36,8 @@ pub(crate) struct LocalAtomicFuture<T> {
 
 impl<T: 'static> LocalAtomicFuture<T> {
     fn exec_op(&mut self) {
-        assert!(self.offset < unsafe { self.alloc.as_mut_slice::<T>().len() });
-        net_atomic_op(
-            &self.op,
-            &CommAllocAddr(self.alloc.start() + self.offset * std::mem::size_of::<T>()),
-        );
+        let dst = self.alloc.atomic_addr::<T>(self.offset);
+        net_atomic_op(&self.op, &dst);
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
@@ -84,7 +82,7 @@ pub(crate) struct LocalAtomicFetchFuture<T> {
     alloc: Arc<LocalAlloc>,
     offset: usize,
     pub(super) op: AtomicOp<T>,
-    pub(super) result: Box<T>,
+    pub(super) result: MaybeUninit<T>, // written by `net_atomic_fetch_op`; T: Copy so never needs dropping
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
@@ -92,26 +90,25 @@ pub(crate) struct LocalAtomicFetchFuture<T> {
 
 impl<T: Remote> LocalAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
-        assert!(self.offset < unsafe { self.alloc.as_mut_slice::<T>().len() });
-        net_atomic_fetch_op(
-            &self.op,
-            &CommAllocAddr(self.alloc.start() + self.offset * std::mem::size_of::<T>()),
-            self.result.as_mut(),
-        );
+        let dst = self.alloc.atomic_addr::<T>(self.offset);
+        net_atomic_fetch_op(&self.op, &dst, self.result.as_mut_ptr());
 
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> T {
         self.exec_op();
-        *self.result
+        // SAFETY: `exec_op` ran `net_atomic_fetch_op`, which writes the old value to `result` (or panics).
+        unsafe { self.result.assume_init() }
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
         self.exec_op();
+        // SAFETY: as in `block`.
+        let result = unsafe { self.result.assume_init() };
         let counters = self.counters.clone();
         self.scheduler
             .clone()
-            .spawn_task(async move { *self.result }, counters)
+            .spawn_task(async move { result }, counters)
     }
 }
 
@@ -138,7 +135,8 @@ impl<T: Remote> Future for LocalAtomicFetchFuture<T> {
         if !self.spawned {
             self.exec_op();
         }
-        Poll::Ready(*self.result)
+        // SAFETY: `result` was written by `exec_op`: just now, or by the call that set `spawned`.
+        Poll::Ready(unsafe { self.result.assume_init() })
     }
 }
 
@@ -156,12 +154,8 @@ pub(crate) struct LocalAtomicCompareExchangeFuture<T> {
 
 impl<T: Remote> LocalAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
-        assert!(self.offset < unsafe { self.alloc.as_mut_slice::<T>().len() });
-        self.result = Some(net_atomic_compare_exchange(
-            self.current,
-            self.new,
-            &CommAllocAddr(self.alloc.start() + self.offset * std::mem::size_of::<T>()),
-        ));
+        let dst = self.alloc.atomic_addr::<T>(self.offset);
+        self.result = Some(net_atomic_compare_exchange(self.current, self.new, &dst));
         self.spawned = true;
     }
 
@@ -244,18 +238,12 @@ impl CommAllocAtomic for Arc<LocalAlloc> {
         _pe: usize,
         offset: usize,
     ) {
-        assert!(offset < unsafe { self.as_mut_slice::<T>().len() });
-        net_atomic_op(
-            &op,
-            &CommAllocAddr(self.start() + offset * std::mem::size_of::<T>()),
-        );
+        let dst = self.atomic_addr::<T>(offset);
+        net_atomic_op(&op, &dst);
     }
     fn atomic_op_unmanaged<T: Remote>(&self, op: AtomicOp<T>, _pe: usize, offset: usize) {
-        assert!(offset < unsafe { self.as_mut_slice::<T>().len() });
-        net_atomic_op(
-            &op,
-            &CommAllocAddr(self.start() + offset * std::mem::size_of::<T>()),
-        );
+        let dst = self.atomic_addr::<T>(offset);
+        net_atomic_op(&op, &dst);
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -275,11 +263,8 @@ impl CommAllocAtomic for Arc<LocalAlloc> {
         .into()
     }
     fn atomic_op_all_unmanaged<T: Remote>(&self, op: AtomicOp<T>, offset: usize) {
-        assert!(offset < unsafe { self.as_mut_slice::<T>().len() });
-        net_atomic_op(
-            &op,
-            &CommAllocAddr(self.start() + offset * std::mem::size_of::<T>()),
-        );
+        let dst = self.atomic_addr::<T>(offset);
+        net_atomic_op(&op, &dst);
     }
     fn atomic_fetch_op<T: Remote>(
         &self,
@@ -293,7 +278,7 @@ impl CommAllocAtomic for Arc<LocalAlloc> {
             alloc: self.clone(),
             offset,
             op,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: MaybeUninit::uninit(),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,
@@ -307,14 +292,11 @@ impl CommAllocAtomic for Arc<LocalAlloc> {
         _pe: usize,
         offset: usize,
     ) -> T {
-        assert!(offset < unsafe { self.as_mut_slice::<T>().len() });
-        let mut result: T = unsafe { std::mem::zeroed() };
-        net_atomic_fetch_op(
-            &op,
-            &CommAllocAddr(self.start() + offset * std::mem::size_of::<T>()),
-            &raw mut result,
-        );
-        result
+        let dst = self.atomic_addr::<T>(offset);
+        let mut result = MaybeUninit::<T>::uninit();
+        net_atomic_fetch_op(&op, &dst, result.as_mut_ptr());
+        // SAFETY: `net_atomic_fetch_op` writes the old value to `result` (or panics).
+        unsafe { result.assume_init() }
     }
     fn atomic_compare_exchange<T: Remote + PartialEq>(
         &self,
@@ -345,11 +327,7 @@ impl CommAllocAtomic for Arc<LocalAlloc> {
         _pe: usize,
         offset: usize,
     ) -> Result<T, T> {
-        assert!(offset < unsafe { self.as_mut_slice::<T>().len() });
-        net_atomic_compare_exchange(
-            current,
-            new,
-            &CommAllocAddr(self.start() + offset * std::mem::size_of::<T>()),
-        )
+        let dst = self.atomic_addr::<T>(offset);
+        net_atomic_compare_exchange(current, new, &dst)
     }
 }

@@ -1,4 +1,5 @@
 use std::{
+    mem::MaybeUninit,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -39,16 +40,17 @@ pub(crate) struct LocalFuture<T: Remote> {
 impl<T: Remote> LocalFuture<T> {
     fn exec_op(&mut self) {
         match &mut self.op {
-            AllocOp::Put(src) => unsafe {
-                let alloc_slice = self.alloc.as_mut_slice();
-                assert!(self.index < alloc_slice.len());
-                alloc_slice[self.index] = *src;
-            },
-            AllocOp::PutBuf(src) => unsafe {
-                let alloc_slice = self.alloc.as_mut_slice();
-                assert!(self.index + src.len() <= alloc_slice.len());
-                alloc_slice[self.index..(self.index + src.len())].copy_from_slice(src.as_slice());
-            },
+            AllocOp::Put(src) => {
+                // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements.
+                unsafe { self.alloc.write_from::<T>(self.index, &raw const *src, 1) };
+            }
+            AllocOp::PutBuf(src) => {
+                // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements. `src` is a live input of `src.len()` elements.
+                unsafe {
+                    self.alloc
+                        .write_from::<T>(self.index, src.as_ptr(), src.len())
+                };
+            }
         }
 
         self.spawned = true;
@@ -98,32 +100,33 @@ pub(crate) struct LocalGetFuture<T> {
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
-    result: Box<T>,
+    result: MaybeUninit<T>, // written by exec_at; T: Copy so never needs dropping
 }
 
 impl<T: Remote> LocalGetFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
-        unsafe {
-            let alloc_slice = self.alloc.as_mut_slice();
-            assert!(self.index < alloc_slice.len());
-            *self.result = alloc_slice[self.index];
-        }
+        let src = self.alloc.elem_ptr::<T>(self.index, 1);
+        // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s. `elem_ptr` checked the bounds; the read is unaligned-safe.
+        self.result = MaybeUninit::new(unsafe { src.read_unaligned() });
 
         self.spawned = true;
     }
 
     pub(crate) fn block(mut self) -> T {
         self.exec_at();
-        *self.result
+        // SAFETY: `exec_at` just initialized `result`.
+        unsafe { self.result.assume_init() }
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
         self.exec_at();
+        // SAFETY: `exec_at` just initialized `result`.
+        let result = unsafe { self.result.assume_init() };
         let counters = self.counters.clone();
         self.scheduler
             .clone()
-            .spawn_task(async move { *self.result }, counters)
+            .spawn_task(async move { result }, counters)
     }
 }
 
@@ -142,7 +145,8 @@ impl<T: Remote> Future for LocalGetFuture<T> {
         if !self.spawned {
             self.exec_at();
         }
-        Poll::Ready(*self.result)
+        // SAFETY: `result` is initialized: just now, or by the `exec_at` that set `spawned`.
+        Poll::Ready(unsafe { self.result.assume_init() })
     }
 }
 
@@ -168,11 +172,8 @@ pub(crate) struct LocalGetBufferFuture<T> {
 impl<T: Remote> LocalGetBufferFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        assert!(self.index + self.len <= alloc_slice.len());
-        self.result
-            .as_mut_slice()
-            .copy_from_slice(&alloc_slice[self.index..(self.index + self.len)]);
+        // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s.
+        self.result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
 
         self.spawned = true;
     }
@@ -230,13 +231,11 @@ pub(crate) struct LocalGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalGetIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
-        let len = self.buffer.len();
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        assert!(self.index + len <= alloc_slice.len());
-
-        self.buffer
-            .as_mut_slice()
-            .copy_from_slice(&alloc_slice[self.index..(self.index + len)]);
+        // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s.
+        unsafe {
+            self.alloc
+                .read_into::<T>(self.index, self.buffer.as_mut_slice())
+        };
 
         self.spawned = true;
     }
@@ -309,16 +308,12 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         _pe: usize,
         offset: usize,
     ) {
-        let dst = unsafe { self.as_mut_ptr::<T>().add(offset) };
-        unsafe {
-            dst.write(src);
-        }
+        // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements.
+        unsafe { self.write_from::<T>(offset, &raw const src, 1) };
     }
     fn put_unmanaged<T: Remote>(&self, src: T, _pe: usize, offset: usize) {
-        let dst = unsafe { self.as_mut_ptr::<T>().add(offset) };
-        unsafe {
-            dst.write(src);
-        }
+        // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements.
+        unsafe { self.write_from::<T>(offset, &raw const src, 1) };
     }
     fn put_buffer<T: Remote>(
         &self,
@@ -347,9 +342,8 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         offset: usize,
     ) {
         let src = src.into();
-        let alloc_slice = unsafe { self.as_mut_slice() };
-        assert!(offset + src.len() <= alloc_slice.len());
-        alloc_slice[offset..(offset + src.len())].copy_from_slice(src.as_slice());
+        // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements. `src` is a live input of `src.len()` elements.
+        unsafe { self.write_from::<T>(offset, src.as_ptr(), src.len()) };
     }
     fn put_all<T: Remote>(
         &self,
@@ -373,9 +367,8 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         .into()
     }
     fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
-        let alloc_slice = unsafe { self.as_mut_slice() };
-        assert!(offset < alloc_slice.len());
-        alloc_slice[offset] = src;
+        // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements.
+        unsafe { self.write_from::<T>(offset, &raw const src, 1) };
     }
     fn put_all_buffer<T: Remote>(
         &self,
@@ -404,9 +397,8 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         offset: usize,
     ) {
         let src = src.into();
-        let alloc_slice = unsafe { self.as_mut_slice() };
-        assert!(offset + src.len() <= alloc_slice.len());
-        alloc_slice[offset..(offset + src.len())].copy_from_slice(src.as_slice());
+        // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements. `src` is a live input of `src.len()` elements.
+        unsafe { self.write_from::<T>(offset, src.as_ptr(), src.len()) };
     }
     fn get<T: Remote>(
         &self,
@@ -423,14 +415,15 @@ impl CommAllocRdma for Arc<LocalAlloc> {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: MaybeUninit::uninit(),
         }
         .into()
     }
 
     fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, _pe: usize, offset: usize) -> T {
-        assert!(offset < unsafe { self.as_mut_slice::<T>().len() });
-        unsafe { self.as_mut_slice::<T>()[offset] }
+        let src = self.elem_ptr::<T>(offset, 1);
+        // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s. `elem_ptr` checked the bounds; the read is unaligned-safe.
+        unsafe { src.read_unaligned() }
     }
     fn get_buffer<T: Remote>(
         &self,
@@ -447,7 +440,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::new(),
         }
         .into()
     }
@@ -458,9 +451,8 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         offset: usize,
         len: usize,
     ) -> Vec<T> {
-        let alloc_slice = unsafe { self.as_mut_slice() };
-        assert!(offset + len <= alloc_slice.len());
-        alloc_slice[offset..(offset + len)].to_vec()
+        // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s.
+        unsafe { self.read_vec::<T>(offset, len) }
     }
     fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
@@ -487,11 +479,8 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         offset: usize,
         mut dst: LamellarBuffer<T, B>,
     ) {
-        let alloc_slice = unsafe { self.as_mut_slice() };
-        assert!(offset + dst.len() <= alloc_slice.len());
-        let len = dst.len();
-        dst.as_mut_slice()
-            .copy_from_slice(&alloc_slice[offset..(offset + len)]);
+        // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s.
+        unsafe { self.read_into::<T>(offset, dst.as_mut_slice()) };
     }
     fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
@@ -499,10 +488,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         offset: usize,
         mut dst: LamellarBuffer<T, B>,
     ) {
-        let alloc_slice = unsafe { self.as_mut_slice() };
-        assert!(offset + dst.len() <= alloc_slice.len());
-        let len = dst.len();
-        dst.as_mut_slice()
-            .copy_from_slice(&alloc_slice[offset..(offset + len)]);
+        // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s.
+        unsafe { self.read_into::<T>(offset, dst.as_mut_slice()) };
     }
 }
