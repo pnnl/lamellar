@@ -1,4 +1,5 @@
 pub(crate) mod algorithm;
+pub(crate) mod atomic_collectives;
 pub(crate) mod broadcast_handle;
 pub(crate) mod gather_handle;
 pub(crate) mod reduce_handle;
