@@ -1740,20 +1740,32 @@ impl<T: Remote> MemoryRegion<T> {
         Ok(self.alloc.inner_alloc.addr())
     }
 
+    /// Number of `T` elements in the local allocation (0 for a remote region). Reads no element, so it needs none
+    /// of [`Self::as_slice`]'s guarantees.
+    pub(crate) fn local_len(&self) -> usize {
+        if self.mode == Mode::Remote {
+            return 0;
+        }
+        self.alloc.num_bytes() / std::mem::size_of::<T>()
+    }
+
     //#[tracing::instrument(skip_all, level = "debug")]
     ///
     /// Shared view of the local allocation (empty for a remote region). Built directly as `&[T]`, never through
     /// `as_mut_slice`: a transient `&mut` over the whole allocation would invalidate other live views and race with
-    /// RDMA readers. Callers must not let anything write the allocation while the view lives (BE-MR1: make this
-    /// `unsafe`).
-    pub(crate) fn as_slice(&self) -> &[T] {
+    /// RDMA readers. For the length alone use [`Self::local_len`]; for a word other PEs write, `atomic_load_usize`.
+    ///
+    /// # Safety
+    /// While the returned slice is alive, nothing may write any part of the allocation: no local `&mut`/raw-pointer
+    /// write and no incoming RDMA put or atomic from another PE.
+    pub(crate) unsafe fn as_slice(&self) -> &[T] {
         if self.mode == Mode::Remote {
             return &[];
         }
         // SAFETY: `as_mut_ptr` only casts the allocation's address; nothing is dereferenced here.
         let base = unsafe { self.alloc.as_mut_ptr::<T>() }.cast_const();
         // SAFETY: a non-remote region's allocation is local, valid for `num_bytes()` bytes, aligned for `T` and
-        // initialised; memregion memory is written only through unsafe APIs whose contracts exclude readers.
+        // initialised; the caller guarantees no writer while the view lives (see the `# Safety` contract of this fn).
         unsafe {
             std::slice::from_raw_parts(base, self.alloc.num_bytes() / std::mem::size_of::<T>())
         }

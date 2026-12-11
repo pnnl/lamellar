@@ -1503,7 +1503,7 @@ impl LamellarTeamRT {
         let mut cnt = 0;
 
         // Each PE's hash word is written by that PE over the network; poll it atomically (CORE-9 / H-15).
-        let num_pes = hash_buf.as_slice().len();
+        let num_pes = hash_buf.local_len();
         for pe in 0..num_pes {
             if pe != self.team_pe.unwrap() {
                 while hash_buf.atomic_load_usize(pe, Ordering::SeqCst) == 0 {
@@ -1528,7 +1528,9 @@ impl LamellarTeamRT {
                             "[{:?}] ({:?})  hash: {:?}",
                             self.world_pe,
                             hash,
-                            hash_buf.as_slice()
+                            (0..num_pes)
+                                .map(|i| hash_buf.atomic_load_usize(i, Ordering::SeqCst))
+                                .collect::<Vec<_>>()
                         );
                         s = Instant::now();
                     }
@@ -1540,7 +1542,9 @@ impl LamellarTeamRT {
                         "[{:?}] ({:?})  hash: {:?}",
                         self.world_pe,
                         hash,
-                        hash_buf.as_slice()
+                        (0..num_pes)
+                            .map(|i| hash_buf.atomic_load_usize(i, Ordering::SeqCst))
+                            .collect::<Vec<_>>()
                     );
                     panic!(
                         "team creating mismatch! Ensure teams are constructed in same order on every pe"
@@ -1600,7 +1604,7 @@ impl LamellarTeamRT {
         let mut s = Instant::now();
         if self.panic.load(Ordering::SeqCst) == 0 {
             // Each PE's dropped word is written by that PE over the network; poll it atomically (CORE-9 / H-15).
-            for pe in 0..self.dropped.as_slice().len() {
+            for pe in 0..self.dropped.local_len() {
                 while self.dropped.atomic_load_usize(pe, Ordering::SeqCst) != 1 {
                     // std::thread::yield_now();
                     if s.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
@@ -1610,7 +1614,9 @@ impl LamellarTeamRT {
                             The deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
                             To view backtrace set RUST_LIB_BACKTRACE=1\n\
                             {}",
-                            self.dropped.as_slice(),
+                            (0..self.dropped.local_len())
+                                .map(|i| self.dropped.atomic_load_usize(i, Ordering::SeqCst))
+                                .collect::<Vec<_>>(),
                             config().deadlock_warning_timeout,
                             std::backtrace::Backtrace::capture()
                         );

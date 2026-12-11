@@ -197,7 +197,7 @@ impl<T: Remote> ArrayRegionSource<T> {
             .mr
             .as_casted_mut_ptr::<T>()
             .expect("the array's region is local to this PE");
-        let len = self.mr.as_slice().len();
+        let len = self.mr.local_len();
         range_ptr(base, len, index, count)
     }
 }

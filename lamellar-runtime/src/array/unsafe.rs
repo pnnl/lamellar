@@ -194,7 +194,10 @@ impl<'de, T: Dist + 'static> serde::Deserialize<'de> for UnsafeArray<T> {
         let inner = array.array;
         // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { inner.data.mem_region.as_base::<T>() };
-        let sample = mem_region.as_slice()[0];
+        // SAFETY: one element is copied out by value, only as a probe value for the backend's atomic/collective
+        // support checks. That needs no PE to be writing local element 0 during this conversion, which nothing here
+        // enforces (open BE-MR1 follow-up: probe without reading the array). Panics on an empty local part.
+        let sample = unsafe { mem_region.as_slice() }[0];
         let atomic_support =
             UnsafeArray::<T>::detect_atomic_support(inner.data.team.lamellae.comm(), sample);
         let collective_support =
@@ -1265,7 +1268,10 @@ impl<T: Dist + 'static> From<__UnsafeByteArray> for UnsafeArray<T> {
         let inner = array.inner;
         // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { inner.data.mem_region.as_base::<T>() };
-        let sample = mem_region.as_slice()[0];
+        // SAFETY: one element is copied out by value, only as a probe value for the backend's atomic/collective
+        // support checks. That needs no PE to be writing local element 0 during this conversion, which nothing here
+        // enforces (open BE-MR1 follow-up: probe without reading the array). Panics on an empty local part.
+        let sample = unsafe { mem_region.as_slice() }[0];
         let atomic_support =
             UnsafeArray::<T>::detect_atomic_support(inner.data.team.lamellae.comm(), sample);
 
@@ -1285,7 +1291,10 @@ impl<T: Dist + 'static> From<&__UnsafeByteArray> for UnsafeArray<T> {
     fn from(array: &__UnsafeByteArray) -> Self {
         // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
         let mem_region = unsafe { array.inner.data.mem_region.as_base::<T>() };
-        let sample = mem_region.as_slice()[0];
+        // SAFETY: one element is copied out by value, only as a probe value for the backend's atomic/collective
+        // support checks. That needs no PE to be writing local element 0 during this conversion, which nothing here
+        // enforces (open BE-MR1 follow-up: probe without reading the array). Panics on an empty local part.
+        let sample = unsafe { mem_region.as_slice() }[0];
         let atomic_support =
             UnsafeArray::<T>::detect_atomic_support(array.inner.data.team.lamellae.comm(), sample);
         let collective_support = UnsafeArray::<T>::detect_collective_support(
