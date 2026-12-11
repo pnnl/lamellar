@@ -75,14 +75,6 @@ enum Cmd {
 
 impl CmdMsg {
     //#[tracing::instrument(skip_all, level = "debug")]
-    fn as_bytes(&self) -> &[u8] {
-        let pointer = std::ptr::from_ref::<Self>(self).cast::<u8>();
-        let size = std::mem::size_of::<Self>();
-        let slice: &[u8] = unsafe { std::slice::from_raw_parts(pointer, size) };
-        slice
-    }
-
-    //#[tracing::instrument(skip_all, level = "debug")]
     fn hash(&self) -> usize {
         let mut res = self
             .daddr
@@ -127,7 +119,10 @@ impl std::fmt::Debug for CmdMsg {
 /// backend).  The slot lives in the allocation `InnerCQ` owns for its whole life, and remote PEs write to it behind Rust's back
 /// anyway, so it is only ever read with a volatile load.
 struct SlotPtr(*const CmdMsg);
+// SAFETY: the pointer is into the receive allocation `InnerCQ` owns for its whole life (see above) and is only
+// read with volatile loads, from any thread.
 unsafe impl Send for SlotPtr {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for SlotPtr {}
 
 struct InnerCQ {
@@ -294,10 +289,10 @@ impl InnerCQ {
         // Almost every slot is empty on almost every pass: look at the command byte, before taking the lock, cloning the message and
         // hashing it.  (A message that is still being written has an invalid hash
         // and is handled below as before; one whose command is not yet visible is simply seen on the next pass.)
-        // SAFETY: the slot is inside the receive allocation owned by `self` (see `SlotPtr`); `cmd` is a `repr(u8)` enum.
-        let cmd_byte = unsafe {
-            std::ptr::read_volatile(std::ptr::addr_of!((*self.recv_slots[src].0).cmd).cast::<u8>())
-        };
+        // SAFETY: the slot is inside the receive allocation owned by `self` (see `SlotPtr`), so the field place is valid.
+        let cmd_ptr = unsafe { &raw const (*self.recv_slots[src].0).cmd };
+        // SAFETY: as above; `cmd` is a `repr(u8)` enum, read as its byte because remote PEs write it behind our back.
+        let cmd_byte = unsafe { std::ptr::read_volatile(cmd_ptr.cast::<u8>()) };
         if cmd_byte == Cmd::Clear as u8 {
             return None;
         }
@@ -468,7 +463,7 @@ impl InnerCQ {
                     let send_cmd = send_buf[0];
                     let _ = recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0);
                     self.put_amt
-                        .fetch_add(send_buf[0].as_bytes().len(), Ordering::Relaxed);
+                        .fetch_add(std::mem::size_of::<CmdMsg>(), Ordering::Relaxed);
                     stats!(self.sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
                 } else {
@@ -651,6 +646,8 @@ impl InnerCQ {
         _msg_id: usize,
         lamellae: &Arc<Lamellae>,
     ) {
+        // SAFETY: `ser_data` was allocated for this incoming message by the caller (`new_serialized_data`) and no other
+        // handle mutates it until the get into it below completes.
         let mut buffer = unsafe {
             LamellarBuffer::<u8, CommSlice<u8>>::from_comm_slice(
                 ser_data.header_and_data_as_bytes_mut(),
@@ -859,9 +856,11 @@ impl CQGet {
                 .rt_alloc_uninit(vec_data.len(), std::mem::align_of::<u8>());
         }
         let data = data.unwrap();
-        unsafe {
-            std::ptr::copy_nonoverlapping(vec_data.as_ptr(), data.as_mut_ptr(), vec_data.len());
-        }
+        // SAFETY: `data` is the `vec_data.len()`-byte runtime allocation `rt_alloc_uninit` just returned, so it is
+        // valid for the writes, nothing else refers to it yet, and it cannot overlap `vec_data`.
+        let data_ptr = unsafe { data.as_mut_ptr::<u8>() };
+        // SAFETY: as above.
+        unsafe { std::ptr::copy_nonoverlapping(vec_data.as_ptr(), data_ptr, vec_data.len()) };
         let data_slice = data.as_comm_slice().clone();
         let hash = crate::lamellae::next_msg_hash();
         data.leak().expect("failed to leak alloc in send_vec");

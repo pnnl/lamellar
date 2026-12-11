@@ -83,12 +83,6 @@ impl Default for Cmd {
 
 #[lamellar_prof::prof]
 impl CmdMsg {
-    fn as_bytes(&self) -> &[u8] {
-        let pointer = std::ptr::from_ref::<Self>(self).cast::<u8>();
-        let size = std::mem::size_of::<Self>();
-        unsafe { std::slice::from_raw_parts(pointer, size) }
-    }
-
     fn hash(&self) -> usize {
         let mut res = self
             .daddr
@@ -465,7 +459,7 @@ impl InnerCQ {
                     let send_cmd = send_buf[0];
                     let _ = recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0);
                     self.put_amt
-                        .fetch_add(send_buf[0].as_bytes().len(), Ordering::Relaxed);
+                        .fetch_add(std::mem::size_of::<CmdMsg>(), Ordering::Relaxed);
                     stats!(self.sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
                 } else {
@@ -639,6 +633,8 @@ impl InnerCQ {
         _msg_id: usize,
         lamellae: &Arc<Lamellae>,
     ) {
+        // SAFETY: `ser_data` was allocated for this incoming message by the caller (`new_serialized_data`) and no other
+        // handle mutates it until the get into it below completes.
         let mut buffer = unsafe {
             LamellarBuffer::<u8, CommSlice<u8>>::from_comm_slice(
                 ser_data.header_and_data_as_bytes_mut(),
@@ -694,6 +690,8 @@ impl InnerCQ {
     fn try_claim_eager_slot(&self, dst: usize) -> Option<usize> {
         loop {
             let head = self.eager_send_head[dst].load(Ordering::Acquire);
+            // SAFETY: the ack array holds one u64 per PE in an allocation `InnerCQ` keeps for its life, aligned for u64;
+            // `dst` indexed `eager_send_head` above, so it is a PE index. `dst` writes it remotely, hence the volatile read.
             let acked = unsafe {
                 ((self.eager_send_acks_alloc_addr + dst * std::mem::size_of::<u64>()) as *const u64)
                     .read_volatile() as usize
@@ -962,9 +960,11 @@ impl CQGetEager {
                 .rt_alloc_uninit(vec_data.len(), std::mem::align_of::<u8>());
         }
         let data = data.unwrap();
-        unsafe {
-            std::ptr::copy_nonoverlapping(vec_data.as_ptr(), data.as_mut_ptr(), vec_data.len());
-        }
+        // SAFETY: `data` is the `vec_data.len()`-byte runtime allocation `rt_alloc_uninit` just returned, so it is
+        // valid for the writes, nothing else refers to it yet, and it cannot overlap `vec_data`.
+        let data_ptr = unsafe { data.as_mut_ptr::<u8>() };
+        // SAFETY: as above.
+        unsafe { std::ptr::copy_nonoverlapping(vec_data.as_ptr(), data_ptr, vec_data.len()) };
         let data_slice = data.as_comm_slice::<u8>().clone();
         let hash = crate::lamellae::next_msg_hash();
         data.leak().expect("failed to leak alloc in send_vec");
@@ -1085,12 +1085,20 @@ impl CQGetEager {
                         let byte_offset = (src * EAGER_RING_SIZE + slot_idx) * EAGER_SLOT_SIZE;
                         let magic_addr =
                             self.cq.eager_recv_alloc_addr + byte_offset + EAGER_DATA_SIZE;
+                        // SAFETY: slot `slot_idx` of `src`'s ring lies inside the `num_pes * EAGER_RING_SIZE * EAGER_SLOT_SIZE`-byte
+                        // receive ring `InnerCQ` owns; its magic word, at `EAGER_DATA_SIZE` (a multiple of 8) into the slot, is aligned.
+                        // `src` writes it remotely, hence the volatile read.
                         let magic = unsafe { (magic_addr as *const u64).read_volatile() };
                         if magic != 0 {
                             // The flag is the sender's last write, so the slot data is in place; the fence
                             // keeps the reads of that data from being ordered before this read.
                             std::sync::atomic::fence(Ordering::Acquire);
                             let size = magic as usize;
+                            // the size comes from the peer: never copy past the slot
+                            assert!(
+                                size <= EAGER_DATA_SIZE,
+                                "eager message of {size} bytes from PE {src} exceeds its slot"
+                            );
                             let data_addr = self.cq.eager_recv_alloc_addr + byte_offset;
 
                             // Allocate output SerializedData and copy from ring slot.
@@ -1104,6 +1112,8 @@ impl CQGetEager {
                                     }
                                 }
                             };
+                            // SAFETY: the slot data is `size <= EAGER_DATA_SIZE` bytes at `data_addr` (asserted), in place since the magic was
+                            // seen (fence above); `ser_data` is a fresh `size`-byte allocation, so it is valid for the writes and disjoint.
                             unsafe {
                                 std::ptr::copy_nonoverlapping(
                                     data_addr as *const u8,
@@ -1112,6 +1122,7 @@ impl CQGetEager {
                                 );
                             }
                             // Zero the magic field so the slot can be reused.
+                            // SAFETY: the magic word read above (in bounds, aligned); `src` does not reuse the slot until our ack.
                             unsafe { (magic_addr as *mut u64).write_volatile(0u64) };
                             self.cq.eager_recv_head[src].fetch_add(1, Ordering::SeqCst);
                             let processed = self.cq.eager_recv_processed[src]

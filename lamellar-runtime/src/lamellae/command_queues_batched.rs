@@ -80,14 +80,6 @@ impl Default for Cmd {
 #[lamellar_prof::prof]
 impl CmdMsg {
     //#[tracing::instrument(skip_all, level = "debug")]
-    fn as_bytes(&self) -> &[u8] {
-        let pointer = std::ptr::from_ref::<Self>(self).cast::<u8>();
-        let size = std::mem::size_of::<Self>();
-        let slice: &[u8] = unsafe { std::slice::from_raw_parts(pointer, size) };
-        slice
-    }
-
-    //#[tracing::instrument(skip_all, level = "debug")]
     fn hash(&self) -> usize {
         let mut res = self
             .daddr
@@ -137,7 +129,7 @@ impl CmdBuf {
         if daddr == 0 || dsize == 0 {
             panic!("this shouldnt happen! {:?} {:?}", daddr, dsize);
         }
-        let cmd = unsafe { self.buf.get_unchecked_mut(self.index) };
+        let cmd = &mut self.buf[self.index];
         cmd.daddr = daddr;
         cmd.dsize = dsize;
         cmd.cmd = Cmd::Tx;
@@ -689,7 +681,7 @@ impl InnerCQ {
                     // .block();
                     // .spawn();
                     self.put_amt
-                        .fetch_add(send_buf[0].as_bytes().len(), Ordering::Relaxed);
+                        .fetch_add(std::mem::size_of::<CmdMsg>(), Ordering::Relaxed);
                     // debug!("sent cmd to dst({dst})");
                 }
                 true
@@ -1076,6 +1068,7 @@ impl InnerCQ {
                 "msg_id: {msg_id} allocated local buffer for get_data at addr: {:?} for cmd from {src}",
                 data
             );
+            // SAFETY: `data` is the local buffer just allocated for this get; nothing else refers to it yet.
             let mut buffer = unsafe {
                 LamellarBuffer::<CmdMsg, CommSlice<CmdMsg>>::from_comm_slice(
                     data.as_comm_slice(),
@@ -1175,6 +1168,8 @@ impl InnerCQ {
     ) {
         trace!(target: "lamellae_debug", "entering get_serialized_data lamellae cnt: {:?}", Arc::strong_count(lamellae));
         // let vec = vec![0u8; len];
+        // SAFETY: `ser_data` was allocated for this incoming message by the caller (`new_serialized_data`) and no other
+        // handle mutates it until the get into it below completes.
         let mut buffer = unsafe {
             LamellarBuffer::<u8, CommSlice<u8>>::from_comm_slice(
                 ser_data.header_and_data_as_bytes_mut(),
@@ -1447,9 +1442,11 @@ impl CQBatched {
                 .rt_alloc_uninit(vec_data.len(), std::mem::align_of::<u8>());
         }
         let data = data.unwrap();
-        unsafe {
-            std::ptr::copy_nonoverlapping(vec_data.as_ptr(), data.as_mut_ptr(), vec_data.len());
-        }
+        // SAFETY: `data` is the `vec_data.len()`-byte runtime allocation `rt_alloc_uninit` just returned, so it is
+        // valid for the writes, nothing else refers to it yet, and it cannot overlap `vec_data`.
+        let data_ptr = unsafe { data.as_mut_ptr::<u8>() };
+        // SAFETY: as above.
+        unsafe { std::ptr::copy_nonoverlapping(vec_data.as_ptr(), data_ptr, vec_data.len()) };
         let data_slice = data.as_comm_slice().clone();
         let hash = crate::lamellae::next_msg_hash();
         data.leak().expect("failed to leak alloc in send_vec");
@@ -1511,12 +1508,15 @@ impl CQBatched {
                         println!(
                             "active cmd: {:?} {:?} {:?}",
                             cmd,
+                            // SAFETY: a tx command describes one of this PE's own send buffers (`daddr`/`dsize` from `CmdBuf::push`),
+                            // which stays allocated until the peer's Free comes back, i.e. while it is still in `tx_bufs`.
                             unsafe {
                                 std::slice::from_raw_parts(
                                     cmd.daddr as *const u8,
                                     std::cmp::min(32, cmd.dsize),
                                 )
                             },
+                            // SAFETY: as above; the last `min(32, dsize)` bytes of the same buffer.
                             unsafe {
                                 std::slice::from_raw_parts(
                                     (cmd.daddr + cmd.dsize.saturating_sub(32)) as *const u8,

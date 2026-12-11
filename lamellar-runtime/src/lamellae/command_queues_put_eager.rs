@@ -110,13 +110,6 @@ fn next_msg_hash() -> usize {
 
 #[lamellar_prof::prof]
 impl CmdMsg {
-    fn as_bytes(&self) -> &[u8] {
-        let pointer = std::ptr::from_ref::<Self>(self).cast::<u8>();
-        let size = std::mem::size_of::<Self>();
-        let slice: &[u8] = unsafe { std::slice::from_raw_parts(pointer, size) };
-        slice
-    }
-
     fn hash(&self) -> usize {
         let mut res = self
             .daddr
@@ -422,6 +415,8 @@ impl InnerCQ {
         loop {
             let head = self.eager_send_head[dst].load(Ordering::Acquire);
             // Read acks that dst has sent back to our send_acks array.
+            // SAFETY: the ack array holds one u64 per PE in an allocation `InnerCQ` keeps for its life, aligned for u64;
+            // `dst` indexed `eager_send_head` above, so it is a PE index. `dst` writes it remotely, hence the volatile read.
             let acked = unsafe {
                 ((self.eager_send_acks_alloc_addr + dst * std::mem::size_of::<u64>()) as *const u64)
                     .read_volatile() as usize
@@ -542,7 +537,7 @@ impl InnerCQ {
                     debug!("sending tx to dst({dst}) {:?}", send_buf[0]);
                     let send_cmd = send_buf[0];
                     drop(send_buf);
-                    let num_bytes = send_cmd.as_bytes().len();
+                    let num_bytes = std::mem::size_of::<CmdMsg>();
                     let _ = recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0);
                     self.put_amt.fetch_add(num_bytes, Ordering::Relaxed);
                     break;
@@ -643,7 +638,7 @@ impl InnerCQ {
                     debug!("sending tx to dst({dst}) {:?}", send_buf[0]);
                     let send_cmd = send_buf[0];
                     drop(send_buf);
-                    let num_bytes = send_cmd.as_bytes().len();
+                    let num_bytes = std::mem::size_of::<CmdMsg>();
                     let _ = recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0);
                     debug!(
                         "put cmd msg to dst({dst}) recv buffer, cmd msg size {:?} bytes",
@@ -1197,6 +1192,10 @@ impl CQPutEager {
                                 "recv_data: allocated for src[{src}] size={size} data_addr={data_addr:#x} done_flag_addr={done_flag_addr:#x} msg_id={msg_id}"
                             );
 
+                            // SAFETY: `ser_data` was allocated with `size + size_of::<u64>()` bytes, so the flag word at `data_addr + size`
+
+                            // lies inside it (unaligned: `size` need not be a multiple of 8); no peer writes it before the Ready below.
+
                             unsafe { (done_flag_addr as *mut u64).write_unaligned(0u64) };
 
                             // INLINE: fire Ready immediately.
@@ -1211,8 +1210,10 @@ impl CQPutEager {
                                 let magic = cmd.msg_hash as u64;
                                 let mut timer = std::time::Instant::now();
                                 loop {
+                                    // SAFETY: `ser_data`, moved into this task, keeps the allocation (and so the flag word, in bounds as above)
+                                    // alive. The sender's NIC writes it remotely; the flush/yield calls in the loop keep this read in the loop.
                                     let val =
-                                        unsafe { (done_flag_addr as *mut u64).read_unaligned() };
+                                        unsafe { (done_flag_addr as *const u64).read_unaligned() };
                                     if val == magic {
                                         // The flag is the sender's last write, so seeing it means the data is in place;
                                         // the fence keeps the reads of that data from being ordered before this read.
@@ -1252,6 +1253,9 @@ impl CQPutEager {
                     let byte_offset = (src * EAGER_RING_SIZE + slot_idx) * EAGER_SLOT_SIZE;
                     let magic_addr = self.cq.eager_recv_alloc_addr + byte_offset + EAGER_DATA_SIZE;
                     // Volatile read so the compiler doesn't hoist this out of the loop.
+                    // SAFETY: slot `slot_idx` of `src`'s ring lies inside the `num_pes * EAGER_RING_SIZE * EAGER_SLOT_SIZE`-byte
+                    // receive ring `InnerCQ` owns; its magic word, at `EAGER_DATA_SIZE` (a multiple of 8) into the slot, is aligned.
+                    // `src` writes it remotely, hence the volatile read.
                     let magic = unsafe { (magic_addr as *const u64).read_volatile() };
 
                     if magic != 0 {
@@ -1259,6 +1263,11 @@ impl CQPutEager {
                         // the reads of that data from being ordered before this read.
                         std::sync::atomic::fence(Ordering::Acquire);
                         let size = magic as usize;
+                        // the size comes from the peer: never copy past the slot
+                        assert!(
+                            size <= EAGER_DATA_SIZE,
+                            "eager message of {size} bytes from PE {src} exceeds its slot"
+                        );
                         debug!("eager recv from src={src} slot={slot_idx} size={size}");
 
                         let data_addr = self.cq.eager_recv_alloc_addr + byte_offset;
@@ -1276,6 +1285,8 @@ impl CQPutEager {
                         };
 
                         // Copy from the ring slot into the fresh allocation.
+                        // SAFETY: the slot data is `size <= EAGER_DATA_SIZE` bytes at `data_addr` (asserted), in place since the magic was
+                        // seen (fence above); `ser_data` is a fresh `size`-byte allocation, so it is valid for the writes and disjoint.
                         unsafe {
                             std::ptr::copy_nonoverlapping(
                                 data_addr as *const u8,
@@ -1285,6 +1296,7 @@ impl CQPutEager {
                         }
 
                         // Zero magic to recycle the slot before sending the ack.
+                        // SAFETY: the magic word read above (in bounds, aligned); `src` does not reuse the slot until our ack.
                         unsafe { (magic_addr as *mut u64).write_volatile(0u64) };
 
                         // Advance head and send ack.

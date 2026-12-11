@@ -94,13 +94,6 @@ fn next_msg_hash() -> usize {
 
 #[lamellar_prof::prof]
 impl CmdMsg {
-    fn as_bytes(&self) -> &[u8] {
-        let pointer = std::ptr::from_ref::<Self>(self).cast::<u8>();
-        let size = std::mem::size_of::<Self>();
-        let slice: &[u8] = unsafe { std::slice::from_raw_parts(pointer, size) };
-        slice
-    }
-
     fn hash(&self) -> usize {
         let mut res = self
             .daddr
@@ -373,7 +366,7 @@ impl InnerCQ {
                     send_buf[0].calc_hash();
 
                     let send_cmd = send_buf[0];
-                    let num_bytes = send_cmd.as_bytes().len();
+                    let num_bytes = std::mem::size_of::<CmdMsg>();
                     drop(send_buf);
 
                     // PUT Tx to dst's recv_buffer[my_pe * N + s] via CommAlloc remote_keys.
@@ -458,7 +451,7 @@ impl InnerCQ {
                     send_buf[0].calc_hash();
 
                     let send_cmd = send_buf[0];
-                    let num_bytes = send_cmd.as_bytes().len();
+                    let num_bytes = std::mem::size_of::<CmdMsg>();
                     drop(send_buf);
 
                     let byte_offset = (self.my_pe * N + s) * std::mem::size_of::<CmdMsg>();
@@ -993,6 +986,10 @@ impl CQPutSlots {
                             "recv_data: allocated for src[{src}] size={size} data_addr={data_addr:#x} done_flag_addr={done_flag_addr:#x} msg_id={msg_id}"
                         );
 
+                        // SAFETY: `ser_data` was allocated with `size + size_of::<u64>()` bytes, so the flag word at `data_addr + size`
+
+                        // lies inside it (unaligned: `size` need not be a multiple of 8); no peer writes it before the Ready below.
+
                         unsafe { (done_flag_addr as *mut u64).write_unaligned(0u64) };
 
                         self.cq.send_ready(src, cmd, data_addr);
@@ -1007,7 +1004,10 @@ impl CQPutSlots {
                             let magic = cmd.msg_hash as u64;
                             let mut timer = std::time::Instant::now();
                             loop {
-                                let val = unsafe { (done_flag_addr as *mut u64).read_unaligned() };
+                                // SAFETY: `ser_data`, moved into this task, keeps the allocation (and so the flag word, in bounds as above)
+                                // alive. The sender's NIC writes it remotely; the flush/yield calls in the loop keep this read in the loop.
+                                let val =
+                                    unsafe { (done_flag_addr as *const u64).read_unaligned() };
                                 if val == magic {
                                     // The flag is the sender's last write, so seeing it means the data is in place;
                                     // the fence keeps the reads of that data from being ordered before this read.

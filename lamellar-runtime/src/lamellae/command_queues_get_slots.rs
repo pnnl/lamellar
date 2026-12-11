@@ -79,13 +79,6 @@ impl Default for Cmd {
 
 #[lamellar_prof::prof]
 impl CmdMsg {
-    fn as_bytes(&self) -> &[u8] {
-        let pointer = std::ptr::from_ref::<Self>(self).cast::<u8>();
-        let size = std::mem::size_of::<Self>();
-        let slice: &[u8] = unsafe { std::slice::from_raw_parts(pointer, size) };
-        slice
-    }
-
     fn hash(&self) -> usize {
         let mut res = self
             .daddr
@@ -436,7 +429,7 @@ impl InnerCQ {
                         send_buf[0].calc_hash();
 
                         let cmd_clone = send_buf[0];
-                        let put_bytes = send_buf[0].as_bytes().len();
+                        let put_bytes = std::mem::size_of::<CmdMsg>();
                         // Release lock before PUT so the slot (now Tx) is visible promptly.
                         drop(send_buf);
 
@@ -617,6 +610,8 @@ impl InnerCQ {
         _msg_id: usize,
         lamellae: &Arc<Lamellae>,
     ) {
+        // SAFETY: `ser_data` was allocated for this incoming message by the caller (`new_serialized_data`) and no other
+        // handle mutates it until the get into it below completes.
         let mut buffer = unsafe {
             LamellarBuffer::<u8, CommSlice<u8>>::from_comm_slice(
                 ser_data.header_and_data_as_bytes_mut(),
@@ -818,9 +813,11 @@ impl CQGetSlots {
                 .rt_alloc_uninit(vec_data.len(), std::mem::align_of::<u8>());
         }
         let data = data.unwrap();
-        unsafe {
-            std::ptr::copy_nonoverlapping(vec_data.as_ptr(), data.as_mut_ptr(), vec_data.len());
-        }
+        // SAFETY: `data` is the `vec_data.len()`-byte runtime allocation `rt_alloc_uninit` just returned, so it is
+        // valid for the writes, nothing else refers to it yet, and it cannot overlap `vec_data`.
+        let data_ptr = unsafe { data.as_mut_ptr::<u8>() };
+        // SAFETY: as above.
+        unsafe { std::ptr::copy_nonoverlapping(vec_data.as_ptr(), data_ptr, vec_data.len()) };
         let data_slice = data.as_comm_slice().clone();
         let hash = crate::lamellae::next_msg_hash();
         data.leak().expect("failed to leak alloc in send_vec");

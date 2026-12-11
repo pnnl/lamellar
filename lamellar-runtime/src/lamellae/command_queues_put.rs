@@ -115,14 +115,6 @@ fn next_msg_hash() -> usize {
 #[lamellar_prof::prof]
 impl CmdMsg {
     //#[tracing::instrument(skip_all, level = "debug")]
-    fn as_bytes(&self) -> &[u8] {
-        let pointer = std::ptr::from_ref::<Self>(self).cast::<u8>();
-        let size = std::mem::size_of::<Self>();
-        let slice: &[u8] = unsafe { std::slice::from_raw_parts(pointer, size) };
-        slice
-    }
-
-    //#[tracing::instrument(skip_all, level = "debug")]
     fn hash(&self) -> usize {
         let mut res = self
             .daddr
@@ -416,7 +408,7 @@ impl InnerCQ {
                     debug!("sending tx to dst({dst}) {:?}", send_buf[0]);
                     let send_cmd = send_buf[0];
                     drop(send_buf);
-                    let num_bytes = send_cmd.as_bytes().len();
+                    let num_bytes = std::mem::size_of::<CmdMsg>();
                     let _ = recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0);
                     self.put_amt.fetch_add(num_bytes, Ordering::Relaxed);
                     break;
@@ -511,7 +503,7 @@ impl InnerCQ {
                     debug!("sending tx to dst({dst}) {:?}", send_buf[0]);
                     let send_cmd = send_buf[0];
                     drop(send_buf);
-                    let num_bytes = send_cmd.as_bytes().len();
+                    let num_bytes = std::mem::size_of::<CmdMsg>();
                     let _ = recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0);
                     debug!(
                         "put cmd msg to dst({dst}) recv buffer, cmd msg size {:?} bytes",
@@ -1059,6 +1051,8 @@ impl CQPut {
 
                             // Zero the done flag before sending Ready so sender can't see
                             // stale magic from a previous allocation.
+                            // SAFETY: `ser_data` was allocated with `size + size_of::<u64>()` bytes, so the flag word at `data_addr + size`
+                            // lies inside it (unaligned: `size` need not be a multiple of 8); no peer writes it before the Ready below.
                             unsafe { (done_flag_addr as *mut u64).write_unaligned(0u64) };
 
                             // INLINE: fire Ready immediately — sender's Phase-2 poll unblocks.
@@ -1075,8 +1069,10 @@ impl CQPut {
                                 let magic = cmd.msg_hash as u64;
                                 let mut timer = std::time::Instant::now();
                                 loop {
+                                    // SAFETY: `ser_data`, moved into this task, keeps the allocation (and so the flag word, in bounds as above)
+                                    // alive. The sender's NIC writes it remotely; the flush/yield calls in the loop keep this read in the loop.
                                     let val =
-                                        unsafe { (done_flag_addr as *mut u64).read_unaligned() };
+                                        unsafe { (done_flag_addr as *const u64).read_unaligned() };
                                     if val == magic {
                                         break;
                                     }
