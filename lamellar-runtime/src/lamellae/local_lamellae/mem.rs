@@ -11,6 +11,20 @@ use crate::lamellae::{
 
 use super::{AllocationType, comm::LocalComm};
 
+/// Allocate `layout` from the global allocator. A zero size is rounded up to one byte (`alloc` with a zero size is
+/// UB, and every allocation needs a distinct address for the lookup tables). The local backend never frees its
+/// allocations; a future `free` must deallocate with the rounded layout, not `layout`.
+fn alloc_bytes(layout: std::alloc::Layout) -> AllocResult<*mut u8> {
+    let real = std::alloc::Layout::from_size_align(layout.size().max(1), layout.align())
+        .expect("rounding a valid layout up to one byte stays valid");
+    // SAFETY: `real` has a non-zero size.
+    let ptr = unsafe { std::alloc::alloc(real) };
+    if ptr.is_null() {
+        return Err(AllocError::OutOfMemoryError(layout.size()));
+    }
+    Ok(ptr)
+}
+
 impl CommMem for LocalComm {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn alloc(
@@ -20,7 +34,7 @@ impl CommMem for LocalComm {
         align: usize,
     ) -> AllocResult<CommAlloc> {
         let layout = std::alloc::Layout::from_size_align(size, align).unwrap();
-        let data_ptr = unsafe { std::alloc::alloc(layout) };
+        let data_ptr = alloc_bytes(layout)?;
         let data_addr = data_ptr as usize;
         let alloc = Arc::new(LocalAlloc {
             ptr: data_ptr.cast::<u8>(),
@@ -60,7 +74,7 @@ impl CommMem for LocalComm {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn rt_alloc(&self, size: usize, align: usize) -> AllocResult<CommAlloc> {
         let layout = std::alloc::Layout::from_size_align(size, align).unwrap();
-        let data_ptr = unsafe { std::alloc::alloc(layout) };
+        let data_ptr = alloc_bytes(layout)?;
         let data_addr = data_ptr as usize;
         let alloc = Arc::new(LocalAlloc {
             ptr: data_ptr,
