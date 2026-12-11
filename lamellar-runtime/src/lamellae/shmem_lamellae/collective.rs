@@ -34,6 +34,7 @@ use crate::{
             RootOrLamellarBuffer, RootSrcOrBuffer, RootSrcOrLamellarBuffer,
             RootSrcOrLamellarBufferInner, ScatterInputInner, local_reduce,
         },
+        comm::atomic::atomic_type_supported,
         shmem_lamellae::fabric::{COLL_EAGER_BYTES, COLL_RD_BYTES, ShmemAlloc},
     },
     scheduler::Scheduler,
@@ -53,8 +54,14 @@ fn reduce_peers<T: Remote>(
     out: &mut [T],
     op: &ReduceOp,
 ) {
-    let peer = |idx: usize, start: usize, n: usize| unsafe {
-        std::slice::from_raw_parts(base(idx).add(off + start), n)
+    let peer = |idx: usize, start: usize, n: usize| {
+        // SAFETY: `base(idx)` starts PE `idx`'s input for this collective (its published element, or its eager slot,
+        // sized by the caller's `eager` check), which covers `off + out.len()` elements under the collective range
+        // contract (the public `# Safety`: every range fits its backing); `start + n <= out.len()`.
+        let p = unsafe { base(idx).add(off + start) };
+        // SAFETY: those `n` elements lie in that input, hold valid `T`s, and are not rewritten before every PE marks
+        // done (zero copy) or two epochs later (eager); the caller waited for `idx` to arrive.
+        unsafe { std::slice::from_raw_parts(p, n) }
     };
     let chunk = std::cmp::max(
         REDUCE_CHUNK_BYTES / std::cmp::max(std::mem::size_of::<T>(), 1),
@@ -88,12 +95,42 @@ fn eager<T>(elems: usize) -> bool {
 /// This PE's `len` elements at `index`, as bytes for an eager arrive.
 #[inline(always)]
 fn my_bytes<T>(alloc: &ShmemAlloc, index: usize, len: usize) -> &[u8] {
-    unsafe {
-        std::slice::from_raw_parts(
-            (alloc.data as *const T).add(index).cast::<u8>(),
-            len * std::mem::size_of::<T>(),
-        )
-    }
+    let n = len * std::mem::size_of::<T>();
+    assert!(
+        index * std::mem::size_of::<T>() + n <= alloc.num_bytes(),
+        "collective range {index}..{index}+{len} exceeds the allocation"
+    );
+    // SAFETY: the offset was just checked to lie inside this PE's allocation.
+    let start = unsafe {
+        alloc
+            .data
+            .cast_const()
+            .add(index * std::mem::size_of::<T>())
+    };
+    // SAFETY: the `n` bytes at `start` lie inside the allocation (checked above), mapped while `alloc` lives; `T` is a
+    // plain integer here (see `zeroed_result`), so its bytes are all initialized.
+    unsafe { std::slice::from_raw_parts(start, n) }
+}
+
+/// This PE's `len` elements at `index`.
+#[inline(always)]
+fn my_elems<T>(alloc: &ShmemAlloc, index: usize, len: usize) -> &[T] {
+    let bytes = my_bytes::<T>(alloc, index, len);
+    // SAFETY: `my_bytes` checked the range; the allocation is aligned for `T` (collective allocations use the
+    // element alignment) and holds valid `T`s.
+    unsafe { std::slice::from_raw_parts(bytes.as_ptr().cast::<T>(), len) }
+}
+
+/// A result vector of `len` zeros. The shmem collectives only take the integer types of `atomic_type_supported`
+/// (`collective_avail`; everything else runs the manual algorithms), and all-zero is a valid integer.
+fn zeroed_result<T: Remote>(len: usize) -> Vec<T> {
+    assert!(
+        atomic_type_supported::<T>(),
+        "shmem collective on unsupported type {}",
+        std::any::type_name::<T>()
+    );
+    // SAFETY: `T` is one of the primitive integer types (asserted), for which the all-zero pattern is valid.
+    (0..len).map(|_| unsafe { std::mem::zeroed() }).collect()
 }
 
 /// Every PE reduces all peers' `len` elements into `out`.
@@ -133,16 +170,17 @@ fn all_reduce_rd<T: Remote>(alloc: &ShmemAlloc, index: usize, op: &ReduceOp, out
     let me = alloc.my_alloc_pe;
     let p2 = 1 << p.ilog2();
     let n = out.len();
+    // SAFETY: a view of initialized integer `T`s (no padding) as their bytes, for the same lifetime.
     let bytes = |s: &[T]| unsafe {
         std::slice::from_raw_parts(s.as_ptr().cast::<u8>(), std::mem::size_of_val(s))
     };
     let epoch = alloc.coll_rd_begin();
+    // SAFETY: `coll_rd_get` waited for PE `idx`'s subslot `k` flag at `epoch`, after which the peer does not rewrite
+    // it for two epochs; `size_of_val(out) <= COLL_RD_BYTES` (the caller's check), so `n` elements fit the subslot.
     let sub = |idx: usize, k: usize| unsafe {
         std::slice::from_raw_parts(alloc.coll_rd_get::<T>(idx, epoch, k), n)
     };
-    out.copy_from_slice(unsafe {
-        std::slice::from_raw_parts((alloc.data as *const T).add(index), n)
-    });
+    out.copy_from_slice(my_elems::<T>(alloc, index, n));
     if me >= p2 {
         alloc.coll_rd_put(epoch, 0, bytes(out));
         out.copy_from_slice(sub(me - p2, alloc.coll_rd_post()));
@@ -191,6 +229,9 @@ fn all_reduce_rsag<T: Remote>(alloc: &ShmemAlloc, index: usize, op: &ReduceOp, o
     let epoch = alloc.coll_arrive(index);
     alloc.coll_wait_all_arrive(epoch);
     let mine = range(me);
+    // SAFETY: this PE's own eager slot for `epoch`: `mine.len()` elements fit it (the caller's
+    // `eager(len.div_ceil(p))` check), it is 64-byte aligned, peers read it only after `coll_done` below, and the
+    // previous reads of this parity ended before `coll_wait_all_arrive` returned. No other reference to it exists.
     let slot = unsafe {
         std::slice::from_raw_parts_mut(alloc.coll_eager_peer::<T>(me, epoch).cast_mut(), mine.len())
     };
@@ -207,6 +248,8 @@ fn all_reduce_rsag<T: Remote>(alloc: &ShmemAlloc, index: usize, op: &ReduceOp, o
         let i = (me + k) % p;
         alloc.coll_wait_done(i, epoch);
         let ri = range(i);
+        // SAFETY: PE `i` filled its eager slot with `ri.len()` reduced elements and marked done (waited for above);
+        // it is not rewritten for two epochs.
         let src =
             unsafe { std::slice::from_raw_parts(alloc.coll_eager_peer::<T>(i, epoch), ri.len()) };
         out[ri].copy_from_slice(src);
@@ -439,12 +482,16 @@ impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveAllReduceInPlaceFuture<T,
         );
         // stage the caller's (possibly off-alloc) buffer in this alloc's own memory, the only
         // memory peers can read, and put the alloc's contents back once every peer is done
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let my_slice = &mut alloc_slice[0..len];
-        let to_replace: Vec<T> = my_slice.to_vec();
-        my_slice.copy_from_slice(self.result.as_slice());
+        // Raw copies only: a `&mut` over the allocation would be live across `all_reduce`, which reads the same
+        // memory through `alloc.data` (and peers read it too).
+        let to_replace: Vec<T> = my_elems::<T>(&self.alloc, 0, len).to_vec();
+        let base = self.alloc.data.cast::<T>();
+        // SAFETY: `len` elements fit the allocation (asserted above, and by `my_elems`); the caller's buffer is not
+        // shared memory, so the ranges are disjoint; no reference to the allocation is live.
+        unsafe { std::ptr::copy_nonoverlapping(self.result.as_slice().as_ptr(), base, len) };
         all_reduce(&self.alloc, 0, &self.op, self.result.as_mut_slice());
-        my_slice.copy_from_slice(&to_replace);
+        // SAFETY: as above; every peer is done reading when `all_reduce` returns.
+        unsafe { std::ptr::copy_nonoverlapping(to_replace.as_ptr(), base, len) };
         self.spawned = true;
     }
 
@@ -664,6 +711,8 @@ fn gather<T: Remote>(
         if let Some(result) = result {
             for pe in 0..alloc.num_pes() {
                 alloc.coll_wait_arrive(pe, epoch);
+                // SAFETY: PE `pe` copied its `len` elements into its eager slot before the arrive waited for above,
+                // and does not rewrite it for two epochs.
                 let src = unsafe {
                     std::slice::from_raw_parts(alloc.coll_eager_peer::<T>(pe, epoch), len)
                 };
@@ -676,6 +725,8 @@ fn gather<T: Remote>(
     if let Some(result) = result {
         for pe in 0..alloc.num_pes() {
             alloc.coll_wait_arrive(pe, epoch);
+            // SAFETY: PE `pe` published its element index and arrived (waited for above); its `len` elements there
+            // fit its backing (range contract) and stay unmodified until every PE marks done.
             let src = unsafe {
                 std::slice::from_raw_parts(alloc.coll_peer_addr::<T>(pe) as *const T, len)
             };
@@ -1159,6 +1210,8 @@ fn broadcast_non_root_side<T: Remote>(
     if eager::<T>(len) {
         let epoch = alloc.coll_eager_arrive(&[]);
         alloc.coll_wait_arrive(root_index, epoch);
+        // SAFETY: the root copied its `len` elements into its eager slot before the arrive waited for above, and does
+        // not rewrite it for two epochs.
         res.copy_from_slice(unsafe {
             std::slice::from_raw_parts(alloc.coll_eager_peer::<T>(root_index, epoch), len)
         });
@@ -1166,6 +1219,8 @@ fn broadcast_non_root_side<T: Remote>(
     }
     let epoch = alloc.coll_arrive(0);
     alloc.coll_wait_arrive(root_index, epoch);
+    // SAFETY: the root published its element index and arrived (waited for above); its `len` elements there fit its
+    // backing (range contract) and stay unmodified until every PE marks done.
     let src = unsafe {
         std::slice::from_raw_parts(alloc.coll_peer_addr::<T>(root_index) as *const T, len)
     };
@@ -1311,10 +1366,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemCollectiveBroadcastIntoB
 }
 
 fn scatter_root_side<T: Remote>(alloc: &ShmemAlloc, index: usize, len: usize, res: &mut [T]) {
-    let alloc_slice = unsafe { alloc.as_mut_slice() };
     // the root is a receiver too: it takes the chunk for its own rank, like the other PEs
     let own = index + alloc.my_alloc_pe * len;
-    res.copy_from_slice(&alloc_slice[own..own + len]);
+    res.copy_from_slice(my_elems::<T>(alloc, own, len));
     if eager::<T>(len * alloc.num_pes()) {
         alloc.coll_eager_arrive(my_bytes::<T>(alloc, index, len * alloc.num_pes()));
         return;
@@ -1333,22 +1387,25 @@ fn scatter_non_root_side<T: Remote>(
     if eager::<T>(len * alloc.num_pes()) {
         let epoch = alloc.coll_eager_arrive(&[]);
         alloc.coll_wait_arrive(root_index, epoch);
+        // SAFETY: the root copied `len * num_pes` elements into its eager slot (the caller's `eager` check sizes them)
+        // before the arrive waited for above; this PE's chunk is at `my_alloc_pe * len`.
         let src = unsafe {
             alloc
                 .coll_eager_peer::<T>(root_index, epoch)
                 .add(alloc.my_alloc_pe * len)
         };
+        // SAFETY: as above; the slot is not rewritten for two epochs.
         res.copy_from_slice(unsafe { std::slice::from_raw_parts(src, len) });
         return;
     }
     let epoch = alloc.coll_arrive(0);
     alloc.coll_wait_arrive(root_index, epoch);
-    let src = unsafe {
-        std::slice::from_raw_parts(
-            (alloc.coll_peer_addr::<T>(root_index) as *const T).add(alloc.my_alloc_pe * len),
-            len,
-        )
-    };
+    // SAFETY: the root published its index and arrived (waited for above); its `len * num_pes` elements there fit its
+    // backing (range contract), and this PE's chunk is at `my_alloc_pe * len`.
+    let src =
+        unsafe { (alloc.coll_peer_addr::<T>(root_index) as *const T).add(alloc.my_alloc_pe * len) };
+    // SAFETY: as above; unmodified until every PE marks done.
+    let src = unsafe { std::slice::from_raw_parts(src, len) };
     res.copy_from_slice(src);
     alloc.coll_done(epoch);
 }
@@ -1651,7 +1708,7 @@ impl CommAllocCollectiveAllReduce for ShmemAlloc {
             op,
             index,
             len,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: zeroed_result(len),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,
@@ -1714,7 +1771,7 @@ impl CommAllocCollectiveReduce for ShmemAlloc {
         let target = if root_pe != self.my_alloc_pe {
             RootOrBuffer::NotRoot(root_pe)
         } else {
-            RootOrBuffer::Root((0..len).map(|_| unsafe { std::mem::zeroed() }).collect())
+            RootOrBuffer::Root(zeroed_result(len))
         };
         ShmemCollectiveReduceFuture {
             alloc: self.clone(),
@@ -1762,10 +1819,7 @@ impl CommAllocCollectiveBroadcast for ShmemAlloc {
     ) -> CollectiveBroadcastOpHandle<T> {
         let target = match src_or_pe {
             BroadcastInput::Root(index) => RootSrcOrBuffer::Root(index),
-            BroadcastInput::NotRoot(root) => RootSrcOrBuffer::NotRoot(
-                (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
-                root,
-            ),
+            BroadcastInput::NotRoot(root) => RootSrcOrBuffer::NotRoot(zeroed_result(len), root),
         };
         ShmemCollectiveBroadcastFuture {
             alloc: self.clone(),
@@ -1809,11 +1863,7 @@ impl CommAllocCollectiveGather for ShmemAlloc {
         let target = if root_pe != self.my_alloc_pe {
             RootOrBuffer::NotRoot(root_pe)
         } else {
-            RootOrBuffer::Root(
-                (0..len * self.num_pes())
-                    .map(|_| unsafe { std::mem::zeroed() })
-                    .collect(),
-            )
+            RootOrBuffer::Root(zeroed_result(len * self.num_pes()))
         };
         ShmemCollectiveGatherFuture {
             alloc: self.clone(),
@@ -1859,9 +1909,7 @@ impl CommAllocCollectiveAllGather for ShmemAlloc {
             alloc: self.clone(),
             index,
             len,
-            result: (0..len * self.num_pes())
-                .map(|_| unsafe { std::mem::zeroed() })
-                .collect(),
+            result: zeroed_result(len * self.num_pes()),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -1901,9 +1949,7 @@ impl CommAllocCollectiveAllToAll for ShmemAlloc {
             alloc: self.clone(),
             index,
             len,
-            result: (0..len * self.num_pes())
-                .map(|_| unsafe { std::mem::zeroed() })
-                .collect(),
+            result: zeroed_result(len * self.num_pes()),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -1943,7 +1989,7 @@ impl CommAllocCollectiveScatter for ShmemAlloc {
             alloc: self.clone(),
             len,
             src_or_root_pe: src_or_root_pe.into(),
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: zeroed_result(len),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -1985,9 +2031,7 @@ impl CommAllocCollectiveReduceScatter for ShmemAlloc {
             op,
             index,
             len,
-            result: (0..len / self.num_pes())
-                .map(|_| unsafe { std::mem::zeroed() })
-                .collect(),
+            result: zeroed_result(len / self.num_pes()),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,

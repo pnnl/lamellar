@@ -69,29 +69,24 @@ pub(crate) struct ShmemAlloc {
 }
 impl std::fmt::Debug for ShmemAlloc {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let fabric_ref_count = unsafe {
-            AtomicUsize::from_ptr(
-                self.base_ptr
-                    .add(self.fabric_ref_cnt_offset)
-                    .cast::<usize>(),
-            )
-            .load(Ordering::SeqCst)
-        };
+        let fabric_ref_count = self.fabric_ref_count().load(Ordering::SeqCst);
 
         let mut temp = f.debug_struct("ShmemAlloc");
         temp.field(
             "addr",
-            &format_args!("{:?} - {:?}", self.data, unsafe {
-                self.data.add(self.data_num_bytes)
-            },),
+            &format_args!(
+                "{:?} - {:?}",
+                self.data,
+                self.data.wrapping_add(self.data_num_bytes)
+            ),
         )
         .field(
             "base_ptr",
             &format_args!(
                 "{:?} - ({:?}) {:?}",
                 self.base_ptr,
-                unsafe { self.base_ptr.add(self.base_data_len) },
-                unsafe { self.base_ptr.add(self.base_len) }
+                self.base_ptr.wrapping_add(self.base_data_len),
+                self.base_ptr.wrapping_add(self.base_len)
             ),
         )
         .field("sym_off", &format_args!("{:#x}", self.meta.sym_off))
@@ -103,15 +98,12 @@ impl std::fmt::Debug for ShmemAlloc {
             &format_args!(
                 "{} ({:?}): {}",
                 self.fabric_ref_cnt_offset,
-                unsafe { self.base_ptr.add(self.fabric_ref_cnt_offset) as *const AtomicUsize },
+                self.base_ptr.wrapping_add(self.fabric_ref_cnt_offset),
                 fabric_ref_count
             ),
         );
         if let AllocTable::Runtime(_, _, _) = &self.alloc_table {
-            let rt_ref_count = unsafe {
-                AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>())
-                    .load(Ordering::SeqCst)
-            };
+            let rt_ref_count = self.rt_ref_count().load(Ordering::SeqCst);
             let padding = decode_padding(rt_ref_count);
             let rt_ref_count = decode_ref_count(rt_ref_count);
             temp.field(
@@ -119,7 +111,7 @@ impl std::fmt::Debug for ShmemAlloc {
                 &format_args!(
                     "{} ({:?}): {}, {}",
                     self.rt_ref_cnt_offset,
-                    unsafe { self.base_ptr.add(self.rt_ref_cnt_offset) as *const AtomicUsize },
+                    self.base_ptr.wrapping_add(self.rt_ref_cnt_offset),
                     rt_ref_count,
                     padding,
                 ),
@@ -151,7 +143,11 @@ impl Clone for ShmemAlloc {
     }
 }
 
+// SAFETY: the raw pointers address node-shared memory that every PE (process) maps and that stays mapped while any
+// view holds a reference count. The handle's own shared state is only touched atomically (ref counts, sync words) or
+// behind `Arc`/locks; data accesses go through the RDMA/atomic paths, whose unsafe callers exclude conflicting access.
 unsafe impl Sync for ShmemAlloc {}
+// SAFETY: as for `Sync`; nothing is tied to the creating thread.
 unsafe impl Send for ShmemAlloc {}
 
 impl ShmemAlloc {
@@ -181,10 +177,7 @@ impl ShmemAlloc {
             meta: Arc::new(meta),
             alloc_table: AllocTable::Fabric(alloc_table),
         };
-        unsafe {
-            AtomicUsize::from_ptr(alloc.base_ptr.add(ref_cnt_offset).cast::<usize>())
-                .store(encoded, Ordering::SeqCst);
-        }
+        alloc.fabric_ref_count().store(encoded, Ordering::SeqCst);
         debug!(target: "shmem", "Created Shmem allocation: {:?}", alloc);
         Ok(alloc)
     }
@@ -192,34 +185,6 @@ impl ShmemAlloc {
     #[inline(always)]
     pub(crate) fn num_pes(&self) -> usize {
         self.meta.pes.len()
-    }
-
-    /// # Safety
-    /// The allocation must hold valid `T` values, and its start must be aligned for `T`. The slice covers the whole
-    /// allocation, which other PEs on the node map as well, so while it is alive no other reference to it may exist
-    /// and no PE may access it.
-    #[allow(dead_code)]
-    #[expect(
-        clippy::mut_from_ref,
-        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
-    )]
-    pub(crate) unsafe fn as_mut_slice<T: Copy>(&self) -> &mut [T] {
-        unsafe {
-            std::slice::from_raw_parts_mut(
-                self.start() as *mut T,
-                self.num_bytes() / std::mem::size_of::<T>(),
-            )
-        }
-    }
-
-    #[expect(dead_code)]
-    pub(crate) unsafe fn as_slice<T: Copy>(&self) -> &[T] {
-        unsafe {
-            std::slice::from_raw_parts(
-                self.start() as *const T,
-                self.num_bytes() / std::mem::size_of::<T>(),
-            )
-        }
     }
 
     #[inline(always)]
@@ -285,6 +250,7 @@ impl ShmemAlloc {
         if offset + len > self.data_num_bytes {
             return Err(AllocError::InvalidSubAlloc(offset, len));
         }
+        // SAFETY: `offset + len <= data_num_bytes` was checked above, so this stays inside the allocation.
         let new_data = unsafe { self.data.add(offset) };
         self.retain();
         //keep the same ref count offset as the parent allocation if this is actually a rt alloc, it will be updated when converted to a rt_alloc
@@ -310,6 +276,7 @@ impl ShmemAlloc {
             return Err(AllocError::InvalidSubAlloc(offset, len));
         }
         let new_data_bytes = len - padding - std::mem::size_of::<AtomicUsize>();
+        // SAFETY: `offset + len <= data_num_bytes` was checked above, so this stays inside the allocation.
         let new_data = unsafe { self.data.add(offset) };
         let allocs = match &self.alloc_table {
             AllocTable::Fabric(at) => at.clone(),
@@ -328,10 +295,7 @@ impl ShmemAlloc {
             ref_cnt_offset,
             AllocTable::Runtime(alloc_table, new_data as usize, allocs),
         );
-        unsafe {
-            AtomicUsize::from_ptr(alloc.base_ptr.add(alloc.rt_ref_cnt_offset).cast::<usize>())
-                .store(encoded, Ordering::SeqCst);
-        }
+        alloc.rt_ref_count().store(encoded, Ordering::SeqCst);
         debug!(target: "shmem", "Created Shmem rt-allocation: {:?}", alloc);
         Ok(alloc)
     }
@@ -346,10 +310,13 @@ impl ShmemAlloc {
         };
         let ref_cnt_offset = ((self.start() - self.base_ptr as usize) + self.num_bytes())
             - std::mem::size_of::<AtomicUsize>();
-        let encoded_ref_count = unsafe {
-            AtomicUsize::from_ptr(self.base_ptr.add(ref_cnt_offset).cast::<usize>())
-                .load(Ordering::SeqCst)
-        };
+        // SAFETY: `self` is a sub-allocation over a whole leaked rt block (data, padding, ref count), so its last
+        // usize is that block's ref count: inside the portion, aligned (`calc_alloc_padding_size_align` rounds the
+        // block to the ref count's alignment) and only accessed atomically.
+        let slot = unsafe { self.base_ptr.add(ref_cnt_offset) };
+        // SAFETY: as above.
+        let encoded_ref_count =
+            unsafe { AtomicUsize::from_ptr(slot.cast::<usize>()) }.load(Ordering::SeqCst);
         let padding = decode_padding(encoded_ref_count);
 
         // the new instance takes over the leaked refs; dropping `self` releases the one it held
@@ -375,39 +342,42 @@ impl ShmemAlloc {
         }
     }
 
+    /// The collective allocation's reference count: the `usize` after its data and padding in this PE's portion.
+    #[inline(always)]
+    fn fabric_ref_count(&self) -> &AtomicUsize {
+        // SAFETY: `fabric_ref_cnt_offset = data_num_bytes + padding` from `calc_alloc_padding_size_align`, which sizes
+        // the block so the count fits after the padding; it lies inside this PE's portion starting at `base_ptr`.
+        let slot = unsafe { self.base_ptr.add(self.fabric_ref_cnt_offset) };
+        // SAFETY: the slot is inside the mapped portion (above), aligned for usize (the portion start is granule-
+        // aligned and the padding rounds to usize alignment), lives as long as `self` holds a count, and is only
+        // accessed atomically by every PE.
+        unsafe { AtomicUsize::from_ptr(slot.cast::<usize>()) }
+    }
+
+    /// The runtime sub-allocation's reference count. For a fabric or mailbox view this is the parent's slot.
+    #[inline(always)]
+    fn rt_ref_count(&self) -> &AtomicUsize {
+        // SAFETY: `rt_ref_cnt_offset` is either the fabric slot (inherited) or, for an rt block, the usize after that
+        // block's data and padding (`rt_alloc`/`as_rt_alloc`), inside this PE's portion.
+        let slot = unsafe { self.base_ptr.add(self.rt_ref_cnt_offset) };
+        // SAFETY: inside the mapped portion, usize-aligned (rt blocks are rounded to the count's alignment), alive
+        // while `self` holds a count, and only accessed atomically.
+        unsafe { AtomicUsize::from_ptr(slot.cast::<usize>()) }
+    }
+
     pub(crate) fn increment_fabric_ref_count(&self) -> usize {
-        let ref_count = unsafe {
-            AtomicUsize::from_ptr(
-                self.base_ptr
-                    .add(self.fabric_ref_cnt_offset)
-                    .cast::<usize>(),
-            )
-        };
-        increment_ref_count(ref_count)
+        increment_ref_count(self.fabric_ref_count())
     }
 
     pub(crate) fn decrement_fabric_ref_count(&self) -> usize {
-        let ref_count = unsafe {
-            AtomicUsize::from_ptr(
-                self.base_ptr
-                    .add(self.fabric_ref_cnt_offset)
-                    .cast::<usize>(),
-            )
-        };
-        decrement_ref_count(ref_count)
+        decrement_ref_count(self.fabric_ref_count())
     }
 
     pub(crate) fn increment_rt_ref_count(&self) -> usize {
-        let ref_count = unsafe {
-            AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>())
-        };
-        increment_ref_count(ref_count)
+        increment_ref_count(self.rt_ref_count())
     }
     pub(crate) fn decrement_rt_ref_count(&self) -> usize {
-        let ref_count = unsafe {
-            AtomicUsize::from_ptr(self.base_ptr.add(self.rt_ref_cnt_offset).cast::<usize>())
-        };
-        decrement_ref_count(ref_count)
+        decrement_ref_count(self.rt_ref_count())
     }
 
     /// Universal address of this allocation's data on (world) PE `pe`.
@@ -448,6 +418,10 @@ impl ShmemAlloc {
     // so the epochs line up across PEs and never need a reset.
     #[inline(always)]
     fn sync_word(&self, idx: usize, word: usize) -> &AtomicUsize {
+        debug_assert!(word * 8 < SYNC_LEN);
+        // SAFETY: `sync[idx]` (indexing bounds-checks `idx`) is the 64-byte-aligned sync block of that alloc PE's
+        // portion (region base + granule-aligned offset + `meta_off`, a multiple of 64), mapped by every PE for the
+        // allocation's lifetime; `word` is one of the `SYNC_*` constants, inside `SYNC_LEN`. Only accessed atomically.
         unsafe { AtomicUsize::from_ptr((self.meta.sync[idx] + word * 8) as *mut usize) }
     }
 
@@ -506,13 +480,22 @@ impl ShmemAlloc {
     /// reads the slot and it can be overwritten.
     #[inline]
     pub(crate) fn coll_eager_arrive(&self, src: &[u8]) -> usize {
-        debug_assert!(src.len() <= EAGER_SLOT);
+        // a release check: the slot is fixed-size shared memory, and the callers' `eager::<T>` guard is the only
+        // other thing between a caller and an overflow into the next PE's scratch
+        assert!(
+            src.len() <= EAGER_SLOT,
+            "eager collective input of {} bytes exceeds the slot",
+            src.len()
+        );
         let me = self.my_alloc_pe;
         let epoch = self.sync_word(me, SYNC_ARRIVE).load(Ordering::Relaxed) + 1;
         if !src.is_empty() {
             if epoch > 1 {
                 self.coll_wait_all_arrive(epoch - 1);
             }
+            // SAFETY: `src.len() <= EAGER_SLOT` (asserted), and the parity slot is this PE's own scratch in its mapped
+            // portion; no peer reads it before the arrive store below, and every peer finished reading it (two epochs
+            // ago) once all arrived at `epoch - 1`, waited for above. A caller slice cannot overlap the scratch.
             unsafe {
                 std::ptr::copy_nonoverlapping(
                     src.as_ptr(),
@@ -569,18 +552,30 @@ impl ShmemAlloc {
     /// Publishes `src` (at most `COLL_RD_BYTES`) in this PE's subslot `k` for `epoch`.
     #[inline]
     pub(crate) fn coll_rd_put(&self, epoch: usize, k: usize, src: &[u8]) {
-        debug_assert!(src.len() <= COLL_RD_BYTES && k < self.meta.rd_subs);
+        assert!(
+            src.len() <= COLL_RD_BYTES && k < self.meta.rd_subs,
+            "recursive-doubling put of {} bytes to subslot {k} of {}",
+            src.len(),
+            self.meta.rd_subs
+        );
         let sub = self.rd_sub(self.my_alloc_pe, epoch, k);
+        // SAFETY: `src.len() <= COLL_RD_BYTES = RD_SUB - RD_HDR` and `k < rd_subs` (asserted), so the data fits this
+        // PE's subslot; peers read it only after the flag store below, and finished the previous use (two epochs
+        // ago) before `coll_rd_begin` returned.
         unsafe {
-            std::ptr::copy_nonoverlapping(src.as_ptr(), (sub + RD_HDR) as *mut u8, src.len());
-            AtomicUsize::from_ptr(sub as *mut usize).store(epoch, Ordering::Release);
-        }
+            std::ptr::copy_nonoverlapping(src.as_ptr(), (sub + RD_HDR) as *mut u8, src.len())
+        };
+        // SAFETY: the flag is the first usize of the subslot: 64-byte aligned (sync block + multiples of 64), mapped,
+        // and only accessed atomically.
+        unsafe { AtomicUsize::from_ptr(sub as *mut usize) }.store(epoch, Ordering::Release);
     }
 
     /// Waits for the `idx`-th alloc PE to publish subslot `k` for `epoch` and returns its data.
     #[inline]
     pub(crate) fn coll_rd_get<T>(&self, idx: usize, epoch: usize, k: usize) -> *const T {
         let sub = self.rd_sub(idx, epoch, k);
+        // SAFETY: as in `coll_rd_put`: the subslot flag of alloc PE `idx` (`sync[idx]` bounds-checks it), aligned,
+        // mapped, only accessed atomically.
         let f = unsafe { AtomicUsize::from_ptr(sub as *mut usize) };
         spin_until_serving(|| f.load(Ordering::Acquire) >= epoch);
         (sub + RD_HDR) as *const T
@@ -683,8 +678,10 @@ pub(crate) struct OneSidedShmemAlloc {
     pub(crate) alloc: ShmemAlloc,
 }
 
-//safety is managed via higher level abstractions or marked unsafe
+// SAFETY: `data` points into the shared heap mapping kept alive by `alloc` (a counted `ShmemAlloc`, itself Send +
+// Sync); all access through it is via the RDMA/atomic paths, whose unsafe callers exclude conflicting access.
 unsafe impl Sync for OneSidedShmemAlloc {}
+// SAFETY: as for `Sync`.
 unsafe impl Send for OneSidedShmemAlloc {}
 
 impl OneSidedShmemAlloc {
@@ -698,6 +695,7 @@ impl OneSidedShmemAlloc {
         if offset + len > self.data_num_bytes {
             return Err(AllocError::InvalidSubAlloc(offset, len));
         }
+        // SAFETY: `offset + len <= data_num_bytes` was checked above, so this stays inside the view.
         let new_data = unsafe { self.data.add(offset) };
         let alloc = OneSidedShmemAlloc {
             data: new_data,
@@ -761,9 +759,6 @@ pub(crate) struct ShmemAllocator {
     allocs: AllocMap,
 }
 
-unsafe impl Sync for ShmemAllocator {}
-unsafe impl Send for ShmemAllocator {}
-
 impl std::fmt::Debug for ShmemAllocator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ShmemAllocator")
@@ -792,6 +787,11 @@ impl ShmemAllocator {
         &self.heap
     }
 
+    /// Barrier over every PE of the job.
+    ///
+    /// # Safety
+    /// Every PE must call it, the same number of times: the heap's start-up and collective-allocation handoffs rely on
+    /// the PEs passing these barriers together.
     pub(crate) unsafe fn barrier(&self) {
         self.heap.barrier();
     }
@@ -809,6 +809,11 @@ impl ShmemAllocator {
 
     /// Collective over `pes`. The returned memory is zero: fresh sparse pages, or a range
     /// whose previous owner hole-punched every portion before recycling it.
+    ///
+    /// # Safety
+    /// Every PE in `pes` (which must contain this PE) calls this with the same `data_size`, `align` and `pes`, in the
+    /// same order relative to other collective allocations that share members: the symmetric offset is handed from
+    /// the team leader to each member in call order.
     //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) unsafe fn alloc(&self, data_size: usize, align: usize, pes: &[usize]) -> ShmemAlloc {
         let my_idx = pes
