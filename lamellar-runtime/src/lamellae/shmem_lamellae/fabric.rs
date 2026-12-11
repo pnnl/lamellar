@@ -411,8 +411,17 @@ impl ShmemAlloc {
     }
 
     /// Universal address of this allocation's data on (world) PE `pe`.
+    ///
+    /// Pure arithmetic: the result is only this allocation if `pe` is one of its PEs. For any other `pe` it is the
+    /// same offset in that PE's region (some other allocation, or unmapped beyond the heap window), so the RDMA and
+    /// atomic paths rely on their callers passing a member PE (BE-PE1; checked in debug builds only).
     #[inline(always)]
     pub(crate) fn pe_base_offset(&self, pe: usize) -> usize {
+        debug_assert!(
+            self.meta.pes.contains(&pe),
+            "PE {pe} is not one of this allocation's PEs {:?}",
+            self.meta.pes
+        );
         self.data as usize - (self.my_pe << self.region_shift) + (pe << self.region_shift)
     }
 
