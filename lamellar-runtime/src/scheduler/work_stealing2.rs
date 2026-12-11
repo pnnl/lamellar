@@ -311,6 +311,11 @@ impl LamellarExecutor for WorkStealing2 {
         // trace_span!("block_on").in_scope(|| {
         let work_inj = self.get_injector();
         let schedule = move |runnable| work_inj.push(runnable);
+        // SAFETY: NOT fully justified, see BE-SCHED1. `spawn_unchecked` accepts a future that is neither `Send` nor
+        // `'static`. Borrows: this fn returns only after the task finished, when the Runnable no longer exists,
+        // except when a panic unwinds out of the wait loop below while the Runnable is queued or running elsewhere.
+        // Threads: a non-`Send` future must be polled on this thread, but `schedule` pushes a woken Runnable to the
+        // shared injector, which any worker thread may pop, and the public `block_on` accepts any `F: Future`.
         let (runnable, mut task) = unsafe {
             Builder::new()
                 .metadata(0)

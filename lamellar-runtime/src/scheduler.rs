@@ -134,8 +134,17 @@ pub struct LamellarTask<T> {
     task_id: usize,
 }
 
-unsafe impl<T: Send> Send for LamellarTask<T> {}
-unsafe impl<T: Sync> Sync for LamellarTask<T> {}
+// No hand-written Send/Sync: the fields are `LamellarTaskInner<T>` (see its impls) and `Arc<Executor>`, so the auto
+// traits give exactly the bounds the old `unsafe impl`s stated. Checked here:
+const _: () = {
+    const fn send<T: Send>() {}
+    const fn sync<T: Sync>() {}
+    #[allow(dead_code)]
+    fn bounds<T: Send + 'static, U: Sync + 'static>() {
+        send::<LamellarTask<T>>();
+        sync::<LamellarTask<U>>();
+    }
+};
 
 impl<T> LamellarTask<T> {
     /// Calls the underlying scheduler block_on method to block the current thread until the task is completed.
@@ -169,7 +178,12 @@ pub(crate) enum LamellarTaskInner<T> {
     TokioTask(tokio::task::JoinHandle<T>),
 }
 
+// SAFETY: `Finished` holds a `T` and the other variants are join handles of a `T` (async_task / async_executor:
+// `Send` for `T: Send`, `Sync` for any `T`; tokio: both for `T: Send`), so moving the value needs `T: Send`, as stated.
 unsafe impl<T: Send> Send for LamellarTaskInner<T> {}
+// SAFETY: a `&LamellarTaskInner<T>` exposes `T` only through the derived `Debug` (`&T` of `Finished`), which needs
+// `T: Sync`. The handles are used only through `Pin<&mut Self>` (`poll`) or by value (`Drop`), so tokio's stricter
+// `JoinHandle: Sync` bound (`T: Send`) is never relied on for shared access.
 unsafe impl<T: Sync> Sync for LamellarTaskInner<T> {}
 // Every variant is Unpin regardless of T (join handles are, and a Finished value is only ever
 // moved out, never pinned), so keep LamellarTask<T> Unpin for all T as it was before Finished.
@@ -200,28 +214,27 @@ impl<T> Drop for LamellarTaskInner<T> {
 
 impl<T> Future for LamellarTaskInner<T> {
     type Output = T;
+    // `LamellarTaskInner` is `Unpin` (above) and so is every join handle, so no unchecked pinning is needed.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        unsafe {
-            match self.get_unchecked_mut() {
-                LamellarTaskInner::Finished(val) => {
-                    Poll::Ready(val.take().expect("LamellarTask polled after completion"))
-                }
-                LamellarTaskInner::LamellarTask(task) => {
-                    if let Some(task) = task {
-                        Pin::new_unchecked(task).poll(cx)
-                    } else {
-                        unreachable!()
-                    }
-                }
-                LamellarTaskInner::SmolTask(task) => {
-                    Pin::new_unchecked(task.as_mut().expect("task already taken")).poll(cx)
-                }
-                #[cfg(feature = "tokio-executor")]
-                LamellarTaskInner::TokioTask(task) => match Pin::new_unchecked(task).poll(cx) {
-                    Poll::Pending => Poll::Pending,
-                    Poll::Ready(res) => Poll::Ready(res.expect("tokio task failed")),
-                },
+        match self.get_mut() {
+            LamellarTaskInner::Finished(val) => {
+                Poll::Ready(val.take().expect("LamellarTask polled after completion"))
             }
+            LamellarTaskInner::LamellarTask(task) => {
+                if let Some(task) = task {
+                    Pin::new(task).poll(cx)
+                } else {
+                    unreachable!()
+                }
+            }
+            LamellarTaskInner::SmolTask(task) => {
+                Pin::new(task.as_mut().expect("task already taken")).poll(cx)
+            }
+            #[cfg(feature = "tokio-executor")]
+            LamellarTaskInner::TokioTask(task) => match Pin::new(task).poll(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(res) => Poll::Ready(res.expect("tokio task failed")),
+            },
         }
     }
 }

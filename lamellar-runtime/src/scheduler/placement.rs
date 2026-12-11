@@ -642,6 +642,7 @@ pub(crate) fn bind_existing_threads_to_share(my_pe: usize) {
     let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
     for core in &share {
         if core.id < libc::CPU_SETSIZE as usize {
+            // SAFETY: `set` is a valid cpu_set_t and `core.id < CPU_SETSIZE` (checked), so the bit is inside it.
             unsafe { libc::CPU_SET(core.id, &mut set) };
         }
     }

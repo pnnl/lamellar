@@ -168,6 +168,12 @@ impl LamellarExecutor for SingleThread {
             //     task_id
             // );
         };
+        // SAFETY: NOT fully justified, see BE-SCHED1. `spawn_unchecked` accepts a future that is neither `Send` nor
+        // `'static`. Borrows: this fn returns only after the task finished, when the Runnable no longer exists,
+        // except when a panic unwinds out of the wait loop below while the Runnable is queued or running elsewhere.
+        // Threads: a non-`Send` future must be polled on this thread, but `schedule` pushes a woken Runnable to the
+        // executor's shared queue, which another thread blocking on the same executor may pop, and the public
+        // `block_on` accepts any `F: Future`.
         let (runnable, mut task) = unsafe {
             Builder::new().metadata(task_id).spawn_unchecked(
                 move |_task_id| async move {
