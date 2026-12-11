@@ -845,7 +845,7 @@ pub(crate) async fn do_all_to_all_in_buffer<
         sync_alloc,
         index,
         local_length,
-        &mut result.as_mut_slice(),
+        result.as_mut_slice(),
     )
     .await;
     now_serving.release(); // release the next ticket holder
@@ -1323,7 +1323,7 @@ where
         index,
         local_length,
         |dst, val| {
-            dst.update_local_data_bitwise(index, local_length, &val, op.clone());
+            dst.update_local_data_bitwise(index, local_length, val, op.clone());
         },
         &mut result,
     )
@@ -1445,9 +1445,9 @@ pub(crate) async fn do_all_reduce_bitwise_in_buffer<A, T, B: AsLamellarBuffer<T>
         index,
         local_length,
         |dst, val| {
-            dst.update_local_data_bitwise(index, local_length, &val, op.clone());
+            dst.update_local_data_bitwise(index, local_length, val, op.clone());
         },
-        &mut result.as_mut_slice(),
+        result.as_mut_slice(),
     )
     .await;
     now_serving.release(); // release the next ticket holder
@@ -1479,7 +1479,7 @@ where
         index,
         local_length,
         |dst, val| {
-            dst.update_local_data_comparison(index, local_length, &val, op.clone());
+            dst.update_local_data_comparison(index, local_length, val, op.clone());
         },
         &mut result,
     )
@@ -1514,9 +1514,9 @@ pub(crate) async fn do_all_reduce_comparison_in_buffer<A, T, B: AsLamellarBuffer
         index,
         local_length,
         |dst, val| {
-            dst.update_local_data_comparison(index, local_length, &val, op.clone());
+            dst.update_local_data_comparison(index, local_length, val, op.clone());
         },
-        &mut result.as_mut_slice(),
+        result.as_mut_slice(),
     )
     .await;
     now_serving.release(); // release the next ticket holder
@@ -1568,7 +1568,7 @@ async fn do_reduce_impl<A, T, F>(
                     yield_now().await; // wait for remote PE to signal that data is ready to move on to the next round
                 }
                 let remote_index: usize =
-                    sync_alloc.blocking_get(&scheduler, array.world_pe(partner), 0);
+                    sync_alloc.blocking_get(scheduler, array.world_pe(partner), 0);
                 let tmp = ManualCollectiveSource::batch_load(
                     &array,
                     partner,
@@ -1715,7 +1715,7 @@ pub(crate) async fn do_reduce_in_buffer<
                 |dst, val| {
                     dst.update_local_data(index, local_length, val, op.clone());
                 },
-                &mut result.as_mut_slice(),
+                result.as_mut_slice(),
             )
             .await
         }
@@ -1770,7 +1770,7 @@ pub(crate) async fn do_reduce_bitwise_in_buffer<
                 |dst, val| {
                     dst.update_local_data_bitwise(index, local_length, val, op.clone());
                 },
-                &mut result.as_mut_slice(),
+                result.as_mut_slice(),
             )
             .await
         }
@@ -1864,7 +1864,7 @@ pub(crate) async fn do_reduce_comparison_in_buffer<
                 |dst, val| {
                     dst.update_local_data_comparison(index, local_length, val, op.clone());
                 },
-                &mut result.as_mut_slice(),
+                result.as_mut_slice(),
             )
             .await
         }

@@ -2671,7 +2671,7 @@ impl<T> TypedAmGroupUnitResult<T> {
         for req in self.reqs.iter() {
             if let Ok(_idx) = req.ids.binary_search(&index) {
                 match &req.reqs {
-                    BaseAmGroupResult::SinglePeUnit(res) => return AmGroupResult::Pe(req.pe, &res),
+                    BaseAmGroupResult::SinglePeUnit(res) => return AmGroupResult::Pe(req.pe, res),
                     BaseAmGroupResult::AllPeUnit(res) => {
                         return AmGroupResult::All(TypedAmAllIter::Unit(TypedAmAllUnitIter {
                             all: res,

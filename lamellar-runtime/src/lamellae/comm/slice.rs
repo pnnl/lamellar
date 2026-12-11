@@ -134,7 +134,7 @@ impl<T> CommSlice<T> {
     }
 
     pub(crate) fn contains(&self, addr: &usize) -> bool {
-        self.inner_alloc.contains(&addr)
+        self.inner_alloc.contains(addr)
     }
 
     /// See [`CommAllocInner::wait_rma`].

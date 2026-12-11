@@ -1164,7 +1164,7 @@ impl InnerCQ {
 
             stats!(PE_RECVS[1][src].fetch_add(1, Ordering::SeqCst));
             debug!("got data from {src} -- {:?} cmds", data.len());
-            trace!(target: "lamellae_debug", "leaving get_data lamellae cnt: {:?}", Arc::strong_count(&lamellae));
+            trace!(target: "lamellae_debug", "leaving get_data lamellae cnt: {:?}", Arc::strong_count(lamellae));
             data
         }
     }

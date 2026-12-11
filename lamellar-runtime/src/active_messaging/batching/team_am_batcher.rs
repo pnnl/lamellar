@@ -493,7 +493,7 @@ impl Batcher for TeamAmBatcher {
                     exec_unit_am_serde(msg.src as usize, &data, &mut i, ame);
                 }
                 Cmd::BatchedMsg => {
-                    self.exec_batched_am(&msg, batch.cnt, &mut ser_data, &mut i, lamellae, &ame)
+                    self.exec_batched_am(&msg, batch.cnt, &mut ser_data, &mut i, lamellae, ame)
                         .await;
                 }
                 Cmd::Stream => {
@@ -501,7 +501,7 @@ impl Batcher for TeamAmBatcher {
                 }
             }
         }
-        trace!(target: "lamellae_debug", "finished exec_batched_msg  lamellae cnt: {:?}",Arc::strong_count(&lamellae));
+        trace!(target: "lamellae_debug", "finished exec_batched_msg  lamellae cnt: {:?}",Arc::strong_count(lamellae));
     }
 
     async fn send_am(
@@ -847,7 +847,7 @@ impl TeamAmBatcher {
             *i += TEAM_HEADER_LEN;
 
             let (team, world) =
-                ame.get_team_and_world(msg.src as usize, team_header.team, &lamellae);
+                ame.get_team_and_world(msg.src as usize, team_header.team, lamellae);
             // ame.get_team_and_world(&team_header.team);
 
             for _am_batchs in 0..team_header.am_batch_cnts {
@@ -867,7 +867,7 @@ impl TeamAmBatcher {
                         Cmd::Am => {
                             self.exec_am(
                                 msg,
-                                &ser_data,
+                                ser_data,
                                 i,
                                 lamellae,
                                 ame,
@@ -879,7 +879,7 @@ impl TeamAmBatcher {
                         Cmd::ReturnAm => {
                             self.exec_return_am(
                                 msg,
-                                &ser_data,
+                                ser_data,
                                 i,
                                 lamellae,
                                 ame,

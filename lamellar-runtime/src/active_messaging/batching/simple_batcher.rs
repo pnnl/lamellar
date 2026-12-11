@@ -614,7 +614,7 @@ impl Batcher for SimpleBatcher {
             msg.src,
             cnts,
             ser_data.data_len(),
-            Arc::strong_count(&lamellae)
+            Arc::strong_count(lamellae)
         );
     }
 
@@ -921,7 +921,7 @@ impl SimpleBatcher {
             "created data buf of size {} with header {:?}, lamellae cnt: {:?}",
             size,
             header,
-            Arc::strong_count(&lamellae)
+            Arc::strong_count(lamellae)
         );
         data.unwrap()
     }

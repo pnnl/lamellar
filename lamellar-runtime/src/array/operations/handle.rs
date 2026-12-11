@@ -857,7 +857,7 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
             "a batched array operation completed without producing a result for every index"
         );
         // SAFETY: the assertion above shows that every one of the `results.len()` entries was written exactly once.
-        Poll::Ready(unsafe { assume_init_vec(std::mem::take(&mut this.results)) })
+        Poll::Ready(unsafe { assume_init_vec(std::mem::take(this.results)) })
     }
 }
 
@@ -1421,6 +1421,6 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
             "a batched array operation completed without producing a result for every index"
         );
         // SAFETY: the assertion above shows that every one of the `results.len()` entries was written exactly once.
-        Poll::Ready(unsafe { assume_init_vec(std::mem::take(&mut this.results)) })
+        Poll::Ready(unsafe { assume_init_vec(std::mem::take(this.results)) })
     }
 }

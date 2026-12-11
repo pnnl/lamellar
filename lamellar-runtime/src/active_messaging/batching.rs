@@ -715,7 +715,7 @@ pub(crate) async fn exec_am_zerocopy(
     let ame = ame.clone();
     world.team.world_counters.inc_outstanding(1);
     team.team.team_counters.inc_outstanding(1);
-    trace!(target: "lamellae_debug", "exec_am_zerocopy:  lamellae cnt: {:?}", Arc::strong_count(&lamellae));
+    trace!(target: "lamellae_debug", "exec_am_zerocopy:  lamellae cnt: {:?}", Arc::strong_count(lamellae));
     executor.submit_task(async move {
         let am = match am
             .exec(
@@ -772,7 +772,7 @@ pub(crate) async fn exec_return_am_zerocopy(
     ame.clone()
         .exec_local_am(req_data, am.as_local(), world, team)
         .await;
-    trace!(target: "lamellae_debug", "finished processing return am in exec_return_am_zerocopy, lamellae cnt: {:?}", Arc::strong_count(&lamellae));
+    trace!(target: "lamellae_debug", "finished processing return am in exec_return_am_zerocopy, lamellae cnt: {:?}", Arc::strong_count(lamellae));
 }
 
 pub(crate) fn exec_data_am_zerocopy(
@@ -909,7 +909,7 @@ pub(crate) async fn exec_return_am_serde(
     ame.clone()
         .exec_local_am(req_data, am.as_local(), world, team)
         .await;
-    trace!(target: "lamellae_debug", "finished processing return am in exec_return_am_serde, lamellae cnt: {:?}", Arc::strong_count(&lamellae));
+    trace!(target: "lamellae_debug", "finished processing return am in exec_return_am_serde, lamellae cnt: {:?}", Arc::strong_count(lamellae));
 }
 
 // ---------------------------------------------------------------------------

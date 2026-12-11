@@ -1629,7 +1629,7 @@ impl<T: Dist + std::fmt::Debug> UnsafeArray<T> {
     /// cyclic_array.print();
     ///```
     pub fn print(&self) {
-        <UnsafeArray<T> as ArrayPrint<T>>::print(&self);
+        <UnsafeArray<T> as ArrayPrint<T>>::print(self);
     }
 }
 

@@ -385,7 +385,7 @@ where
         // println!("foreacham: {:?}", std::thread::current().id());
         let mut iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
         while let Some(elem) = iter.next() {
-            (&self.op)(elem);
+            (self.op)(elem);
         }
     }
 }
@@ -431,7 +431,7 @@ where
     async fn exec(&self) {
         let mut iter = self.schedule.init_iter(self.iter.iter_clone(Sealed));
         while let Some(elem) = iter.next() {
-            (&self.op)(elem).await;
+            (self.op)(elem).await;
         }
     }
 }

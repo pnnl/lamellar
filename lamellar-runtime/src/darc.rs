@@ -1066,7 +1066,7 @@ impl<T> TeamAndItem<T> {
     fn team(&self) -> &LamellarTeamRT {
         match self {
             TeamAndItem::Team(team_rt) => team_rt,
-            TeamAndItem::NonTeam(team_darc, _) => &team_darc,
+            TeamAndItem::NonTeam(team_darc, _) => team_darc,
         }
     }
 

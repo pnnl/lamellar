@@ -214,8 +214,8 @@ impl Batcher for DirectBatcher {
             let mut darcs = vec![];
             am.ser(1, &mut darcs);
             // self.inner.pe_batch[pe].lock()
-            let mut batch = &mut self.inner.pe_batch[pe].lock();
-            add_to_batch(cmd_bytes, am_header_bytes, bytes, &mut batch);
+            let batch = &mut self.inner.pe_batch[pe].lock();
+            add_to_batch(cmd_bytes, am_header_bytes, bytes, batch);
             // self.send_batch_if_needed(&req_data.lamellae, pe, batch);
         } else {
             let darc_ser_cnt = match req_data.team.team_pe_id() {
@@ -233,8 +233,8 @@ impl Batcher for DirectBatcher {
                 .team_iter()
                 .filter(|pe| pe != &req_data.team.lamellae.comm().my_pe())
             {
-                let mut batch = &mut self.inner.pe_batch[pe].lock();
-                add_to_batch(cmd_bytes, am_header_bytes, bytes.clone(), &mut batch);
+                let batch = &mut self.inner.pe_batch[pe].lock();
+                add_to_batch(cmd_bytes, am_header_bytes, bytes.clone(), batch);
                 // self.send_batch_if_needed(&req_data.lamellae, pe, batch);
             }
         };
@@ -288,8 +288,8 @@ impl Batcher for DirectBatcher {
             let mut darcs = vec![];
             am.ser(1, &mut darcs);
             //self.inner.pe_batch[pe].lock()
-            let mut batch = &mut self.inner.pe_batch[pe].lock();
-            add_to_batch(cmd_bytes, am_header_bytes, bytes, &mut batch);
+            let batch = &mut self.inner.pe_batch[pe].lock();
+            add_to_batch(cmd_bytes, am_header_bytes, bytes, batch);
             // self.send_batch_if_needed(&req_data.lamellae, pe, batch);
         } else {
             let darc_ser_cnt = match req_data.team.team_pe_id() {
@@ -307,8 +307,8 @@ impl Batcher for DirectBatcher {
                 .team_iter()
                 .filter(|pe| pe != &req_data.team.lamellae.comm().my_pe())
             {
-                let mut batch = &mut self.inner.pe_batch[pe].lock();
-                add_to_batch(cmd_bytes, am_header_bytes, bytes.clone(), &mut batch);
+                let batch = &mut self.inner.pe_batch[pe].lock();
+                add_to_batch(cmd_bytes, am_header_bytes, bytes.clone(), batch);
                 // self.send_batch_if_needed(&req_data.lamellae, pe, batch);
             }
         };
@@ -364,14 +364,8 @@ impl Batcher for DirectBatcher {
         // let mut batch_lock =
         if let Some(pe) = req_data.dst {
             // self.inner.pe_batch[pe].lock()
-            let mut batch = &mut self.inner.pe_batch[pe].lock();
-            add_to_batch(
-                cmd_bytes,
-                data_header_bytes,
-                serialized_darcs,
-                bytes,
-                &mut batch,
-            );
+            let batch = &mut self.inner.pe_batch[pe].lock();
+            add_to_batch(cmd_bytes, data_header_bytes, serialized_darcs, bytes, batch);
             // self.send_batch_if_needed(&req_data.lamellae, pe, batch);
         } else {
             // self.inner.team_all_batch.lock()
@@ -383,13 +377,13 @@ impl Batcher for DirectBatcher {
                 .team_iter()
                 .filter(|pe| pe != &req_data.team.lamellae.comm().my_pe())
             {
-                let mut batch = &mut self.inner.pe_batch[pe].lock();
+                let batch = &mut self.inner.pe_batch[pe].lock();
                 add_to_batch(
                     cmd_bytes,
                     data_header_bytes,
                     serialized_darcs.clone(),
                     bytes.clone(),
-                    &mut batch,
+                    batch,
                 );
                 // self.send_batch_if_needed(&req_data.lamellae, pe, batch);
             }
@@ -429,8 +423,8 @@ impl Batcher for DirectBatcher {
         // let mut batch_lock =
         if let Some(pe) = req_data.dst {
             // self.inner.pe_batch[pe].lock()
-            let mut batch = &mut self.inner.pe_batch[pe].lock();
-            add_to_batch(cmd_bytes, unit_header_bytes, &mut batch);
+            let batch = &mut self.inner.pe_batch[pe].lock();
+            add_to_batch(cmd_bytes, unit_header_bytes, batch);
             // self.send_batch_if_needed(&req_data.lamellae, pe, batch);
         } else {
             // self.inner.team_all_batch.lock()
@@ -442,8 +436,8 @@ impl Batcher for DirectBatcher {
                 .team_iter()
                 .filter(|pe| pe != &req_data.team.lamellae.comm().my_pe())
             {
-                let mut batch = &mut self.inner.pe_batch[pe].lock();
-                add_to_batch(cmd_bytes, unit_header_bytes, &mut batch);
+                let batch = &mut self.inner.pe_batch[pe].lock();
+                add_to_batch(cmd_bytes, unit_header_bytes, batch);
                 // self.send_batch_if_needed(&req_data.lamellae, pe, batch);
             }
         };
