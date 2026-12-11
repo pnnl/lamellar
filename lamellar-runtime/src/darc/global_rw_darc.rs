@@ -264,8 +264,7 @@ impl LamellarAM for LockAm {
         // println!("In lock am {:?}", self);
         // let lock = {
         // let inner = unsafe { &*(self.rwlock_addr as *mut DarcInner<DistRwLock<()>>) };
-        // SAFETY: `as_ptr` only casts the address; the use of the pointer is justified below.
-        let ptr: *const DarcInner<DistRwLock<()>> = unsafe { self.rwlock_addr.as_ptr() };
+        let ptr: *const DarcInner<DistRwLock<()>> = self.rwlock_addr.as_ptr();
         // SAFETY: `rwlock_addr` is the requester's `DarcInner` translated with `remote_addr` to the same offset of
         // PE 0's copy of this symmetric allocation, and the AM is counted in that darc's `am_counters`, which every PE
         // waits on before the darc is freed, so the object is alive. Viewing it as `DistRwLock<()>` reads only the
@@ -301,8 +300,7 @@ impl LamellarAM for UnlockAm {
     async fn exec() {
         // println!("In unlock am {:?}", self);
         // let inner = unsafe { &*(self.rwlock_addr as *mut DarcInner<DistRwLock<()>>) }; //we dont actually care about the "type" we wrap here, we just need access to the meta data for the darc
-        // SAFETY: `as_ptr` only casts the address; the use of the pointer is justified below.
-        let ptr: *const DarcInner<DistRwLock<()>> = unsafe { self.rwlock_addr.as_ptr() };
+        let ptr: *const DarcInner<DistRwLock<()>> = self.rwlock_addr.as_ptr();
         // SAFETY: `rwlock_addr` is the requester's `DarcInner` translated with `remote_addr` to the same offset of
         // PE 0's copy of this symmetric allocation, and the AM is counted in that darc's `am_counters`, which every PE
         // waits on before the darc is freed, so the object is alive. Viewing it as `DistRwLock<()>` reads only the

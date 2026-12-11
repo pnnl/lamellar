@@ -214,8 +214,7 @@ struct FinishedAm {
 impl LamellarAM for FinishedAm {
     async fn exec() {
         trace!(target: "drop", "in finished! {:?}", self);
-        // SAFETY: `as_ptr` only casts the address; the use of the pointer is justified below.
-        let ptr: *const DarcInner<()> = unsafe { self.inner_addr.as_ptr() };
+        let ptr: *const DarcInner<()> = self.inner_addr.as_ptr();
         // SAFETY: `inner_addr` is the address of this Darc's live allocation, which starts with a DarcInner header; only type-independent fields are read.
         let inner: &DarcInner<()> = unsafe { &*ptr }; //we dont actually care about the "type" we wrap here, we just need access to the meta data for the darc
         inner.dist_cnt.fetch_sub(self.cnt, Ordering::SeqCst);
@@ -508,20 +507,17 @@ impl<T: 'static> DarcInner<T> {
         let team_pe = pe;
         // SAFETY: `index_addr` bounds-checks `team_pe` and yields the address of the usize slot inside the Darc's registered allocation, which is aligned and live; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
         let tot_ref_cnt = {
-            // SAFETY: `as_mut_ptr` only casts the slot address; the use of the pointer is justified below.
-            let p = unsafe {
-                self.total_ref_cnt_slice
-                    .index_addr(team_pe)
-                    .as_mut_ptr::<usize>()
-            };
+            let p = self
+                .total_ref_cnt_slice
+                .index_addr(team_pe)
+                .as_mut_ptr::<usize>();
             // SAFETY: see the comment above this block.
             unsafe { AtomicUsize::from_ptr(p) }
         };
         tot_ref_cnt.fetch_add(amt, Ordering::SeqCst);
         // SAFETY: `index_addr` bounds-checks `team_pe` and yields the address of the usize slot inside the Darc's registered allocation, which is aligned and live; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
         let ref_cnt = {
-            // SAFETY: `as_mut_ptr` only casts the slot address; the use of the pointer is justified below.
-            let p = unsafe { self.ref_cnt_slice.index_addr(team_pe).as_mut_ptr::<usize>() };
+            let p = self.ref_cnt_slice.index_addr(team_pe).as_mut_ptr::<usize>();
             // SAFETY: see the comment above this block.
             unsafe { AtomicUsize::from_ptr(p) }
         };
@@ -531,8 +527,7 @@ impl<T: 'static> DarcInner<T> {
     fn set_dropping(&self) -> DarcMode {
         // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
         let mode = {
-            // SAFETY: `as_mut_ptr` only casts the slot address; the use of the pointer is justified below.
-            let p = unsafe { self.mode_slice.index_addr(self.my_pe).as_mut_ptr::<u64>() };
+            let p = self.mode_slice.index_addr(self.my_pe).as_mut_ptr::<u64>();
             // SAFETY: see the comment above this block.
             unsafe { AtomicU64::from_ptr(p) }
         };
@@ -719,8 +714,7 @@ impl<T: 'static> DarcInner<T> {
             }
             // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, and the slot is only accessed atomically.
             {
-                // SAFETY: `as_mut_ptr` only casts the slot address; the use of the pointer is justified below.
-                let p = unsafe { inner.mode_slice.index_addr(inner.my_pe).as_mut_ptr::<u64>() };
+                let p = inner.mode_slice.index_addr(inner.my_pe).as_mut_ptr::<u64>();
                 // SAFETY: see the comment above this block.
                 unsafe { AtomicU64::from_ptr(p) }.store(state as u64, Ordering::SeqCst);
             }

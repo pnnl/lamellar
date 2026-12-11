@@ -1436,16 +1436,14 @@ impl<T: Remote> RegisteredMemoryRegion<T> for OneSidedMemoryRegion<T> {
     }
     unsafe fn as_ptr(&self) -> MemResult<*const T> {
         if self.pe == self.mr.inner.my_id.1 {
-            // SAFETY: this converts the existing locally owned address without creating references; inherited allocator provenance and dereference obligations are unchanged.
-            self.addr().map(|addr| unsafe { addr.as_ptr() })
+            self.addr().map(|addr| addr.as_ptr())
         } else {
             Err(MemRegionError::MemNotLocalError)
         }
     }
     unsafe fn as_mut_ptr(&self) -> MemResult<*mut T> {
         if self.pe == self.mr.inner.my_id.1 {
-            // SAFETY: this converts the live local allocation address to a raw pointer only; actual writes require the caller's valid exclusive range.
-            self.addr().map(|addr| unsafe { addr.as_mut_ptr() })
+            self.addr().map(|addr| addr.as_mut_ptr())
         } else {
             Err(MemRegionError::MemNotLocalError)
         }

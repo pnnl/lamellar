@@ -105,10 +105,10 @@ impl<T> CommSlice<T> {
         }
     }
     pub(crate) fn as_mut_ptr(&self) -> *mut T {
-        unsafe { self.inner_alloc.addr().as_mut_ptr() }
+        self.inner_alloc.addr().as_mut_ptr()
     }
     pub(crate) fn as_ptr(&self) -> *const T {
-        unsafe { self.inner_alloc.addr().as_ptr() }
+        self.inner_alloc.addr().as_ptr()
     }
     pub(crate) fn len(&self) -> usize {
         self.inner_alloc.size() / std::mem::size_of::<T>()

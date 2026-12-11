@@ -5527,14 +5527,10 @@ impl<T: Remote> RegisteredMemoryRegion<T> for SharedMemoryRegion<T> {
         unsafe { view.as_mut_slice() }
     }
     unsafe fn as_ptr(&self) -> MemResult<*const T> {
-        // SAFETY: addr is this live region's existing offset address; conversion creates no reference.
-        // Its pre-existing allocator provenance boundary and the caller's dereference obligations are unchanged.
-        self.addr().map(|addr| unsafe { addr.as_ptr() })
+        self.addr().map(|addr| addr.as_ptr())
     }
     unsafe fn as_mut_ptr(&self) -> MemResult<*mut T> {
-        // SAFETY: this converts the live region's existing offset address without borrowing its backing.
-        // Alignment, initialization, ownership and exclusion of aliases are required before caller writes.
-        self.addr().map(|addr| unsafe { addr.as_mut_ptr() })
+        self.addr().map(|addr| addr.as_mut_ptr())
     }
 }
 
