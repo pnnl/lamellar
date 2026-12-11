@@ -399,18 +399,18 @@ impl Drop for MemRegionHandle {
                             .arch
                             .team_pe(self.inner.parent_id.1)
                             .expect("parent pe not part of team");
-                        let _ = self.inner.team.spawn_am_pe_tg(parent_rank, temp, None);
+                        drop(self.inner.team.spawn_am_pe_tg(parent_rank, temp, None));
                     }
                 }
             } else {
                 //need to wait for references I sent to return
-                let _ = self.inner.team.spawn_am_local_tg(
+                drop(self.inner.team.spawn_am_local_tg(
                     MemRegionDropWaitAm {
                         inner: self.inner.clone(),
                     },
                     None,
                     None,
-                );
+                ));
             }
         }
         trace!(target: "drop", "end drop MemRegionHandle");
@@ -522,7 +522,7 @@ impl LamellarAM for MemRegionDropWaitAm {
                                 .arch
                                 .team_pe(self.inner.parent_id.1)
                                 .expect("parent pe not part of team");
-                            let _ = self.inner.team.spawn_am_pe_tg(parent_rank, temp, None);
+                            drop(self.inner.team.spawn_am_pe_tg(parent_rank, temp, None));
                         }
                     }
                     break;

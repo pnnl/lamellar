@@ -113,7 +113,7 @@ pub trait AccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn store_unmanaged(&self, index: usize, val: T) {
-        let _ = self.store(index, val).spawn();
+        drop(self.store(index, val).spawn());
     }
 
     /// This call performs a batched version of the [store][AccessOps::store] function,
@@ -361,7 +361,7 @@ pub trait UnsafeAccessOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// See [`Self::store`] for safety requirements.
     unsafe fn store_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::store` carries over.
-        let _ = unsafe { self.store(index, val) }.spawn();
+        drop(unsafe { self.store(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [store][AccessOps::store] function,

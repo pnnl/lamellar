@@ -152,7 +152,7 @@ pub trait ArithmeticOps<T: Dist + ElementArithmeticOps>: private::LamellarArrayP
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn add_unmanaged(&self, index: usize, val: T) {
-        let _ = self.add(index, val).spawn();
+        drop(self.add(index, val).spawn());
     }
 
     /// This call performs a batched version of the [add][ArithmeticOps::add] function,
@@ -319,7 +319,7 @@ pub trait ArithmeticOps<T: Dist + ElementArithmeticOps>: private::LamellarArrayP
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn sub_unmanaged(&self, index: usize, val: T) {
-        let _ = self.sub(index, val).spawn();
+        drop(self.sub(index, val).spawn());
     }
 
     /// This call performs a batched version of the [sub][ArithmeticOps::sub] function,
@@ -486,7 +486,7 @@ pub trait ArithmeticOps<T: Dist + ElementArithmeticOps>: private::LamellarArrayP
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn mul_unmanaged(&self, index: usize, val: T) {
-        let _ = self.mul(index, val).spawn();
+        drop(self.mul(index, val).spawn());
     }
 
     /// This call performs a batched version of the [mul][ArithmeticOps::mul] function,
@@ -653,7 +653,7 @@ pub trait ArithmeticOps<T: Dist + ElementArithmeticOps>: private::LamellarArrayP
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn div_unmanaged(&self, index: usize, val: T) {
-        let _ = self.div(index, val).spawn();
+        drop(self.div(index, val).spawn());
     }
 
     /// This call performs a batched version of the [div][ArithmeticOps::div] function,
@@ -820,7 +820,7 @@ pub trait ArithmeticOps<T: Dist + ElementArithmeticOps>: private::LamellarArrayP
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn rem_unmanaged(&self, index: usize, val: T) {
-        let _ = self.rem(index, val).spawn();
+        drop(self.rem(index, val).spawn());
     }
 
     /// This call performs a batched version of the [rem][ArithmeticOps::rem] function,
@@ -1082,7 +1082,7 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// See [`Self::add`] for safety requirements.
     unsafe fn add_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::add` carries over.
-        let _ = unsafe { self.add(index, val) }.spawn();
+        drop(unsafe { self.add(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [add][ArithmeticOps::add] function,
@@ -1269,7 +1269,7 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// See [`Self::sub`] for safety requirements.
     unsafe fn sub_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::sub` carries over.
-        let _ = unsafe { self.sub(index, val) }.spawn();
+        drop(unsafe { self.sub(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [sub][ArithmeticOps::sub] function,
@@ -1456,7 +1456,7 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// See [`Self::mul`] for safety requirements.
     unsafe fn mul_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::mul` carries over.
-        let _ = unsafe { self.mul(index, val) }.spawn();
+        drop(unsafe { self.mul(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [mul][ArithmeticOps::mul] function,
@@ -1643,7 +1643,7 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// See [`Self::div`] for safety requirements.
     unsafe fn div_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::div` carries over.
-        let _ = unsafe { self.div(index, val) }.spawn();
+        drop(unsafe { self.div(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [div][ArithmeticOps::div] function,
@@ -1830,7 +1830,7 @@ pub trait UnsafeArithmeticOps<T: Dist + ElementArithmeticOps>:
     /// See [`Self::rem`] for safety requirements.
     unsafe fn rem_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::rem` carries over.
-        let _ = unsafe { self.rem(index, val) }.spawn();
+        drop(unsafe { self.rem(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [rem][ArithmeticOps::rem] function,

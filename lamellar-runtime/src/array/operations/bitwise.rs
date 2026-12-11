@@ -131,7 +131,7 @@ pub trait BitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<T> {
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn bit_and_unmanaged(&self, index: usize, val: T) {
-        let _ = self.bit_and(index, val).spawn();
+        drop(self.bit_and(index, val).spawn());
     }
 
     /// This call performs a batched version of the [bit_and][BitWiseOps::bit_and] function,
@@ -298,7 +298,7 @@ pub trait BitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<T> {
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn bit_or_unmanaged(&self, index: usize, val: T) {
-        let _ = self.bit_or(index, val).spawn();
+        drop(self.bit_or(index, val).spawn());
     }
 
     /// This call performs a batched version of the [bit_or][BitWiseOps::bit_or] function,
@@ -465,7 +465,7 @@ pub trait BitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<T> {
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn bit_xor_unmanaged(&self, index: usize, val: T) {
-        let _ = self.bit_xor(index, val).spawn();
+        drop(self.bit_xor(index, val).spawn());
     }
 
     /// This call performs a batched version of the [bit_xor][BitWiseOps::bit_xor] function,
@@ -718,7 +718,7 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// See [`Self::bit_and`] for safety requirements.
     unsafe fn bit_and_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::bit_and` carries over.
-        let _ = unsafe { self.bit_and(index, val) }.spawn();
+        drop(unsafe { self.bit_and(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [bit_and][BitWiseOps::bit_and] function,
@@ -905,7 +905,7 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// See [`Self::bit_or`] for safety requirements.
     unsafe fn bit_or_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::bit_or` carries over.
-        let _ = unsafe { self.bit_or(index, val) }.spawn();
+        drop(unsafe { self.bit_or(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [bit_or][BitWiseOps::bit_or] function,
@@ -1092,7 +1092,7 @@ pub trait UnsafeBitWiseOps<T: ElementBitWiseOps>: private::LamellarArrayPrivate<
     /// See [`Self::bit_xor`] for safety requirements.
     unsafe fn bit_xor_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::bit_xor` carries over.
-        let _ = unsafe { self.bit_xor(index, val) }.spawn();
+        drop(unsafe { self.bit_xor(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [bit_xor][BitWiseOps::bit_xor] function,

@@ -2091,15 +2091,17 @@ impl<T: Dist> LamellarRdmaGet<T> for UnsafeArray<T> {
         match self.inner.distribution {
             Distribution::Block => self.rdma_block_get_into_buffer_unmanaged(index, data),
             Distribution::Cyclic => {
-                let _ = ArrayRdmaGetIntoBufferHandle {
-                    array: self.as_lamellar_byte_array(),
-                    state: ArrayRdmaGetIntoBufferState::MultiRdmaCyclicGet(
-                        data,
-                        self.rdma_cyclic_get_buffer(index, num_elems).collect(),
-                    ),
-                    spawned: false,
-                }
-                .spawn();
+                drop(
+                    ArrayRdmaGetIntoBufferHandle {
+                        array: self.as_lamellar_byte_array(),
+                        state: ArrayRdmaGetIntoBufferState::MultiRdmaCyclicGet(
+                            data,
+                            self.rdma_cyclic_get_buffer(index, num_elems).collect(),
+                        ),
+                        spawned: false,
+                    }
+                    .spawn(),
+                );
             }
         }
     }

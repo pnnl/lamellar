@@ -1067,16 +1067,18 @@ impl<T: Dist> LamellarRdmaPut<T> for GlobalLockArray<T> {
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
             // SAFETY: the existing index mapping supplies the same region offset and value
             // to the owned write-locked AM; its existing spawned completion is unchanged.
-            let _ = unsafe {
-                <Self as crate::array::rdma::private::LamellarRdmaPut<T>>::put_pe(
-                    self,
-                    pe,
-                    offset,
-                    data,
-                    crate::array::rdma::private::Sealed,
-                )
-            }
-            .spawn();
+            drop(
+                unsafe {
+                    <Self as crate::array::rdma::private::LamellarRdmaPut<T>>::put_pe(
+                        self,
+                        pe,
+                        offset,
+                        data,
+                        crate::array::rdma::private::Sealed,
+                    )
+                }
+                .spawn(),
+            );
         } else {
             panic!("index out of bounds");
         }
@@ -1104,11 +1106,11 @@ impl<T: Dist> LamellarRdmaPut<T> for GlobalLockArray<T> {
         buf: U,
         _: Sealed,
     ) {
-        let _ = self.spawn_am_local_tg(InitPutBufferAm {
+        drop(self.spawn_am_local_tg(InitPutBufferAm {
             array: self.clone(),
             index: index,
             buf: buf.into(),
-        });
+        }));
     }
     unsafe fn put_pe(&self, pe: usize, offset: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
         let req = self.exec_am_local_tg(InitPePutAm {
@@ -1124,12 +1126,12 @@ impl<T: Dist> LamellarRdmaPut<T> for GlobalLockArray<T> {
         }
     }
     unsafe fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T, _: Sealed) {
-        let _ = self.spawn_am_local_tg(InitPePutAm {
+        drop(self.spawn_am_local_tg(InitPePutAm {
             array: self.clone(),
             offset,
             pe,
             val: data,
-        });
+        }));
     }
     unsafe fn put_pe_buffer<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
@@ -1157,12 +1159,12 @@ impl<T: Dist> LamellarRdmaPut<T> for GlobalLockArray<T> {
         buf: U,
         _: Sealed,
     ) {
-        let _ = self.spawn_am_local_tg(InitPePutBufferAm {
+        drop(self.spawn_am_local_tg(InitPePutBufferAm {
             array: self.clone(),
             offset,
             pe: pe,
             buf: buf.into(),
-        });
+        }));
     }
     unsafe fn put_all(&self, offset: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
         let req = self.exec_am_local_tg(InitPutAllAm {
@@ -1177,11 +1179,11 @@ impl<T: Dist> LamellarRdmaPut<T> for GlobalLockArray<T> {
         }
     }
     unsafe fn put_all_unmanaged(&self, offset: usize, data: T, _: Sealed) {
-        let _ = self.spawn_am_local_tg(InitPutAllAm {
+        drop(self.spawn_am_local_tg(InitPutAllAm {
             array: self.clone(),
             offset,
             val: data,
-        });
+        }));
     }
     unsafe fn put_all_buffer<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
@@ -1206,11 +1208,11 @@ impl<T: Dist> LamellarRdmaPut<T> for GlobalLockArray<T> {
         buf: U,
         _: Sealed,
     ) {
-        let _ = self.spawn_am_local_tg(InitPutAllBufferAm {
+        drop(self.spawn_am_local_tg(InitPutAllBufferAm {
             array: self.clone(),
             offset,
             buf: buf.into(),
-        });
+        }));
     }
 }
 
@@ -1295,8 +1297,10 @@ impl<T: Dist> LamellarRdmaGet<T> for GlobalLockArray<T> {
     ) {
         // SAFETY: the existing owned local AM carries the destination and global read guard;
         // keep its existing spawned unmanaged completion/access behavior unchanged.
-        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }
-            .spawn();
+        drop(
+            unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }
+                .spawn(),
+        );
     }
 
     unsafe fn get_pe(&self, pe: usize, offset: usize, _: Sealed) -> ArrayRdmaGetHandle<T> {
@@ -1390,10 +1394,12 @@ impl<T: Dist> LamellarRdmaGet<T> for GlobalLockArray<T> {
     ) {
         // SAFETY: preserve the existing local-AM launch carrying the buffer and global read
         // guard, including its unmanaged caller-completion contract and region-relative offset.
-        let _ = unsafe {
-            <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
-        }
-        .spawn();
+        drop(
+            unsafe {
+                <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
+            }
+            .spawn(),
+        );
     }
 }
 

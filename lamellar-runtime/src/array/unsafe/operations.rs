@@ -1533,9 +1533,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
             return;
         }
         if !self.atomic_support.add {
-            let _ = self
-                .initiate_op(val, index, ArrayOpCmd::Add, self.clone().into())
-                .spawn();
+            drop(
+                self.initiate_op(val, index, ArrayOpCmd::Add, self.clone().into())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
@@ -1596,9 +1597,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
             return;
         }
         if !self.atomic_support.add {
-            let _ = self
-                .initiate_op(val, index, ArrayOpCmd::Sub, self.clone().into())
-                .spawn();
+            drop(
+                self.initiate_op(val, index, ArrayOpCmd::Sub, self.clone().into())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
@@ -1849,9 +1851,10 @@ impl<T: ElementArithmeticOps + 'static> UnsafeArithmeticOps<T> for UnsafeArray<T
             return;
         }
         if !self.atomic_support.prod {
-            let _ = self
-                .initiate_op(val, index, ArrayOpCmd::Mul, self.clone().into())
-                .spawn();
+            drop(
+                self.initiate_op(val, index, ArrayOpCmd::Mul, self.clone().into())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
@@ -2011,9 +2014,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
             return;
         }
         if !self.atomic_support.bit_and {
-            let _ = self
-                .initiate_op(val, index, ArrayOpCmd::And, self.clone().into())
-                .spawn();
+            drop(
+                self.initiate_op(val, index, ArrayOpCmd::And, self.clone().into())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
@@ -2171,9 +2175,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
             return;
         }
         if !self.atomic_support.bit_or {
-            let _ = self
-                .initiate_op(val, index, ArrayOpCmd::Or, self.clone().into())
-                .spawn();
+            drop(
+                self.initiate_op(val, index, ArrayOpCmd::Or, self.clone().into())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
@@ -2331,9 +2336,10 @@ impl<T: ElementBitWiseOps + 'static> UnsafeBitWiseOps<T> for UnsafeArray<T> {
             return;
         }
         if !self.atomic_support.bit_xor {
-            let _ = self
-                .initiate_op(val, index, ArrayOpCmd::Xor, self.clone().into())
-                .spawn();
+            drop(
+                self.initiate_op(val, index, ArrayOpCmd::Xor, self.clone().into())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
@@ -2458,9 +2464,10 @@ impl<T: ElementMinMaxOps + 'static> UnsafeMinMaxOps<T> for UnsafeArray<T> {
 
     unsafe fn min_unmanaged(&self, index: usize, val: T) {
         if !self.atomic_support.min {
-            let _ = self
-                .initiate_op(val, index, ArrayOpCmd::Min, self.clone().into())
-                .spawn();
+            drop(
+                self.initiate_op(val, index, ArrayOpCmd::Min, self.clone().into())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {
@@ -2563,9 +2570,10 @@ impl<T: ElementMinMaxOps + 'static> UnsafeMinMaxOps<T> for UnsafeArray<T> {
 
     unsafe fn max_unmanaged(&self, index: usize, val: T) {
         if !self.atomic_support.max {
-            let _ = self
-                .initiate_op(val, index, ArrayOpCmd::Max, self.clone().into())
-                .spawn();
+            drop(
+                self.initiate_op(val, index, ArrayOpCmd::Max, self.clone().into())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.pe_and_rdma_offset_for_global_index(index) {

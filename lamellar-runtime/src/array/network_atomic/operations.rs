@@ -113,10 +113,11 @@ impl<T: ElementOps + 'static> AccessOps<T> for NetworkAtomicArray<T> {
 
     fn store_unmanaged(&self, index: usize, val: T) {
         if !self.op_support.store {
-            let _ = self
-                .array
-                .initiate_op(val, index, ArrayOpCmd::Store, self.as_lamellar_byte_array())
-                .spawn();
+            drop(
+                self.array
+                    .initiate_op(val, index, ArrayOpCmd::Store, self.as_lamellar_byte_array())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
@@ -207,10 +208,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
 
     fn add_unmanaged(&self, index: usize, val: T) {
         if !self.op_support.add {
-            let _ = self
-                .array
-                .initiate_op(val, index, ArrayOpCmd::Add, self.as_lamellar_byte_array())
-                .spawn();
+            drop(
+                self.array
+                    .initiate_op(val, index, ArrayOpCmd::Add, self.as_lamellar_byte_array())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
@@ -250,10 +252,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
 
     fn sub_unmanaged(&self, index: usize, val: T) {
         if !self.op_support.add {
-            let _ = self
-                .array
-                .initiate_op(val, index, ArrayOpCmd::Sub, self.as_lamellar_byte_array())
-                .spawn();
+            drop(
+                self.array
+                    .initiate_op(val, index, ArrayOpCmd::Sub, self.as_lamellar_byte_array())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
@@ -304,10 +307,11 @@ impl<T: ElementArithmeticOps + 'static> ArithmeticOps<T> for NetworkAtomicArray<
 
     fn mul_unmanaged(&self, index: usize, val: T) {
         if !self.op_support.prod {
-            let _ = self
-                .array
-                .initiate_op(val, index, ArrayOpCmd::Mul, self.as_lamellar_byte_array())
-                .spawn();
+            drop(
+                self.array
+                    .initiate_op(val, index, ArrayOpCmd::Mul, self.as_lamellar_byte_array())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
@@ -511,10 +515,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
 
     fn bit_and_unmanaged(&self, index: usize, val: T) {
         if !self.op_support.bit_and {
-            let _ = self
-                .array
-                .initiate_op(val, index, ArrayOpCmd::And, self.as_lamellar_byte_array())
-                .spawn();
+            drop(
+                self.array
+                    .initiate_op(val, index, ArrayOpCmd::And, self.as_lamellar_byte_array())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
@@ -622,10 +627,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
 
     fn bit_or_unmanaged(&self, index: usize, val: T) {
         if !self.op_support.bit_or {
-            let _ = self
-                .array
-                .initiate_op(val, index, ArrayOpCmd::Or, self.as_lamellar_byte_array())
-                .spawn();
+            drop(
+                self.array
+                    .initiate_op(val, index, ArrayOpCmd::Or, self.as_lamellar_byte_array())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
@@ -733,10 +739,11 @@ impl<T: ElementBitWiseOps + 'static> BitWiseOps<T> for NetworkAtomicArray<T> {
 
     fn bit_xor_unmanaged(&self, index: usize, val: T) {
         if !self.op_support.bit_xor {
-            let _ = self
-                .array
-                .initiate_op(val, index, ArrayOpCmd::Xor, self.as_lamellar_byte_array())
-                .spawn();
+            drop(
+                self.array
+                    .initiate_op(val, index, ArrayOpCmd::Xor, self.as_lamellar_byte_array())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
@@ -846,10 +853,11 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NetworkAtomicArray<T> {
 
     fn min_unmanaged(&self, index: usize, val: T) {
         if !self.op_support.min {
-            let _ = self
-                .array
-                .initiate_op(val, index, ArrayOpCmd::Min, self.as_lamellar_byte_array())
-                .spawn();
+            drop(
+                self.array
+                    .initiate_op(val, index, ArrayOpCmd::Min, self.as_lamellar_byte_array())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
@@ -957,10 +965,11 @@ impl<T: ElementMinMaxOps + 'static> MinMaxOps<T> for NetworkAtomicArray<T> {
 
     fn max_unmanaged(&self, index: usize, val: T) {
         if !self.op_support.max {
-            let _ = self
-                .array
-                .initiate_op(val, index, ArrayOpCmd::Max, self.as_lamellar_byte_array())
-                .spawn();
+            drop(
+                self.array
+                    .initiate_op(val, index, ArrayOpCmd::Max, self.as_lamellar_byte_array())
+                    .spawn(),
+            );
             return;
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {

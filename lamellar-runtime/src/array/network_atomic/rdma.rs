@@ -1177,11 +1177,11 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
         buf: U,
         _: Sealed,
     ) {
-        let _ = self.spawn_am_local_tg(NetworkAtomicInitPutBufferAm {
+        drop(self.spawn_am_local_tg(NetworkAtomicInitPutBufferAm {
             array: self.clone(),
             index: index,
             buf: buf.into(),
-        });
+        }));
     }
     unsafe fn put_pe(&self, pe: usize, offset: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
         let req = self.array.mem_region.atomic_op(
@@ -1230,14 +1230,14 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
         buf: U,
         _: Sealed,
     ) {
-        let _ = self.spawn_am_pe_tg(
+        drop(self.spawn_am_pe_tg(
             pe,
             NativeAtomicRemotePePutAm {
                 array: Into::<__NetworkAtomicByteArray>::into(self.clone()).into(),
                 start_index: offset,
                 data: buf.into().to_bytes(),
             },
-        );
+        ));
     }
     unsafe fn put_all(&self, offset: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
         let req = self
@@ -1278,11 +1278,11 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
         buf: U,
         _: Sealed,
     ) {
-        let _ = self.spawn_am_all_tg(NativeAtomicRemotePePutAm {
+        drop(self.spawn_am_all_tg(NativeAtomicRemotePePutAm {
             array: Into::<__NetworkAtomicByteArray>::into(self.clone()).into(),
             start_index: offset,
             data: buf.into().to_bytes(),
-        });
+        }));
     }
 }
 
@@ -1379,8 +1379,10 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
     ) {
         // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
         // the arguments are forwarded unchanged to the sibling sealed operation.
-        let _ = unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }
-            .spawn();
+        drop(
+            unsafe { <Self as LamellarRdmaGet<T>>::get_into_buffer(self, index, data, Sealed) }
+                .spawn(),
+        );
     }
 
     unsafe fn get_pe(&self, pe: usize, offset: usize, _: Sealed) -> ArrayRdmaGetHandle<T> {
@@ -1491,10 +1493,12 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
     ) {
         // SAFETY: same contract as this sealed method, which only the array wrappers can call (`Sealed`);
         // the arguments are forwarded unchanged to the sibling sealed operation.
-        let _ = unsafe {
-            <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
-        }
-        .spawn();
+        drop(
+            unsafe {
+                <Self as LamellarRdmaGet<T>>::get_into_buffer_pe(self, pe, offset, data, Sealed)
+            }
+            .spawn(),
+        );
     }
 }
 

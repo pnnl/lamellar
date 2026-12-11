@@ -118,7 +118,7 @@ pub trait MinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T> {
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn min_unmanaged(&self, index: usize, val: T) {
-        let _ = self.min(index, val).spawn();
+        drop(self.min(index, val).spawn());
     }
 
     /// This call performs a batched version of the [min][MinMaxOps::min] function,
@@ -286,7 +286,7 @@ pub trait MinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T> {
     /// The operation is launched immediately but the caller has no means to directly observe completion;
     /// use [`wait_all`][crate::ActiveMessaging::wait_all] or a subsequent barrier to synchronize.
     fn max_unmanaged(&self, index: usize, val: T) {
-        let _ = self.max(index, val).spawn();
+        drop(self.max(index, val).spawn());
     }
 
     /// This call performs a batched version of the [max][MinMaxOps::max] function,
@@ -539,7 +539,7 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     /// See [`Self::min`] for safety requirements.
     unsafe fn min_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::min` carries over.
-        let _ = unsafe { self.min(index, val) }.spawn();
+        drop(unsafe { self.min(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [min][UnsafeMinMaxOps::min] function,
@@ -731,7 +731,7 @@ pub trait UnsafeMinMaxOps<T: ElementMinMaxOps>: private::LamellarArrayPrivate<T>
     /// See [`Self::max`] for safety requirements.
     unsafe fn max_unmanaged(&self, index: usize, val: T) {
         // SAFETY: forwards this fn's arguments unchanged, so the caller's upholding of the `# Safety` contract of `Self::max` carries over.
-        let _ = unsafe { self.max(index, val) }.spawn();
+        drop(unsafe { self.max(index, val) }.spawn());
     }
 
     /// This call performs a batched version of the [max][UnsafeMinMaxOps::max] function,
