@@ -112,8 +112,10 @@ pub struct GlobalLockMutLocalData<T: Dist> {
 impl<T: Dist> Deref for GlobalLockMutLocalData<T> {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
-        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
-        unsafe { &self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
+        // SAFETY: this guard holds the array's write lock for its lifetime, so nothing else writes the local elements
+        // while the shared slice (tied to `&self`) lives. `local_as_slice` builds it from the raw local pointer, so no
+        // `&mut` over the whole local segment is formed just to read.
+        unsafe { &self.array.array.local_as_slice()[self.start_index..self.end_index] }
     }
 }
 impl<T: Dist> DerefMut for GlobalLockMutLocalData<T> {
@@ -154,8 +156,10 @@ pub struct GlobalLockCollectiveMutLocalData<T: Dist> {
 impl<T: Dist> Deref for GlobalLockCollectiveMutLocalData<T> {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
-        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
-        unsafe { &self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
+        // SAFETY: this guard holds the array's write lock for its lifetime, so nothing else writes the local elements
+        // while the shared slice (tied to `&self`) lives. `local_as_slice` builds it from the raw local pointer, so no
+        // `&mut` over the whole local segment is formed just to read.
+        unsafe { &self.array.array.local_as_slice()[self.start_index..self.end_index] }
     }
 }
 impl<T: Dist> DerefMut for GlobalLockCollectiveMutLocalData<T> {
@@ -248,8 +252,10 @@ impl<T: Dist + serde::Serialize> serde::Serialize for GlobalLockLocalData<T> {
     where
         S: serde::Serializer,
     {
-        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
-        unsafe { &self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
+        // SAFETY: this read guard holds the array's read lock, so nothing writes the local elements while the shared
+        // slice lives. Clones of the guard may read on other threads at the same time, so the view must be shared:
+        // `local_as_slice` builds it from the raw pointer (the old `local_as_mut_slice` gave each reader a `&mut`).
+        unsafe { &self.array.array.local_as_slice()[self.start_index..self.end_index] }
             .serialize(serializer)
     }
 }
@@ -277,10 +283,9 @@ impl<'a, T: Dist> IntoIterator for &'a GlobalLockLocalData<T> {
     type IntoIter = GlobalLockLocalDataIter<'a, T>;
     fn into_iter(self) -> Self::IntoIter {
         GlobalLockLocalDataIter {
-            // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
-            data: unsafe {
-                &self.array.array.local_as_mut_slice()[self.start_index..self.end_index]
-            },
+            // SAFETY: as in `serialize`: the read lock excludes writers while the iterator (tied to `&self`) lives, and
+            // `local_as_slice` gives a shared view, not a `&mut` per concurrent reader.
+            data: unsafe { &self.array.array.local_as_slice()[self.start_index..self.end_index] },
             index: 0,
         }
     }
@@ -580,8 +585,9 @@ impl<T: Dist> GlobalLockArray<T> {
     /// The returned slice aliases the PE-local array memory; the caller must ensure no other
     /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
     pub(crate) unsafe fn __local_as_slice(&self) -> &[T] {
-        // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
-        unsafe { self.array.local_as_mut_slice() }
+        // SAFETY: this fn's caller guarantees no conflicting access while the shared slice is used; `local_as_slice`
+        // builds it from the raw local pointer, so no `&mut [T]` is formed over memory others may be reading.
+        unsafe { self.array.local_as_slice() }
     }
 
     #[doc(alias = "Collective")]
