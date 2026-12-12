@@ -280,7 +280,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> From<LocalGetIntoBufferFuture<T, B>>
 }
 
 impl CommAllocRdma for Arc<LocalAlloc> {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -301,7 +301,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         }
         .into()
     }
-    fn put_blocking<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: T,
@@ -311,11 +311,11 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements.
         unsafe { self.write_from::<T>(offset, &raw const src, 1) };
     }
-    fn put_unmanaged<T: Remote>(&self, src: T, _pe: usize, offset: usize) {
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, _pe: usize, offset: usize) {
         // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements.
         unsafe { self.write_from::<T>(offset, &raw const src, 1) };
     }
-    fn put_buffer<T: Remote>(
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -335,7 +335,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         }
         .into()
     }
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         _pe: usize,
@@ -345,7 +345,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements. `src` is a live input of `src.len()` elements.
         unsafe { self.write_from::<T>(offset, src.as_ptr(), src.len()) };
     }
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -366,11 +366,11 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         }
         .into()
     }
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
         // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements.
         unsafe { self.write_from::<T>(offset, &raw const src, 1) };
     }
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -391,7 +391,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         }
         .into()
     }
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
@@ -400,7 +400,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements. `src` is a live input of `src.len()` elements.
         unsafe { self.write_from::<T>(offset, src.as_ptr(), src.len()) };
     }
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -420,12 +420,17 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         .into()
     }
 
-    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, _pe: usize, offset: usize) -> T {
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        _pe: usize,
+        offset: usize,
+    ) -> T {
         let src = self.elem_ptr::<T>(offset, 1);
         // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s. `elem_ptr` checked the bounds; the read is unaligned-safe.
         unsafe { src.read_unaligned() }
     }
-    fn get_buffer<T: Remote>(
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -444,7 +449,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         }
         .into()
     }
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         _pe: usize,
@@ -454,7 +459,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s.
         unsafe { self.read_vec::<T>(offset, len) }
     }
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -472,7 +477,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         }
         .into()
     }
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         _pe: usize,
@@ -482,7 +487,7 @@ impl CommAllocRdma for Arc<LocalAlloc> {
         // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s.
         unsafe { self.read_into::<T>(offset, dst.as_mut_slice()) };
     }
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _pe: usize,
         offset: usize,

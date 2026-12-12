@@ -537,7 +537,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxGetIntoBufferFuture<T, B> 
 }
 
 impl CommAllocRdma for UcxAlloc {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -568,7 +568,7 @@ impl CommAllocRdma for UcxAlloc {
         }
         .into()
     }
-    fn put_blocking<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: T,
@@ -579,7 +579,7 @@ impl CommAllocRdma for UcxAlloc {
             UcxAlloc::put_inner(&self, pe, offset, std::slice::from_ref(&src), true, true)
         };
     }
-    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         trace!(
             "put unmanaged to dst: {:x} offset<T>: {:?} final addr {:x} len: 1 num bytes {}",
             self.start(),
@@ -593,7 +593,7 @@ impl CommAllocRdma for UcxAlloc {
             UcxAlloc::put_inner(&self, pe, offset, std::slice::from_ref(&src), false, false)
         };
     }
-    fn put_buffer<T: Remote>(
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -617,7 +617,7 @@ impl CommAllocRdma for UcxAlloc {
         }
         .into()
     }
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
@@ -638,7 +638,7 @@ impl CommAllocRdma for UcxAlloc {
             UcxAlloc::put_inner_unmanaged(&self, pe, offset, src.as_slice(), src.is_registered())
         };
     }
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -659,7 +659,7 @@ impl CommAllocRdma for UcxAlloc {
         }
         .into()
     }
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
         let pes = self.all_pes();
         for pe in pes {
             // for ucx put operation waiting on the request simply ensures the input buffer is free to reuse
@@ -669,7 +669,7 @@ impl CommAllocRdma for UcxAlloc {
             };
         }
     }
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -690,7 +690,7 @@ impl CommAllocRdma for UcxAlloc {
         }
         .into()
     }
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
@@ -720,7 +720,7 @@ impl CommAllocRdma for UcxAlloc {
         }
     }
 
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -743,14 +743,19 @@ impl CommAllocRdma for UcxAlloc {
         .into()
     }
 
-    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> T {
         let mut val: T = unsafe { std::mem::zeroed() };
         let val_slice = std::slice::from_mut(&mut val);
         let _ = unsafe { self.inner_get(pe, offset, true, val_slice) };
         val
     }
 
-    fn get_buffer<T: Remote>(
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -782,7 +787,7 @@ impl CommAllocRdma for UcxAlloc {
         .into()
     }
 
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -803,7 +808,7 @@ impl CommAllocRdma for UcxAlloc {
         buf
     }
 
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -829,7 +834,7 @@ impl CommAllocRdma for UcxAlloc {
         }
         .into()
     }
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -848,7 +853,7 @@ impl CommAllocRdma for UcxAlloc {
             )
         };
     }
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
@@ -859,7 +864,7 @@ impl CommAllocRdma for UcxAlloc {
 }
 
 impl CommAllocRdma for OneSidedUcxAlloc {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -886,7 +891,7 @@ impl CommAllocRdma for OneSidedUcxAlloc {
         }
         .into()
     }
-    fn put_blocking<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: T,
@@ -909,7 +914,7 @@ impl CommAllocRdma for OneSidedUcxAlloc {
             )
         };
     }
-    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         assert_eq!(
             pe, self.remote_pe,
             "put_unmanaged called on OneSidedUcxAlloc with incorrect pe: {} expected pe: {}",
@@ -928,7 +933,7 @@ impl CommAllocRdma for OneSidedUcxAlloc {
             )
         };
     }
-    fn put_buffer<T: Remote>(
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -955,7 +960,7 @@ impl CommAllocRdma for OneSidedUcxAlloc {
         }
         .into()
     }
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
@@ -980,36 +985,44 @@ impl CommAllocRdma for OneSidedUcxAlloc {
             )
         };
     }
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         src: T,
         offset: usize,
     ) -> RdmaHandle<T> {
-        self.put(scheduler, counters, src, self.remote_pe, offset)
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put(scheduler, counters, src, self.remote_pe, offset) }
     }
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
-        self.put_unmanaged(src, self.remote_pe, offset)
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put_unmanaged(src, self.remote_pe, offset) }
     }
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) -> RdmaHandle<T> {
-        self.put_buffer(scheduler, counters, src, self.remote_pe, offset)
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put_buffer(scheduler, counters, src, self.remote_pe, offset) }
     }
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) {
-        self.put_buffer_unmanaged(src, self.remote_pe, offset)
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put_buffer_unmanaged(src, self.remote_pe, offset) }
     }
 
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1036,7 +1049,12 @@ impl CommAllocRdma for OneSidedUcxAlloc {
         .into()
     }
 
-    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> T {
         assert_eq!(
             pe, self.remote_pe,
             "blocking_get called on OneSidedUcxAlloc with incorrect pe: {} expected pe: {}",
@@ -1047,7 +1065,7 @@ impl CommAllocRdma for OneSidedUcxAlloc {
         let _ = unsafe { self.alloc.inner_get(pe, offset, true, val_slice) };
         val
     }
-    fn get_buffer<T: Remote>(
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1079,7 +1097,7 @@ impl CommAllocRdma for OneSidedUcxAlloc {
         .into()
     }
 
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -1105,7 +1123,7 @@ impl CommAllocRdma for OneSidedUcxAlloc {
         dst
     }
 
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1135,7 +1153,7 @@ impl CommAllocRdma for OneSidedUcxAlloc {
         }
         .into()
     }
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -1160,7 +1178,7 @@ impl CommAllocRdma for OneSidedUcxAlloc {
             )
         };
     }
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,

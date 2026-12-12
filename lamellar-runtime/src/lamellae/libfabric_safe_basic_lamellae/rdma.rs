@@ -70,8 +70,7 @@ impl<T: Remote> LibfabricSafeBasicPutFuture<T> {
             AllocOp::Put(_, src) | AllocOp::PutAll(_, src) => (std::slice::from_ref(src), false),
             AllocOp::PutBuf(_, src) | AllocOp::PutAllBuf(_, src) => {
                 // SAFETY: this PutBuf/PutAllBuf input is not written until this put completes: the `CommAllocRdma::put_*buffer`
-                // that built the future is reached only from the unsafe `MemoryRegion::put_buffer`/`put_all_buffer`, whose callers
-                // keep the source unwritten until completion. The safe `CommAllocRdma` signature does not enforce it (BE-MR2).
+                // that built the future is an unsafe fn whose contract ("Sources") requires exactly that of its caller.
                 (unsafe { src.as_slice() }, src.is_registered())
             }
         };
@@ -551,7 +550,7 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
     what: &str,
 ) {
     // SAFETY: this fn's contract: `src` is not written until the put completes (its only callers, the
-    // `put_*buffer_unmanaged` impls, are reached from the unsafe `MemoryRegion::put_*buffer_unmanaged`; BE-MR2).
+    // `put_*buffer_unmanaged` impls, are unsafe fns whose `CommAllocRdma` contract requires it of their callers).
     let slice = unsafe { src.as_slice() };
     if src.is_registered() || std::mem::size_of_val(slice) < alloc.ofi.inject_size() {
         for pe in pes {
@@ -666,7 +665,7 @@ unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
 }
 
 impl CommAllocRdma for LibfabricSafeBasicAlloc {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -688,7 +687,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         }
         .into()
     }
-    fn put_blocking<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: T,
@@ -700,7 +699,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
                 .expect("error in put_blocking")
         };
     }
-    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         trace!(
             "put unamanaged dst: {pe}  offset: {offset} size_of<T> {}",
             std::mem::size_of::<T>()
@@ -716,7 +715,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
             .expect("error in put_unmanaged")
         };
     }
-    fn put_buffer<T: Remote>(
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -738,7 +737,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         }
         .into()
     }
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
@@ -755,7 +754,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
             )
         };
     }
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -777,7 +776,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         }
         .into()
     }
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
         for pe in self.all_pes() {
             unsafe {
                 LibfabricSafeBasicAlloc::inner_put(
@@ -791,7 +790,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
             };
         }
     }
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -813,7 +812,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         }
         .into()
     }
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
@@ -830,7 +829,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         };
     }
 
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -840,7 +839,12 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         LibfabricSafeBasicGetFuture::new(self.clone(), scheduler, counters, pe, offset).into()
     }
 
-    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> T {
         let mut val: T = unsafe { std::mem::zeroed() };
         unsafe {
             blocking_get_staged(
@@ -854,7 +858,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         };
         val
     }
-    fn get_buffer<T: Remote>(
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -865,7 +869,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         LibfabricSafeBasicGetBufferFuture::new(self.clone(), scheduler, counters, pe, offset, len)
             .into()
     }
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -885,7 +889,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         };
         dst
     }
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -903,7 +907,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         )
         .into()
     }
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -929,7 +933,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
         }
     }
 
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
@@ -940,7 +944,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
 }
 
 impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -968,7 +972,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
         }
         .into()
     }
-    fn put_blocking<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: T,
@@ -991,7 +995,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
             .expect("error in put_blocking")
         };
     }
-    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         assert_eq!(
             pe, self.remote_pe,
             "put_unmanaged called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
@@ -1008,7 +1012,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
             .expect("error in put_unmanaged")
         };
     }
-    fn put_buffer<T: Remote>(
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1036,7 +1040,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
         }
         .into()
     }
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
@@ -1058,36 +1062,44 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
             )
         };
     }
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         src: T,
         offset: usize,
     ) -> RdmaHandle<T> {
-        self.put(scheduler, counters, src, self.remote_pe, offset)
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put(scheduler, counters, src, self.remote_pe, offset) }
     }
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
-        self.put_unmanaged(src, self.remote_pe, offset);
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put_unmanaged(src, self.remote_pe, offset) };
     }
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) -> RdmaHandle<T> {
-        self.put_buffer(scheduler, counters, src, self.remote_pe, offset)
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put_buffer(scheduler, counters, src, self.remote_pe, offset) }
     }
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) {
-        self.put_buffer_unmanaged(src, self.remote_pe, offset);
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put_buffer_unmanaged(src, self.remote_pe, offset) };
     }
 
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1101,7 +1113,12 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
         );
         LibfabricSafeBasicGetFuture::new(self.alloc.clone(), scheduler, counters, pe, offset).into()
     }
-    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> T {
         assert_eq!(
             pe, self.remote_pe,
             "blocking_get called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
@@ -1120,7 +1137,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
         };
         val
     }
-    fn get_buffer<T: Remote>(
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1143,7 +1160,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
         )
         .into()
     }
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -1168,7 +1185,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
         };
         dst
     }
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1191,7 +1208,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
         )
         .into()
     }
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -1227,7 +1244,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
             };
         }
     }
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,

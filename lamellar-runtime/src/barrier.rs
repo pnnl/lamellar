@@ -349,7 +349,13 @@ impl Barrier {
 
                         // println!("barrier put_slice 1");
                         // reqs.push(
-                        self.barrier_buf[i - 1].put_unmanaged(barrier_id, send_pe, round);
+                        // SAFETY: `barrier_buf[i - 1]` is a `num_rounds`-word `usize` sub-slice of the barrier region
+                        // (allocated and zeroed for this team on every PE, `usize`-aligned) and `round < num_rounds`, so
+                        // word `round` is in range and aligned; `send_pe` comes from the team's arch. Only this PE
+                        // writes that word on `send_pe`, which reads it with atomic loads; put by value.
+                        unsafe {
+                            self.barrier_buf[i - 1].put_unmanaged(barrier_id, send_pe, round)
+                        };
                         // );
                         // let _ = self.barrier_buf[i - 1]
                         //     .put_comm_slice(
@@ -557,7 +563,11 @@ impl BarrierHandle {
             if team_send_pe != self.my_index {
                 let send_pe = self.arch.single_iter(team_send_pe).next().unwrap();
                 trace!("sending to pe {:?} for round {:?}", send_pe, round);
-                self.barrier_buf[i - 1].put_unmanaged(self.barrier_id, send_pe, round);
+                // SAFETY: `barrier_buf[i - 1]` is a `num_rounds`-word `usize` sub-slice of the barrier region (allocated
+                // and zeroed for this team on every PE, `usize`-aligned) and `round < num_rounds`, so word `round` is in
+                // range and aligned; `send_pe` comes from the team's arch. Only this PE writes that word on `send_pe`,
+                // which reads it with atomic loads; put by value.
+                unsafe { self.barrier_buf[i - 1].put_unmanaged(self.barrier_id, send_pe, round) };
             }
         }
         // for req in reqs.into_iter() {

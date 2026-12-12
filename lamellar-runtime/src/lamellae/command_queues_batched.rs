@@ -670,12 +670,19 @@ impl InnerCQ {
                     debug!("sending cmd to dst({dst}) {:?}", send_buf[0]);
 
                     let send_cmd = send_buf[0];
-                    let _ = recv_buffer.put_unmanaged::<CmdMsg>(
-                        // &self.scheduler,
-                        // vec![],
-                        send_cmd, //send_buf.sub_slice(dst..=dst),
-                        dst, 0,
-                    );
+                    // SAFETY: `recv_buffer` is one `CmdMsg` slot of the queue's receive (slot `my_pe`) buffer,
+                    // `rt_alloc`'d with `num_pes` slots of `CmdMsg`'s size and alignment on every PE at queue setup, so
+                    // element 0 on `dst` is in range and aligned and `dst` is a PE of the queue. The queue protocol
+                    // keeps writes to the slot from overlapping (the owner clears it only after consuming a command) and
+                    // the owner polls it with a hash check; the command is put by value.
+                    let _ = unsafe {
+                        recv_buffer.put_unmanaged::<CmdMsg>(
+                            // &self.scheduler,
+                            // vec![],
+                            send_cmd, //send_buf.sub_slice(dst..=dst),
+                            dst, 0,
+                        )
+                    };
                     // .block();
                     // recv_buffer.wait();
                     // .block();
@@ -888,7 +895,13 @@ impl InnerCQ {
                 for pe in 0..self.num_pes {
                     if pe != self.my_pe {
                         info!("putting alloc cmd to pe {:?}", pe);
-                        let _ = my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0);
+                        // SAFETY: `my_alloc_buf` is one `CmdMsg` slot of the queue's alloc (slot `my_pe`) buffer,
+                        // `rt_alloc`'d with `num_pes` slots of `CmdMsg`'s size and alignment on every PE at queue setup,
+                        // so element 0 on `pe` is in range and aligned and `pe` is a PE of the queue. The queue protocol
+                        // keeps writes to the slot from overlapping (the owner clears it only after consuming a command)
+                        // and the owner polls it with a hash check; the command is put by value.
+                        let _ =
+                            unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
                         // .spawn();
                     }
                 }
@@ -929,7 +942,12 @@ impl InnerCQ {
             my_alloc_buf[0].calc_hash();
             for pe in 0..self.num_pes {
                 if pe != self.my_pe {
-                    let _ = my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0);
+                    // SAFETY: `my_alloc_buf` is one `CmdMsg` slot of the queue's alloc (slot `my_pe`) buffer,
+                    // `rt_alloc`'d with `num_pes` slots of `CmdMsg`'s size and alignment on every PE at queue setup, so
+                    // element 0 on `pe` is in range and aligned and `pe` is a PE of the queue. The queue protocol keeps
+                    // writes to the slot from overlapping (the owner clears it only after consuming a command) and the
+                    // owner polls it with a hash check; the command is put by value.
+                    let _ = unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
                     // .spawn();
                 }
             }
@@ -970,13 +988,18 @@ impl InnerCQ {
             cmd.calc_hash();
             for pe in 0..self.num_pes {
                 if pe != self.my_pe {
-                    let _ = panic_buf.put_unmanaged::<CmdMsg>(
-                        // &self.scheduler,
-                        // vec![],
-                        panic_buf[self.my_pe], //panic_buf.sub_slice(self.my_pe..=self.my_pe),
-                        pe,
-                        self.my_pe,
-                    );
+                    // SAFETY: `panic_buf` is the queue's whole `num_pes`-slot `CmdMsg` panic buffer (`rt_alloc`'d with
+                    // `CmdMsg`'s size and alignment on every PE), so slot `my_pe` on `pe` is in range and aligned. Only
+                    // this PE sends to that slot and the owner polls it with a hash check; put by value.
+                    let _ = unsafe {
+                        panic_buf.put_unmanaged::<CmdMsg>(
+                            // &self.scheduler,
+                            // vec![],
+                            panic_buf[self.my_pe], //panic_buf.sub_slice(self.my_pe..=self.my_pe),
+                            pe,
+                            self.my_pe,
+                        )
+                    };
                     // .spawn();
                 }
             }
@@ -1029,7 +1052,10 @@ impl InnerCQ {
             .local_alloc_and_offset_from_remote_pe_and_addr(dst, cmd.daddr);
         let local_daddr_slice =
             local_daddr_alloc.comm_slice_at_byte_offset::<Cmd>(offset + offset_of!(CmdMsg, cmd), 1);
-        let _ = local_daddr_slice.put_unmanaged::<Cmd>(self.free_cmd.cmd, dst, 0);
+        // SAFETY: the `cmd` field of the `CmdMsg` at the address `dst` sent in its command (its ack slot or batch);
+        // `local_alloc_and_offset_from_remote_pe_and_addr` maps it to the queue allocation holding it (range asserted by
+        // `comm_slice_at_byte_offset`), so the `Cmd` is in range; the by-value put needs no alignment. `dst` polls it.
+        let _ = unsafe { local_daddr_slice.put_unmanaged::<Cmd>(self.free_cmd.cmd, dst, 0) };
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -1075,9 +1101,14 @@ impl InnerCQ {
                     lamellae.clone(),
                 )
             };
-            remote_cmd_buffer
-                .get_into_buffer(&self.scheduler, None, src, 0, buffer.split_off(0))
-                .await;
+            // SAFETY: `remote_cmd_buffer` covers the `num_cmds` `CmdMsg`s of the batch `src` announced (`cmd.daddr`,
+            // `cmd.dsize`), a `CmdMsg`-aligned runtime allocation, range asserted by `comm_slice_at_byte_offset`;
+            // `buffer` holds `num_cmds` too. src does not write the batch until this PE acknowledges it.
+            unsafe {
+                remote_cmd_buffer
+                    .get_into_buffer(&self.scheduler, None, src, 0, buffer.split_off(0))
+                    .await
+            };
             // let _ = remote_cmd_buffer.get_into_buffer_unmanaged(src, 0, buffer.split_off(0));
             // let mut timer = std::time::Instant::now();
             // while calc_hash(
@@ -1116,9 +1147,19 @@ impl InnerCQ {
                 lamellae.clone(),
             );
 
-            remote_cmd_buffer
-                .get_into_buffer(&self.scheduler, None, src, 0, buffer.split_off(0))
-                .await;
+            // SAFETY: `remote_cmd_buffer` covers the `num_cmds` `CmdMsg`s of the batch `src` announced (`cmd.daddr`,
+            // `cmd.dsize`), a `CmdMsg`-aligned runtime allocation, range asserted by `comm_slice_at_byte_offset`;
+            // `buffer` holds `num_cmds` too. src does not write the batch until this PE acknowledges it.
+            unsafe {
+                remote_cmd_buffer.get_into_buffer(
+                    &self.scheduler,
+                    None,
+                    src,
+                    0,
+                    buffer.split_off(0),
+                )
+            }
+            .await;
             // remote_cmd_buffer
             //     .get_into_buffer_unmanaged(src, 0, buffer.split_off(0));
             // let mut timer = std::time::Instant::now();
@@ -1181,9 +1222,15 @@ impl InnerCQ {
         let (local_daddr_alloc, offset) = self
             .comm
             .local_alloc_and_offset_from_remote_pe_and_addr(src, cmd.daddr);
-        let task = local_daddr_alloc
-            .get_into_buffer(&self.scheduler, None, src, offset, buffer.split_off(0))
-            .spawn();
+        // SAFETY: `cmd.daddr` is the serialized message `src` allocated in its runtime heap and announced in its hash-
+        // checked command; `local_alloc_and_offset_from_remote_pe_and_addr` maps it to the allocation and offset holding
+        // it, and `buffer` was sized for this message, so the `u8` range on `src` is that message. src does not write or
+        // free it until this PE sends Free.
+        let task = unsafe {
+            local_daddr_alloc
+                .get_into_buffer(&self.scheduler, None, src, offset, buffer.split_off(0))
+                .spawn()
+        };
         // let _task = local_daddr_alloc
         //     .get_into_buffer_unmanaged( src, offset, buffer.split_off(0));
         // let data_slice = buffer.try_unwrap().unwrap();

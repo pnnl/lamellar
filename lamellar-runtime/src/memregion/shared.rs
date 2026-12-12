@@ -5571,10 +5571,14 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
         }
     }
     unsafe fn put_unmanaged(&self, pe: usize, index: usize, data: T) {
-        self.mr
-            .alloc
-            .inner_alloc
-            .put_unmanaged(data, pe, self.sub_region_offset + index);
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the sub-region
+        // offset is added exactly once, so the range stays the caller's.
+        unsafe {
+            self.mr
+                .alloc
+                .inner_alloc
+                .put_unmanaged(data, pe, self.sub_region_offset + index)
+        };
     }
     unsafe fn put_buffer(
         &self,
@@ -5592,10 +5596,14 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
         index: usize,
         data: impl Into<MemregionRdmaInputInner<T>>,
     ) {
-        self.mr
-            .alloc
-            .inner_alloc
-            .put_buffer_unmanaged(data, pe, self.sub_region_offset + index);
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the sub-region
+        // offset is added exactly once, so the range stays the caller's.
+        unsafe {
+            self.mr
+                .alloc
+                .inner_alloc
+                .put_buffer_unmanaged(data, pe, self.sub_region_offset + index)
+        };
     }
     unsafe fn put_all(&self, index: usize, data: T) -> RdmaHandle<T> {
         // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the
@@ -5603,10 +5611,14 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
         unsafe { self.mr.put_all(self.sub_region_offset + index, data) }
     }
     unsafe fn put_all_unmanaged(&self, index: usize, data: T) {
-        self.mr
-            .alloc
-            .inner_alloc
-            .put_all_unmanaged(data, self.sub_region_offset + index);
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the sub-region
+        // offset is added exactly once, so the range stays the caller's.
+        unsafe {
+            self.mr
+                .alloc
+                .inner_alloc
+                .put_all_unmanaged(data, self.sub_region_offset + index)
+        };
     }
     unsafe fn put_all_buffer(
         &self,
@@ -5622,10 +5634,14 @@ impl<T: Remote> RTMemoryRegionRDMA<T> for SharedMemoryRegion<T> {
         index: usize,
         data: impl Into<MemregionRdmaInputInner<T>>,
     ) {
-        self.mr
-            .alloc
-            .inner_alloc
-            .put_all_buffer_unmanaged(data, self.sub_region_offset + index);
+        // SAFETY: the trait caller establishes valid ranges, initialization and nonconflicting access; the sub-region
+        // offset is added exactly once, so the range stays the caller's.
+        unsafe {
+            self.mr
+                .alloc
+                .inner_alloc
+                .put_all_buffer_unmanaged(data, self.sub_region_offset + index)
+        };
     }
 
     unsafe fn get(&self, pe: usize, index: usize) -> RdmaGetHandle<T> {

@@ -411,7 +411,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for RofiCGetIntoBufferFuture<T, B
 // only provide the backend futures and conversions.
 
 impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -433,7 +433,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         .into()
     }
 
-    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         let dst = (self.start() + offset * std::mem::size_of::<T>()) as usize;
         if pe != self.my_pe {
             trace!(
@@ -450,7 +450,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         }
     }
 
-    fn put_blocking<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: T,
@@ -472,7 +472,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         }
     }
 
-    fn put_buffer<T: Remote>(
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -494,7 +494,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         .into()
     }
 
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
@@ -523,7 +523,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         }
     }
 
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -544,7 +544,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         .into()
     }
 
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
         for pe in self.all_pes() {
             let dst = (self.start() + offset * std::mem::size_of::<T>()) as usize;
             if pe != self.my_pe {
@@ -559,7 +559,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         self.wait().expect("rofi_c_wait failed");
     }
 
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -580,7 +580,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         .into()
     }
 
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
@@ -608,7 +608,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         }
     }
 
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -631,7 +631,12 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         .into()
     }
 
-    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> T {
         let mut val: T = unsafe { std::mem::zeroed() };
         let val_slice = std::slice::from_mut(&mut val);
         let src = (self.start() + offset * std::mem::size_of::<T>()) as usize;
@@ -650,7 +655,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         val
     }
 
-    fn get_buffer<T: Remote>(
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -675,7 +680,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         .into()
     }
 
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -699,7 +704,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         dst
     }
 
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -722,7 +727,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         }
         .into()
     }
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -740,7 +745,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         }
     }
 
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
@@ -758,7 +763,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
 }
 
 impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::OneSidedRofiCAlloc {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -766,21 +771,24 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::OneSidedRofiCAl
         pe: usize,
         offset: usize,
     ) -> RdmaHandle<T> {
-        self.alloc.put(scheduler, counters, src, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.put(scheduler, counters, src, pe, offset) }
     }
-    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
-        self.alloc.put_unmanaged(src, pe, offset)
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.put_unmanaged(src, pe, offset) }
     }
-    fn put_blocking<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: T,
         pe: usize,
         offset: usize,
     ) {
-        self.alloc.put_blocking(_scheduler, src, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.put_blocking(_scheduler, src, pe, offset) }
     }
-    fn put_buffer<T: Remote>(
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -788,57 +796,70 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::OneSidedRofiCAl
         pe: usize,
         offset: usize,
     ) -> RdmaHandle<T> {
-        self.alloc.put_buffer(scheduler, counters, src, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.put_buffer(scheduler, counters, src, pe, offset) }
     }
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
         offset: usize,
     ) {
-        self.alloc.put_buffer_unmanaged(src, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.put_buffer_unmanaged(src, pe, offset) }
     }
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         src: T,
         offset: usize,
     ) -> RdmaHandle<T> {
-        self.alloc.put_all(scheduler, counters, src, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.put_all(scheduler, counters, src, offset) }
     }
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
-        self.alloc.put_all_unmanaged(src, offset)
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.put_all_unmanaged(src, offset) }
     }
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) -> RdmaHandle<T> {
-        self.alloc.put_all_buffer(scheduler, counters, src, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.put_all_buffer(scheduler, counters, src, offset) }
     }
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) {
-        self.alloc.put_all_buffer_unmanaged(src, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.put_all_buffer_unmanaged(src, offset) }
     }
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
         offset: usize,
     ) -> RdmaGetHandle<T> {
-        self.alloc.get(scheduler, counters, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.get(scheduler, counters, pe, offset) }
     }
-    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
-        self.alloc.blocking_get(_scheduler, pe, offset)
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> T {
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.blocking_get(_scheduler, pe, offset) }
     }
-    fn get_buffer<T: Remote>(
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -846,18 +867,20 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::OneSidedRofiCAl
         offset: usize,
         len: usize,
     ) -> RdmaGetBufferHandle<T> {
-        self.alloc.get_buffer(scheduler, counters, pe, offset, len)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.get_buffer(scheduler, counters, pe, offset, len) }
     }
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
         offset: usize,
         len: usize,
     ) -> Vec<T> {
-        self.alloc.blocking_get_buffer(_scheduler, pe, offset, len)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.blocking_get_buffer(_scheduler, pe, offset, len) }
     }
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -865,25 +888,32 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::OneSidedRofiCAl
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) -> RdmaGetIntoBufferHandle<T, B> {
-        self.alloc
-            .get_into_buffer(scheduler, counters, pe, offset, dst)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe {
+            self.alloc
+                .get_into_buffer(scheduler, counters, pe, offset, dst)
+        }
     }
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) {
-        self.alloc
-            .blocking_get_into_buffer(_scheduler, pe, offset, dst)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe {
+            self.alloc
+                .blocking_get_into_buffer(_scheduler, pe, offset, dst)
+        }
     }
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) {
-        self.alloc.get_into_buffer_unmanaged(pe, offset, dst)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged.
+        unsafe { self.alloc.get_into_buffer_unmanaged(pe, offset, dst) }
     }
 }

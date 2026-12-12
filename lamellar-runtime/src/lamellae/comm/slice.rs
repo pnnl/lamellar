@@ -162,7 +162,7 @@ impl<T> CommSlice<T> {
 }
 
 impl<T> CommAllocRdma for CommSlice<T> {
-    fn put<U: Remote>(
+    unsafe fn put<U: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -177,9 +177,11 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc.put(scheduler, counters, src, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.put(scheduler, counters, src, pe, offset) }
     }
-    fn put_blocking<U: Remote>(
+    unsafe fn put_blocking<U: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: U,
@@ -193,9 +195,11 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc.put_blocking(_scheduler, src, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.put_blocking(_scheduler, src, pe, offset) }
     }
-    fn put_unmanaged<U: Remote>(&self, src: U, pe: usize, offset: usize) {
+    unsafe fn put_unmanaged<U: Remote>(&self, src: U, pe: usize, offset: usize) {
         if std::any::type_name::<T>() != std::any::type_name::<U>() {
             println!(
                 "Type mismatch in put_unmanaged: CommSlice<{:?}> vs put_unmanaged<{:?}>",
@@ -204,9 +208,11 @@ impl<T> CommAllocRdma for CommSlice<T> {
             );
         }
         trace!("put_unmanaged called on CommSlice {:?}", self.as_ptr(),);
-        self.inner_alloc.put_unmanaged(src, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.put_unmanaged(src, pe, offset) }
     }
-    fn put_buffer<U: Remote>(
+    unsafe fn put_buffer<U: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -221,10 +227,14 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc
-            .put_buffer(scheduler, counters, src, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe {
+            self.inner_alloc
+                .put_buffer(scheduler, counters, src, pe, offset)
+        }
     }
-    fn put_buffer_unmanaged<U: Remote>(
+    unsafe fn put_buffer_unmanaged<U: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<U>>,
         pe: usize,
@@ -237,10 +247,12 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc.put_buffer_unmanaged(src, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.put_buffer_unmanaged(src, pe, offset) }
     }
 
-    fn put_all<U: Remote>(
+    unsafe fn put_all<U: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -254,9 +266,11 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc.put_all(scheduler, counters, src, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.put_all(scheduler, counters, src, offset) }
     }
-    fn put_all_unmanaged<U: Remote>(&self, src: U, offset: usize) {
+    unsafe fn put_all_unmanaged<U: Remote>(&self, src: U, offset: usize) {
         if std::any::type_name::<T>() != std::any::type_name::<U>() {
             println!(
                 "Type mismatch in put_all_unmanaged: CommSlice<{:?}> vs put_all_unmanaged<{:?}>",
@@ -264,9 +278,11 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc.put_all_unmanaged(src, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.put_all_unmanaged(src, offset) }
     }
-    fn put_all_buffer<U: Remote>(
+    unsafe fn put_all_buffer<U: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -280,10 +296,14 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc
-            .put_all_buffer(scheduler, counters, src, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe {
+            self.inner_alloc
+                .put_all_buffer(scheduler, counters, src, offset)
+        }
     }
-    fn put_all_buffer_unmanaged<U: Remote>(
+    unsafe fn put_all_buffer_unmanaged<U: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<U>>,
         offset: usize,
@@ -295,9 +315,11 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc.put_all_buffer_unmanaged(src, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.put_all_buffer_unmanaged(src, offset) }
     }
-    fn get<U: Remote>(
+    unsafe fn get<U: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -311,9 +333,16 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc.get(scheduler, counters, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.get(scheduler, counters, pe, offset) }
     }
-    fn blocking_get<U: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> U {
+    unsafe fn blocking_get<U: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> U {
         if std::any::type_name::<T>() != std::any::type_name::<U>() {
             println!(
                 "Type mismatch in get: CommSlice<{:?}> vs get<{:?}>",
@@ -321,9 +350,11 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc.blocking_get(_scheduler, pe, offset)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.blocking_get(_scheduler, pe, offset) }
     }
-    fn get_buffer<U: Remote>(
+    unsafe fn get_buffer<U: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -338,10 +369,14 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc
-            .get_buffer(scheduler, counters, pe, offset, len)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe {
+            self.inner_alloc
+                .get_buffer(scheduler, counters, pe, offset, len)
+        }
     }
-    fn blocking_get_buffer<U: Remote>(
+    unsafe fn blocking_get_buffer<U: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -355,10 +390,14 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc
-            .blocking_get_buffer(_scheduler, pe, offset, len)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe {
+            self.inner_alloc
+                .blocking_get_buffer(_scheduler, pe, offset, len)
+        }
     }
-    fn get_into_buffer<U: Remote, B: AsLamellarBuffer<U>>(
+    unsafe fn get_into_buffer<U: Remote, B: AsLamellarBuffer<U>>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -373,10 +412,14 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc
-            .get_into_buffer(scheduler, counters, pe, offset, dst)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe {
+            self.inner_alloc
+                .get_into_buffer(scheduler, counters, pe, offset, dst)
+        }
     }
-    fn blocking_get_into_buffer<U: Remote, B: AsLamellarBuffer<U>>(
+    unsafe fn blocking_get_into_buffer<U: Remote, B: AsLamellarBuffer<U>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -390,10 +433,14 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc
-            .blocking_get_into_buffer(_scheduler, pe, offset, dst)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe {
+            self.inner_alloc
+                .blocking_get_into_buffer(_scheduler, pe, offset, dst)
+        }
     }
-    fn get_into_buffer_unmanaged<U: Remote, B: AsLamellarBuffer<U>>(
+    unsafe fn get_into_buffer_unmanaged<U: Remote, B: AsLamellarBuffer<U>>(
         &self,
         pe: usize,
         offset: usize,
@@ -406,7 +453,9 @@ impl<T> CommAllocRdma for CommSlice<T> {
                 std::any::type_name::<U>()
             );
         }
-        self.inner_alloc.get_into_buffer_unmanaged(pe, offset, dst)
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.get_into_buffer_unmanaged(pe, offset, dst) }
     }
 }
 

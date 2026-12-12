@@ -690,7 +690,11 @@ impl<T: 'static> DarcInner<T> {
         );
         for pe in team.arch.team_iter() {
             trace!("putting state {:?} to pe {}", state, pe);
-            inner.mode_slice.put_unmanaged(state, pe, my_pe);
+            // SAFETY: `mode_slice` holds the team's `num_pes` `DarcMode`s at an offset padded to their alignment in the
+            // Darc allocation (laid out in `Darc::new` on every team PE, range asserted by `comm_slice_at_byte_offset`),
+            // so element `my_pe` (this PE's team rank) is in range and aligned, and the target PE comes from the team's
+            // arch. Each element has one writer (its rank) and is read with atomic loads; put by value.
+            unsafe { inner.mode_slice.put_unmanaged(state, pe, my_pe) };
         }
         rdma.thread_wait(); //just need to wait for puts initiaited on this thread to complete
         trace!("broadcasted state {:?}", state);
@@ -848,11 +852,18 @@ impl<T: 'static> DarcInner<T> {
                             inner.my_pe,
                             inner.as_ref()
                         );
-                        inner.mode_ref_cnt_slice.put_unmanaged(
-                            old_ref_cnts[pe],
-                            send_pe,
-                            inner.my_pe,
-                        );
+                        // SAFETY: `mode_ref_cnt_slice` holds the team's `num_pes` `usize`s at an offset padded to their
+                        // alignment in the Darc allocation (laid out in `Darc::new` on every team PE, range asserted by
+                        // `comm_slice_at_byte_offset`), so element `my_pe` (this PE's team rank) is in range and
+                        // aligned, and the target PE comes from the team's arch. Each element has one writer (its rank)
+                        // and is read with atomic loads; put by value.
+                        unsafe {
+                            inner.mode_ref_cnt_slice.put_unmanaged(
+                                old_ref_cnts[pe],
+                                send_pe,
+                                inner.my_pe,
+                            )
+                        };
                         outstanding_refs = true;
                         barrier_id = 0;
                     }
@@ -905,9 +916,16 @@ impl<T: 'static> DarcInner<T> {
                         inner.my_pe,
                         inner.as_ref()
                     );
-                    inner
-                        .mode_barrier_slice
-                        .put_unmanaged(barrier_id, send_pe, inner.my_pe);
+                    // SAFETY: `mode_barrier_slice` holds the team's `num_pes` `usize`s at an offset padded to their
+                    // alignment in the Darc allocation (laid out in `Darc::new` on every team PE, range asserted by
+                    // `comm_slice_at_byte_offset`), so element `my_pe` (this PE's team rank) is in range and aligned,
+                    // and the target PE comes from the team's arch. Each element has one writer (its rank) and is read
+                    // with atomic loads; put by value.
+                    unsafe {
+                        inner
+                            .mode_barrier_slice
+                            .put_unmanaged(barrier_id, send_pe, inner.my_pe)
+                    };
                 }
                 rdma.thread_wait(); // just need to wait for puts initiaited on this thread to complete
                 trace!(
@@ -1754,9 +1772,11 @@ macro_rules! launch_drop {
                 $inner.my_pe,
                 $inner.mode_slice.as_ptr()
             );
-            $inner
-                .mode_slice
-                .put_unmanaged::<DarcMode>(dropping, pe, $inner.my_pe);
+            // SAFETY: `mode_slice` holds the team's `num_pes` `DarcMode`s at an offset padded to their alignment in the
+            // Darc allocation (laid out in `Darc::new` on every team PE, range asserted by `comm_slice_at_byte_offset`),
+            // so element `my_pe` (this PE's team rank) is in range and aligned, and the target PE comes from the team's
+            // arch. Each element has one writer (its rank) and is read with atomic loads; put by value.
+            unsafe { $inner.mode_slice.put_unmanaged::<DarcMode>(dropping, pe, $inner.my_pe) };
         }
         team.team_counters.inc_outstanding(1);
         team.world_counters.inc_outstanding(1); //ensure we don't trigger any warnings in wait all

@@ -371,9 +371,15 @@ impl InnerCQ {
 
                     // PUT Tx to dst's recv_buffer[my_pe * N + s] via CommAlloc remote_keys.
                     let byte_offset = (self.my_pe * N + s) * std::mem::size_of::<CmdMsg>();
-                    self.recv_buffer_comm_alloc
-                        .comm_slice_at_byte_offset::<CmdMsg>(byte_offset, 1)
-                        .put_unmanaged::<CmdMsg>(send_cmd, dst, 0);
+                    // SAFETY: slot `my_pe * N + s` of `dst`'s `num_pes * N`-slot `CmdMsg` receive buffer (`rt_alloc`'d
+                    // with `CmdMsg`'s size and alignment on every PE; range asserted by `comm_slice_at_byte_offset`), so
+                    // in range and aligned. The queue protocol keeps writes to it from overlapping and the owner polls
+                    // it with a hash check; the command is put by value.
+                    unsafe {
+                        self.recv_buffer_comm_alloc
+                            .comm_slice_at_byte_offset::<CmdMsg>(byte_offset, 1)
+                            .put_unmanaged::<CmdMsg>(send_cmd, dst, 0)
+                    };
 
                     self.put_amt.fetch_add(num_bytes, Ordering::Relaxed);
                     stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
@@ -416,10 +422,20 @@ impl InnerCQ {
                     );
                     let dst_data = dst_data_full.comm_slice_at_byte_offset::<u8>(0, data.len());
                     let magic_data = dst_data_full.comm_slice_at_byte_offset::<u64>(data.len(), 1);
-                    dst_data
-                        .put_buffer::<u8>(&scheduler, None, data.clone(), dst, 0)
-                        .await;
-                    magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0);
+                    // SAFETY: `dst_data` is the first `data.len()` bytes of the receive buffer `dst` allocated for this
+                    // message (`data.len()` + 8 bytes, address from its Ready reply) and nothing else writes it before
+                    // the magic word; `u8` needs no alignment. The source is this message's bytes, unchanged while the
+                    // awaited put runs.
+                    unsafe {
+                        dst_data
+                            .put_buffer::<u8>(&scheduler, None, data.clone(), dst, 0)
+                            .await
+                    };
+                    // SAFETY: `magic_data` is the `u64` word right after the `data.len()` data bytes of the buffer `dst`
+                    // allocated as `data.len()` + 8 bytes; a by-value put needs no alignment (that word is unaligned
+                    // when `data.len()` is not a multiple of 8, as the receiver expects: it polls it with unaligned
+                    // reads).
+                    unsafe { magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
@@ -455,9 +471,15 @@ impl InnerCQ {
                     drop(send_buf);
 
                     let byte_offset = (self.my_pe * N + s) * std::mem::size_of::<CmdMsg>();
-                    self.recv_buffer_comm_alloc
-                        .comm_slice_at_byte_offset::<CmdMsg>(byte_offset, 1)
-                        .put_unmanaged::<CmdMsg>(send_cmd, dst, 0);
+                    // SAFETY: slot `my_pe * N + s` of `dst`'s `num_pes * N`-slot `CmdMsg` receive buffer (`rt_alloc`'d
+                    // with `CmdMsg`'s size and alignment on every PE; range asserted by `comm_slice_at_byte_offset`), so
+                    // in range and aligned. The queue protocol keeps writes to it from overlapping and the owner polls
+                    // it with a hash check; the command is put by value.
+                    unsafe {
+                        self.recv_buffer_comm_alloc
+                            .comm_slice_at_byte_offset::<CmdMsg>(byte_offset, 1)
+                            .put_unmanaged::<CmdMsg>(send_cmd, dst, 0)
+                    };
 
                     self.put_amt.fetch_add(num_bytes, Ordering::Relaxed);
                     stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
@@ -513,16 +535,27 @@ impl InnerCQ {
                         let mut data_slice = rt_data.as_comm_slice::<u8>();
                         data_slice.copy_from_slice(&data);
                         put_amt.fetch_add(data_len, Ordering::Relaxed);
-                        dst_data
-                            .put_buffer::<u8>(&scheduler, None, data_slice, dst, 0)
-                            .await;
+                        // SAFETY: `dst_data` is the first `data_len` bytes of the receive buffer `dst` allocated for
+                        // this message (`data_len` + 8 bytes, address from its Ready reply) and nothing else writes it
+                        // before the magic word; `u8` needs no alignment. The source is this message's bytes, unchanged
+                        // while the awaited put runs.
+                        unsafe {
+                            dst_data
+                                .put_buffer::<u8>(&scheduler, None, data_slice, dst, 0)
+                                .await
+                        };
                     } else {
-                        dst_data
-                            .put_buffer::<u8>(&scheduler, None, data, dst, 0)
-                            .await;
+                        // SAFETY: `dst_data` is the first `data_len` bytes of the receive buffer `dst` allocated for
+                        // this message (`data_len` + 8 bytes, address from its Ready reply) and nothing else writes it
+                        // before the magic word; `u8` needs no alignment. The source is this message's bytes, unchanged
+                        // while the awaited put runs.
+                        unsafe { dst_data.put_buffer::<u8>(&scheduler, None, data, dst, 0) }.await;
                     }
 
-                    magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0);
+                    // SAFETY: `magic_data` is the `u64` word right after the `data_len` data bytes of the buffer `dst`
+                    // allocated as `data_len` + 8 bytes; a by-value put needs no alignment (that word is unaligned when
+                    // `data_len` is not a multiple of 8, as the receiver expects: it polls it with unaligned reads).
+                    unsafe { magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
@@ -583,7 +616,13 @@ impl InnerCQ {
                 for pe in 0..self.num_pes {
                     if pe != self.my_pe {
                         info!("putting alloc cmd to pe {:?}", pe);
-                        let _ = my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0);
+                        // SAFETY: `my_alloc_buf` is one `CmdMsg` slot of the queue's alloc (slot `my_pe`) buffer,
+                        // `rt_alloc`'d with `num_pes` slots of `CmdMsg`'s size and alignment on every PE at queue setup,
+                        // so element 0 on `pe` is in range and aligned and `pe` is a PE of the queue. The queue protocol
+                        // keeps writes to the slot from overlapping (the owner clears it only after consuming a command)
+                        // and the owner polls it with a hash check; the command is put by value.
+                        let _ =
+                            unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
                     }
                 }
             }
@@ -620,7 +659,12 @@ impl InnerCQ {
             my_alloc_buf[0].calc_hash();
             for pe in 0..self.num_pes {
                 if pe != self.my_pe {
-                    let _ = my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0);
+                    // SAFETY: `my_alloc_buf` is one `CmdMsg` slot of the queue's alloc (slot `my_pe`) buffer,
+                    // `rt_alloc`'d with `num_pes` slots of `CmdMsg`'s size and alignment on every PE at queue setup, so
+                    // element 0 on `pe` is in range and aligned and `pe` is a PE of the queue. The queue protocol keeps
+                    // writes to the slot from overlapping (the owner clears it only after consuming a command) and the
+                    // owner polls it with a hash check; the command is put by value.
+                    let _ = unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
                 }
             }
             info!("sent clear cmds");
@@ -659,8 +703,12 @@ impl InnerCQ {
             cmd.calc_hash();
             for pe in 0..self.num_pes {
                 if pe != self.my_pe {
-                    let _ =
-                        panic_buf.put_unmanaged::<CmdMsg>(panic_buf[self.my_pe], pe, self.my_pe);
+                    // SAFETY: `panic_buf` is the queue's whole `num_pes`-slot `CmdMsg` panic buffer (`rt_alloc`'d with
+                    // `CmdMsg`'s size and alignment on every PE), so slot `my_pe` on `pe` is in range and aligned. Only
+                    // this PE sends to that slot and the owner polls it with a hash check; put by value.
+                    let _ = unsafe {
+                        panic_buf.put_unmanaged::<CmdMsg>(panic_buf[self.my_pe], pe, self.my_pe)
+                    };
                 }
             }
             self.comm.thread_wait();
@@ -689,7 +737,11 @@ impl InnerCQ {
         };
         ready.calc_hash();
         debug!("sending ready cmd to src[{src}]: {:?}", ready);
-        let _ = slot.put_unmanaged::<CmdMsg>(ready, src, 0);
+        // SAFETY: slot `my_pe * N + cmd.slot` of `src`'s `num_pes * N`-slot `CmdMsg` send buffer (`rt_alloc`'d with
+        // `CmdMsg`'s size and alignment on every PE; range asserted by `comm_slice_at_byte_offset`), so in range and
+        // aligned. The queue protocol keeps writes to it from overlapping and the owner polls it with a hash check; the
+        // command is put by value.
+        let _ = unsafe { slot.put_unmanaged::<CmdMsg>(ready, src, 0) };
     }
 }
 

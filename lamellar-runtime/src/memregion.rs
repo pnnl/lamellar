@@ -1225,14 +1225,22 @@ impl<T: Remote> MemoryRegion<T> {
         CollTicket::take(&self.coll_ticket, self.coll_now_serving.clone())
     }
 
+    // # Safety (the `put*` and `get*` fns below)
+    // The `CommAllocRdma` contract (lamellae/comm/rdma.rs) for this region's allocation, with `index`/`offset`
+    // counting elements of `E` from its start: range on `pe`, alignment for the buffer forms, no conflicting access,
+    // and buffer sources unwritten until the put completes.
     pub(crate) unsafe fn put<E: Remote>(&self, pe: usize, index: usize, data: E) -> RdmaHandle<E> {
         // if std::any::type_name::<R>() != std::any::type_name::<T>() {
         //     panic!("[LAMELLAR INTERNAL ERROR]: cant put value of type {:?} into memregion of type {:?} (use to_base to convert the memregion to the correct base type)",std::any::type_name::<R>(),std::any::type_name::<T>());
         // }
         trace!("put memregion {:?} index: {:?}", self.alloc, index);
-        self.alloc
-            .inner_alloc
-            .put(&self.scheduler, self.counters.clone(), data, pe, index)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc
+                .inner_alloc
+                .put(&self.scheduler, self.counters.clone(), data, pe, index)
+        }
     }
 
     pub(crate) unsafe fn put_blocking<E: Remote>(&self, pe: usize, index: usize, data: E) {
@@ -1240,9 +1248,13 @@ impl<T: Remote> MemoryRegion<T> {
         //     panic!("[LAMELLAR INTERNAL ERROR]: cant put value of type {:?} into memregion of type {:?} (use to_base to convert the memregion to the correct base type)",std::any::type_name::<R>(),std::any::type_name::<T>());
         // }
         trace!("put blocking memregion {:?} index: {:?}", self.alloc, index);
-        self.alloc
-            .inner_alloc
-            .put_blocking(&self.scheduler, data, pe, index)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc
+                .inner_alloc
+                .put_blocking(&self.scheduler, data, pe, index)
+        }
     }
 
     pub(crate) unsafe fn put_unmanaged<E: Remote>(&self, pe: usize, index: usize, data: E) {
@@ -1253,7 +1265,9 @@ impl<T: Remote> MemoryRegion<T> {
             "put unmanaged memregion {:?} index: {:?}",
             self.alloc, index
         );
-        self.alloc.inner_alloc.put_unmanaged(data, pe, index)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe { self.alloc.inner_alloc.put_unmanaged(data, pe, index) }
     }
 
     // impl<T: AmDist+ 'static> MemoryRegionRDMA<T> for MemoryRegion<T> {
@@ -1278,9 +1292,17 @@ impl<T: Remote> MemoryRegion<T> {
         // }
         trace!("put buffer memregion {:?} index: {:?}", self.alloc, index);
         let data = data.into();
-        self.alloc
-            .inner_alloc
-            .put_buffer(&self.scheduler, self.counters.clone(), data, pe, index)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc.inner_alloc.put_buffer(
+                &self.scheduler,
+                self.counters.clone(),
+                data,
+                pe,
+                index,
+            )
+        }
     }
 
     pub(crate) unsafe fn put_buffer_unmanaged<E: Remote>(
@@ -1294,7 +1316,9 @@ impl<T: Remote> MemoryRegion<T> {
         // }
         trace!("put buffer memregion {:?} index: {:?}", self.alloc, index);
         let data = data.into();
-        self.alloc.inner_alloc.put_buffer_unmanaged(data, pe, index)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe { self.alloc.inner_alloc.put_buffer_unmanaged(data, pe, index) }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -1303,9 +1327,13 @@ impl<T: Remote> MemoryRegion<T> {
         //     panic!("[LAMELLAR INTERNAL ERROR]: cant put value of type {:?} into memregion of type {:?} (use to_base to convert the memregion to the correct base type)",std::any::type_name::<R>(),std::any::type_name::<T>());
         // }
         trace!("put all memregion {:?} index: {:?}", self.alloc, offset);
-        self.alloc
-            .inner_alloc
-            .put_all(&self.scheduler, self.counters.clone(), data, offset)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc
+                .inner_alloc
+                .put_all(&self.scheduler, self.counters.clone(), data, offset)
+        }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -1317,7 +1345,9 @@ impl<T: Remote> MemoryRegion<T> {
             "put all unmanaged memregion {:?} index: {:?}",
             self.alloc, offset
         );
-        self.alloc.inner_alloc.put_all_unmanaged(data, offset);
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe { self.alloc.inner_alloc.put_all_unmanaged(data, offset) };
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -1335,9 +1365,16 @@ impl<T: Remote> MemoryRegion<T> {
         );
         let data = data.into();
 
-        self.alloc
-            .inner_alloc
-            .put_all_buffer(&self.scheduler, self.counters.clone(), data, offset)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc.inner_alloc.put_all_buffer(
+                &self.scheduler,
+                self.counters.clone(),
+                data,
+                offset,
+            )
+        }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -1355,9 +1392,13 @@ impl<T: Remote> MemoryRegion<T> {
         );
         let data = data.into();
 
-        self.alloc
-            .inner_alloc
-            .put_all_buffer_unmanaged(data, offset);
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc
+                .inner_alloc
+                .put_all_buffer_unmanaged(data, offset)
+        };
     }
 
     pub(crate) unsafe fn get<E: Remote>(&self, pe: usize, index: usize) -> RdmaGetHandle<E> {
@@ -1366,9 +1407,13 @@ impl<T: Remote> MemoryRegion<T> {
         // }
         trace!("get memregion {:?} index: {:?}", self.alloc, index);
 
-        self.alloc
-            .inner_alloc
-            .get(&self.scheduler, self.counters.clone(), pe, index)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc
+                .inner_alloc
+                .get(&self.scheduler, self.counters.clone(), pe, index)
+        }
     }
 
     pub(crate) unsafe fn blocking_get<E: Remote>(&self, pe: usize, index: usize) -> E {
@@ -1377,9 +1422,13 @@ impl<T: Remote> MemoryRegion<T> {
         // }
         trace!("get blocking memregion {:?} index: {:?}", self.alloc, index);
 
-        self.alloc
-            .inner_alloc
-            .blocking_get(&self.scheduler, pe, index)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc
+                .inner_alloc
+                .blocking_get(&self.scheduler, pe, index)
+        }
     }
 
     //TODO: once we have a reliable asynchronos get wait mechanism, we return a request handle,
@@ -1406,9 +1455,17 @@ impl<T: Remote> MemoryRegion<T> {
             pe, index, len, self.alloc
         );
 
-        self.alloc
-            .inner_alloc
-            .get_buffer(&self.scheduler, self.counters.clone(), pe, index, len)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc.inner_alloc.get_buffer(
+                &self.scheduler,
+                self.counters.clone(),
+                pe,
+                index,
+                len,
+            )
+        }
     }
     pub(crate) unsafe fn blocking_get_buffer<E: Remote>(
         &self,
@@ -1421,9 +1478,13 @@ impl<T: Remote> MemoryRegion<T> {
             self.alloc, index
         );
 
-        self.alloc
-            .inner_alloc
-            .blocking_get_buffer(&self.scheduler, pe, index, len)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc
+                .inner_alloc
+                .blocking_get_buffer(&self.scheduler, pe, index, len)
+        }
     }
 
     pub(crate) unsafe fn get_into_buffer<E: Remote, B: AsLamellarBuffer<E>>(
@@ -1437,13 +1498,17 @@ impl<T: Remote> MemoryRegion<T> {
             self.alloc, index
         );
 
-        self.alloc.inner_alloc.get_into_buffer(
-            &self.scheduler,
-            self.counters.clone(),
-            pe,
-            index,
-            data,
-        )
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc.inner_alloc.get_into_buffer(
+                &self.scheduler,
+                self.counters.clone(),
+                pe,
+                index,
+                data,
+            )
+        }
     }
 
     pub(crate) unsafe fn blocking_get_into_buffer<E: Remote, B: AsLamellarBuffer<E>>(
@@ -1457,9 +1522,13 @@ impl<T: Remote> MemoryRegion<T> {
             self.alloc, index
         );
 
-        self.alloc
-            .inner_alloc
-            .blocking_get_into_buffer(&self.scheduler, pe, index, data)
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc
+                .inner_alloc
+                .blocking_get_into_buffer(&self.scheduler, pe, index, data)
+        }
     }
 
     pub(crate) unsafe fn get_into_buffer_unmanaged<E: Remote, B: AsLamellarBuffer<E>>(
@@ -1476,9 +1545,13 @@ impl<T: Remote> MemoryRegion<T> {
             self.alloc, index
         );
 
-        self.alloc
-            .inner_alloc
-            .get_into_buffer_unmanaged(pe, index, data);
+        // SAFETY: this unsafe fn's caller provides the `CommAllocRdma` contract for this region's allocation
+        // (`index`/`offset` are element offsets of `E` into it), which is passed on unchanged.
+        unsafe {
+            self.alloc
+                .inner_alloc
+                .get_into_buffer_unmanaged(pe, index, data)
+        };
     }
 
     pub(crate) fn atomic_op<E: Remote>(

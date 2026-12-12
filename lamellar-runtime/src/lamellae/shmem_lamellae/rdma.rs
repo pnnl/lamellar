@@ -365,7 +365,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for ShmemGetIntoBufferFuture<T, B
 }
 
 impl CommAllocRdma for ShmemAlloc {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -382,7 +382,7 @@ impl CommAllocRdma for ShmemAlloc {
         }
         .into()
     }
-    fn put_blocking<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: T,
@@ -396,7 +396,7 @@ impl CommAllocRdma for ShmemAlloc {
         unsafe { dst.as_mut_ptr::<T>().write_unaligned(src) };
         fence(Ordering::Release);
     }
-    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let dst = CommAllocAddr(self.pe_base_offset(pe) + offset);
@@ -404,7 +404,7 @@ impl CommAllocRdma for ShmemAlloc {
         unsafe { dst.as_mut_ptr::<T>().write_unaligned(src) };
         fence(Ordering::SeqCst);
     }
-    fn put_buffer<T: Remote>(
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -422,7 +422,7 @@ impl CommAllocRdma for ShmemAlloc {
         }
         .into()
     }
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
@@ -436,7 +436,7 @@ impl CommAllocRdma for ShmemAlloc {
         unsafe { put_copy(&src, dst) };
         fence(Ordering::SeqCst);
     }
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -459,7 +459,7 @@ impl CommAllocRdma for ShmemAlloc {
         }
         .into()
     }
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         for pe in 0..self.num_pes() {
@@ -471,7 +471,7 @@ impl CommAllocRdma for ShmemAlloc {
         }
         fence(Ordering::SeqCst);
     }
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -495,7 +495,7 @@ impl CommAllocRdma for ShmemAlloc {
         }
         .into()
     }
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
@@ -513,7 +513,7 @@ impl CommAllocRdma for ShmemAlloc {
         fence(Ordering::SeqCst);
     }
 
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -534,7 +534,12 @@ impl CommAllocRdma for ShmemAlloc {
         .into()
     }
 
-    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> T {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.pe_base_offset(pe);
@@ -545,7 +550,7 @@ impl CommAllocRdma for ShmemAlloc {
         unsafe { remote_src_addr.as_ptr::<T>().read_unaligned() }
     }
 
-    fn get_buffer<T: Remote>(
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -567,7 +572,7 @@ impl CommAllocRdma for ShmemAlloc {
         }
         .into()
     }
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -590,7 +595,7 @@ impl CommAllocRdma for ShmemAlloc {
         dst
     }
 
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -612,7 +617,7 @@ impl CommAllocRdma for ShmemAlloc {
         .into()
     }
 
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -635,7 +640,7 @@ impl CommAllocRdma for ShmemAlloc {
         }
     }
 
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
@@ -659,7 +664,7 @@ impl CommAllocRdma for ShmemAlloc {
 }
 
 impl CommAllocRdma for OneSidedShmemAlloc {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -681,7 +686,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         }
         .into()
     }
-    fn put_blocking<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: T,
@@ -700,7 +705,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         unsafe { dst.as_mut_ptr::<T>().write_unaligned(src) };
         fence(Ordering::Release);
     }
-    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         assert_eq!(
             pe, self.remote_pe,
             "put_unmanaged called on OneSidedShmemAlloc with incorrect pe: {} expected pe: {}",
@@ -713,7 +718,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         unsafe { dst.as_mut_ptr::<T>().write_unaligned(src) };
         fence(Ordering::SeqCst);
     }
-    fn put_buffer<T: Remote>(
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -736,7 +741,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         }
         .into()
     }
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
@@ -755,36 +760,44 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         unsafe { put_copy(&src, dst) };
         fence(Ordering::SeqCst);
     }
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         src: T,
         offset: usize,
     ) -> RdmaHandle<T> {
-        self.put(scheduler, counters, src, self.remote_pe, offset)
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put(scheduler, counters, src, self.remote_pe, offset) }
     }
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
-        self.put_unmanaged(src, self.remote_pe, offset);
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put_unmanaged(src, self.remote_pe, offset) };
     }
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) -> RdmaHandle<T> {
-        self.put_buffer(scheduler, counters, src, self.remote_pe, offset)
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put_buffer(scheduler, counters, src, self.remote_pe, offset) }
     }
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) {
-        self.put_buffer_unmanaged(src, self.remote_pe, offset);
+        // SAFETY: this method's `CommAllocRdma` contract for every PE of the allocation, which for a one-sided
+        // allocation is `self.remote_pe` only.
+        unsafe { self.put_buffer_unmanaged(src, self.remote_pe, offset) };
     }
 
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -810,7 +823,12 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         .into()
     }
 
-    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> T {
         assert_eq!(
             pe, self.remote_pe,
             "blocking_get called on OneSidedShmemAlloc with incorrect pe: {} expected pe: {}",
@@ -826,7 +844,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         unsafe { remote_src_addr.as_ptr::<T>().read_unaligned() }
     }
 
-    fn get_buffer<T: Remote>(
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -853,7 +871,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         }
         .into()
     }
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -881,7 +899,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         dst
     }
 
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -908,7 +926,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         .into()
     }
 
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -936,7 +954,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
         }
     }
 
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
@@ -966,7 +984,7 @@ impl CommAllocRdma for OneSidedShmemAlloc {
 
 // --- generated: ShmemExternAlloc (copy of the ShmemAlloc impl above) ---
 impl CommAllocRdma for super::external::ShmemExternAlloc {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -983,7 +1001,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         }
         .into()
     }
-    fn put_blocking<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         src: T,
@@ -997,7 +1015,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         unsafe { dst.as_mut_ptr::<T>().write_unaligned(src) };
         fence(Ordering::Release);
     }
-    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let dst = CommAllocAddr(self.pe_base_offset(pe) + offset);
@@ -1005,7 +1023,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         unsafe { dst.as_mut_ptr::<T>().write_unaligned(src) };
         fence(Ordering::SeqCst);
     }
-    fn put_buffer<T: Remote>(
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1023,7 +1041,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         }
         .into()
     }
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
@@ -1037,7 +1055,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         unsafe { put_copy(&src, dst) };
         fence(Ordering::SeqCst);
     }
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1060,7 +1078,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         }
         .into()
     }
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         for pe in 0..self.num_pes() {
@@ -1072,7 +1090,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         }
         fence(Ordering::SeqCst);
     }
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1096,7 +1114,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         }
         .into()
     }
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
@@ -1114,7 +1132,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         fence(Ordering::SeqCst);
     }
 
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1135,7 +1153,12 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         .into()
     }
 
-    fn blocking_get<T: Remote>(&self, _scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        _scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> T {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
         let remote_src_base = self.pe_base_offset(pe);
@@ -1146,7 +1169,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         unsafe { remote_src_addr.as_ptr::<T>().read_unaligned() }
     }
 
-    fn get_buffer<T: Remote>(
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1168,7 +1191,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         }
         .into()
     }
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -1191,7 +1214,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         dst
     }
 
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         _counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -1213,7 +1236,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         .into()
     }
 
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         _scheduler: &Arc<Scheduler>,
         pe: usize,
@@ -1236,7 +1259,7 @@ impl CommAllocRdma for super::external::ShmemExternAlloc {
         }
     }
 
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,

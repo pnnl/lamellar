@@ -482,9 +482,27 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for RdmaGetIntoBufferHandle<T, B>
 // Note that offsets and lengths are with respect to number of elements, not bytes
 // the internal lamellae implementations will convert to bytes as needed
 // e.g. offset of 1 for a type T of size 8 bytes means an offset of 8 bytes
+//
+// # Safety
+// Every method is an `unsafe fn` with this one contract. Each moves data between this PE and the target range: element
+// `offset` (of `T`) of this allocation, or slice, on `pe` (every PE of the allocation for the `put_all*` forms), for `n`
+// elements: 1 for the by-value forms, the source length for the `put*_buffer*` forms, `len` or the buffer length for
+// the gets. Some backends assert the range, others (UCX, rofi) do not, so the caller must ensure:
+// - Range: `pe` is a PE of the allocation (for a one-sided allocation, its one remote PE), and the `n` elements at
+//   `offset` lie inside that PE's part of it.
+// - Alignment: for the buffer forms (`put*_buffer*`, `get_buffer`, `*get_into_buffer*`), the target address
+//   (`start + offset * size_of::<T>()`) is aligned for `T`: the shared-memory backends copy with typed pointers. The
+//   by-value forms (`put`, `put_blocking`, `put_unmanaged`, `put_all`, `put_all_unmanaged`, `get`, `blocking_get`) need
+//   no alignment: every backend reads or writes the single value unaligned or as bytes.
+// - Access: nothing else accesses the target range in a way that conflicts with the transfer while it runs, except
+//   that a peer may poll a flag or command word that a put writes, with atomic, hash-checked or unaligned polling reads
+//   (the protocol the collectives, barrier, Darc and command queues use). A get reads bytes that are a valid `T`.
+// - Sources: a buffer source is not written (locally or by RDMA) until the put completes (the handle, or `wait_all` for
+//   the unmanaged forms); this is `MemregionRdmaInputInner::as_slice`'s contract. By-value sources and get destinations
+//   are owned by the operation.
 #[enum_dispatch]
 pub(crate) trait CommAllocRdma {
-    fn put<T: Remote>(
+    unsafe fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -492,9 +510,15 @@ pub(crate) trait CommAllocRdma {
         pe: usize,
         offset: usize,
     ) -> RdmaHandle<T>;
-    fn put_blocking<T: Remote>(&self, scheduler: &Arc<Scheduler>, src: T, pe: usize, offset: usize);
-    fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize);
-    fn put_buffer<T: Remote>(
+    unsafe fn put_blocking<T: Remote>(
+        &self,
+        scheduler: &Arc<Scheduler>,
+        src: T,
+        pe: usize,
+        offset: usize,
+    );
+    unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize);
+    unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -502,41 +526,46 @@ pub(crate) trait CommAllocRdma {
         pe: usize,
         offset: usize,
     ) -> RdmaHandle<T>;
-    fn put_buffer_unmanaged<T: Remote>(
+    unsafe fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         pe: usize,
         offset: usize,
     );
-    fn put_all<T: Remote>(
+    unsafe fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         src: T,
         offset: usize,
     ) -> RdmaHandle<T>;
-    fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize);
-    fn put_all_buffer<T: Remote>(
+    unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize);
+    unsafe fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) -> RdmaHandle<T>;
-    fn put_all_buffer_unmanaged<T: Remote>(
+    unsafe fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     );
-    fn get<T: Remote>(
+    unsafe fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
         pe: usize,
         offset: usize,
     ) -> RdmaGetHandle<T>;
-    fn blocking_get<T: Remote>(&self, scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T;
-    fn get_buffer<T: Remote>(
+    unsafe fn blocking_get<T: Remote>(
+        &self,
+        scheduler: &Arc<Scheduler>,
+        pe: usize,
+        offset: usize,
+    ) -> T;
+    unsafe fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -544,14 +573,14 @@ pub(crate) trait CommAllocRdma {
         offset: usize,
         len: usize,
     ) -> RdmaGetBufferHandle<T>;
-    fn blocking_get_buffer<T: Remote>(
+    unsafe fn blocking_get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
         pe: usize,
         offset: usize,
         len: usize,
     ) -> Vec<T>;
-    fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         counters: Option<Arc<[Arc<AMCounters>]>>,
@@ -559,14 +588,14 @@ pub(crate) trait CommAllocRdma {
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) -> RdmaGetIntoBufferHandle<T, B>;
-    fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
         pe: usize,
         offset: usize,
         dst: LamellarBuffer<T, B>,
     );
-    fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
+    unsafe fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
         offset: usize,
