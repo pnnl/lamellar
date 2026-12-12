@@ -109,6 +109,9 @@ impl Barrier {
                     (dissemination_rounds(num_pes, 1) + 1) * NATIVE_LINE_WORDS,
                 );
                 let mem_region = MemoryRegion::new(len, &scheduler, None, &lamellae, alloc.clone());
+                // SAFETY: `as_comm_slice` states no precondition beyond the region being local (checked, `expect`): it
+                // only builds a CommSlice handle that shares (and keeps alive) the allocation. Every access through it
+                // is its own unsafe operation, justified where it happens.
                 let mem_region_comm_slice = unsafe {
                     mem_region.as_comm_slice().expect(
                         "MemoryRegion should be registered and able to be converted to CommSlice",
@@ -129,13 +132,15 @@ impl Barrier {
 
                 // let send_buf = MemoryRegion::new(1, &scheduler, vec![], &lamellae, alloc);
 
-                unsafe {
-                    for buff in &mut buffs {
-                        for elem in buff.as_mut_slice() {
-                            *elem = 0;
-                        }
-                    }
-                }
+                // Zero the whole local region (the put flags of `buffs`, and the native progress lines, which a
+                // collective shmem allocation already returns zeroed), through the raw address: no `&mut [usize]` over
+                // memory that peers access later.
+                // SAFETY: the region was just allocated and no peer touches it before this team's first barrier, which
+                // every construction path separates from here with another collective step: the world team with the
+                // lamellae barrier at the end of `LamellarTeamRT::new`, a sub-team with the parent-team barriers of its
+                // Darc construction and `create_subteam_from_arch`, a Darc's barrier with the team barrier at the end of
+                // `Darc::new`. Nothing else on this PE holds the region yet, and all-zero bytes are a valid usize.
+                unsafe { mem_region.zero_local() };
                 let line = (mem_region_comm_slice.inner_alloc.addr().0 + NATIVE_LINE - 1)
                     & !(NATIVE_LINE - 1);
                 let native = (0..num_pes)
