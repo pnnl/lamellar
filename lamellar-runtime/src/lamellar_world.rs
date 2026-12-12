@@ -478,6 +478,8 @@ impl Drop for LamellarWorld {
             // SAFETY: This is safe because we are dropping the user facing team handle
             // and not accessing it again in the drop method.
             unsafe { ManuallyDrop::drop(&mut self.team) };
+            // SAFETY: `drop` runs once, and `self.team_rt` is not touched again after this take (a ManuallyDrop field is
+            // not dropped automatically), so the Darc is moved out exactly once.
             let team_rt = unsafe { ManuallyDrop::take(&mut self.team_rt) };
             let team = scheduler.block_on(team_rt.into_inner());
             team.destroy();
@@ -495,12 +497,11 @@ impl Drop for LamellarWorld {
             // LAMELLAES.write().clear();
             debug!("LamellarWorld dropped");
         } else {
-            // SAFETY: This is safe because we are not the last reference to the world, so the team and team_rt
-            // will not be dropped yet.
-            unsafe {
-                ManuallyDrop::drop(&mut self.team);
-                ManuallyDrop::drop(&mut self.team_rt);
-            }
+            // SAFETY: `drop` runs once and `self.team` is not used afterwards, so this handle is dropped exactly once.
+            // Other LamellarWorld clones hold their own handles, so the team itself stays alive.
+            unsafe { ManuallyDrop::drop(&mut self.team) };
+            // SAFETY: as above, for this clone's `team_rt` Darc handle.
+            unsafe { ManuallyDrop::drop(&mut self.team_rt) };
         }
 
         // #[cfg(feature = "enable-prof")]
@@ -926,14 +927,20 @@ impl LamellarWorldBuilder {
 
             let mut shutdown = false;
             for lamellae in LAMELLAES.read().values() {
-                // Hold the allocation lookup until the reconstructed team Darc has dropped.
+                // Hold the allocation lookup while the reconstructed team Darc is in use.
                 let lookup = lamellae
                     .comm()
                     .local_rt_alloc_from_local_addr(team_rt_ptr_addr);
                 if let Ok(_) = lookup {
-                    let rt = unsafe {
+                    // `team_from_raw` hands back a reference count, but this hook owns none: dropping `rt` would release
+                    // the world's own count (and run Darc::drop after force_shutdown). So it is never dropped; its handle on the
+                    // allocation leaks, which matters only if the program goes on after the panic (LAMELLAR_PANIC_ABORT=0).
+                    // SAFETY: `team_rt_ptr_addr` is the world team's DarcInner on this PE, allocated by this lamellae, and
+                    // the successful lookup (held until the end of this block) shows the allocation is still registered,
+                    // so the DarcInner is live. `rt` is ManuallyDrop, so the count it represents is never released.
+                    let rt = std::mem::ManuallyDrop::new(unsafe {
                         Darc::team_from_raw(team_rt_ptr_addr as *const DarcInner<LamellarTeamRT>)
-                    };
+                    });
                     println!("trying to shutdown Lamellar Runtime");
                     rt.force_shutdown();
                     shutdown = true;
