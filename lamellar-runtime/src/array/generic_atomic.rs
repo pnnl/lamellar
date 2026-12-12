@@ -1265,8 +1265,10 @@ impl<T: Dist> GenericAtomicArray<T> {
     /// The returned slice aliases the PE-local array memory; the caller must ensure no other
     /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
     pub(crate) unsafe fn __local_as_slice(&self) -> &[T] {
-        // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
-        unsafe { self.array.local_as_mut_slice() }
+        // SAFETY: `local_raw_slice` is this PE's live local segment (in bounds and aligned for `T` while the array
+        // lives); this fn's caller guarantees no conflicting access while the shared slice is used. Built from the raw
+        // pointer, not through `local_as_mut_slice`, so no `&mut [T]` is formed over memory others may be reading.
+        unsafe { &*self.array.local_raw_slice() }
     }
     /// # Safety
     ///

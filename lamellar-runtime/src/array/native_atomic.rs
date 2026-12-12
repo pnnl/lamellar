@@ -1158,83 +1158,29 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
 
     /// This PE's local memory reinterpreted as a slice of `A`, when `A` has exactly the size and alignment of the array's element type (for example the plain integer type); `None` otherwise. Another PE may update the array while the slice is read.
     pub fn as_slice<A>(&self) -> Option<&[A]> {
-        // SAFETY: the local slice is valid for the array's lifetime and is reinterpreted only when `A` has exactly the element's
-        // size and alignment (checked per arm by `layout_matches`).
-        unsafe {
-            let slice = self.array.__local_as_slice();
-            match self.array.orig_t {
-                NativeAtomicType::U8 => {
-                    if !layout_matches::<A, u8>() {
-                        return None;
-                    }
-                    let slice_ptr = slice.as_ptr().cast::<A>().cast_mut();
-                    Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
-                }
-                NativeAtomicType::U16 => {
-                    if !layout_matches::<A, u16>() {
-                        return None;
-                    }
-                    let slice_ptr = slice.as_ptr().cast::<A>().cast_mut();
-                    Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
-                }
-                NativeAtomicType::U32 => {
-                    if !layout_matches::<A, u32>() {
-                        return None;
-                    }
-                    let slice_ptr = slice.as_ptr().cast::<A>().cast_mut();
-                    Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
-                }
-                NativeAtomicType::U64 => {
-                    if !layout_matches::<A, u64>() {
-                        return None;
-                    }
-                    let slice_ptr = slice.as_ptr().cast::<A>().cast_mut();
-                    Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
-                }
-                NativeAtomicType::Usize => {
-                    if !layout_matches::<A, usize>() {
-                        return None;
-                    }
-                    let slice_ptr = slice.as_ptr().cast::<A>().cast_mut();
-                    Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
-                }
-                NativeAtomicType::I8 => {
-                    if !layout_matches::<A, i8>() {
-                        return None;
-                    }
-                    let slice_ptr = slice.as_ptr().cast::<A>().cast_mut();
-                    Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
-                }
-                NativeAtomicType::I16 => {
-                    if !layout_matches::<A, i16>() {
-                        return None;
-                    }
-                    let slice_ptr = slice.as_ptr().cast::<A>().cast_mut();
-                    Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
-                }
-                NativeAtomicType::I32 => {
-                    if !layout_matches::<A, i32>() {
-                        return None;
-                    }
-                    let slice_ptr = slice.as_ptr().cast::<A>().cast_mut();
-                    Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
-                }
-                NativeAtomicType::I64 => {
-                    if !layout_matches::<A, i64>() {
-                        return None;
-                    }
-                    let slice_ptr = slice.as_ptr().cast::<A>().cast_mut();
-                    Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
-                }
-                NativeAtomicType::Isize => {
-                    if !layout_matches::<A, isize>() {
-                        return None;
-                    }
-                    let slice_ptr = slice.as_ptr().cast::<A>().cast_mut();
-                    Some(std::slice::from_raw_parts(slice_ptr, slice.len()))
-                }
-            }
+        let layout_ok = match self.array.orig_t {
+            NativeAtomicType::U8 => layout_matches::<A, u8>(),
+            NativeAtomicType::U16 => layout_matches::<A, u16>(),
+            NativeAtomicType::U32 => layout_matches::<A, u32>(),
+            NativeAtomicType::U64 => layout_matches::<A, u64>(),
+            NativeAtomicType::Usize => layout_matches::<A, usize>(),
+            NativeAtomicType::I8 => layout_matches::<A, i8>(),
+            NativeAtomicType::I16 => layout_matches::<A, i16>(),
+            NativeAtomicType::I32 => layout_matches::<A, i32>(),
+            NativeAtomicType::I64 => layout_matches::<A, i64>(),
+            NativeAtomicType::Isize => layout_matches::<A, isize>(),
+        };
+        if !layout_ok {
+            return None;
         }
+        // A raw view of the local segment: no `&mut [T]` (as `local_as_mut_slice` would make) over memory that other
+        // threads and PEs update atomically.
+        let local = self.array.array.local_raw_slice();
+        // SAFETY: `local` is this PE's live local segment, valid for reads of `local.len()` elements of `T` while
+        // `self.array` (borrowed through `&self`) lives, and `A` has `T`'s size and alignment (checked above), so the
+        // cast covers exactly those bytes. NOT fully justified: with `A` a plain integer the shared slice races with
+        // atomic updates from other threads and PEs; with `A` the matching atomic type it is sound (ARR-AS1, public API).
+        Some(unsafe { std::slice::from_raw_parts(local.cast::<A>().cast_const(), local.len()) })
     }
 
     // pub fn load_iter(&self) -> NativeAtomicLocalDataIter<T> {
@@ -1394,8 +1340,10 @@ impl<T: Dist> NativeAtomicArray<T> {
     /// The returned slice aliases the PE-local array memory; the caller must ensure no other
     /// access (local or remote) to this PE's data conflicts with it for as long as it is used.
     pub(crate) unsafe fn __local_as_slice(&self) -> &[T] {
-        // SAFETY: forwarded from this function's contract; the caller upholds the no-conflicting-access requirement.
-        unsafe { self.array.local_as_mut_slice() }
+        // SAFETY: `local_raw_slice` is this PE's live local segment (in bounds and aligned for `T` while the array
+        // lives); this fn's caller guarantees no conflicting access while the shared slice is used. Built from the raw
+        // pointer, not through `local_as_mut_slice`, so no `&mut [T]` is formed over memory others may be reading.
+        unsafe { &*self.array.local_raw_slice() }
     }
 
     /// # Safety
