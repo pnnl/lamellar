@@ -57,9 +57,8 @@ use std::{
 /// This is a blanket requirement because RDMA transfers raw bytes and the receiving
 /// PE must be able to construct a valid `T` from those bytes without any allocations.
 ///
-/// Region collectives that run as put/get algorithms (the backend has no native version for the operation or element
-/// type) build their scratch buffers zero-filled, so for those the all-zero bit pattern must be a valid `T`. That holds
-/// for the integer and float types the reductions support; it does not hold for types such as `NonZeroU32`.
+/// Gets and the put/get collective algorithms never make a placeholder `T`: received elements land in uninitialised
+/// storage and become `T`s only once the transfer has written them, so `T` need not have a valid all-zero pattern.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` cannot be used in a remote memory operation",
     label = "`{Self}` does not implement `Remote`",
@@ -67,6 +66,35 @@ use std::{
 )]
 pub trait Remote: Copy + Sync + Send + 'static {}
 impl<T: Copy + Sync + Send + 'static> Remote for T {}
+
+/// Takes the result of a get-buffer future whose destination was the spare capacity of `result` (a
+/// `Vec::with_capacity(len)` that the get writes the first `len` elements of), giving it length `len`. A result that
+/// was already taken (a future polled again after it returned) comes back empty, as the earlier `mem::take` did.
+///
+/// # Safety
+///
+/// Either `result` was already taken by this function, or the get into `result`'s spare capacity has completed and
+/// wrote every byte of its first `len` elements with a valid `T`. A get that failed or is still in flight does not
+/// qualify: the caller must only get here after its completion check reported success.
+#[cfg(any(
+    feature = "enable-libfabric",
+    feature = "enable-libfabric-basic",
+    feature = "enable-libfabric-safe-basic",
+    feature = "enable-ucx",
+    feature = "enable-ucx-basic",
+    feature = "enable-rofi-c"
+))]
+pub(crate) unsafe fn take_filled_vec<T>(result: &mut Vec<T>, len: usize) -> Vec<T> {
+    let mut result = std::mem::take(result);
+    if result.capacity() < len {
+        // Already taken: the `Vec::new()` left behind by the first call.
+        return Vec::new();
+    }
+    // SAFETY: `len <= capacity` (checked above) and the first `len` elements were written by the completed get with
+    // valid `T`s (this fn's contract).
+    unsafe { result.set_len(len) };
+    result
+}
 
 /// A task handle for raw RMDA (put/get) operation
 #[must_use = " RdmaHandle: 'new' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]

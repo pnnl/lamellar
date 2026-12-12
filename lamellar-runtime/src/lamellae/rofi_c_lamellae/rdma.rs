@@ -1,4 +1,5 @@
 use std::{
+    mem::MaybeUninit,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -15,6 +16,7 @@ use crate::{
         comm::rdma::{
             CommAllocRdma, RdmaGetBufferFuture, RdmaGetBufferHandle, RdmaGetFuture, RdmaGetHandle,
             RdmaGetIntoBufferFuture, RdmaGetIntoBufferHandle, RdmaHandle, RdmaPutFuture, Remote,
+            take_filled_vec,
         },
     },
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
@@ -151,7 +153,8 @@ pub(crate) struct RofiCGetFuture<T: Remote> {
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
     issued_network: bool,
-    result: Box<T>,
+    /// The get's destination; initialised once the get has completed.
+    result: Box<MaybeUninit<T>>,
     alloc: RofiCAlloc,
     wait_cnt: Option<usize>,
 }
@@ -161,15 +164,20 @@ impl<T: Remote> RofiCGetFuture<T> {
         trace!("rofi_c get at: {:?} {:?}", self.pe, self.offset);
         let src = (self.addr.0 + self.offset * std::mem::size_of::<T>()) as usize;
         if self.pe == self.my_pe {
+            // SAFETY: `src` is this PE's copy of the allocation at `offset` (in range by the `get` contract); the
+            // destination is `result`'s storage (one `MaybeUninit<T>`, heap-allocated), which nothing else references.
             unsafe {
                 std::ptr::copy(
                     src as *const u8,
-                    (&raw mut *self.result).cast::<u8>(),
+                    self.result.as_mut_ptr().cast::<u8>(),
                     std::mem::size_of::<T>(),
                 )
             }
             self.issued_network = false;
         } else {
+            // SAFETY: `src` is `pe`'s copy of the allocation at `offset` (in range by the `get` contract); the
+            // destination is `result`'s storage (one `MaybeUninit<T>`, heap-allocated), which this future owns and
+            // keeps alive until the get completes.
             unsafe {
                 rofi_c_get(src, std::slice::from_mut(&mut *self.result), self.pe)
                     .expect("rofi_c_get failed")
@@ -184,7 +192,11 @@ impl<T: Remote> RofiCGetFuture<T> {
         if self.issued_network {
             self.alloc.wait().expect("rofi_c_wait failed");
         }
-        *self.result
+        // SAFETY: Either the get was a local copy that finished in `exec_at` (`issued_network` false), or `rofi_c_get`
+        // returned Ok and a later `rofi_c_wait` covering it has returned (`wait`, or `try_wait` clearing `wait_cnt`). A
+        // failed issue panics in `exec_at` (`expect`) and a failed wait panics in `wait`/`try_wait`; so every byte of
+        // `result` holds the source PE's `T`, a valid `T` by the `get` contract.
+        unsafe { self.result.assume_init_read() }
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
@@ -226,7 +238,12 @@ impl<T: Remote> Future for RofiCGetFuture<T> {
                 return Poll::Pending;
             }
         }
-        Poll::Ready(*self.result)
+        // SAFETY: Either the get was a local copy that finished in `exec_at` (`issued_network` false), or `rofi_c_get`
+        // returned Ok and a later `rofi_c_wait` covering it has returned (`wait`, or `try_wait` clearing `wait_cnt`). A
+        // failed issue panics in `exec_at` (`expect`) and a failed wait panics in `wait`/`try_wait`; so every byte of
+        // `result` holds the source PE's `T`, a valid `T` by the `get` contract. `T: Copy`, so a later poll may read it
+        // again.
+        Poll::Ready(unsafe { self.result.assume_init_read() })
     }
 }
 
@@ -241,6 +258,7 @@ pub(crate) struct RofiCGetBufferFuture<T: Remote> {
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
     issued_network: bool,
+    /// Capacity `len`, length 0 until the get completes: its spare capacity is the get's destination.
     result: Vec<T>,
     alloc: RofiCAlloc,
     wait_cnt: Option<usize>,
@@ -251,6 +269,8 @@ impl<T: Remote> RofiCGetBufferFuture<T> {
         trace!("rofi_c get buffer at: {:?} {:?}", self.pe, self.offset);
         let src = (self.addr.0 + self.offset * std::mem::size_of::<T>()) as usize;
         if self.pe == self.my_pe {
+            // SAFETY: `src` is this PE's copy of the allocation at `offset` (in range by the `get` contract); the
+            // destination is `result`'s storage (`len` elements of spare capacity), which nothing else references.
             unsafe {
                 std::ptr::copy(
                     src as *const u8,
@@ -260,7 +280,17 @@ impl<T: Remote> RofiCGetBufferFuture<T> {
             }
             self.issued_network = false;
         } else {
-            unsafe { rofi_c_get(src, &mut self.result, self.pe).expect("rofi_c_get failed") };
+            // SAFETY: `src` is `pe`'s copy of the allocation at `offset` (in range by the `get` contract); the
+            // destination is `result`'s storage (`len` elements of spare capacity), which this future owns and keeps
+            // alive until the get completes.
+            unsafe {
+                rofi_c_get(
+                    src,
+                    &mut self.result.spare_capacity_mut()[..self.len],
+                    self.pe,
+                )
+                .expect("rofi_c_get failed")
+            };
             self.issued_network = true;
         }
         self.spawned = true;
@@ -271,7 +301,11 @@ impl<T: Remote> RofiCGetBufferFuture<T> {
         if self.issued_network {
             self.alloc.wait().expect("rofi_c_wait failed");
         }
-        std::mem::take(&mut self.result)
+        // SAFETY: Either the get was a local copy that finished in `exec_at` (`issued_network` false), or `rofi_c_get`
+        // returned Ok and a later `rofi_c_wait` covering it has returned (`wait`, or `try_wait` clearing `wait_cnt`). A
+        // failed issue panics in `exec_at` (`expect`) and a failed wait panics in `wait`/`try_wait`; so the first `len`
+        // spare elements of `result` hold the source PE's `T`s, valid by the `get_buffer` contract.
+        unsafe { take_filled_vec(&mut self.result, self.len) }
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<Vec<T>> {
@@ -313,7 +347,13 @@ impl<T: Remote> Future for RofiCGetBufferFuture<T> {
                 return Poll::Pending;
             }
         }
-        Poll::Ready(std::mem::take(&mut self.result))
+        let len = self.len;
+        // SAFETY: Either the get was a local copy that finished in `exec_at` (`issued_network` false), or `rofi_c_get`
+        // returned Ok and a later `rofi_c_wait` covering it has returned (`wait`, or `try_wait` clearing `wait_cnt`). A
+        // failed issue panics in `exec_at` (`expect`) and a failed wait panics in `wait`/`try_wait`; so the first `len`
+        // spare elements of `result` hold the source PE's `T`s, valid by the `get_buffer` contract. A later poll gets
+        // an empty Vec.
+        Poll::Ready(unsafe { take_filled_vec(&mut self.result, len) })
     }
 }
 
@@ -624,7 +664,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
             counters,
             spawned: false,
             issued_network: false,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: Box::new_uninit(),
             alloc: self.clone(),
             wait_cnt: None,
         }
@@ -637,14 +677,14 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         pe: usize,
         offset: usize,
     ) -> T {
-        let mut val: T = unsafe { std::mem::zeroed() };
+        let mut val = MaybeUninit::<T>::uninit();
         let val_slice = std::slice::from_mut(&mut val);
         let src = (self.start() + offset * std::mem::size_of::<T>()) as usize;
         if pe == self.my_pe {
             unsafe {
                 std::ptr::copy(
                     src as *const u8,
-                    (&raw mut val).cast::<u8>(),
+                    val.as_mut_ptr().cast::<u8>(),
                     std::mem::size_of::<T>(),
                 )
             }
@@ -652,7 +692,11 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
             unsafe { rofi_c_get(src, val_slice, pe).expect("rofi_c_get failed") };
             self.wait().expect("rofi_c_wait failed");
         }
-        val
+        // SAFETY: every byte of `val` was written, by the local copy or by the network get, which `rofi_c_get` issued
+        // successfully and `wait` completed. A failed issue or wait panics (`expect`, and `rofi_c_wait` errors panic
+        // in `wait`) before this point, so no unwritten byte is read. The bytes are the source PE's `T`, a valid `T`
+        // by the caller's contract.
+        unsafe { val.assume_init() }
     }
 
     unsafe fn get_buffer<T: Remote>(
@@ -673,7 +717,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
             counters,
             spawned: false,
             issued_network: false,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::with_capacity(len),
             alloc: self.clone(),
             wait_cnt: None,
         }
@@ -687,7 +731,7 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         offset: usize,
         len: usize,
     ) -> Vec<T> {
-        let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
+        let mut dst = Vec::<T>::with_capacity(len);
         let src = (self.start() + offset * std::mem::size_of::<T>()) as usize;
         if pe == self.my_pe {
             unsafe {
@@ -698,9 +742,19 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
                 )
             }
         } else {
-            unsafe { rofi_c_get(src, &mut dst, pe).expect("rofi_c_get failed") };
+            // SAFETY: `src` is `pe`'s copy of this allocation at `offset` (in range by the fn contract); the
+            // destination is the spare capacity of `dst`, live until `wait` below completes the get.
+            unsafe {
+                rofi_c_get(src, &mut dst.spare_capacity_mut()[..len], pe)
+                    .expect("rofi_c_get failed")
+            };
             self.wait().expect("rofi_c_wait failed");
         }
+        // SAFETY: the first `len` elements of `dst`'s spare capacity were written, by the local copy or by the network
+        // get, which `rofi_c_get` issued successfully and `wait` completed. A failed issue or wait panics (`expect`,
+        // and `rofi_c_wait` errors panic in `wait`) before this point, so the length never covers unwritten bytes.
+        // The bytes are the source PE's `T`s, valid by the caller's contract.
+        unsafe { dst.set_len(len) };
         dst
     }
 

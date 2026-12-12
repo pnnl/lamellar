@@ -1,4 +1,5 @@
 use std::{
+    mem::MaybeUninit,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -15,6 +16,7 @@ use crate::{
         comm::rdma::{
             RdmaGetBufferFuture, RdmaGetBufferHandle, RdmaGetFuture, RdmaGetHandle,
             RdmaGetIntoBufferFuture, RdmaGetIntoBufferHandle, RdmaHandle, RdmaPutFuture, Remote,
+            take_filled_vec,
         },
     },
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
@@ -179,7 +181,8 @@ pub(crate) struct UcxBasicGetFuture<T> {
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
-    result: Box<T>,
+    /// The get's destination; initialised once the get has completed.
+    result: Box<MaybeUninit<T>>,
     request: Option<UcxBasicRequest>,
     flush_state: AllocFlushState,
 }
@@ -205,7 +208,11 @@ impl<T: Remote> UcxBasicGetFuture<T> {
         } else if !self.local_op {
             self.alloc.wait_rma();
         }
-        *self.result
+        // SAFETY: the request (or, for a get issued without one, the allocation's RMA flush) has completed
+        // successfully, or the get was a local or same-node copy that finished before `inner_get` returned. A request
+        // or flush that completes with an error panics before this point (`expect` / `panic!` on the `Err` arm); so
+        // every byte of `result` was written with the source PE's `T`, a valid `T` by the `get` contract.
+        unsafe { self.result.assume_init_read() }
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
         self.exec_at();
@@ -258,7 +265,12 @@ impl<T: Remote> Future for UcxBasicGetFuture<T> {
             }
         }
 
-        Poll::Ready(**this.result)
+        // SAFETY: the request (or, for a get issued without one, the allocation's RMA flush) has completed
+        // successfully, or the get was a local or same-node copy that finished before `inner_get` returned. A request
+        // or flush that completes with an error panics before this point (`expect` / `panic!` on the `Err` arm); so
+        // every byte of `result` was written with the source PE's `T`, a valid `T` by the `get` contract. `T: Copy`, so
+        // a later poll may read it again.
+        Poll::Ready(unsafe { this.result.assume_init_read() })
     }
 }
 
@@ -272,10 +284,12 @@ pub(crate) struct UcxBasicGetBufferFuture<T> {
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
+    /// Capacity `len`, length 0 until the get completes: its spare capacity is the destination (directly, or through
+    /// `staged`).
     result: Vec<T>,
     request: Option<UcxBasicRequest>,
     /// The get is landing in a staging block; `result` is filled from it when the get completes.
-    staged: Option<StagedGet<T>>,
+    staged: Option<StagedGet<MaybeUninit<T>>>,
     /// The get has been issued (it is deferred while the staging pool is empty).
     issued: bool,
     /// Our place in the queue for a staging block, while waiting for one.
@@ -287,10 +301,17 @@ impl<T: Remote> UcxBasicGetBufferFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     /// Issue the get; `false` if it could not be issued yet (the staging pool was empty and `wait` said not to fall back).
     fn issue(&mut self, wait: GetWait<'_, '_>) -> bool {
-        // `result` is a fresh `Vec`: never registered memory, so it may be staged.
+        // `result` is a fresh `Vec`: never registered memory, so it may be staged. The get writes its spare capacity
+        // (uninitialised); the length is set only after completion.
         let issued = unsafe {
-            self.alloc
-                .inner_get_staged(self.pe, self.offset, false, &mut self.result, false, wait)
+            self.alloc.inner_get_staged(
+                self.pe,
+                self.offset,
+                false,
+                &mut self.result.spare_capacity_mut()[..self.len],
+                false,
+                wait,
+            )
         };
         match issued {
             Some((request, staged)) => {
@@ -314,7 +335,12 @@ impl<T: Remote> UcxBasicGetBufferFuture<T> {
         if let Some(staged) = self.staged.take() {
             staged.finish();
         }
-        std::mem::take(&mut self.result)
+        // SAFETY: the request (or, for a get issued without one, the allocation's RMA flush) has completed
+        // successfully, or the get was a local or same-node copy that finished before `inner_get` returned. A request
+        // or flush that completes with an error panics before this point (`expect` / `panic!` on the `Err` arm), and a
+        // staged get copies its block out in `finish` only after that check; so the first `len` spare elements of
+        // `result` hold the source PE's `T`s, valid by the `get_buffer` contract.
+        unsafe { take_filled_vec(&mut self.result, self.len) }
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<Vec<T>> {
         // If the staging pool is empty the get is issued from `poll`, which can wait for a block.
@@ -377,7 +403,12 @@ impl<T: Remote> Future for UcxBasicGetBufferFuture<T> {
         if let Some(staged) = this.staged.take() {
             staged.finish();
         }
-        Poll::Ready(std::mem::take(this.result))
+        // SAFETY: the request (or, for a get issued without one, the allocation's RMA flush) has completed
+        // successfully, or the get was a local or same-node copy that finished before `inner_get` returned. A request
+        // or flush that completes with an error panics before this point (`expect` / `panic!` on the `Err` arm), and a
+        // staged get copies its block out in `finish` only after that check; so the first `len` spare elements of
+        // `result` hold the source PE's `T`s, valid by the `get_buffer` contract. A later poll gets an empty Vec.
+        Poll::Ready(unsafe { take_filled_vec(this.result, *this.len) })
     }
 }
 
@@ -703,7 +734,7 @@ impl CommAllocRdma for UcxBasicAlloc {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: Box::new_uninit(),
             request: None,
             flush_state: AllocFlushState::default(),
         }
@@ -716,10 +747,15 @@ impl CommAllocRdma for UcxBasicAlloc {
         pe: usize,
         offset: usize,
     ) -> T {
-        let mut val: T = unsafe { std::mem::zeroed() };
+        let mut val = MaybeUninit::<T>::uninit();
         let val_slice = std::slice::from_mut(&mut val);
         let _ = unsafe { self.inner_get(pe, offset, true, val_slice) };
-        val
+        // SAFETY: the blocking get above has returned, so every byte of `val` was written, by the local or same-node
+        // copy or by the network get (straight into `val` or copied out of its staging block after completion). A
+        // failed get does not return here: every error of the issue or of the wait panics in this backend, and a failed
+        // transfer never counts as complete. So no unwritten byte is read; the bytes are the source PE's `T`, a valid
+        // `T` by the caller's contract.
+        unsafe { val.assume_init() }
     }
 
     unsafe fn get_buffer<T: Remote>(
@@ -744,7 +780,7 @@ impl CommAllocRdma for UcxBasicAlloc {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::with_capacity(len),
             request: None,
             staged: None,
             issued: false,
@@ -761,17 +797,23 @@ impl CommAllocRdma for UcxBasicAlloc {
         offset: usize,
         len: usize,
     ) -> Vec<T> {
-        let mut buf: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
+        let mut buf = Vec::<T>::with_capacity(len);
         let _ = unsafe {
             self.inner_get_staged(
                 pe,
                 offset,
                 true,
-                buf.as_mut_slice(),
+                &mut buf.spare_capacity_mut()[..len],
                 false,
                 GetWait::Fallback,
             )
         };
+        // SAFETY: the blocking get above has returned, so the first `len` elements of `buf`'s spare capacity were
+        // written, by the local or same-node copy or by the network get (straight into the spare capacity or copied out
+        // of its staging block after completion). A failed get does not return here: every error of the issue or of the
+        // wait panics in this backend, and a failed transfer never counts as complete. So the length never covers
+        // unwritten bytes; the bytes are the source PE's `T`s, valid by the caller's contract.
+        unsafe { buf.set_len(len) };
         buf
     }
 
@@ -1002,7 +1044,7 @@ impl CommAllocRdma for OneSidedUcxBasicAlloc {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: Box::new_uninit(),
             request: None,
             flush_state: AllocFlushState::default(),
         }
@@ -1020,10 +1062,15 @@ impl CommAllocRdma for OneSidedUcxBasicAlloc {
             "blocking_get called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        let mut val: T = unsafe { std::mem::zeroed() };
+        let mut val = MaybeUninit::<T>::uninit();
         let val_slice = std::slice::from_mut(&mut val);
         let _ = unsafe { self.alloc.inner_get(pe, offset, true, val_slice) };
-        val
+        // SAFETY: the blocking get above has returned, so every byte of `val` was written, by the local or same-node
+        // copy or by the network get (straight into `val` or copied out of its staging block after completion). A
+        // failed get does not return here: every error of the issue or of the wait panics in this backend, and a failed
+        // transfer never counts as complete. So no unwritten byte is read; the bytes are the source PE's `T`, a valid
+        // `T` by the caller's contract.
+        unsafe { val.assume_init() }
     }
     unsafe fn get_buffer<T: Remote>(
         &self,
@@ -1047,7 +1094,7 @@ impl CommAllocRdma for OneSidedUcxBasicAlloc {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: Vec::with_capacity(len),
             request: None,
             staged: None,
             issued: false,
@@ -1069,17 +1116,23 @@ impl CommAllocRdma for OneSidedUcxBasicAlloc {
             "blocking_get_buffer called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
+        let mut dst = Vec::<T>::with_capacity(len);
         let _ = unsafe {
             self.alloc.inner_get_staged(
                 pe,
                 offset,
                 true,
-                dst.as_mut_slice(),
+                &mut dst.spare_capacity_mut()[..len],
                 false,
                 GetWait::Fallback,
             )
         };
+        // SAFETY: the blocking get above has returned, so the first `len` elements of `dst`'s spare capacity were
+        // written, by the local or same-node copy or by the network get (straight into the spare capacity or copied out
+        // of its staging block after completion). A failed get does not return here: every error of the issue or of the
+        // wait panics in this backend, and a failed transfer never counts as complete. So the length never covers
+        // unwritten bytes; the bytes are the source PE's `T`s, valid by the caller's contract.
+        unsafe { dst.set_len(len) };
         dst
     }
 

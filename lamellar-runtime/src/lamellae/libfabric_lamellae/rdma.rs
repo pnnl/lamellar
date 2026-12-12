@@ -1,4 +1,5 @@
 use std::{
+    mem::MaybeUninit,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -15,6 +16,7 @@ use crate::{
         comm::rdma::{
             RdmaGetBufferFuture, RdmaGetBufferHandle, RdmaGetFuture, RdmaGetHandle,
             RdmaGetIntoBufferFuture, RdmaGetIntoBufferHandle, RdmaHandle, RdmaPutFuture, Remote,
+            take_filled_vec,
         },
     },
     memregion::{AsLamellarBuffer, LamellarBuffer, MemregionRdmaInputInner},
@@ -116,7 +118,14 @@ impl<T: Remote> LibfabricPutFuture<T> {
                 .ofi
                 .staging_alloc(std::mem::size_of_val(src), std::mem::align_of::<T>())
         {
-            unsafe { staging.as_mut_slice::<T>().copy_from_slice(src) };
+            // SAFETY: `staging` was allocated with `size_of_val(src)` bytes aligned for `T` and is held only by this
+            // future; it holds stale bytes, so it is viewed as `[MaybeUninit<T>]` and filled before it is read as `[T]`
+            // below.
+            unsafe {
+                staging
+                    .as_mut_slice::<MaybeUninit<T>>()
+                    .write_copy_of_slice(src)
+            };
             self.staging = Some(staging);
         }
         let src: &[T] = match &self.staging {
@@ -185,7 +194,8 @@ pub(crate) struct LibfabricGetFuture<T> {
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
-    result: Box<T>,
+    /// Written by the GET (or by `copy_out` from `staging`); initialised once the GET has completed.
+    result: Box<MaybeUninit<T>>,
     /// Registered scratch destination (see `OptOfi::staging_alloc`); held until
     /// every ticket for this GET is confirmed done, then copied into `result`
     /// (`copy_out`) and dropped back to the pool.
@@ -211,7 +221,7 @@ impl<T: Remote> LibfabricGetFuture<T> {
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            result: Box::new_uninit(),
             staging,
             tickets: Vec::new(),
         }
@@ -221,8 +231,9 @@ impl<T: Remote> LibfabricGetFuture<T> {
     fn exec_at(&mut self) {
         trace!("getting at: {:?} {:?} ", self.pe, self.offset);
         self.tickets = unsafe {
-            let dst: &mut [T] = match &self.staging {
-                Some(staging) => staging.as_mut_slice::<T>(),
+            // Uninitialised destination: the staging block (registered scratch holding stale bytes) or `result`.
+            let dst: &mut [MaybeUninit<T>] = match &self.staging {
+                Some(staging) => staging.as_mut_slice::<MaybeUninit<T>>(),
                 None => std::slice::from_mut(&mut *self.result),
             };
             self.alloc.inner_get_ticketed(self.pe, self.offset, dst)
@@ -234,8 +245,26 @@ impl<T: Remote> LibfabricGetFuture<T> {
     // returns its block to the pool.
     fn copy_out(&mut self) {
         if let Some(staging) = self.staging.take() {
-            *self.result = unsafe { staging.as_slice::<T>()[0] };
+            // SAFETY: called only after the GET is known complete (see `take_result`), so the GET no longer writes the
+            // block; it is aligned and sized for one `T` and viewed as `MaybeUninit<T>`.
+            *self.result = unsafe { staging.as_slice::<MaybeUninit<T>>()[0] };
         }
+    }
+
+    /// The fetched value.
+    ///
+    /// # Safety
+    ///
+    /// Only once every ticket of this GET is done (`block_all` returned or `poll_all` was ready). A ticket is only
+    /// completed by a successful completion entry; a failed post panics in `post_get`/`post_ticketed` and a completion
+    /// error panics in `progress`, so a failed GET never gets here, also not one that failed after some of its chunks
+    /// landed. `copy_out` must have run first. Then every byte of `result` has been written: by the local or same-node
+    /// copy, by the network GET straight into it, or by `copy_out` from the completed staging block. `T: Copy`, so it
+    /// can be read again by a later poll.
+    unsafe fn take_result(&self) -> T {
+        // SAFETY: `result` is fully written (this fn's contract) with the source PE's bytes, a valid `T` by the
+        // `get` contract.
+        unsafe { self.result.assume_init_read() }
     }
 
     pub(crate) fn block(mut self) -> T {
@@ -244,7 +273,8 @@ impl<T: Remote> LibfabricGetFuture<T> {
         scheduler.block_in_place(move || {
             block_all(&self.tickets, &self.alloc.ofi);
             self.copy_out();
-            *self.result
+            // SAFETY: see `take_result`; the wait above has returned.
+            unsafe { self.take_result() }
         })
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
@@ -283,7 +313,8 @@ impl<T: Remote> Future for LibfabricGetFuture<T> {
             Poll::Ready(()) => {}
         }
         self.copy_out();
-        Poll::Ready(*self.result)
+        // SAFETY: see `take_result`; the completion check above reported done.
+        Poll::Ready(unsafe { self.take_result() })
     }
 }
 
@@ -296,8 +327,8 @@ pub(crate) struct LibfabricGetBufferFuture<T> {
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
-    /// Empty until completion when `staging` is Some (filled by `copy_out`);
-    /// otherwise the zeroed GET destination itself.
+    /// Capacity `len`, length 0 until completion: its spare capacity is the GET destination, or is filled from
+    /// `staging` by `copy_out`.
     result: Vec<T>,
     /// Registered scratch destination (see `OptOfi::staging_alloc`). None =>
     /// GET straight into `result`.
@@ -317,13 +348,9 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
         let staging = alloc
             .ofi
             .staging_alloc(len * std::mem::size_of::<T>(), std::mem::align_of::<T>());
-        // With staging the Vec is filled by copy_out at completion, so skip
-        // the zero-fill pass; without it the Vec is the GET destination.
-        let result = if staging.is_some() {
-            Vec::new()
-        } else {
-            (0..len).map(|_| unsafe { std::mem::zeroed() }).collect()
-        };
+        // Length 0 until completion: either its spare capacity is the GET destination, or `copy_out` fills the spare
+        // capacity from `staging`. `take_filled_vec` sets the length once the GET is known complete.
+        let result = Vec::with_capacity(len);
         LibfabricGetBufferFuture {
             alloc,
             pe,
@@ -342,9 +369,11 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
     fn exec_at(&mut self) {
         trace!("getting at: {:?} {:?} ", self.pe, self.offset);
         unsafe {
-            let dst: &mut [T] = match &self.staging {
-                Some(staging) => staging.as_mut_slice::<T>(),
-                None => &mut self.result,
+            // Uninitialised destination: the staging block (registered scratch holding stale bytes) or the spare
+            // capacity of `result`.
+            let dst: &mut [MaybeUninit<T>] = match &self.staging {
+                Some(staging) => staging.as_mut_slice::<MaybeUninit<T>>(),
+                None => &mut self.result.spare_capacity_mut()[..self.len],
             };
             self.tickets = self.alloc.inner_get_ticketed(self.pe, self.offset, dst);
             self.spawned = true;
@@ -355,10 +384,27 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
     // returns its block to the pool.
     fn copy_out(&mut self) {
         if let Some(staging) = self.staging.take() {
-            self.result.reserve_exact(self.len);
-            self.result
-                .extend_from_slice(unsafe { staging.as_slice::<T>() });
+            // SAFETY: called only after the GET is known complete (see `take_result`), so the GET no longer writes the
+            // block; it is aligned and sized for `len` elements and viewed as `MaybeUninit<T>`.
+            let staged = unsafe { staging.as_slice::<MaybeUninit<T>>() };
+            self.result.spare_capacity_mut()[..self.len].copy_from_slice(staged);
         }
+    }
+
+    /// The fetched elements.
+    ///
+    /// # Safety
+    ///
+    /// Only once every ticket of this GET is done (`block_all` returned or `poll_all` was ready). A ticket is only
+    /// completed by a successful completion entry; a failed post panics in `post_get`/`post_ticketed` and a completion
+    /// error panics in `progress`, so a failed GET never gets here, also not one that failed after some of its chunks
+    /// landed. `copy_out` must have run first. Then the first `len` elements of `result`'s spare capacity have been
+    /// written: by the local or same-node copy, by the network GET straight into it, or by `copy_out` from the
+    /// completed staging block.
+    unsafe fn take_result(&mut self) -> Vec<T> {
+        // SAFETY: the first `len` spare elements are written with the source PE's bytes, valid `T`s by the
+        // `get_buffer` contract (this fn's contract); a second call gets an empty Vec.
+        unsafe { take_filled_vec(&mut self.result, self.len) }
     }
 
     pub(crate) fn block(mut self) -> Vec<T> {
@@ -368,7 +414,8 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
         scheduler.block_in_place(move || {
             block_all(&self.tickets, &self.alloc.ofi);
             self.copy_out();
-            std::mem::take(&mut self.result)
+            // SAFETY: see `take_result`; the wait above has returned.
+            unsafe { self.take_result() }
         })
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<Vec<T>> {
@@ -407,7 +454,8 @@ impl<T: Remote> Future for LibfabricGetBufferFuture<T> {
             Poll::Ready(()) => {}
         }
         self.copy_out();
-        Poll::Ready(std::mem::take(&mut self.result))
+        // SAFETY: see `take_result`; the completion check above reported done.
+        Poll::Ready(unsafe { self.take_result() })
     }
 }
 
@@ -461,11 +509,22 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
 
     fn exec_op(&mut self) {
         self.tickets = unsafe {
-            let dst: &mut [T] = match &self.staging {
-                Some(staging) => staging.as_mut_slice::<T>(),
-                None => self.dst.as_mut_slice(),
-            };
-            LibfabricAlloc::inner_get_ticketed(&self.alloc, self.pe, self.offset, dst)
+            // The staging block is registered scratch holding stale bytes: the get writes it through a
+            // `MaybeUninit<T>` view, and `copy_out` reads it as `[T]` only after completion.
+            match &self.staging {
+                Some(staging) => LibfabricAlloc::inner_get_ticketed(
+                    &self.alloc,
+                    self.pe,
+                    self.offset,
+                    staging.as_mut_slice::<MaybeUninit<T>>(),
+                ),
+                None => LibfabricAlloc::inner_get_ticketed(
+                    &self.alloc,
+                    self.pe,
+                    self.offset,
+                    self.dst.as_mut_slice(),
+                ),
+            }
         };
         self.spawned = true;
     }
@@ -561,9 +620,12 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
         .staging_alloc(std::mem::size_of_val(slice), std::mem::align_of::<T>())
     {
         Some(staging) => {
-            // SAFETY: `staging` was allocated with `size_of_val(slice)` bytes aligned for `T` and is exclusively held here until parked, so the unique `&mut [T]` does not alias.
-            unsafe { staging.as_mut_slice::<T>() }.copy_from_slice(slice);
-            // SAFETY: same staging block as above, now fully initialized by `copy_from_slice`; the earlier `&mut` slice is no longer used.
+            // SAFETY: `staging` was allocated with `size_of_val(slice)` bytes aligned for `T` and is exclusively held
+            // here; it holds stale bytes, so it is viewed as `[MaybeUninit<T>]` and filled by `write_copy_of_slice`
+            // before it is read as `[T]`.
+            unsafe { staging.as_mut_slice::<MaybeUninit<T>>() }.write_copy_of_slice(slice);
+            // SAFETY: same staging block as above, now fully initialized by `write_copy_of_slice`; the earlier `&mut`
+            // slice is no longer used.
             let staged = unsafe { staging.as_slice::<T>() };
             for pe in pes {
                 // SAFETY: `alloc` is live and `pe` is a PE of its group (fn contract); `staged` is the initialized staging block, kept alive until `park_staging` below.
@@ -592,21 +654,45 @@ unsafe fn blocking_get_staged<T: Remote>(
     let staging = alloc
         .ofi
         .staging_alloc(std::mem::size_of_val(dst), std::mem::align_of::<T>());
-    let target: &mut [T] = match &staging {
-        // SAFETY: `staging` was allocated with `size_of_val(dst)` bytes aligned for `T` and is exclusively held here, so the unique `&mut [T]` does not alias.
-        Some(staging) => unsafe { staging.as_mut_slice::<T>() },
-        None => dst,
-    };
-    if small {
-        // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `target` is a live, exclusively borrowed slice and the call blocks until completion.
-        unsafe { LibfabricAlloc::inner_get_small(alloc, pe, offset, target, true) };
-    } else {
-        // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `target` is a live, exclusively borrowed slice and the call blocks until completion.
-        unsafe { LibfabricAlloc::inner_get(alloc, pe, offset, target, true) };
+    // The staging block is registered scratch holding stale bytes, so the get writes it through a `MaybeUninit<T>`
+    // view and it is read as `[T]` only after the blocking get has filled it.
+    match &staging {
+        Some(staging) => {
+            // SAFETY: `staging` was allocated with `size_of_val(dst)` bytes aligned for `T` and is exclusively held
+            // here; viewing it as `[MaybeUninit<T>]` asserts nothing about its contents.
+            let target = unsafe { staging.as_mut_slice::<MaybeUninit<T>>() };
+            // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `target` is the exclusively held
+            // staging block and the call blocks until completion.
+            unsafe { get_blocking(alloc, pe, offset, target, small) };
+        }
+        // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `dst` is a live, exclusively borrowed slice
+        // and the call blocks until completion.
+        None => unsafe { get_blocking(alloc, pe, offset, dst, small) },
     }
     if let Some(staging) = staging {
-        // SAFETY: the blocking get above has completed and filled the staging block; the earlier `&mut` slice is no longer used.
+        // SAFETY: the blocking get above has completed (a failed get panics before returning) and filled the staging
+        // block with the source PE's `T`s; the `MaybeUninit` view is no longer used.
         dst.copy_from_slice(unsafe { staging.as_slice::<T>() });
+    }
+}
+
+/// The blocking small or large inner get, for a destination of initialised `T`s or of uninitialised storage.
+///
+/// # Safety
+/// As [`LibfabricAlloc::inner_get`], with `blocking` set.
+unsafe fn get_blocking<U: Copy>(
+    alloc: &LibfabricAlloc,
+    pe: usize,
+    offset: usize,
+    target: &mut [U],
+    small: bool,
+) {
+    if small {
+        // SAFETY: this fn's contract is `inner_get_small`'s, with `blocking` set.
+        unsafe { LibfabricAlloc::inner_get_small(alloc, pe, offset, target, true) };
+    } else {
+        // SAFETY: this fn's contract is `inner_get`'s, with `blocking` set.
+        unsafe { LibfabricAlloc::inner_get(alloc, pe, offset, target, true) };
     }
 }
 
@@ -634,7 +720,13 @@ unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
         Some(staging) => {
             // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `staging` is exclusively held, sized and aligned for `dst`, and parked below until the transfer completes.
             unsafe {
-                LibfabricAlloc::inner_get(alloc, pe, offset, staging.as_mut_slice::<T>(), false)
+                LibfabricAlloc::inner_get(
+                    alloc,
+                    pe,
+                    offset,
+                    staging.as_mut_slice::<MaybeUninit<T>>(),
+                    false,
+                )
             };
             alloc.ofi.park_staging(
                 staging,
@@ -806,10 +898,15 @@ impl CommAllocRdma for LibfabricAlloc {
         pe: usize,
         offset: usize,
     ) -> T {
-        let mut val: T = unsafe { std::mem::zeroed() };
+        let mut val = MaybeUninit::<T>::uninit();
         let val_slice = std::slice::from_mut(&mut val);
         unsafe { blocking_get_staged(self, pe, offset, val_slice, true) };
-        val
+        // SAFETY: the blocking get above has returned, so every byte of `val` was written, by the local or same-node
+        // copy or by the network get (straight into `val` or copied out of its staging block after completion). A
+        // failed get does not return here: every error of the issue or of the wait panics in this backend, and a failed
+        // transfer never counts as complete. So no unwritten byte is read; the bytes are the source PE's `T`, a valid
+        // `T` by the caller's contract.
+        unsafe { val.assume_init() }
         // let mut result = T::default();
         // let mut_result_slice = std::slice::from_mut(&mut result);
         // LibfabricSafeBasicAlloc::atomic_fetch_op_inner(
@@ -840,8 +937,24 @@ impl CommAllocRdma for LibfabricAlloc {
         offset: usize,
         len: usize,
     ) -> Vec<T> {
-        let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
-        unsafe { blocking_get_staged(self, pe, offset, &mut dst, false) };
+        let mut dst = Vec::<T>::with_capacity(len);
+        // SAFETY: `pe`/`offset` are in range for this allocation (fn contract); the destination is the spare capacity
+        // of `dst`, live and exclusively borrowed until the blocking get returns.
+        unsafe {
+            blocking_get_staged(
+                self,
+                pe,
+                offset,
+                &mut dst.spare_capacity_mut()[..len],
+                false,
+            )
+        };
+        // SAFETY: the blocking get above has returned, so the first `len` elements of `dst`'s spare capacity were
+        // written, by the local or same-node copy or by the network get (straight into the spare capacity or copied out
+        // of its staging block after completion). A failed get does not return here: every error of the issue or of the
+        // wait panics in this backend, and a failed transfer never counts as complete. So the length never covers
+        // unwritten bytes; the bytes are the source PE's `T`s, valid by the caller's contract.
+        unsafe { dst.set_len(len) };
         dst
     }
     unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
@@ -1044,10 +1157,15 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
             "blocking_get called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        let mut val: T = unsafe { std::mem::zeroed() };
+        let mut val = MaybeUninit::<T>::uninit();
         let val_slice = std::slice::from_mut(&mut val);
         unsafe { blocking_get_staged(&self.alloc, pe, offset, val_slice, true) };
-        val
+        // SAFETY: the blocking get above has returned, so every byte of `val` was written, by the local or same-node
+        // copy or by the network get (straight into `val` or copied out of its staging block after completion). A
+        // failed get does not return here: every error of the issue or of the wait panics in this backend, and a failed
+        // transfer never counts as complete. So no unwritten byte is read; the bytes are the source PE's `T`, a valid
+        // `T` by the caller's contract.
+        unsafe { val.assume_init() }
     }
     unsafe fn get_buffer<T: Remote>(
         &self,
@@ -1077,8 +1195,24 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
             "blocking_get_buffer called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        let mut dst: Vec<T> = (0..len).map(|_| unsafe { std::mem::zeroed() }).collect();
-        unsafe { blocking_get_staged(&self.alloc, pe, offset, &mut dst, false) };
+        let mut dst = Vec::<T>::with_capacity(len);
+        // SAFETY: `pe`/`offset` are in range for this allocation (fn contract); the destination is the spare capacity
+        // of `dst`, live and exclusively borrowed until the blocking get returns.
+        unsafe {
+            blocking_get_staged(
+                &self.alloc,
+                pe,
+                offset,
+                &mut dst.spare_capacity_mut()[..len],
+                false,
+            )
+        };
+        // SAFETY: the blocking get above has returned, so the first `len` elements of `dst`'s spare capacity were
+        // written, by the local or same-node copy or by the network get (straight into the spare capacity or copied out
+        // of its staging block after completion). A failed get does not return here: every error of the issue or of the
+        // wait panics in this backend, and a failed transfer never counts as complete. So the length never covers
+        // unwritten bytes; the bytes are the source PE's `T`s, valid by the caller's contract.
+        unsafe { dst.set_len(len) };
         dst
     }
     unsafe fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
