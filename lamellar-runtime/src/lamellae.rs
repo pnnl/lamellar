@@ -187,10 +187,13 @@ pub(crate) struct SerializedData {
     pub(crate) payload_bytes: CommSlice<u8>,
 }
 
-// we have allocated this memory out of fabric memory and thus are responsible for managing it,
-// we will not move the underlying data, reallocate it, nor free it until all references are dropped
-unsafe impl Send for SerializedData {}
-unsafe impl Sync for SerializedData {}
+// No hand-written Send/Sync: the fields are a CommAlloc and CommSlices, which are Send + Sync on their own (auto traits
+// over Arc-held allocation handles), so the old `unsafe impl`s added nothing. The buffer is allocated out of fabric memory
+// and is not moved, reallocated or freed until every reference is dropped. Checked here (all backends):
+const _: () = {
+    const fn send_sync<T: Send + Sync>() {}
+    send_sync::<SerializedData>();
+};
 
 #[lamellar_prof::prof]
 impl SerializedData {

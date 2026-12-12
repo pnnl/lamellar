@@ -161,7 +161,6 @@
  "clippy::type_complexity|src/memregion": 1,
  "clippy::undocumented_unsafe_blocks|src/array/collective": 13,
  "clippy::undocumented_unsafe_blocks|src/array/global_lock_atomic": 58,
- "clippy::undocumented_unsafe_blocks|src/lamellae": 2,
  "clippy::undocumented_unsafe_blocks|src/lamellae/comm": 3,
  "clippy::unimplemented|src/lamellae/shmem_dist_emu_lamellae": 1,
  "clippy::unimplemented|src/lamellae/shmem_lamellae": 1,
