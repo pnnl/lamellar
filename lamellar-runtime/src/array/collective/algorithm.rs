@@ -21,6 +21,10 @@ use tracing::debug;
 // element is overwritten by a remote get or a local copy before it is read, so a zeroed value stands in for
 // `T::default()`, which a memory region's `T: Remote` does not provide.
 fn zeroed_vec<T: Remote>(len: usize) -> Vec<T> {
+    // SAFETY: valid for the element types the native and put/get collectives are used with (integers, floats, and
+    // user types whose all-zero bytes are a value), as the `Remote` docs require for these algorithms. NOT fully
+    // justified: `Remote` is a safe blanket trait that does not guarantee it (e.g. a `Dist` type holding a
+    // `NonZeroU32`, reachable from the safe GlobalLockArray gather/alltoall/broadcast), BE-COLL1.
     vec![unsafe { std::mem::zeroed() }; len]
 }
 
@@ -200,6 +204,10 @@ impl<T: Dist> AtomicArrayOpsForCollectiveOps<T> for GlobalLockArray<T> {
     async fn batch_load(&self, pe: usize, _num_pes: usize, start: usize, count: usize) -> Vec<T> {
         // `start` is an index into PE `pe`'s window of this (sub-)array; the sealed get takes an offset into that PE's
         // whole allocation, so add where the window begins on `pe` (non-zero for a sub-array that starts part-way in).
+        // SAFETY: as for `global_lock_window`: every PE runs this collective under the collective write guard, so no
+        // GlobalLockArray access writes `pe`'s window during the get, and the algorithm's barriers and flags order the
+        // get after `pe`'s data is in place. `pe` is a team PE from the algorithm; the backend checks the range against
+        // `pe`'s allocation. NOT fully justified while the guard's own `DerefMut` stays usable (BE-GLC1).
         unsafe {
             <crate::UnsafeArray<T> as crate::array::rdma::private::LamellarRdmaGet<T>>::get_buffer_pe(&self.array, pe, start + self.array.inner.local_start_index_for_pe(pe), count, crate::array::rdma::private::Sealed).await
         }
@@ -627,18 +635,18 @@ where
     let local = array.my_pe();
     let num_pes = array.num_pes();
     let count = local_length; // number of elements in the array each PE is responsible for
-    unsafe {
-        sync_alloc
-            .as_comm_slice::<AtomicUsize>()
-            .as_mut_slice()
-            .iter_mut()
-            .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
-    }
-    let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
-    let sync_slice = unsafe { comm_slice.as_mut_slice() };
+    sync_alloc
+        .as_comm_slice::<AtomicUsize>()
+        .as_slice()
+        .iter()
+        .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
+    // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
+    // them would be wrong; atomics need only `&`.
+    let sync_slice = comm_slice.as_slice();
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the scatter
     sync_slice
-        .iter_mut()
+        .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     array.async_barrier().await; // ensure all PEs have initialized their sync array
@@ -756,11 +764,13 @@ pub(crate) async fn do_gather_impl<A, T>(
     let local = array.my_pe();
     let num_pes = array.num_pes();
     let count = local_length; // number of elements in the array each PE is responsible for
-    let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
-    let sync_slice = unsafe { comm_slice.as_mut_slice() };
+    let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
+    // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
+    // them would be wrong; atomics need only `&`.
+    let sync_slice = comm_slice.as_slice();
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the gather
     sync_slice
-        .iter_mut()
+        .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     array.async_barrier().await; // ensure all PEs have initialized their sync array
@@ -797,11 +807,13 @@ pub(crate) async fn do_all_to_all_impl<A, T>(
 {
     let num_pes = array.num_pes();
     let count = local_length; // number of elements in the array each PE is responsible for
-    let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
-    let sync_slice = unsafe { comm_slice.as_mut_slice() };
+    let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
+    // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
+    // them would be wrong; atomics need only `&`.
+    let sync_slice = comm_slice.as_slice();
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the all-to-all
     sync_slice
-        .iter_mut()
+        .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     array.async_barrier().await; // ensure all PEs have initialized their sync array
@@ -884,11 +896,13 @@ where
 {
     let local = array.my_pe();
     let count = local_length; // number of elements in the array each PE is responsible for
-    let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
-    let sync_slice = unsafe { comm_slice.as_mut_slice() };
+    let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
+    // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
+    // them would be wrong; atomics need only `&`.
+    let sync_slice = comm_slice.as_slice();
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the broadcast
     sync_slice
-        .iter_mut()
+        .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     array.async_barrier().await; // ensure all PEs have initialized their sync array
@@ -1035,18 +1049,18 @@ pub(crate) async fn do_all_gather_impl<A, T>(
     let num_pes = array.num_pes();
     let count = local_length; // number of elements in the array each PE is responsible for
 
-    unsafe {
-        sync_alloc
-            .as_comm_slice::<AtomicUsize>()
-            .as_mut_slice()
-            .iter_mut()
-            .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
-    }
-    let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
-    let sync_slice = unsafe { comm_slice.as_mut_slice() };
+    sync_alloc
+        .as_comm_slice::<AtomicUsize>()
+        .as_slice()
+        .iter()
+        .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
+    // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
+    // them would be wrong; atomics need only `&`.
+    let sync_slice = comm_slice.as_slice();
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the gather
     sync_slice
-        .iter_mut()
+        .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     array.async_barrier().await; // ensure all PEs have written the index before starting the gather
@@ -1114,18 +1128,18 @@ async fn do_all_reduce_impl<A, T, F>(
     let mut mask = 1;
     let count = local_length; // number of elements in the array each PE is responsible for reducing
 
-    unsafe {
-        sync_alloc
-            .as_comm_slice::<AtomicUsize>()
-            .as_mut_slice()
-            .iter_mut()
-            .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
-    }
-    let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
-    let sync_slice = unsafe { comm_slice.as_mut_slice() };
+    sync_alloc
+        .as_comm_slice::<AtomicUsize>()
+        .as_slice()
+        .iter()
+        .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
+    // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
+    // them would be wrong; atomics need only `&`.
+    let sync_slice = comm_slice.as_slice();
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the gather
     sync_slice
-        .iter_mut()
+        .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     debug!(target: "collective::all_reduce", pe = my_pe, index, local_length, "sync array reset, entering barrier");
@@ -1549,11 +1563,13 @@ async fn do_reduce_impl<A, T, F>(
     let local = array.my_pe();
     let count = local_length; // number of elements in the array each PE is responsible for reducing
 
-    let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
-    let sync_slice = unsafe { comm_slice.as_mut_slice() };
+    let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
+    // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
+    // them would be wrong; atomics need only `&`.
+    let sync_slice = comm_slice.as_slice();
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the gather
     sync_slice
-        .iter_mut()
+        .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     debug!(target: "collective::reduce", pe = my_pe, index, root, "sync array reset, entering barrier");
@@ -1912,11 +1928,13 @@ where
     // let replace = src.iter().map(|v| v.load()).collect::<Vec<_>>();
     let root = 0;
     let virtual_id = (local + num_pes - root) % num_pes;
-    let mut comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
-    let sync_slice = unsafe { comm_slice.as_mut_slice() };
+    let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
+    // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
+    // them would be wrong; atomics need only `&`.
+    let sync_slice = comm_slice.as_slice();
     sync_slice[0].store(index, std::sync::atomic::Ordering::SeqCst); // store index in sync array to signal to other PEs that we are ready to start the reduction
     sync_slice
-        .iter_mut()
+        .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     debug!(target: "collective::reduce_scatter", pe = local, index, "sync array reset, entering barrier");

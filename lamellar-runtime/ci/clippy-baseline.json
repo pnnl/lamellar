@@ -156,7 +156,6 @@
  "clippy::type_complexity|src/lamellar_alloc": 1,
  "clippy::type_complexity|src/lamellar_task_group": 1,
  "clippy::type_complexity|src/memregion": 1,
- "clippy::undocumented_unsafe_blocks|src/array/collective": 13,
  "clippy::unimplemented|src/lamellae/shmem_dist_emu_lamellae": 1,
  "clippy::unimplemented|src/lamellae/shmem_lamellae": 1,
  "clippy::unit_arg|src/array/collective": 1,
