@@ -29,7 +29,11 @@ use crate::{
 // //use tracing::*;
 
 impl<T: Dist> UnsafeArray<T> {
-    fn rdma_block_put<U: Into<MemregionRdmaInputInner<T>>>(
+    /// # Safety
+    /// The caller is an unsafe put entry point and passes on its contract: `buf` is not written (locally or by RDMA)
+    /// until the returned requests (or, when `unmanaged`, the caller's `wait_all`) complete, and nothing else accesses
+    /// the destination window meanwhile.
+    unsafe fn rdma_block_put<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
         index: usize, //relative to inner
         buf: U,
@@ -233,7 +237,11 @@ impl<T: Dist> UnsafeArray<T> {
         }
     }
 
-    fn rdma_cyclic_put<U: Into<MemregionRdmaInputInner<T>>>(
+    /// # Safety
+    /// The caller is an unsafe put entry point and passes on its contract: `buf` is not written (locally or by RDMA)
+    /// until the returned requests (or, when `unmanaged`, the caller's `wait_all`) complete, and nothing else accesses
+    /// the destination window meanwhile.
+    unsafe fn rdma_cyclic_put<U: Into<MemregionRdmaInputInner<T>>>(
         &self,
         index: usize, //global_index
         buf: U,
@@ -252,9 +260,12 @@ impl<T: Dist> UnsafeArray<T> {
 
         let pe_start_index = global_index / num_pes;
 
+        // SAFETY: this fn's caller guarantees `buf` is not written until the put completes, which outlasts this
+        // local striping copy.
+        let src = unsafe { buf.as_slice() };
         //stripe the data across the PEs starting with start_pe
         for (i, pe) in (0..buf.len()).map(|i| (i, (start_pe + i) % num_pes)) {
-            pe_data[pe].push(buf.as_slice()[i]);
+            pe_data[pe].push(src[i]);
         }
         for (pe, data) in pe_data.into_iter().enumerate() {
             if !data.is_empty() {
@@ -1869,8 +1880,11 @@ impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
         _: Sealed,
     ) -> ArrayRdmaPutHandle<T> {
         let reqs = match self.inner.distribution {
-            Distribution::Block => self.rdma_block_put(index, buf, false),
-            Distribution::Cyclic => self.rdma_cyclic_put(index, buf, false),
+            // SAFETY: `rdma_block_put`'s # Safety is this unsafe trait method's own source/destination contract,
+            // which its caller (a public `put_buffer` or a lock-holding wrapper AM) upholds; passed on unchanged.
+            Distribution::Block => unsafe { self.rdma_block_put(index, buf, false) },
+            // SAFETY: as above, for `rdma_cyclic_put`.
+            Distribution::Cyclic => unsafe { self.rdma_cyclic_put(index, buf, false) },
         };
         ArrayRdmaPutHandle {
             array: self.as_lamellar_byte_array(),
@@ -1886,10 +1900,13 @@ impl<T: Dist> LamellarRdmaPut<T> for UnsafeArray<T> {
     ) {
         match self.inner.distribution {
             Distribution::Block => {
-                self.rdma_block_put(index, buf, true);
+                // SAFETY: `rdma_block_put`'s # Safety is this unsafe trait method's own contract (with completion
+                // at the caller's `wait_all`), which its caller upholds; passed on unchanged.
+                unsafe { self.rdma_block_put(index, buf, true) };
             }
             Distribution::Cyclic => {
-                self.rdma_cyclic_put(index, buf, true);
+                // SAFETY: as above, for `rdma_cyclic_put`.
+                unsafe { self.rdma_cyclic_put(index, buf, true) };
             }
         };
     }

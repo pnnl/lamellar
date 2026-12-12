@@ -69,7 +69,10 @@ impl<T: Remote> LibfabricSafeBasicPutFuture<T> {
         let (src, registered): (&[T], bool) = match &self.op {
             AllocOp::Put(_, src) | AllocOp::PutAll(_, src) => (std::slice::from_ref(src), false),
             AllocOp::PutBuf(_, src) | AllocOp::PutAllBuf(_, src) => {
-                (src.as_slice(), src.is_registered())
+                // SAFETY: this PutBuf/PutAllBuf input is not written until this put completes: the `CommAllocRdma::put_*buffer`
+                // that built the future is reached only from the unsafe `MemoryRegion::put_buffer`/`put_all_buffer`, whose callers
+                // keep the source unwritten until completion. The safe `CommAllocRdma` signature does not enforce it (BE-MR2).
+                (unsafe { src.as_slice() }, src.is_registered())
             }
         };
         // Below the inject size rxm copies the source into its own buffers;
@@ -539,6 +542,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricSafeBasicGetIntoBuff
 /// # Safety
 /// `src` must stay valid until the put completes: registered sources and sources below the inject size are fine as is,
 /// a larger unregistered `src` is staged and completed here; `offset` must lie within `alloc` (checked by `inner_put`).
+/// `src` must also not be written (locally or by RDMA) until the put completes (the caller's `wait_all`).
 unsafe fn put_buffer_unmanaged_impl<T: Remote>(
     alloc: &LibfabricSafeBasicAlloc,
     pes: impl Iterator<Item = usize>,
@@ -546,7 +550,9 @@ unsafe fn put_buffer_unmanaged_impl<T: Remote>(
     src: &MemregionRdmaInputInner<T>,
     what: &str,
 ) {
-    let slice = src.as_slice();
+    // SAFETY: this fn's contract: `src` is not written until the put completes (its only callers, the
+    // `put_*buffer_unmanaged` impls, are reached from the unsafe `MemoryRegion::put_*buffer_unmanaged`; BE-MR2).
+    let slice = unsafe { src.as_slice() };
     if src.is_registered() || std::mem::size_of_val(slice) < alloc.ofi.inject_size() {
         for pe in pes {
             // SAFETY: `slice` is `src`'s live slice and is either registered or below the inject size (the provider copies it at post time); the `None` staging fallback keeps the original fire-and-forget behaviour and relies on this fn's contract that `src` outlives the put; `inner_put` bounds-checks `offset` against the allocation.

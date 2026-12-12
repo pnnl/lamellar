@@ -1214,7 +1214,11 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
             NativeAtomicRemotePePutAm {
                 array: Into::<__NetworkAtomicByteArray>::into(self.clone()).into(),
                 start_index: offset,
-                data: buf.into().to_bytes(),
+                // SAFETY: nothing writes the buffer input during this copy: a memregion input is written only through unsafe
+                // memregion APIs whose contracts exclude concurrent readers such as this put, Owned/ArcVec inputs belong to the
+                // operation, and the unsafe `put_*_buffer` entry points also require it (buffer inputs exclude conflicting aliases).
+                // NOT fully justified: the safe `From<memregion> for LamellarBuffer` lets a safe get write a cloned region (BE-BUF2).
+                data: unsafe { buf.into().to_bytes() },
             },
         );
         ArrayRdmaPutHandle {
@@ -1235,7 +1239,11 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
             NativeAtomicRemotePePutAm {
                 array: Into::<__NetworkAtomicByteArray>::into(self.clone()).into(),
                 start_index: offset,
-                data: buf.into().to_bytes(),
+                // SAFETY: nothing writes the buffer input during this copy: a memregion input is written only through unsafe
+                // memregion APIs whose contracts exclude concurrent readers such as this put, Owned/ArcVec inputs belong to the
+                // operation, and the unsafe `put_*_buffer` entry points also require it (buffer inputs exclude conflicting aliases).
+                // NOT fully justified: the safe `From<memregion> for LamellarBuffer` lets a safe get write a cloned region (BE-BUF2).
+                data: unsafe { buf.into().to_bytes() },
             },
         ));
     }
@@ -1264,7 +1272,11 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
         let req = self.exec_am_all_tg(NativeAtomicRemotePePutAm {
             array: Into::<__NetworkAtomicByteArray>::into(self.clone()).into(),
             start_index: offset,
-            data: buf.into().to_bytes(),
+            // SAFETY: nothing writes the buffer input during this copy: a memregion input is written only through unsafe
+            // memregion APIs whose contracts exclude concurrent readers such as this put, Owned/ArcVec inputs belong to the
+            // operation, and the unsafe `put_*_buffer` entry points also require it (buffer inputs exclude conflicting aliases).
+            // NOT fully justified: the safe `From<memregion> for LamellarBuffer` lets a safe get write a cloned region (BE-BUF2).
+            data: unsafe { buf.into().to_bytes() },
         });
         ArrayRdmaPutHandle {
             array: self.as_lamellar_byte_array(),
@@ -1281,7 +1293,11 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
         drop(self.spawn_am_all_tg(NativeAtomicRemotePePutAm {
             array: Into::<__NetworkAtomicByteArray>::into(self.clone()).into(),
             start_index: offset,
-            data: buf.into().to_bytes(),
+            // SAFETY: nothing writes the buffer input during this copy: a memregion input is written only through unsafe
+            // memregion APIs whose contracts exclude concurrent readers such as this put, Owned/ArcVec inputs belong to the
+            // operation, and the unsafe `put_*_buffer` entry points also require it (buffer inputs exclude conflicting aliases).
+            // NOT fully justified: the safe `From<memregion> for LamellarBuffer` lets a safe get write a cloned region (BE-BUF2).
+            data: unsafe { buf.into().to_bytes() },
         }));
     }
 }
@@ -1822,7 +1838,13 @@ impl<T: Dist + 'static> LamellarAm for NetworkAtomicInitPutBufferAm<T> {
                                 .into(),
                             start_index: self.index,
                             len: self.buf.len(),
-                            data: self.buf.sub_region(cur_index..(cur_index + len)).to_bytes(),
+                            // SAFETY: `self.buf` is the input of the `put_buffer*` that launched this AM, and nothing writes it before that
+                            // put completes (handle or `wait_all`), which this copy precedes: memregion inputs are written only through unsafe
+                            // APIs that exclude concurrent readers, Owned/ArcVec inputs belong to the put, and the unsafe entry points require it.
+                            // NOT fully justified: the safe `From<memregion> for LamellarBuffer` lets a safe get write a cloned region (BE-BUF2).
+                            data: unsafe {
+                                self.buf.sub_region(cur_index..(cur_index + len)).to_bytes()
+                            },
                         };
                         reqs.push(self.array.spawn_am_pe_tg(pe, remote_am));
                         cur_index += len;
@@ -1834,7 +1856,9 @@ impl<T: Dist + 'static> LamellarAm for NetworkAtomicInitPutBufferAm<T> {
             Distribution::Cyclic => {
                 let num_pes = ArrayExecAm::team_rt(&self.array).num_pes();
                 let mut pe_u8_vecs: HashMap<usize, Vec<u8>> = HashMap::new();
-                let buf_slice = self.buf.as_slice();
+                // SAFETY: as for the Block copy above, `self.buf` is not written until the launching put completes, which
+                // outlasts this AM and so `buf_slice`.
+                let buf_slice = unsafe { self.buf.as_slice() };
                 for pe in self.array.array.pes_for_range(self.index, self.buf.len()) {
                     if let Some(len) = self.array.array.num_elements_on_pe_for_range(
                         pe,

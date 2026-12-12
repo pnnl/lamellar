@@ -147,18 +147,28 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
         })
     }
 
-    pub(crate) fn as_slice(&self) -> &[T] {
+    /// Shared view of the source elements.
+    ///
+    /// # Safety
+    /// No write to the source window (local through another handle, or RDMA from any PE) may happen while the
+    /// returned slice is live. For memregion variants this is the `MemoryRegion::as_slice` contract; for the
+    /// borrowed `Slice`/`Unregistered` variants it is the creator's "unmodified until the transfer completes"
+    /// promise; `Owned`/`ArcVec` cannot be written through any other path and need nothing.
+    pub(crate) unsafe fn as_slice(&self) -> &[T] {
         match self {
             MemregionRdmaInputInner::LamellarMemRegion(m) => {
-                // SAFETY: memregion memory is only written through unsafe APIs (`put*`, `as_mut_slice`, `as_mut_ptr`) whose contracts forbid any other local or RDMA reference while they write; reading it as a transfer source is such a reference, so no write overlaps this borrow.
+                // SAFETY: this fn's caller guarantees no local or RDMA write to the source window while the
+                // returned slice (same lifetime as this borrow) is live, which is `MemoryRegion::as_slice`'s contract.
                 unsafe { m.as_slice() }
             }
             MemregionRdmaInputInner::SharedMemRegion(m) => {
-                // SAFETY: memregion memory is only written through unsafe APIs (`put*`, `as_mut_slice`, `as_mut_ptr`) whose contracts forbid any other local or RDMA reference while they write; reading it as a transfer source is such a reference, so no write overlaps this borrow.
+                // SAFETY: this fn's caller guarantees no local or RDMA write to the source window while the
+                // returned slice (same lifetime as this borrow) is live, which is `MemoryRegion::as_slice`'s contract.
                 unsafe { m.as_slice() }
             }
             MemregionRdmaInputInner::LocalMemRegion(m) => {
-                // SAFETY: memregion memory is only written through unsafe APIs (`put*`, `as_mut_slice`, `as_mut_ptr`) whose contracts forbid any other local or RDMA reference while they write; reading it as a transfer source is such a reference, so no write overlaps this borrow.
+                // SAFETY: this fn's caller guarantees no local or RDMA write to the source window while the
+                // returned slice (same lifetime as this borrow) is live, which is `MemoryRegion::as_slice`'s contract.
                 unsafe { m.as_slice() }
             }
             MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => {
@@ -187,11 +197,16 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
         }
     }
 
-    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+    /// Copy of the source elements as their object bytes.
+    ///
+    /// # Safety
+    /// As for [`Self::as_slice`]: no write to the source window may happen during the copy (it completes before
+    /// this returns).
+    pub(crate) unsafe fn to_bytes(&self) -> Vec<u8> {
         let byte_len = self.len() * std::mem::size_of::<T>();
         let mut bytes = Vec::with_capacity(byte_len);
-        // SAFETY: `as_ptr` points at `len()` readable elements (see `as_slice`), the new Vec has capacity
-        // `byte_len`, and a fresh Vec cannot overlap the source.
+        // SAFETY: `as_ptr` points at `len()` initialized elements of the source, which this fn's caller guarantees
+        // nobody writes during the copy; the new Vec has capacity `byte_len` and a fresh Vec cannot overlap it.
         unsafe {
             std::ptr::copy_nonoverlapping(self.as_ptr().cast::<u8>(), bytes.as_mut_ptr(), byte_len)
         };
@@ -200,21 +215,23 @@ impl<T: Remote> MemregionRdmaInputInner<T> {
         bytes
     }
 
+    /// Address of the first source element. Safe because it only yields an address; reading through it needs the
+    /// [`Self::as_slice`] contract.
     pub(crate) fn as_ptr(&self) -> *const T {
         match self {
             MemregionRdmaInputInner::LamellarMemRegion(m) => {
-                // SAFETY: only the address is taken here; reads through it are covered by the `as_slice`
-                // argument above.
+                // SAFETY: only the address is taken here; reads through it are the caller's business (see the
+                // `as_slice` / `to_bytes` contracts).
                 unsafe { m.as_ptr() }.unwrap()
             }
             MemregionRdmaInputInner::SharedMemRegion(m) => {
-                // SAFETY: only the address is taken here; reads through it are covered by the `as_slice`
-                // argument above.
+                // SAFETY: only the address is taken here; reads through it are the caller's business (see the
+                // `as_slice` / `to_bytes` contracts).
                 unsafe { m.as_ptr() }.unwrap()
             }
             MemregionRdmaInputInner::LocalMemRegion(m) => {
-                // SAFETY: only the address is taken here; reads through it are covered by the `as_slice`
-                // argument above.
+                // SAFETY: only the address is taken here; reads through it are the caller's business (see the
+                // `as_slice` / `to_bytes` contracts).
                 unsafe { m.as_ptr() }.unwrap()
             }
             MemregionRdmaInputInner::Slice(s) | MemregionRdmaInputInner::Unregistered(s) => {

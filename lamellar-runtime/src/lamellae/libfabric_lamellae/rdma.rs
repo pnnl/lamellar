@@ -101,7 +101,10 @@ impl<T: Remote> LibfabricPutFuture<T> {
         let (src, registered): (&[T], bool) = match &self.op {
             AllocOp::Put(_, src) | AllocOp::PutAll(_, src) => (std::slice::from_ref(&**src), false),
             AllocOp::PutBuf(_, src) | AllocOp::PutAllBuf(_, src) => {
-                (src.as_slice(), src.is_registered())
+                // SAFETY: this PutBuf/PutAllBuf input is not written until this put completes: the `CommAllocRdma::put_*buffer`
+                // that built the future is reached only from the unsafe `MemoryRegion::put_buffer`/`put_all_buffer`, whose callers
+                // keep the source unwritten until completion. The safe `CommAllocRdma` signature does not enforce it (BE-MR2).
+                (unsafe { src.as_slice() }, src.is_registered())
             }
         };
         // Up to the inject size the ticketed fi_writemsg sets FI_INJECT, so rxm
@@ -537,13 +540,16 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricGetIntoBufferFuture<
 ///
 /// # Safety
 /// `alloc` must be live and `pes` valid PEs of its group; `src` must stay valid for the duration of the call.
+/// `src` must also not be written (locally or by RDMA) until the put completes (the caller's `wait_all`).
 unsafe fn put_buffer_unmanaged_impl<T: Remote>(
     alloc: &LibfabricAlloc,
     pes: impl Iterator<Item = usize>,
     offset: usize,
     src: &MemregionRdmaInputInner<T>,
 ) {
-    let slice = src.as_slice();
+    // SAFETY: this fn's contract: `src` is not written until the put completes (its only callers, the
+    // `put_*buffer_unmanaged` impls, are reached from the unsafe `MemoryRegion::put_*buffer_unmanaged`; BE-MR2).
+    let slice = unsafe { src.as_slice() };
     if src.is_registered() || std::mem::size_of_val(slice) < alloc.ofi.inject_size() {
         for pe in pes {
             // SAFETY: `alloc` is live and `pe` is a PE of its group (fn contract); `slice` is the live source slice borrowed from `src`.
