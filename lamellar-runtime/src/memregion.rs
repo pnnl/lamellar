@@ -2014,6 +2014,27 @@ impl<T: Remote> MemoryRegion<T> {
         unsafe { std::ptr::write_bytes(base, 0, self.alloc.num_bytes()) };
     }
 
+    /// Writes `val` to every element of the local allocation, through the raw address: the bytes before the call need
+    /// not be valid `T`s (a fresh allocation), so no `&mut [T]` over them is formed. No-op for a remote region.
+    ///
+    /// # Safety
+    /// Nothing else (local code or a remote PE's RDMA/atomic) may read or write the region while this runs.
+    pub(crate) unsafe fn fill_local(&self, val: T) {
+        if self.mode == Mode::Remote {
+            return;
+        }
+        // SAFETY: `as_mut_ptr` only casts the allocation's address; nothing is dereferenced here.
+        let base = unsafe { self.alloc.as_mut_ptr::<T>() };
+        for i in 0..self.alloc.num_bytes() / std::mem::size_of::<T>() {
+            // SAFETY: a non-remote region's allocation is local and valid for `num_bytes()` bytes, so element `i` is in
+            // bounds.
+            let slot = unsafe { base.add(i) };
+            // SAFETY: `slot` is in bounds (above) and aligned for `T`; `write` does not read or drop the old bytes, and
+            // the caller excludes every other access while this runs.
+            unsafe { slot.write(val) };
+        }
+    }
+
     //#[tracing::instrument(skip_all, level = "debug")]
     ///
     /// # Safety

@@ -382,7 +382,8 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
             )
         };
 
-        // SAFETY: zero-filling/default-filling the freshly allocated, exclusively owned local region; no other PE accesses it before the barrier.
+        // SAFETY: default-filling the freshly allocated, exclusively owned local region (through its raw address, as its
+        // bytes are not yet valid `T`s); no other PE accesses it before the barrier.
         unsafe {
             if std::mem::needs_drop::<T>() {
                 // If `T` needs to be dropped then we have to do this one item at a time, in
@@ -399,7 +400,7 @@ impl<T: Dist + ArrayOps + Default + 'static> UnsafeArray<T> {
                 //     0u8,
                 //     len,
                 // )
-                rmr_t.as_mut_slice().fill(T::default());
+                rmr_t.fill_local(T::default());
             }
         }
         // SAFETY: `to_base::<u8>` reinterprets the same allocation as bytes, which is always valid.
