@@ -46,6 +46,7 @@ use crate::{
     },
     scheduler::Scheduler,
 };
+use std::any::TypeId;
 
 pub(crate) fn atomic_type_supported<T: 'static>() -> bool {
     let type_id = std::any::TypeId::of::<T>();
@@ -753,37 +754,41 @@ impl_as_atomic!(
 
 //TODO maybe I need to change this to mutable reference? so that the compiler knows we are changing the data?
 
+// The `net_atomic_*` fns pick the `typed_*` instance whose integer type `A` is `T` itself (by TypeId; the chains fold
+// to a constant per instantiation) and call it through one unsafe call.
+//
+// NOT fully justified (BE-COMM1): they are safe fns, but the `typed_*` contract needs `dst_addr` (and `result`) to be a
+// valid, aligned, live `T` with no conflicting non-atomic access. Every caller (the shmem-dist-emu, local and
+// libfabric-basic backends) passes an address it resolved from a registered allocation plus an offset, which is what
+// makes the calls sound today; the fns should be `unsafe fn` with those callers stating it.
+
 pub(crate) fn net_atomic_op<T: 'static>(op: &AtomicOp<T>, dst_addr: &CommAllocAddr) {
-    // println!("net_atomic_op called dst_addr: {:x}", dst_addr);
-    unsafe {
-        if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u8>() {
-            // println!("im here u8");
-            typed_atomic_op::<u8, T>(op, dst_addr.as_ptr::<u8>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u16>() {
-            // println!("im here u16");
-            typed_atomic_op::<u16, T>(op, dst_addr.as_ptr::<u16>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u32>() {
-            typed_atomic_op::<u32, T>(op, dst_addr.as_ptr::<u32>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u64>() {
-            typed_atomic_op::<u64, T>(op, dst_addr.as_ptr::<u64>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<usize>() {
-            typed_atomic_op::<usize, T>(op, dst_addr.as_ptr::<usize>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i8>() {
-            typed_atomic_op::<i8, T>(op, dst_addr.as_ptr::<i8>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i16>() {
-            // println!("im here i16");
-            typed_atomic_op::<i16, T>(op, dst_addr.as_ptr::<i16>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i32>() {
-            typed_atomic_op::<i32, T>(op, dst_addr.as_ptr::<i32>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i64>() {
-            // println!("im here i64");
-            typed_atomic_op::<i64, T>(op, dst_addr.as_ptr::<i64>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<isize>() {
-            typed_atomic_op::<isize, T>(op, dst_addr.as_ptr::<isize>())
-        } else {
-            panic!("Unsupported atomic operation type");
-        }
-    }
+    let typed: unsafe fn(&AtomicOp<T>, *const ()) = if TypeId::of::<T>() == TypeId::of::<u8>() {
+        erase_op::<u8, T>
+    } else if TypeId::of::<T>() == TypeId::of::<u16>() {
+        erase_op::<u16, T>
+    } else if TypeId::of::<T>() == TypeId::of::<u32>() {
+        erase_op::<u32, T>
+    } else if TypeId::of::<T>() == TypeId::of::<u64>() {
+        erase_op::<u64, T>
+    } else if TypeId::of::<T>() == TypeId::of::<usize>() {
+        erase_op::<usize, T>
+    } else if TypeId::of::<T>() == TypeId::of::<i8>() {
+        erase_op::<i8, T>
+    } else if TypeId::of::<T>() == TypeId::of::<i16>() {
+        erase_op::<i16, T>
+    } else if TypeId::of::<T>() == TypeId::of::<i32>() {
+        erase_op::<i32, T>
+    } else if TypeId::of::<T>() == TypeId::of::<i64>() {
+        erase_op::<i64, T>
+    } else if TypeId::of::<T>() == TypeId::of::<isize>() {
+        erase_op::<isize, T>
+    } else {
+        panic!("Unsupported atomic operation type");
+    };
+    // SAFETY: `typed` is `erase_op::<A, T>` (so `typed_atomic_op::<A, T>`) with `A` == `T` (TypeId), so the type
+    // requirement holds; the address requirements are the callers' obligation, see BE-COMM1 above.
+    unsafe { typed(op, dst_addr.as_ptr::<()>()) }
 }
 
 pub(crate) fn net_atomic_fetch_op<T: 'static>(
@@ -791,32 +796,33 @@ pub(crate) fn net_atomic_fetch_op<T: 'static>(
     dst_addr: &CommAllocAddr,
     result: *mut T,
 ) {
-    unsafe {
-        // println!("dst_addr: {:?}", (dst_addr.as_ptr() as *const usize).read());
-        if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u8>() {
-            typed_atomic_fetch_op::<u8, T>(op, dst_addr.as_ptr::<u8>(), result)
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u16>() {
-            typed_atomic_fetch_op::<u16, T>(op, dst_addr.as_ptr::<u16>(), result)
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u32>() {
-            typed_atomic_fetch_op::<u32, T>(op, dst_addr.as_ptr::<u32>(), result)
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u64>() {
-            typed_atomic_fetch_op::<u64, T>(op, dst_addr.as_ptr::<u64>(), result)
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<usize>() {
-            typed_atomic_fetch_op::<usize, T>(op, dst_addr.as_ptr::<usize>(), result)
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i8>() {
-            typed_atomic_fetch_op::<i8, T>(op, dst_addr.as_ptr::<i8>(), result)
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i16>() {
-            typed_atomic_fetch_op::<i16, T>(op, dst_addr.as_ptr::<i16>(), result)
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i32>() {
-            typed_atomic_fetch_op::<i32, T>(op, dst_addr.as_ptr::<i32>(), result)
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i64>() {
-            typed_atomic_fetch_op::<i64, T>(op, dst_addr.as_ptr::<i64>(), result)
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<isize>() {
-            typed_atomic_fetch_op::<isize, T>(op, dst_addr.as_ptr::<isize>(), result)
+    let typed: unsafe fn(&AtomicOp<T>, *const (), *mut T) =
+        if TypeId::of::<T>() == TypeId::of::<u8>() {
+            erase_fetch_op::<u8, T>
+        } else if TypeId::of::<T>() == TypeId::of::<u16>() {
+            erase_fetch_op::<u16, T>
+        } else if TypeId::of::<T>() == TypeId::of::<u32>() {
+            erase_fetch_op::<u32, T>
+        } else if TypeId::of::<T>() == TypeId::of::<u64>() {
+            erase_fetch_op::<u64, T>
+        } else if TypeId::of::<T>() == TypeId::of::<usize>() {
+            erase_fetch_op::<usize, T>
+        } else if TypeId::of::<T>() == TypeId::of::<i8>() {
+            erase_fetch_op::<i8, T>
+        } else if TypeId::of::<T>() == TypeId::of::<i16>() {
+            erase_fetch_op::<i16, T>
+        } else if TypeId::of::<T>() == TypeId::of::<i32>() {
+            erase_fetch_op::<i32, T>
+        } else if TypeId::of::<T>() == TypeId::of::<i64>() {
+            erase_fetch_op::<i64, T>
+        } else if TypeId::of::<T>() == TypeId::of::<isize>() {
+            erase_fetch_op::<isize, T>
         } else {
             panic!("Unsupported atomic operation type");
-        }
-    }
+        };
+    // SAFETY: `typed` is `erase_fetch_op::<A, T>` (so `typed_atomic_fetch_op`) with `A` == `T` (TypeId), so the type
+    // requirement holds; the address and `result` requirements are the callers' obligation, see BE-COMM1 above.
+    unsafe { typed(op, dst_addr.as_ptr::<()>(), result) }
 }
 
 pub(crate) fn net_atomic_compare_exchange<T: Copy + 'static>(
@@ -824,31 +830,64 @@ pub(crate) fn net_atomic_compare_exchange<T: Copy + 'static>(
     new: T,
     dst_addr: &CommAllocAddr,
 ) -> Result<T, T> {
-    unsafe {
-        if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u8>() {
-            typed_atomic_compare_exchange::<u8, T>(current, new, dst_addr.as_ptr::<u8>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u16>() {
-            typed_atomic_compare_exchange::<u16, T>(current, new, dst_addr.as_ptr::<u16>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u32>() {
-            typed_atomic_compare_exchange::<u32, T>(current, new, dst_addr.as_ptr::<u32>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<u64>() {
-            typed_atomic_compare_exchange::<u64, T>(current, new, dst_addr.as_ptr::<u64>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<usize>() {
-            typed_atomic_compare_exchange::<usize, T>(current, new, dst_addr.as_ptr::<usize>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i8>() {
-            typed_atomic_compare_exchange::<i8, T>(current, new, dst_addr.as_ptr::<i8>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i16>() {
-            typed_atomic_compare_exchange::<i16, T>(current, new, dst_addr.as_ptr::<i16>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i32>() {
-            typed_atomic_compare_exchange::<i32, T>(current, new, dst_addr.as_ptr::<i32>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<i64>() {
-            typed_atomic_compare_exchange::<i64, T>(current, new, dst_addr.as_ptr::<i64>())
-        } else if std::any::TypeId::of::<T>() == std::any::TypeId::of::<isize>() {
-            typed_atomic_compare_exchange::<isize, T>(current, new, dst_addr.as_ptr::<isize>())
+    let typed: unsafe fn(T, T, *const ()) -> Result<T, T> =
+        if TypeId::of::<T>() == TypeId::of::<u8>() {
+            erase_compare_exchange::<u8, T>
+        } else if TypeId::of::<T>() == TypeId::of::<u16>() {
+            erase_compare_exchange::<u16, T>
+        } else if TypeId::of::<T>() == TypeId::of::<u32>() {
+            erase_compare_exchange::<u32, T>
+        } else if TypeId::of::<T>() == TypeId::of::<u64>() {
+            erase_compare_exchange::<u64, T>
+        } else if TypeId::of::<T>() == TypeId::of::<usize>() {
+            erase_compare_exchange::<usize, T>
+        } else if TypeId::of::<T>() == TypeId::of::<i8>() {
+            erase_compare_exchange::<i8, T>
+        } else if TypeId::of::<T>() == TypeId::of::<i16>() {
+            erase_compare_exchange::<i16, T>
+        } else if TypeId::of::<T>() == TypeId::of::<i32>() {
+            erase_compare_exchange::<i32, T>
+        } else if TypeId::of::<T>() == TypeId::of::<i64>() {
+            erase_compare_exchange::<i64, T>
+        } else if TypeId::of::<T>() == TypeId::of::<isize>() {
+            erase_compare_exchange::<isize, T>
         } else {
             panic!("Unsupported atomic operation type");
-        }
-    }
+        };
+    // SAFETY: `typed` is `erase_compare_exchange::<A, T>` with `A` == `T` (TypeId), so the type requirement
+    // holds; the address requirements are the callers' obligation, see BE-COMM1 above.
+    unsafe { typed(current, new, dst_addr.as_ptr::<()>()) }
+}
+
+/// `typed_atomic_op` with an untyped destination, so that every `A` instance has the same fn pointer type.
+///
+/// # Safety
+/// As `typed_atomic_op`, with `dst` pointing to the `A`.
+unsafe fn erase_op<A: AsAtomic, T>(op: &AtomicOp<T>, dst: *const ()) {
+    // SAFETY: forwarded; the caller upholds `typed_atomic_op`'s contract for `dst` as an `A`.
+    unsafe { typed_atomic_op::<A, T>(op, dst.cast::<A>()) }
+}
+
+/// `typed_atomic_fetch_op` with an untyped destination (see `erase_op`).
+///
+/// # Safety
+/// As `typed_atomic_fetch_op`, with `dst` pointing to the `A`.
+unsafe fn erase_fetch_op<A: AsAtomic, T>(op: &AtomicOp<T>, dst: *const (), result: *mut T) {
+    // SAFETY: forwarded; the caller upholds `typed_atomic_fetch_op`'s contract for `dst` as an `A` and for `result`.
+    unsafe { typed_atomic_fetch_op::<A, T>(op, dst.cast::<A>(), result) }
+}
+
+/// `typed_atomic_compare_exchange` with an untyped destination (see `erase_op`).
+///
+/// # Safety
+/// As `typed_atomic_compare_exchange`, with `dst` pointing to the `A`.
+unsafe fn erase_compare_exchange<A: AsAtomic, T: Copy>(
+    current: T,
+    new: T,
+    dst: *const (),
+) -> Result<T, T> {
+    // SAFETY: forwarded; the caller upholds `typed_atomic_compare_exchange`'s contract for `dst` as an `A`.
+    unsafe { typed_atomic_compare_exchange::<A, T>(current, new, dst.cast::<A>()) }
 }
 
 /// # Safety
