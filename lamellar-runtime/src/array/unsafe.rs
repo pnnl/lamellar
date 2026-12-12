@@ -630,8 +630,10 @@ impl<T: Dist + 'static> UnsafeArray<T> {
     /// }
     ///```
     pub unsafe fn local_data(&self) -> &[T] {
-        // SAFETY: the caller upholds this fn's contract on aliasing and concurrent access to local data.
-        unsafe { self.local_as_mut_slice() }
+        // SAFETY: the caller guarantees nothing writes the local data while the slice lives (this fn's contract),
+        // which is what `local_as_slice` needs. It builds the shared slice from the raw local pointer; the old
+        // `local_as_mut_slice` formed a `&mut` per call, so the concurrent readers this contract allows each made one.
+        unsafe { self.local_as_slice() }
     }
 
     #[doc(alias("One-sided", "onesided"))]
