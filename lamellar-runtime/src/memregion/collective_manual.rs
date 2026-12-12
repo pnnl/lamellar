@@ -127,10 +127,10 @@ impl<T: Remote> ManualCollectiveSource<T> for SharedMemoryRegion<T> {
     async fn async_barrier(&self) {
         self.mr.inner().rt_team().async_barrier().await
     }
-    fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
+    fn read_local_data(&self, index: usize, count: usize) -> Vec<T> {
         let src = self.local_range(index, count);
         // SAFETY: the manual collective algorithms (`array/collective/algorithm.rs`) touch `index..index + count` on this PE only while no other PE reads or writes that range (partners read it after the round's sync signal or a barrier).
-        buffer.copy_from_slice(unsafe { range_ref(src, count) });
+        unsafe { range_ref(src, count) }.to_vec()
     }
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
         let dst = self.local_range(index, count);
@@ -140,7 +140,7 @@ impl<T: Remote> ManualCollectiveSource<T> for SharedMemoryRegion<T> {
     async fn batch_load(&self, pe: usize, _num_pes: usize, start: usize, count: usize) -> Vec<T> {
         // `pe` is a rank in the region's team and the region's get addresses a world PE
         // SAFETY: the partner's range is read only after its sync signal / barrier, while it does not write it
-        // (same algorithm argument as `copy_local_data`, from the reader's side).
+        // (same algorithm argument as `read_local_data`, from the reader's side).
         unsafe { self.get_buffer(self.world_pe(pe), start, count).await }
     }
 }
@@ -220,10 +220,10 @@ impl<T: Remote> ManualCollectiveSource<T> for ArrayRegionSource<T> {
     async fn async_barrier(&self) {
         self.rt_team().async_barrier().await
     }
-    fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
+    fn read_local_data(&self, index: usize, count: usize) -> Vec<T> {
         let src = self.local_range(index, count);
         // SAFETY: the manual collective algorithms (`array/collective/algorithm.rs`) touch `index..index + count` on this PE only while no other PE reads or writes that range (partners read it after the round's sync signal or a barrier).
-        buffer.copy_from_slice(unsafe { range_ref(src, count) });
+        unsafe { range_ref(src, count) }.to_vec()
     }
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
         let dst = self.local_range(index, count);
@@ -301,14 +301,10 @@ impl<T: Remote> ManualCollectiveSource<T> for CollSource<T> {
             CollSource::Array(s) => ManualCollectiveSource::async_barrier(s).await,
         }
     }
-    fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
+    fn read_local_data(&self, index: usize, count: usize) -> Vec<T> {
         match self {
-            CollSource::Region(s) => {
-                ManualCollectiveSource::copy_local_data(s, index, count, buffer)
-            }
-            CollSource::Array(s) => {
-                ManualCollectiveSource::copy_local_data(s, index, count, buffer)
-            }
+            CollSource::Region(s) => ManualCollectiveSource::read_local_data(s, index, count),
+            CollSource::Array(s) => ManualCollectiveSource::read_local_data(s, index, count),
         }
     }
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {

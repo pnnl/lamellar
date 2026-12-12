@@ -17,21 +17,62 @@ use crate::{
 };
 use tracing::debug;
 
-// Scratch buffers for the Manual algorithms below. `Remote` types are plain data (`Copy`, no destructor), and every
-// element is overwritten by a remote get or a local copy before it is read, so a zeroed value stands in for
-// `T::default()`, which a memory region's `T: Remote` does not provide.
-fn zeroed_vec<T: Remote>(len: usize) -> Vec<T> {
-    // SAFETY: valid for the element types the native and put/get collectives are used with (integers, floats, and
-    // user types whose all-zero bytes are a value), as the `Remote` docs require for these algorithms. NOT fully
-    // justified: `Remote` is a safe blanket trait that does not guarantee it (e.g. a `Dist` type holding a
-    // `NonZeroU32`, reachable from the safe GlobalLockArray gather/alltoall/broadcast), BE-COLL1.
-    vec![unsafe { std::mem::zeroed() }; len]
+// Where a put/get algorithm below writes its result: a vector it builds (the forms that return the result) or the
+// caller's buffer (the `_in_buffer` forms; non-root PEs pass an empty one). The owned vector starts empty and only grows
+// by appending values read from the source, so it never holds a placeholder element. There is no scratch `T` made up
+// from zero bytes: `Remote` is a safe blanket trait (`Copy + Send + Sync + 'static`), so all-zero bytes need not be a
+// value of `T` (a `Dist` type holding a `NonZeroU32`, for example), BE-COLL1.
+pub(crate) enum CollOut<'a, T> {
+    Owned(&'a mut Vec<T>),
+    Buffer(&'a mut [T]),
+}
+
+impl<T: Copy> CollOut<'_, T> {
+    // Writes `src` at element `offset`. The owned form appends, so the chunks must come in order and complete; the
+    // assertion catches a chunk that was skipped or came back short.
+    fn write(&mut self, offset: usize, src: &[T]) {
+        match self {
+            CollOut::Owned(v) => {
+                assert_eq!(v.len(), offset, "collective result written out of order");
+                v.extend_from_slice(src);
+            }
+            CollOut::Buffer(b) => b[offset..offset + src.len()].copy_from_slice(src),
+        }
+    }
+
+    // Writes the reduced window: all of it for the owned form, as much as fits for a buffer (a buffer of another
+    // length gets the common prefix, as before).
+    fn write_reduced(&mut self, src: &[T]) {
+        match self {
+            CollOut::Owned(v) => {
+                assert!(v.is_empty(), "collective result written twice");
+                v.extend_from_slice(src);
+            }
+            CollOut::Buffer(b) => b.iter_mut().zip(src).for_each(|(dst, val)| *dst = *val),
+        }
+    }
+}
+
+// A copy of the local window `index..index + count`, checked to be complete (the algorithms rely on that: it is what
+// they restore or return).
+fn local_copy<A: ManualCollectiveSource<T>, T: Remote>(
+    array: &A,
+    index: usize,
+    count: usize,
+) -> Vec<T> {
+    let data = array.read_local_data(index, count);
+    assert_eq!(
+        data.len(),
+        count,
+        "local window {index}..{index}+{count} is incomplete"
+    );
+    data
 }
 
 pub(crate) trait AtomicArrayOpsForCollectiveOps<T: Dist>:
     LamellarArray<T> + ActiveMessaging + ReadOnlyOps<T> + ArrayExecAm<T>
 {
-    fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]);
+    fn read_local_data(&self, index: usize, count: usize) -> Vec<T>;
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]);
     fn get_global_indices(
         &self,
@@ -70,7 +111,7 @@ pub(crate) trait ManualCollectiveSource<T: Remote>: Clone {
     // gets on the sync allocation) address world PEs; this is the translation.
     fn world_pe(&self, team_pe: usize) -> usize;
     async fn async_barrier(&self);
-    fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]);
+    fn read_local_data(&self, index: usize, count: usize) -> Vec<T>;
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]);
     async fn batch_load(&self, pe: usize, num_pes: usize, start: usize, count: usize) -> Vec<T>;
 }
@@ -106,8 +147,8 @@ impl<T: Dist, A: AtomicArrayOpsForCollectiveOps<T> + Clone> ManualCollectiveSour
     async fn async_barrier(&self) {
         ActiveMessaging::async_barrier(self).await
     }
-    fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
-        AtomicArrayOpsForCollectiveOps::copy_local_data(self, index, count, buffer)
+    fn read_local_data(&self, index: usize, count: usize) -> Vec<T> {
+        AtomicArrayOpsForCollectiveOps::read_local_data(self, index, count)
     }
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
         AtomicArrayOpsForCollectiveOps::store_to_local_data(self, index, count, data)
@@ -163,14 +204,9 @@ fn global_lock_window<T: Dist>(array: &GlobalLockArray<T>, index: usize, count: 
 }
 
 impl<T: Dist> AtomicArrayOpsForCollectiveOps<T> for GlobalLockArray<T> {
-    fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
+    fn read_local_data(&self, index: usize, count: usize) -> Vec<T> {
         // SAFETY: see `global_lock_window`; this only reads the window.
-        unsafe { &*global_lock_window(self, index, count) }
-            .iter()
-            .zip(buffer.iter_mut())
-            .for_each(|(elem, slot)| {
-                *slot = *elem;
-            });
+        unsafe { &*global_lock_window(self, index, count) }.to_vec()
     }
 
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
@@ -274,14 +310,12 @@ impl<T: ElementComparePartialEqOps> AtomicArrayOpsForCollectiveOpsUpdateComparis
 }
 
 impl<T: Dist> AtomicArrayOpsForCollectiveOps<T> for NetworkAtomicArray<T> {
-    fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
+    fn read_local_data(&self, index: usize, count: usize) -> Vec<T> {
         self.local_data()
             .sub_data(index, index + count)
             .iter()
-            .zip(buffer.iter_mut())
-            .for_each(|(elem, slot)| {
-                *slot = elem.load();
-            });
+            .map(|elem| elem.load())
+            .collect()
     }
 
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
@@ -444,14 +478,12 @@ impl<T: ElementComparePartialEqOps> AtomicArrayOpsForCollectiveOpsUpdateComparis
 }
 
 impl<T: Dist> AtomicArrayOpsForCollectiveOps<T> for NativeAtomicArray<T> {
-    fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
+    fn read_local_data(&self, index: usize, count: usize) -> Vec<T> {
         self.local_data()
             .sub_data(index, index + count)
             .iter()
-            .zip(buffer.iter_mut())
-            .for_each(|(elem, slot)| {
-                *slot = elem.load();
-            });
+            .map(|elem| elem.load())
+            .collect()
     }
 
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
@@ -507,14 +539,12 @@ impl<T: Dist + ElementArithmeticOps> AtomicArrayOpsForCollectiveOpsUpdate<T>
 }
 
 impl<T: Dist> AtomicArrayOpsForCollectiveOps<T> for GenericAtomicArray<T> {
-    fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
+    fn read_local_data(&self, index: usize, count: usize) -> Vec<T> {
         self.local_data()
             .sub_data(index, index + count)
             .iter()
-            .zip(buffer.iter_mut())
-            .for_each(|(elem, slot)| {
-                *slot = elem.load();
-            });
+            .map(|elem| elem.load())
+            .collect()
     }
 
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
@@ -691,13 +721,11 @@ pub(crate) async fn do_gather_in_buffer<
                 index,
                 local_length,
                 my_pe,
-                buffer.as_mut_slice(),
+                CollOut::Buffer(buffer.as_mut_slice()),
             )
             .await;
         }
         RootOrLamellarBuffer::NotRoot(root) => {
-            // Some(zeroed_vec::<T>(array.num_pes() * local_length)) // allocate temporary buffer for gather
-            let mut buf = Vec::new(); // non-root PEs don't need to allocate a result buffer
             do_gather_impl(
                 array,
                 &scheduler,
@@ -705,7 +733,7 @@ pub(crate) async fn do_gather_in_buffer<
                 index,
                 local_length,
                 root,
-                buf.as_mut_slice(),
+                CollOut::Buffer(&mut []), // non-root PEs don't receive a result
             )
             .await;
         }
@@ -729,7 +757,7 @@ pub(crate) async fn do_gather<A: ManualCollectiveSource<T>, T: Remote>(
     let my_pe = array.my_pe();
     let num_pes = array.num_pes();
     let mut res = if my_pe == root {
-        zeroed_vec::<T>(num_pes * local_length) // allocate result buffer on root PE
+        Vec::with_capacity(num_pes * local_length) // the result, filled in PE order on the root
     } else {
         Vec::new() // non-root PEs don't need to allocate a result buffer
     };
@@ -740,7 +768,7 @@ pub(crate) async fn do_gather<A: ManualCollectiveSource<T>, T: Remote>(
         index,
         local_length,
         root,
-        &mut res,
+        CollOut::Owned(&mut res),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -756,7 +784,7 @@ pub(crate) async fn do_gather_impl<A, T>(
     index: usize,
     local_length: usize,
     root: usize,
-    res: &mut [T],
+    mut res: CollOut<'_, T>,
 ) where
     A: ManualCollectiveSource<T>,
     T: Remote,
@@ -774,7 +802,6 @@ pub(crate) async fn do_gather_impl<A, T>(
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     array.async_barrier().await; // ensure all PEs have initialized their sync array
-    // let mut result = zeroed_vec::<T>(num_pes*count);
 
     if local == root {
         for i in 0..num_pes {
@@ -783,12 +810,7 @@ pub(crate) async fn do_gather_impl<A, T>(
             let tmp =
                 ManualCollectiveSource::batch_load(&array, i, num_pes, remote_index, count).await;
             // let tmp = array.batch_load(indices).await;
-            res[i * count..i * count + count]
-                .iter_mut()
-                .zip(tmp.iter())
-                .for_each(|(dst, src)| {
-                    *dst = *src;
-                }); // copy data from neighbor into correct location in res array
+            res.write(i * count, &tmp); // copy data from neighbor into correct location in res array
         }
     }
     array.async_barrier().await; // ensure all PEs have received their data before returning
@@ -800,7 +822,7 @@ pub(crate) async fn do_all_to_all_impl<A, T>(
     sync_alloc: Arc<CommAlloc>,
     index: usize,
     local_length: usize,
-    res: &mut [T],
+    mut res: CollOut<'_, T>,
 ) where
     A: ManualCollectiveSource<T>,
     T: Remote,
@@ -824,12 +846,7 @@ pub(crate) async fn do_all_to_all_impl<A, T>(
         let tmp = ManualCollectiveSource::batch_load(&array, i, num_pes, remote_index, count).await;
 
         // let tmp = array.batch_load(indices).await;
-        res[i * count..i * count + count]
-            .iter_mut()
-            .zip(tmp.iter())
-            .for_each(|(dst, src)| {
-                *dst = *src;
-            }); // copy data from neighbor into correct location in res array
+        res.write(i * count, &tmp); // copy data from neighbor into correct location in res array
     }
     array.async_barrier().await; // ensure all PEs have received their data before returning
 }
@@ -846,8 +863,16 @@ pub(crate) async fn do_all_to_all<A: ManualCollectiveSource<T>, T: Remote>(
     my_ticket.wait().await; // wait for this call's ticket to be served
     debug!(target: "collective::ticket", func = "do_all_to_all", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let num_pes = array.num_pes();
-    let mut res = zeroed_vec::<T>(num_pes * local_length); // allocate result buffer
-    do_all_to_all_impl(array, &scheduler, sync_alloc, index, local_length, &mut res).await;
+    let mut res = Vec::with_capacity(num_pes * local_length); // the result, filled in PE order
+    do_all_to_all_impl(
+        array,
+        &scheduler,
+        sync_alloc,
+        index,
+        local_length,
+        CollOut::Owned(&mut res),
+    )
+    .await;
     my_ticket.release(); // release the next ticket holder
     debug!(target: "collective::ticket", func = "do_all_to_all", my_ticket = my_ticket.number(), "released next ticket holder");
     res
@@ -875,7 +900,7 @@ pub(crate) async fn do_all_to_all_in_buffer<
         sync_alloc,
         index,
         local_length,
-        result.as_mut_slice(),
+        CollOut::Buffer(result.as_mut_slice()),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -992,14 +1017,14 @@ where
     debug!(target: "collective::ticket", func = "do_all_gather", my_ticket = my_ticket.number(), "waiting for ticket");
     my_ticket.wait().await; // wait for this call's ticket to be served
     debug!(target: "collective::ticket", func = "do_all_gather", my_ticket = my_ticket.number(), "ticket served, proceeding");
-    let mut result = zeroed_vec::<T>(array.num_pes() * local_length);
+    let mut result = Vec::with_capacity(array.num_pes() * local_length); // the result, filled in PE order
     do_all_gather_impl(
         array,
         &scheduler,
         sync_alloc,
         index,
         local_length,
-        &mut result,
+        CollOut::Owned(&mut result),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1028,7 +1053,7 @@ pub(crate) async fn do_all_gather_in_buffer<A, T, B: AsLamellarBuffer<T>>(
         sync_alloc,
         index,
         local_length,
-        result.as_mut_slice(),
+        CollOut::Buffer(result.as_mut_slice()),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1041,7 +1066,7 @@ pub(crate) async fn do_all_gather_impl<A, T>(
     sync_alloc: Arc<CommAlloc>,
     index: usize,
     local_length: usize,
-    res: &mut [T],
+    mut res: CollOut<'_, T>,
 ) where
     A: ManualCollectiveSource<T>,
     T: Remote,
@@ -1065,19 +1090,13 @@ pub(crate) async fn do_all_gather_impl<A, T>(
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     array.async_barrier().await; // ensure all PEs have written the index before starting the gather
 
-    // let mut result = zeroed_vec::<T>(num_pes*count);
     array.async_barrier().await; // ensure all PEs have published their offsets before starting the gather
 
     for i in 0..num_pes {
         let remote_index: usize = sync_alloc.blocking_get(scheduler, array.world_pe(i), 0);
         let tmp = ManualCollectiveSource::batch_load(&array, i, num_pes, remote_index, count).await;
 
-        res[i * count..i * count + count]
-            .iter_mut()
-            .zip(tmp.iter())
-            .for_each(|(dst, src)| {
-                *dst = *src;
-            }); // copy data from neighbor into correct location in result array
+        res.write(i * count, &tmp); // copy data from neighbor into correct location in result array
     }
 
     array.async_barrier().await; // ensure all PEs have received their data before returning
@@ -1114,7 +1133,7 @@ async fn do_all_reduce_impl<A, T, F>(
     index: usize,
     local_length: usize,
     apply_op: F,
-    res: &mut [T],
+    mut res: CollOut<'_, T>,
 ) where
     A: ManualCollectiveSource<T>,
     T: Remote,
@@ -1147,8 +1166,7 @@ async fn do_all_reduce_impl<A, T, F>(
     debug!(target: "collective::all_reduce", pe = my_pe, index, "passed initial barrier");
     let my_new_id;
 
-    let mut replace = zeroed_vec::<T>(count);
-    array.copy_local_data(index, count, &mut replace);
+    let replace = local_copy(&array, index, count); // restored at the end
 
     let mut round = 1;
 
@@ -1290,7 +1308,7 @@ async fn do_all_reduce_impl<A, T, F>(
     debug!(target: "collective::all_reduce", pe = my_pe, index, "entering final barrier");
     array.async_barrier().await; // ensure all PEs have finished reduction before returning
     debug!(target: "collective::all_reduce", pe = my_pe, index, "passed final barrier, returning result");
-    array.copy_local_data(index, count, res);
+    res.write_reduced(&local_copy(&array, index, count));
     array.store_to_local_data(index, count, &replace); // restore original data in case this PE needs to be used for another operation after the reduce
 }
 
@@ -1306,7 +1324,7 @@ pub(crate) async fn do_all_reduce<A: ManualCollectiveUpdate<T>, T: Remote>(
     debug!(target: "collective::ticket", func = "do_all_reduce", my_ticket = my_ticket.number(), "waiting for ticket");
     my_ticket.wait().await; // wait for this call's ticket to be served
     debug!(target: "collective::ticket", func = "do_all_reduce", my_ticket = my_ticket.number(), "ticket served, proceeding");
-    let mut result = zeroed_vec::<T>(local_length);
+    let mut result = Vec::with_capacity(local_length); // filled from the reduced window at the end
     do_all_reduce_impl(
         array,
         &scheduler,
@@ -1316,7 +1334,7 @@ pub(crate) async fn do_all_reduce<A: ManualCollectiveUpdate<T>, T: Remote>(
         |dst, val| {
             dst.update_local_data(index, local_length, val, op.clone());
         },
-        &mut result,
+        CollOut::Owned(&mut result),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1341,7 +1359,7 @@ where
     debug!(target: "collective::ticket", func = "do_all_reduce_bitwise", my_ticket = my_ticket.number(), "waiting for ticket");
     my_ticket.wait().await; // wait for this call's ticket to be served
     debug!(target: "collective::ticket", func = "do_all_reduce_bitwise", my_ticket = my_ticket.number(), "ticket served, proceeding");
-    let mut result = zeroed_vec::<T>(local_length);
+    let mut result = Vec::with_capacity(local_length); // filled from the reduced window at the end
     do_all_reduce_impl(
         array,
         &scheduler,
@@ -1351,7 +1369,7 @@ where
         |dst, val| {
             dst.update_local_data_bitwise(index, local_length, val, op.clone());
         },
-        &mut result,
+        CollOut::Owned(&mut result),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1386,7 +1404,7 @@ pub(crate) async fn do_all_reduce_in_buffer<
         |dst, val| {
             dst.update_local_data(index, local_length, val, op.clone());
         },
-        result.as_mut_slice(),
+        CollOut::Buffer(result.as_mut_slice()),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1408,8 +1426,7 @@ macro_rules! all_reduce_in_place {
         ) {
             my_ticket.wait().await; // wait for this call's ticket to be served
             let len = buffer.len();
-            let mut saved = zeroed_vec::<T>(len);
-            array.copy_local_data(0, len, &mut saved);
+            let saved = local_copy(&array, 0, len);
             array.store_to_local_data(0, len, buffer.as_slice());
             do_all_reduce_impl(
                 array.clone(),
@@ -1420,7 +1437,7 @@ macro_rules! all_reduce_in_place {
                 |dst, val| {
                     dst.$update(0, len, val, op.clone());
                 },
-                buffer.as_mut_slice(),
+                CollOut::Buffer(buffer.as_mut_slice()),
             )
             .await;
             array.store_to_local_data(0, len, &saved);
@@ -1470,7 +1487,7 @@ pub(crate) async fn do_all_reduce_bitwise_in_buffer<A, T, B: AsLamellarBuffer<T>
         |dst, val| {
             dst.update_local_data_bitwise(index, local_length, val, op.clone());
         },
-        result.as_mut_slice(),
+        CollOut::Buffer(result.as_mut_slice()),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1493,7 +1510,7 @@ where
     debug!(target: "collective::ticket", func = "do_all_reduce_comparison", my_ticket = my_ticket.number(), "waiting for ticket");
     my_ticket.wait().await; // wait for this call's ticket to be served
     debug!(target: "collective::ticket", func = "do_all_reduce_comparison", my_ticket = my_ticket.number(), "ticket served, proceeding");
-    let mut result = zeroed_vec::<T>(local_length);
+    let mut result = Vec::with_capacity(local_length); // filled from the reduced window at the end
     do_all_reduce_impl(
         array,
         &scheduler,
@@ -1503,7 +1520,7 @@ where
         |dst, val| {
             dst.update_local_data_comparison(index, local_length, val, op.clone());
         },
-        &mut result,
+        CollOut::Owned(&mut result),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1537,7 +1554,7 @@ pub(crate) async fn do_all_reduce_comparison_in_buffer<A, T, B: AsLamellarBuffer
         |dst, val| {
             dst.update_local_data_comparison(index, local_length, val, op.clone());
         },
-        result.as_mut_slice(),
+        CollOut::Buffer(result.as_mut_slice()),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1552,7 +1569,7 @@ async fn do_reduce_impl<A, T, F>(
     local_length: usize,
     root: usize,
     apply_op: F,
-    res: &mut [T],
+    mut res: CollOut<'_, T>,
 ) where
     A: ManualCollectiveSource<T>,
     T: Remote,
@@ -1577,8 +1594,7 @@ async fn do_reduce_impl<A, T, F>(
     debug!(target: "collective::reduce", pe = my_pe, index, "passed initial barrier");
 
     let mut step = 1;
-    let mut replace = zeroed_vec::<T>(count);
-    array.copy_local_data(index, count, &mut replace);
+    let replace = local_copy(&array, index, count); // restored at the end
     let virtual_id = (local + num_pes - root) % num_pes;
 
     while step < num_pes {
@@ -1617,10 +1633,8 @@ async fn do_reduce_impl<A, T, F>(
     array.async_barrier().await; // ensure all PEs have finished reduction before returning
     debug!(target: "collective::reduce", pe = my_pe, index, "passed final barrier");
     if local == root {
-        Some(array.copy_local_data(index, count, res))
-    } else {
-        None
-    };
+        res.write_reduced(&local_copy(&array, index, count));
+    }
     array.store_to_local_data(index, count, &replace); // restore original data in case this PE needs to be used for another operation after the reduce
 
     // src.iter().zip(replace.iter()).for_each(|(dst, src)| {
@@ -1644,7 +1658,7 @@ pub(crate) async fn do_reduce<T: Remote, A: ManualCollectiveUpdate<T>>(
     debug!(target: "collective::ticket", func = "do_reduce", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let mut res = if my_pe == root {
-        zeroed_vec::<T>(local_length) // allocate result buffer on root PE
+        Vec::with_capacity(local_length) // filled from the reduced window at the end
     } else {
         Vec::new() // non-root PEs don't need to allocate a result buffer
     };
@@ -1658,7 +1672,7 @@ pub(crate) async fn do_reduce<T: Remote, A: ManualCollectiveUpdate<T>>(
         |dst, val| {
             dst.update_local_data(index, local_length, val, op.clone());
         },
-        &mut res,
+        CollOut::Owned(&mut res),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1682,7 +1696,7 @@ pub(crate) async fn do_reduce_bitwise<T: Remote, A: ManualCollectiveUpdateBitwis
     debug!(target: "collective::ticket", func = "do_reduce_bitwise", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let mut res = if my_pe == root {
-        zeroed_vec::<T>(local_length) // allocate result buffer on root PE
+        Vec::with_capacity(local_length) // filled from the reduced window at the end
     } else {
         Vec::new() // non-root PEs don't need to allocate a result buffer
     };
@@ -1696,7 +1710,7 @@ pub(crate) async fn do_reduce_bitwise<T: Remote, A: ManualCollectiveUpdateBitwis
         |dst, val| {
             dst.update_local_data_bitwise(index, local_length, val, op.clone());
         },
-        &mut res,
+        CollOut::Owned(&mut res),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1735,7 +1749,7 @@ pub(crate) async fn do_reduce_in_buffer<
                 |dst, val| {
                     dst.update_local_data(index, local_length, val, op.clone());
                 },
-                result.as_mut_slice(),
+                CollOut::Buffer(result.as_mut_slice()),
             )
             .await
         }
@@ -1750,7 +1764,7 @@ pub(crate) async fn do_reduce_in_buffer<
                 |dst, val| {
                     dst.update_local_data(index, local_length, val, op.clone());
                 },
-                &mut Vec::new(),
+                CollOut::Buffer(&mut []), // non-root PEs don't receive a result
             )
             .await
         }
@@ -1789,7 +1803,7 @@ pub(crate) async fn do_reduce_bitwise_in_buffer<
                 |dst, val| {
                     dst.update_local_data_bitwise(index, local_length, val, op.clone());
                 },
-                result.as_mut_slice(),
+                CollOut::Buffer(result.as_mut_slice()),
             )
             .await
         }
@@ -1804,7 +1818,7 @@ pub(crate) async fn do_reduce_bitwise_in_buffer<
                 |dst, val| {
                     dst.update_local_data_bitwise(index, local_length, val, op.clone());
                 },
-                &mut Vec::new(),
+                CollOut::Buffer(&mut []), // non-root PEs don't receive a result
             )
             .await
         }
@@ -1828,7 +1842,7 @@ pub(crate) async fn do_reduce_comparison<T: Remote, A: ManualCollectiveUpdateCom
     debug!(target: "collective::ticket", func = "do_reduce_comparison", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let mut res = if my_pe == root {
-        zeroed_vec::<T>(local_length) // allocate result buffer on root PE
+        Vec::with_capacity(local_length) // filled from the reduced window at the end
     } else {
         Vec::new() // non-root PEs don't need to allocate a result buffer
     };
@@ -1842,7 +1856,7 @@ pub(crate) async fn do_reduce_comparison<T: Remote, A: ManualCollectiveUpdateCom
         |dst, val| {
             dst.update_local_data_comparison(index, local_length, val, op.clone());
         },
-        &mut res,
+        CollOut::Owned(&mut res),
     )
     .await;
     my_ticket.release(); // release the next ticket holder
@@ -1881,7 +1895,7 @@ pub(crate) async fn do_reduce_comparison_in_buffer<
                 |dst, val| {
                     dst.update_local_data_comparison(index, local_length, val, op.clone());
                 },
-                result.as_mut_slice(),
+                CollOut::Buffer(result.as_mut_slice()),
             )
             .await
         }
@@ -1896,7 +1910,7 @@ pub(crate) async fn do_reduce_comparison_in_buffer<
                 |dst, val| {
                     dst.update_local_data_comparison(index, local_length, val, op.clone());
                 },
-                &mut Vec::new(),
+                CollOut::Buffer(&mut []), // non-root PEs don't receive a result
             )
             .await
         }
@@ -1923,8 +1937,7 @@ where
     let count = local_length; // number of elements in the array each PE is responsible for
 
     let mut step = 1;
-    let mut replace = zeroed_vec::<T>(count);
-    array.copy_local_data(index, count, &mut replace);
+    let replace = local_copy(&array, index, count); // restored at the end
     // let replace = src.iter().map(|v| v.load()).collect::<Vec<_>>();
     let root = 0;
     let virtual_id = (local + num_pes - root) % num_pes;
