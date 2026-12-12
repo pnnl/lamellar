@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::array::LamellarByteArray;
+use crate::array::collective::CollectiveLockKeepalive;
 use crate::lamellae::comm::collective::CollectiveAllReduceOpHandle;
 use crate::warnings::RuntimeWarning;
 use crate::{
@@ -24,6 +25,7 @@ pub struct ArrayCollectiveAllReduceHandle<T: Dist> {
     #[pin]
     pub(crate) state: ArrayCollectiveAllReduceState<T>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[must_use = " CollectiveAllReduceManualOpHandle: 'new' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]
@@ -90,6 +92,7 @@ impl<T: Dist> ArrayCollectiveAllReduceHandle<T> {
             ArrayCollectiveAllReduceState::CollectiveAllReduce(req) => req.spawn(),
             ArrayCollectiveAllReduceState::CollectiveAllReduceManual(req) => req.spawn(),
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -110,6 +113,7 @@ impl<T: Dist> ArrayCollectiveAllReduceHandle<T> {
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveAllReduceState::CollectiveAllReduce(req) => req.block(),
             ArrayCollectiveAllReduceState::CollectiveAllReduceManual(req) => req.block(),
@@ -121,10 +125,14 @@ impl<T: Dist> Future for ArrayCollectiveAllReduceHandle<T> {
     type Output = Vec<T>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveAllReduceStateProj::CollectiveAllReduce(req) => req.poll(cx),
             ArrayCollectiveAllReduceStateProj::CollectiveAllReduceManual(req) => req.poll(cx),
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -134,6 +142,7 @@ pub struct ArrayCollectiveAllReduceIntoBufferHandle<T: Dist, B: AsLamellarBuffer
     #[pin]
     pub(crate) state: ArrayCollectiveAllReduceIntoBufferState<T, B>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[must_use = " CollectiveAllReduceIntoBufferManualOpHandle: 'new' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]
@@ -206,6 +215,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveAllReduceIntoBufferHandle<T
                 req.spawn()
             }
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -228,6 +238,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveAllReduceIntoBufferHandle<T
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBuffer(req) => {
                 req.block()
@@ -243,14 +254,18 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayCollectiveAllReduceIntoBuf
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveAllReduceIntoBufferStateProj::CollectiveAllReduceIntoBuffer(req) => {
                 req.poll(cx)
             }
             ArrayCollectiveAllReduceIntoBufferStateProj::CollectiveAllReduceIntoBufferManual(
                 req,
             ) => req.poll(cx),
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -260,6 +275,7 @@ pub struct ArrayCollectiveAllReduceInPlaceHandle<T: Dist, B: AsLamellarBuffer<T>
     #[pin]
     pub(crate) state: ArrayCollectiveAllReduceInPlaceState<T, B>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project(project = ArrayCollectiveAllReduceInPlaceStateProj)]
@@ -298,6 +314,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveAllReduceInPlaceHandle<T, B
         let task = match self.state {
             ArrayCollectiveAllReduceInPlaceState::CollectiveAllReduceInPlace(req) => req.spawn(),
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -320,6 +337,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveAllReduceInPlaceHandle<T, B
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveAllReduceInPlaceState::CollectiveAllReduceInPlace(req) => req.block(),
         }
@@ -330,11 +348,15 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayCollectiveAllReduceInPlace
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveAllReduceInPlaceStateProj::CollectiveAllReduceInPlace(req) => {
                 req.poll(cx)
             }
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -344,6 +366,7 @@ pub struct ArrayCollectiveReduceHandle<T: Dist> {
     #[pin]
     pub(crate) state: ArrayCollectiveReduceState<T>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project]
@@ -409,6 +432,7 @@ impl<T: Dist> ArrayCollectiveReduceHandle<T> {
             ArrayCollectiveReduceState::CollectiveReduce(req) => req.spawn(),
             ArrayCollectiveReduceState::CollectiveReduceManual(req) => req.spawn(),
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -429,6 +453,7 @@ impl<T: Dist> ArrayCollectiveReduceHandle<T> {
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveReduceState::CollectiveReduce(req) => req.block(),
             ArrayCollectiveReduceState::CollectiveReduceManual(req) => req.block(),
@@ -440,10 +465,14 @@ impl<T: Dist> Future for ArrayCollectiveReduceHandle<T> {
     type Output = Option<Vec<T>>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveReduceStateProj::CollectiveReduce(req) => req.poll(cx),
             ArrayCollectiveReduceStateProj::CollectiveReduceManual(req) => req.poll(cx),
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -453,6 +482,7 @@ pub struct ArrayCollectiveReduceIntoBufferHandle<T: Dist, B: AsLamellarBuffer<T>
     #[pin]
     pub(crate) state: ArrayCollectiveReduceIntoBufferState<T, B>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project]
@@ -522,6 +552,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveReduceIntoBufferHandle<T, B
                 req.spawn()
             }
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -544,6 +575,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveReduceIntoBufferHandle<T, B
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBuffer(req) => req.block(),
             ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBufferManual(req) => {
@@ -557,14 +589,18 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayCollectiveReduceIntoBuffer
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveReduceIntoBufferStateProj::CollectiveReduceIntoBuffer(req) => {
                 req.poll(cx)
             }
             ArrayCollectiveReduceIntoBufferStateProj::CollectiveReduceIntoBufferManual(req) => {
                 req.poll(cx)
             }
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 

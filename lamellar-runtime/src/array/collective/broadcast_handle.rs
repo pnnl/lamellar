@@ -7,6 +7,7 @@ use std::{
 
 use pin_project::pin_project;
 
+use crate::array::collective::CollectiveLockKeepalive;
 use crate::{
     AsLamellarBuffer, Dist, LamellarTask,
     active_messaging::AMCounters,
@@ -26,6 +27,7 @@ pub struct ArrayCollectiveAllToAllHandle<T: Dist> {
     #[pin]
     pub(crate) state: ArrayCollectiveAllToAllState<T>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[must_use = " CollectiveAllToAllManualOpHandle: 'new' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]
@@ -87,6 +89,7 @@ impl<T: Dist> ArrayCollectiveAllToAllHandle<T> {
             ArrayCollectiveAllToAllState::CollectiveAllToAll(req) => req.spawn(),
             ArrayCollectiveAllToAllState::CollectiveAllToAllManual(req) => req.spawn(),
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -107,6 +110,7 @@ impl<T: Dist> ArrayCollectiveAllToAllHandle<T> {
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveAllToAllState::CollectiveAllToAll(req) => req.block(),
             ArrayCollectiveAllToAllState::CollectiveAllToAllManual(req) => req.block(),
@@ -118,10 +122,14 @@ impl<T: Dist> Future for ArrayCollectiveAllToAllHandle<T> {
     type Output = Vec<T>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveAllToAllStateProj::CollectiveAllToAll(req) => req.poll(cx),
             ArrayCollectiveAllToAllStateProj::CollectiveAllToAllManual(req) => req.poll(cx),
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -131,6 +139,7 @@ pub struct ArrayCollectiveAllToAllIntoBufferHandle<T: Dist, B: AsLamellarBuffer<
     #[pin]
     pub(crate) state: ArrayCollectiveAllToAllIntoBufferState<T, B>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project]
@@ -197,6 +206,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveAllToAllIntoBufferHandle<T,
                 req.spawn()
             }
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -219,6 +229,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveAllToAllIntoBufferHandle<T,
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveAllToAllIntoBufferState::CollectiveAllToAllIntoBuffer(req) => {
                 req.block()
@@ -234,14 +245,18 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayCollectiveAllToAllIntoBuff
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveAllToAllIntoBufferStateProj::CollectiveAllToAllIntoBuffer(req) => {
                 req.poll(cx)
             }
             ArrayCollectiveAllToAllIntoBufferStateProj::CollectiveAllToAllIntoBufferManual(req) => {
                 req.poll(cx)
             }
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -251,6 +266,7 @@ pub struct ArrayCollectiveBroadcastHandle<T: Dist> {
     #[pin]
     pub(crate) state: ArrayCollectiveBroadcastState<T>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[must_use = " CollectiveBroadcastManualOpHandle: 'new' handles do nothing unless polled or awaited, or 'spawn()' or 'block()' are called"]
@@ -312,6 +328,7 @@ impl<T: Dist> ArrayCollectiveBroadcastHandle<T> {
             ArrayCollectiveBroadcastState::CollectiveBroadcast(req) => req.spawn(),
             ArrayCollectiveBroadcastState::CollectiveBroadcastManual(req) => req.spawn(),
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -334,6 +351,7 @@ impl<T: Dist> ArrayCollectiveBroadcastHandle<T> {
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveBroadcastState::CollectiveBroadcast(req) => req.block(),
             ArrayCollectiveBroadcastState::CollectiveBroadcastManual(req) => req.block(),
@@ -345,10 +363,14 @@ impl<T: Dist> Future for ArrayCollectiveBroadcastHandle<T> {
     type Output = Option<Vec<T>>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveBroadcastStateProj::CollectiveBroadcast(req) => req.poll(cx),
             ArrayCollectiveBroadcastStateProj::CollectiveBroadcastManual(req) => req.poll(cx),
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -385,6 +407,7 @@ pub struct ArrayCollectiveBroadcastIntoBufferHandle<T: Dist, B: AsLamellarBuffer
     #[pin]
     pub(crate) state: ArrayCollectiveBroadcastIntoBufferState<T, B>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project(project = ArrayCollectiveBroadcastIntoBufferStateProj)]
@@ -424,6 +447,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveBroadcastIntoBufferHandle<T
                 req.spawn()
             }
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -446,6 +470,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveBroadcastIntoBufferHandle<T
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveBroadcastIntoBufferState::CollectiveBroadcastIntoBuffer(req) => {
                 req.block()
@@ -461,14 +486,18 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayCollectiveBroadcastIntoBuf
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveBroadcastIntoBufferStateProj::CollectiveBroadcastIntoBuffer(req) => {
                 req.poll(cx)
             }
             ArrayCollectiveBroadcastIntoBufferStateProj::CollectiveBroadcastIntoBufferManual(
                 req,
             ) => req.poll(cx),
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -532,6 +561,7 @@ pub struct ArrayCollectiveScatterHandle<T: Dist> {
     #[pin]
     pub(crate) state: ArrayCollectiveScatterState<T>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project(project = ArrayCollectiveScatterStateProj)]
@@ -565,6 +595,7 @@ impl<T: Dist> ArrayCollectiveScatterHandle<T> {
             ArrayCollectiveScatterState::CollectiveScatter(req) => req.spawn(),
             ArrayCollectiveScatterState::CollectiveScatterManual(req) => req.spawn(),
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -585,6 +616,7 @@ impl<T: Dist> ArrayCollectiveScatterHandle<T> {
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveScatterState::CollectiveScatter(req) => req.block(),
             ArrayCollectiveScatterState::CollectiveScatterManual(req) => req.block(),
@@ -596,10 +628,14 @@ impl<T: Dist> Future for ArrayCollectiveScatterHandle<T> {
     type Output = Vec<T>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveScatterStateProj::CollectiveScatter(req) => req.poll(cx),
             ArrayCollectiveScatterStateProj::CollectiveScatterManual(req) => req.poll(cx),
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -609,6 +645,7 @@ pub struct ArrayCollectiveScatterIntoBufferHandle<T: Dist, B: AsLamellarBuffer<T
     #[pin]
     pub(crate) state: ArrayCollectiveScatterIntoBufferState<T, B>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project(project = ArrayCollectiveScatterIntoBufferStateProj)]
@@ -646,6 +683,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveScatterIntoBufferHandle<T, 
                 req.spawn()
             }
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -668,6 +706,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveScatterIntoBufferHandle<T, 
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveScatterIntoBufferState::CollectiveScatterIntoBuffer(req) => req.block(),
             ArrayCollectiveScatterIntoBufferState::CollectiveScatterIntoBufferManual(req) => {
@@ -681,13 +720,17 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayCollectiveScatterIntoBuffe
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveScatterIntoBufferStateProj::CollectiveScatterIntoBuffer(req) => {
                 req.poll(cx)
             }
             ArrayCollectiveScatterIntoBufferStateProj::CollectiveScatterIntoBufferManual(req) => {
                 req.poll(cx)
             }
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }

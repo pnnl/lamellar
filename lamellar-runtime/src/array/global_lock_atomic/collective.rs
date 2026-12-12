@@ -58,7 +58,31 @@ use crate::{
 };
 use tracing::debug;
 
+use crate::array::collective::{CollectiveLockKeepalive, HoldsCollectiveLock};
+
+impl<T: Dist> GlobalLockCollectiveMutLocalData<T> {
+    // A shared clone of this guard's lock, for a handle that must keep the lock held until it completes.
+    fn lock_keepalive(&self) -> CollectiveLockKeepalive {
+        let mem_region = &self.array.array.inner.data.mem_region;
+        CollectiveLockKeepalive::new(
+            self._lock_guard.clone(),
+            mem_region.scheduler.clone(),
+            mem_region.counters.clone(),
+        )
+    }
+
+    // Attaches this guard's lock to a handle returned by the underlying `UnsafeArray` collective.
+    fn keep_lock<H: HoldsCollectiveLock>(&self, mut handle: H) -> H {
+        handle.set_lock_keepalive(self.lock_keepalive());
+        handle
+    }
+}
+
 impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -103,11 +127,16 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.sum_all(index, len) }
+            self.keep_lock(unsafe { self.array.array.sum_all(index, len) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -152,14 +181,19 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.prod_all(index, len) }
+            self.keep_lock(unsafe { self.array.array.prod_all(index, len) })
         }
     }
 }
 
 impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -204,11 +238,16 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.max_all(index, len) }
+            self.keep_lock(unsafe { self.array.array.max_all(index, len) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -253,14 +292,19 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.min_all(index, len) }
+            self.keep_lock(unsafe { self.array.array.min_all(index, len) })
         }
     }
 }
 
 impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -307,12 +351,17 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
             debug!(target: "collective", " bit and all native");
-            unsafe { self.array.array.bit_and_all(index, len) }
+            self.keep_lock(unsafe { self.array.array.bit_and_all(index, len) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -357,11 +406,16 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_or_all(index, len) }
+            self.keep_lock(unsafe { self.array.array.bit_or_all(index, len) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -406,14 +460,19 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_xor_all(index, len) }
+            self.keep_lock(unsafe { self.array.array.bit_xor_all(index, len) })
         }
     }
 }
 
 impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -466,11 +525,16 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.sum_all_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.sum_all_into_buffer(index, len, buffer) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -523,14 +587,19 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.prod_all_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.prod_all_into_buffer(index, len, buffer) })
         }
     }
 }
 
 impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -583,11 +652,16 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.max_all_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.max_all_into_buffer(index, len, buffer) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -640,14 +714,19 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.min_all_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.min_all_into_buffer(index, len, buffer) })
         }
     }
 }
 
 impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -700,11 +779,16 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_and_all_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.bit_and_all_into_buffer(index, len, buffer) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -757,11 +841,16 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_or_all_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.bit_or_all_into_buffer(index, len, buffer) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -814,14 +903,19 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_xor_all_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.bit_xor_all_into_buffer(index, len, buffer) })
         }
     }
 }
 
 impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -836,8 +930,12 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        unsafe { self.array.array.sum_all_in_place(src_and_dst) }
+        self.keep_lock(unsafe { self.array.array.sum_all_in_place(src_and_dst) })
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -852,8 +950,12 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        unsafe { self.array.array.max_all_in_place(src_and_dst) }
+        self.keep_lock(unsafe { self.array.array.max_all_in_place(src_and_dst) })
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -868,8 +970,12 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        unsafe { self.array.array.min_all_in_place(src_and_dst) }
+        self.keep_lock(unsafe { self.array.array.min_all_in_place(src_and_dst) })
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -884,8 +990,12 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        unsafe { self.array.array.prod_all_in_place(src_and_dst) }
+        self.keep_lock(unsafe { self.array.array.prod_all_in_place(src_and_dst) })
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -900,8 +1010,12 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        unsafe { self.array.array.bit_and_all_in_place(src_and_dst) }
+        self.keep_lock(unsafe { self.array.array.bit_and_all_in_place(src_and_dst) })
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -916,8 +1030,12 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        unsafe { self.array.array.bit_or_all_in_place(src_and_dst) }
+        self.keep_lock(unsafe { self.array.array.bit_or_all_in_place(src_and_dst) })
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -932,11 +1050,15 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        unsafe { self.array.array.bit_xor_all_in_place(src_and_dst) }
+        self.keep_lock(unsafe { self.array.array.bit_xor_all_in_place(src_and_dst) })
     }
 }
 
 impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -982,11 +1104,16 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.sum_at_pe(index, len, pe) }
+            self.keep_lock(unsafe { self.array.array.sum_at_pe(index, len, pe) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1037,14 +1164,19 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.prod_at_pe(index, len, pe) }
+            self.keep_lock(unsafe { self.array.array.prod_at_pe(index, len, pe) })
         }
     }
 }
 
 impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1090,11 +1222,16 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.max_at_pe(index, len, pe) }
+            self.keep_lock(unsafe { self.array.array.max_at_pe(index, len, pe) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1140,14 +1277,19 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.min_at_pe(index, len, pe) }
+            self.keep_lock(unsafe { self.array.array.min_at_pe(index, len, pe) })
         }
     }
 }
 
 impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1198,11 +1340,16 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_and_at_pe(index, len, pe) }
+            self.keep_lock(unsafe { self.array.array.bit_and_at_pe(index, len, pe) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1253,11 +1400,16 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_or_at_pe(index, len, pe) }
+            self.keep_lock(unsafe { self.array.array.bit_or_at_pe(index, len, pe) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1308,14 +1460,19 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_xor_at_pe(index, len, pe) }
+            self.keep_lock(unsafe { self.array.array.bit_xor_at_pe(index, len, pe) })
         }
     }
 }
 
 impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1368,11 +1525,16 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.sum_at_pe_into_buffer(index, len, target) }
+            self.keep_lock(unsafe { self.array.array.sum_at_pe_into_buffer(index, len, target) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1425,14 +1587,19 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.prod_at_pe_into_buffer(index, len, target) }
+            self.keep_lock(unsafe { self.array.array.prod_at_pe_into_buffer(index, len, target) })
         }
     }
 }
 
 impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1485,11 +1652,16 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.max_at_pe_into_buffer(index, len, target) }
+            self.keep_lock(unsafe { self.array.array.max_at_pe_into_buffer(index, len, target) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1542,14 +1714,19 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.min_at_pe_into_buffer(index, len, target) }
+            self.keep_lock(unsafe { self.array.array.min_at_pe_into_buffer(index, len, target) })
         }
     }
 }
 
 impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1602,15 +1779,20 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe {
+            self.keep_lock(unsafe {
                 self.array
                     .array
                     .bit_and_at_pe_into_buffer(index, len, target)
-            }
+            })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1663,15 +1845,20 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe {
+            self.keep_lock(unsafe {
                 self.array
                     .array
                     .bit_or_at_pe_into_buffer(index, len, target)
-            }
+            })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1724,13 +1911,14 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe {
+            self.keep_lock(unsafe {
                 self.array
                     .array
                     .bit_xor_at_pe_into_buffer(index, len, target)
-            }
+            })
         }
     }
 }
@@ -1795,6 +1983,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
 // }
 
 impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1838,12 +2030,17 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.gather_all(index, len) }
+            self.keep_lock(unsafe { self.array.array.gather_all(index, len) })
         }
     }
 
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1895,14 +2092,19 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.gather_all_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.gather_all_into_buffer(index, len, buffer) })
         }
     }
 }
 
 impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1952,12 +2154,17 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.gather_at_pe(index, len, pe) }
+            self.keep_lock(unsafe { self.array.array.gather_at_pe(index, len, pe) })
         }
     }
 
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2009,18 +2216,23 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe {
+            self.keep_lock(unsafe {
                 self.array
                     .array
                     .gather_at_pe_into_buffer(index, len, target)
-            }
+            })
         }
     }
 }
 
 impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2064,12 +2276,17 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.alltoall(index, len) }
+            self.keep_lock(unsafe { self.array.array.alltoall(index, len) })
         }
     }
 
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2121,14 +2338,19 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.alltoall_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.alltoall_into_buffer(index, len, buffer) })
         }
     }
 }
 
 impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2178,6 +2400,7 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             },
             BroadcastInput::NotRoot(root) => ArrayCollectiveBroadcastHandle {
                 array: self.array.array.as_lamellar_byte_array(),
@@ -2197,10 +2420,15 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             },
         }
     }
 
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2249,14 +2477,19 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.broadcast_from_pe_into_buffer(target, len) }
+            self.keep_lock(unsafe { self.array.array.broadcast_from_pe_into_buffer(target, len) })
         }
     }
 }
 
 impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2307,6 +2540,7 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                         },
                     ),
                     spawned: false,
+                    lock_keepalive: Some(self.lock_keepalive()),
                 },
                 ScatterInput::NotRoot(root) => ArrayCollectiveScatterHandle {
                     array: self.array.array.as_lamellar_byte_array(),
@@ -2326,13 +2560,18 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                         },
                     ),
                     spawned: false,
+                    lock_keepalive: Some(self.lock_keepalive()),
                 },
             }
         } else {
-            unsafe { self.array.array.scatter_from_pe(src_or_root_pe, len) }
+            self.keep_lock(unsafe { self.array.array.scatter_from_pe(src_or_root_pe, len) })
         }
     }
 
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2387,6 +2626,7 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                         },
                     ),
                     spawned: false,
+                    lock_keepalive: Some(self.lock_keepalive()),
                 },
                 ScatterInput::NotRoot(root) => ArrayCollectiveScatterIntoBufferHandle {
                     array: self.array.array.as_lamellar_byte_array(),
@@ -2407,19 +2647,24 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                         },
                     ),
                     spawned: false,
+                    lock_keepalive: Some(self.lock_keepalive()),
                 },
             }
         } else {
-            unsafe {
+            self.keep_lock(unsafe {
                 self.array
                     .array
                     .scatter_from_pe_into_buffer(buf, src_or_root_pe, len)
-            }
+            })
         }
     }
 }
 
 impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2464,11 +2709,16 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.sum_scatter(index, len) }
+            self.keep_lock(unsafe { self.array.array.sum_scatter(index, len) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2513,14 +2763,19 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.prod_scatter(index, len) }
+            self.keep_lock(unsafe { self.array.array.prod_scatter(index, len) })
         }
     }
 }
 
 impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2565,11 +2820,16 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.max_scatter(index, len) }
+            self.keep_lock(unsafe { self.array.array.max_scatter(index, len) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2614,14 +2874,19 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.min_scatter(index, len) }
+            self.keep_lock(unsafe { self.array.array.min_scatter(index, len) })
         }
     }
 }
 
 impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2670,11 +2935,16 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_and_scatter(index, len) }
+            self.keep_lock(unsafe { self.array.array.bit_and_scatter(index, len) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2723,11 +2993,16 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_or_scatter(index, len) }
+            self.keep_lock(unsafe { self.array.array.bit_or_scatter(index, len) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2776,14 +3051,19 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.bit_xor_scatter(index, len) }
+            self.keep_lock(unsafe { self.array.array.bit_xor_scatter(index, len) })
         }
     }
 }
 
 impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2825,11 +3105,16 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     counters: self.array.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.sum_scatter_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.sum_scatter_into_buffer(index, len, buffer) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2871,18 +3156,23 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     counters: self.array.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe {
+            self.keep_lock(unsafe {
                 self.array
                     .array
                     .prod_scatter_into_buffer(index, len, buffer)
-            }
+            })
         }
     }
 }
 
 impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2924,11 +3214,16 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     counters: self.array.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.max_scatter_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.max_scatter_into_buffer(index, len, buffer) })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -2970,14 +3265,19 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                     counters: self.array.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe { self.array.array.min_scatter_into_buffer(index, len, buffer) }
+            self.keep_lock(unsafe { self.array.array.min_scatter_into_buffer(index, len, buffer) })
         }
     }
 }
 
 impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -3019,15 +3319,20 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     counters: self.array.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe {
+            self.keep_lock(unsafe {
                 self.array
                     .array
                     .bit_and_scatter_into_buffer(index, len, buffer)
-            }
+            })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -3069,15 +3374,20 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     counters: self.array.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe {
+            self.keep_lock(unsafe {
                 self.array
                     .array
                     .bit_or_scatter_into_buffer(index, len, buffer)
-            }
+            })
         }
     }
+    /// # Lock
+    /// The collective write lock stays held until the returned handle completes (or is dropped without
+    /// being run), even if this guard is dropped first.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -3119,13 +3429,14 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                     counters: self.array.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
-            unsafe {
+            self.keep_lock(unsafe {
                 self.array
                     .array
                     .bit_xor_scatter_into_buffer(index, len, buffer)
-            }
+            })
         }
     }
 }

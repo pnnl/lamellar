@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::array::LamellarByteArray;
+use crate::array::collective::CollectiveLockKeepalive;
 use crate::lamellae::comm::collective::CollectiveReduceScatterOpHandle;
 use crate::warnings::RuntimeWarning;
 use crate::{
@@ -19,6 +20,7 @@ pub struct ArrayCollectiveReduceScatterHandle<T: Dist> {
     #[pin]
     pub(crate) state: ArrayCollectiveReduceScatterState<T>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project]
@@ -84,6 +86,7 @@ impl<T: Dist> ArrayCollectiveReduceScatterHandle<T> {
             ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req) => req.spawn(),
             ArrayCollectiveReduceScatterState::CollectiveReduceScatterManual(req) => req.spawn(),
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -104,6 +107,7 @@ impl<T: Dist> ArrayCollectiveReduceScatterHandle<T> {
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req) => req.block(),
             ArrayCollectiveReduceScatterState::CollectiveReduceScatterManual(req) => req.block(),
@@ -115,12 +119,16 @@ impl<T: Dist> Future for ArrayCollectiveReduceScatterHandle<T> {
     type Output = Vec<T>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveReduceScatterStateProj::CollectiveReduceScatter(req) => req.poll(cx),
             ArrayCollectiveReduceScatterStateProj::CollectiveReduceScatterManual(req) => {
                 req.poll(cx)
             }
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -130,6 +138,7 @@ pub struct ArrayCollectiveReduceScatterIntoBufferHandle<T: Dist, B: AsLamellarBu
     #[pin]
     pub(crate) state: ArrayCollectiveReduceScatterIntoBufferState<T, B>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project]
@@ -197,6 +206,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveReduceScatterIntoBufferHand
             ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBuffer(req) => req.spawn(),
             ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBufferManual(req) => req.spawn(),
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -219,6 +229,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveReduceScatterIntoBufferHand
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBuffer(req) => req.block(),
             ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBufferManual(req) => req.block(),
@@ -232,13 +243,17 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveReduceScatterIntoBufferStateProj::CollectiveReduceScatterIntoBuffer(req) => {
                 req.poll(cx)
             },
             ArrayCollectiveReduceScatterIntoBufferStateProj::CollectiveReduceScatterIntoBufferManual(req) => {
                 req.poll(cx)
             }
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }

@@ -7,6 +7,7 @@ use std::{
 
 use pin_project::pin_project;
 
+use crate::array::collective::CollectiveLockKeepalive;
 use crate::{
     AsLamellarBuffer, Dist, LamellarTask,
     active_messaging::AMCounters,
@@ -25,6 +26,7 @@ pub struct ArrayCollectiveAllGatherHandle<T: Dist> {
     #[pin]
     pub(crate) state: ArrayCollectiveAllGatherState<T>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project]
@@ -112,6 +114,7 @@ impl<T: Dist> ArrayCollectiveAllGatherHandle<T> {
             ArrayCollectiveAllGatherState::CollectiveAllGather(req) => req.spawn(),
             ArrayCollectiveAllGatherState::CollectiveAllGatherManual(req) => req.spawn(),
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -132,6 +135,7 @@ impl<T: Dist> ArrayCollectiveAllGatherHandle<T> {
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveAllGatherState::CollectiveAllGather(req) => req.block(),
             ArrayCollectiveAllGatherState::CollectiveAllGatherManual(req) => req.block(),
@@ -143,10 +147,14 @@ impl<T: Dist> Future for ArrayCollectiveAllGatherHandle<T> {
     type Output = Vec<T>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveAllGatherStateProj::CollectiveAllGather(req) => req.poll(cx),
             ArrayCollectiveAllGatherStateProj::CollectiveAllGatherManual(req) => req.poll(cx),
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -156,6 +164,7 @@ pub struct ArrayCollectiveAllGatherIntoBufferHandle<T: Dist, B: AsLamellarBuffer
     #[pin]
     pub(crate) state: ArrayCollectiveAllGatherIntoBufferState<T, B>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project(project = ArrayCollectiveAllGatherIntoBufferStateProj)]
@@ -200,6 +209,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveAllGatherIntoBufferHandle<T
                 req.spawn()
             }
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -222,6 +232,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveAllGatherIntoBufferHandle<T
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveAllGatherIntoBufferState::CollectiveAllGatherIntoBuffer(req) => {
                 req.block()
@@ -237,14 +248,18 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayCollectiveAllGatherIntoBuf
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveAllGatherIntoBufferStateProj::CollectiveAllGatherIntoBuffer(req) => {
                 req.poll(cx)
             }
             ArrayCollectiveAllGatherIntoBufferStateProj::CollectiveAllGatherIntoBufferManual(
                 req,
             ) => req.poll(cx),
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -308,6 +323,7 @@ pub struct ArrayCollectiveGatherHandle<T: Dist> {
     #[pin]
     pub(crate) state: ArrayCollectiveGatherState<T>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project(project = ArrayCollectiveGatherStateProj)]
@@ -346,6 +362,7 @@ impl<T: Dist> ArrayCollectiveGatherHandle<T> {
             ArrayCollectiveGatherState::CollectiveGather(req) => req.spawn(),
             ArrayCollectiveGatherState::CollectiveGatherManual(req) => req.spawn(),
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -366,6 +383,7 @@ impl<T: Dist> ArrayCollectiveGatherHandle<T> {
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveGatherState::CollectiveGather(req) => req.block(),
             ArrayCollectiveGatherState::CollectiveGatherManual(req) => req.block(),
@@ -377,10 +395,14 @@ impl<T: Dist> Future for ArrayCollectiveGatherHandle<T> {
     type Output = Option<Vec<T>>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveGatherStateProj::CollectiveGather(req) => req.poll(cx),
             ArrayCollectiveGatherStateProj::CollectiveGatherManual(req) => req.poll(cx),
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }
 
@@ -390,6 +412,7 @@ pub struct ArrayCollectiveGatherIntoBufferHandle<T: Dist, B: AsLamellarBuffer<T>
     #[pin]
     pub(crate) state: ArrayCollectiveGatherIntoBufferState<T, B>,
     pub(crate) spawned: bool,
+    pub(crate) lock_keepalive: Option<CollectiveLockKeepalive>,
 }
 
 #[pin_project(project = ArrayCollectiveGatherIntoBufferStateProj)]
@@ -432,6 +455,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveGatherIntoBufferHandle<T, B
                 req.spawn()
             }
         };
+        let task = CollectiveLockKeepalive::hold_until(self.lock_keepalive.take(), task);
         self.spawned = true;
         task
     }
@@ -454,6 +478,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveGatherIntoBufferHandle<T, B
         )
         .print();
         self.spawned = true;
+        let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveGatherIntoBufferState::CollectiveGatherIntoBuffer(req) => req.block(),
             ArrayCollectiveGatherIntoBufferState::CollectiveGatherIntoBufferManual(req) => {
@@ -467,13 +492,17 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayCollectiveGatherIntoBuffer
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
-        match this.state.project() {
+        let res = match this.state.project() {
             ArrayCollectiveGatherIntoBufferStateProj::CollectiveGatherIntoBuffer(req) => {
                 req.poll(cx)
             }
             ArrayCollectiveGatherIntoBufferStateProj::CollectiveGatherIntoBufferManual(req) => {
                 req.poll(cx)
             }
+        };
+        if res.is_ready() {
+            this.lock_keepalive.take();
         }
+        res
     }
 }

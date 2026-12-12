@@ -28,6 +28,7 @@ use crate::{Darc, array::*};
 use pin_project::pin_project;
 
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 /// A safe abstraction of a distributed array, providing read/write access protected by a single global lock.
@@ -130,12 +131,18 @@ impl<T: Dist> DerefMut for GlobalLockMutLocalData<T> {
 /// (allowing for the safe deref into `&mut [T]`), preventing any other local or remote access.
 ///
 /// When each PE drops its instance, the lock is release.
+///
+/// The collective operations on this guard (`sum_all`, `broadcast`, `scatter`, ...) keep the lock held until the
+/// handle they return completes, even if this guard is dropped before then: the lock is released only once the guard
+/// and every collective issued through it on this PE are done (or the handle is dropped without being run).
 #[derive(Debug)]
 pub struct GlobalLockCollectiveMutLocalData<T: Dist> {
     pub(crate) array: GlobalLockArray<T>,
     start_index: usize,
     end_index: usize,
-    _lock_guard: GlobalRwDarcCollectiveWriteGuard<()>,
+    // Shared with the collective handles created through this guard (`CollectiveLockKeepalive`), so the lock outlives
+    // the guard binding while one of them is pending.
+    _lock_guard: Arc<GlobalRwDarcCollectiveWriteGuard<()>>,
 }
 
 // impl<T: Dist> Drop for GlobalLockCollectiveMutLocalData<T>{

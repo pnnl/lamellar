@@ -116,6 +116,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -177,6 +178,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -240,6 +242,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -301,6 +304,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -368,6 +372,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -433,6 +438,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -494,6 +500,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -566,6 +573,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -636,6 +644,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -708,6 +717,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -778,6 +788,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -850,6 +861,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -920,6 +932,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -990,6 +1003,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1099,6 +1113,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1167,6 +1182,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1237,6 +1253,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1305,6 +1322,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1375,6 +1393,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1443,6 +1462,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1511,6 +1531,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1584,6 +1605,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1655,6 +1677,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1728,6 +1751,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1799,6 +1823,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1872,6 +1897,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1943,6 +1969,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2014,6 +2041,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2155,6 +2183,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2224,6 +2253,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2293,6 +2323,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2362,6 +2393,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2425,6 +2457,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2494,6 +2527,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2563,6 +2597,7 @@ macro_rules! atomic_array_collectives {
                                 },
                             ),
                             spawned: false,
+                            lock_keepalive: None,
                         },
                         BroadcastInput::NotRoot(root) => ArrayCollectiveBroadcastHandle {
                             array: self.array.as_lamellar_byte_array(),
@@ -2582,6 +2617,7 @@ macro_rules! atomic_array_collectives {
                                 },
                             ),
                             spawned: false,
+                            lock_keepalive: None,
                         },
                     }
                 } else {
@@ -2650,6 +2686,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2719,6 +2756,7 @@ macro_rules! atomic_array_collectives {
                                 },
                             ),
                             spawned: false,
+                            lock_keepalive: None,
                         },
                         ScatterInput::NotRoot(root) => ArrayCollectiveScatterHandle {
                             array: self.array.as_lamellar_byte_array(),
@@ -2738,6 +2776,7 @@ macro_rules! atomic_array_collectives {
                                 },
                             ),
                             spawned: false,
+                            lock_keepalive: None,
                         },
                     }
                 } else {
@@ -2812,6 +2851,7 @@ macro_rules! atomic_array_collectives {
                                 },
                             ),
                             spawned: false,
+                            lock_keepalive: None,
                         },
                         ScatterInput::NotRoot(root) => ArrayCollectiveScatterIntoBufferHandle {
                             array: self.array.as_lamellar_byte_array(),
@@ -2832,6 +2872,7 @@ macro_rules! atomic_array_collectives {
                                 },
                             ),
                             spawned: false,
+                            lock_keepalive: None,
                         },
                     }
                 } else {
@@ -2904,6 +2945,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2970,6 +3012,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3038,6 +3081,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3104,6 +3148,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3172,6 +3217,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3238,6 +3284,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3304,6 +3351,7 @@ macro_rules! atomic_array_collectives {
                             },
                         ),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3365,6 +3413,7 @@ macro_rules! atomic_array_collectives {
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3424,6 +3473,7 @@ macro_rules! atomic_array_collectives {
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3485,6 +3535,7 @@ macro_rules! atomic_array_collectives {
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3544,6 +3595,7 @@ macro_rules! atomic_array_collectives {
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3605,6 +3657,7 @@ macro_rules! atomic_array_collectives {
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3664,6 +3717,7 @@ macro_rules! atomic_array_collectives {
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3723,6 +3777,7 @@ macro_rules! atomic_array_collectives {
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
                         spawned: false,
+                        lock_keepalive: None,
                     }
                 } else {
                     // SAFETY: this method is itself an `unsafe fn` with the documented contract of the

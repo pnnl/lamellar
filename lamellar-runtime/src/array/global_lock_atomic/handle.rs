@@ -1,4 +1,5 @@
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use crate::darc::handle::{
@@ -601,7 +602,7 @@ impl<T: Dist> Future for GlobalLockCollectiveMutLocalDataHandle<T> {
                 start_index: *this.start_index,
                 end_index: *this.end_index,
                 // lock: self.lock.clone(),
-                _lock_guard: val,
+                _lock_guard: Arc::new(val),
             }),
             Poll::Pending => Poll::Pending,
         }

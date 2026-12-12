@@ -105,6 +105,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -160,6 +161,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -217,6 +219,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -272,6 +275,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -333,6 +337,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -392,6 +397,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -447,6 +453,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -513,6 +520,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -577,6 +585,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -643,6 +652,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -707,6 +717,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -773,6 +784,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -837,6 +849,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -901,6 +914,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1207,6 +1221,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1269,6 +1284,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1333,6 +1349,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1395,6 +1412,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1459,6 +1477,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1521,6 +1540,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1583,6 +1603,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1650,6 +1671,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1715,6 +1737,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1782,6 +1805,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1847,6 +1871,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1914,6 +1939,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -1979,6 +2005,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2044,6 +2071,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2179,6 +2207,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2242,6 +2271,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2305,6 +2335,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2368,6 +2399,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2425,6 +2457,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2488,6 +2521,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2551,6 +2585,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                         },
                     ),
                     spawned: false,
+                    lock_keepalive: None,
                 },
                 BroadcastInput::NotRoot(root) => ArrayCollectiveBroadcastHandle {
                     array: self.array.as_lamellar_byte_array(),
@@ -2570,6 +2605,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                         },
                     ),
                     spawned: false,
+                    lock_keepalive: None,
                 },
             }
         } else {
@@ -2632,6 +2668,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2695,6 +2732,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                         },
                     ),
                     spawned: false,
+                    lock_keepalive: None,
                 },
                 ScatterInput::NotRoot(root) => ArrayCollectiveScatterHandle {
                     array: self.array.as_lamellar_byte_array(),
@@ -2714,6 +2752,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                         },
                     ),
                     spawned: false,
+                    lock_keepalive: None,
                 },
             }
         } else {
@@ -2782,6 +2821,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                         },
                     ),
                     spawned: false,
+                    lock_keepalive: None,
                 },
                 ScatterInput::NotRoot(root) => ArrayCollectiveScatterIntoBufferHandle {
                     array: self.array.as_lamellar_byte_array(),
@@ -2802,6 +2842,7 @@ impl<T: Dist + Default> NetworkAtomicArray<T> {
                         },
                     ),
                     spawned: false,
+                    lock_keepalive: None,
                 },
             }
         } else {
@@ -2868,6 +2909,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2928,6 +2970,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -2990,6 +3033,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3050,6 +3094,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3112,6 +3157,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3172,6 +3218,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3232,6 +3279,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     },
                 ),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3287,6 +3335,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     counters: self.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3340,6 +3389,7 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
                     counters: self.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3395,6 +3445,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     counters: self.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3448,6 +3499,7 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
                     counters: self.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3503,6 +3555,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     counters: self.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3556,6 +3609,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     counters: self.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the
@@ -3609,6 +3663,7 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
                     counters: self.array.inner.data.mem_region.counters.clone(),
                 }),
                 spawned: false,
+                lock_keepalive: None,
             }
         } else {
             // SAFETY: this method is itself an `unsafe fn` with the documented contract of the

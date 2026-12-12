@@ -64,6 +64,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceState::CollectiveAllReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -98,6 +99,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceState::CollectiveAllReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -132,6 +134,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceState::CollectiveAllReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -166,6 +169,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceState::CollectiveAllReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -204,6 +208,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceState::CollectiveAllReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -242,6 +247,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceState::CollectiveAllReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -276,6 +282,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceState::CollectiveAllReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -320,6 +327,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -362,6 +370,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -404,6 +413,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -446,6 +456,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -488,6 +499,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -530,6 +542,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -572,6 +585,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -613,6 +627,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceInPlaceState::CollectiveAllReduceInPlace(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -652,6 +667,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceInPlaceState::CollectiveAllReduceInPlace(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -691,6 +707,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceInPlaceState::CollectiveAllReduceInPlace(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -730,6 +747,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceInPlaceState::CollectiveAllReduceInPlace(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -769,6 +787,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceInPlaceState::CollectiveAllReduceInPlace(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -808,6 +827,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceInPlaceState::CollectiveAllReduceInPlace(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -847,6 +867,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllReduceInPlaceState::CollectiveAllReduceInPlace(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -889,6 +910,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceState::CollectiveReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -929,6 +951,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceState::CollectiveReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -969,6 +992,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceState::CollectiveReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -1009,6 +1033,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceState::CollectiveReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -1049,6 +1074,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceState::CollectiveReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -1089,6 +1115,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceState::CollectiveReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -1129,6 +1156,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceState::CollectiveReduce(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1174,6 +1202,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -1217,6 +1246,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -1260,6 +1290,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -1303,6 +1334,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -1346,6 +1378,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -1389,6 +1422,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -1432,6 +1466,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1573,6 +1608,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllGatherState::CollectiveAllGather(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1617,6 +1653,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllGatherIntoBufferState::CollectiveAllGatherIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1657,6 +1694,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveGatherState::CollectiveGather(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1699,6 +1737,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveGatherIntoBufferState::CollectiveGatherIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1734,6 +1773,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllToAllState::CollectiveAllToAll(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1778,6 +1818,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveAllToAllIntoBufferState::CollectiveAllToAllIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1816,6 +1857,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveBroadcastState::CollectiveBroadcast(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1857,6 +1899,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveBroadcastIntoBufferState::CollectiveBroadcastIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1895,6 +1938,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveScatterState::CollectiveScatter(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1940,6 +1984,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveScatterIntoBufferState::CollectiveScatterIntoBuffer(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -1981,6 +2026,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2020,6 +2066,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2059,6 +2106,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2098,6 +2146,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2137,6 +2186,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2176,6 +2226,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2215,6 +2266,7 @@ impl<T: Dist> UnsafeArray<T> {
             array: self.as_lamellar_byte_array(),
             state: ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
@@ -2261,6 +2313,7 @@ impl<T: Dist> UnsafeArray<T> {
                 req,
             ),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2305,6 +2358,7 @@ impl<T: Dist> UnsafeArray<T> {
                 req,
             ),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2349,6 +2403,7 @@ impl<T: Dist> UnsafeArray<T> {
                 req,
             ),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2393,6 +2448,7 @@ impl<T: Dist> UnsafeArray<T> {
                 req,
             ),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2440,6 +2496,7 @@ impl<T: Dist> UnsafeArray<T> {
                 req,
             ),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2487,6 +2544,7 @@ impl<T: Dist> UnsafeArray<T> {
                 req,
             ),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 
@@ -2534,6 +2592,7 @@ impl<T: Dist> UnsafeArray<T> {
                 req,
             ),
             spawned: false,
+            lock_keepalive: None,
         }
     }
 }
