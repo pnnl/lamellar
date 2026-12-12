@@ -5218,15 +5218,17 @@ impl<T: Remote> SharedMemoryRegion<T> {
             return;
         }
         debug_assert!(index + len <= self.sub_region_size);
-        // SAFETY: the caller supplies a valid stable source for this blocking call, valid pe/window bounds and
-        // synchronized aliases. The raw descriptor borrows rather than owns that source; the parent offset and
-        // existing .block() local source-consumption contract are unchanged, without promising remote visibility.
+        // SAFETY: the caller guarantees `src` is valid for reads of `len` elements; it stays valid and unmodified
+        // until the transfer below has consumed it, because `.block()` returns only after that (this fn's contract
+        // lets the caller reuse `src` on return).
+        let input = unsafe { MemregionRdmaInputInner::unregistered_raw(src, len) };
+        // SAFETY: the caller guarantees `pe` is a valid PE and `index + len` lies within this sub-region, so
+        // `sub_region_offset + index` stays within the parent allocation; mutual exclusion with other accesses to
+        // the destination window is the caller's obligation (see # Safety). Only local source consumption is
+        // awaited, remote visibility is left to `wait_all`, as documented.
         unsafe {
-            self.mr.put_buffer(
-                pe,
-                self.sub_region_offset + index,
-                MemregionRdmaInputInner::unregistered_raw(src, len),
-            )
+            self.mr
+                .put_buffer(pe, self.sub_region_offset + index, input)
         }
         .block();
     }
@@ -5244,15 +5246,15 @@ impl<T: Remote> SharedMemoryRegion<T> {
             return;
         }
         debug_assert!(index + len <= self.sub_region_size);
-        // SAFETY: the caller supplies valid pe/window bounds, excludes conflicting access and keeps src mapped,
-        // initialized and unmodified until explicitly arranged completion. Neither the borrowed raw descriptor
-        // nor this unmanaged delegation establishes ownership or a new completion guarantee.
+        // SAFETY: the caller guarantees `src` is valid for reads of `len` elements and stays valid and unmodified
+        // until `wait_all` (or another fence on this PE) has completed, which outlasts the unmanaged transfer.
+        let input = unsafe { MemregionRdmaInputInner::unregistered_raw(src, len) };
+        // SAFETY: the caller guarantees `pe` is a valid PE and `index + len` lies within this sub-region, so
+        // `sub_region_offset + index` stays within the parent allocation, and excludes conflicting access to the
+        // destination window. No handle tracks the transfer; completion is the caller's `wait_all`.
         unsafe {
-            self.mr.put_buffer_unmanaged(
-                pe,
-                self.sub_region_offset + index,
-                MemregionRdmaInputInner::unregistered_raw(src, len),
-            )
+            self.mr
+                .put_buffer_unmanaged(pe, self.sub_region_offset + index, input)
         };
     }
 
