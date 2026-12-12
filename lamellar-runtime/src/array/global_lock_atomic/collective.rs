@@ -130,6 +130,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::sum_all`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.sum_all(index, len) })
         }
     }
@@ -184,6 +188,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::prod_all`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.prod_all(index, len) })
         }
     }
@@ -241,6 +249,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::max_all`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.max_all(index, len) })
         }
     }
@@ -295,6 +307,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::min_all`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.min_all(index, len) })
         }
     }
@@ -355,6 +371,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
             }
         } else {
             debug!(target: "collective", " bit and all native");
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_and_all`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_and_all(index, len) })
         }
     }
@@ -409,6 +429,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_or_all`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_or_all(index, len) })
         }
     }
@@ -463,6 +487,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_xor_all`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_xor_all(index, len) })
         }
     }
@@ -528,6 +556,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::sum_all_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.sum_all_into_buffer(index, len, buffer) })
         }
     }
@@ -590,6 +622,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::prod_all_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.prod_all_into_buffer(index, len, buffer) })
         }
     }
@@ -655,6 +691,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::max_all_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.max_all_into_buffer(index, len, buffer) })
         }
     }
@@ -717,6 +757,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::min_all_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.min_all_into_buffer(index, len, buffer) })
         }
     }
@@ -782,6 +826,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_and_all_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_and_all_into_buffer(index, len, buffer) })
         }
     }
@@ -844,6 +892,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_or_all_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_or_all_into_buffer(index, len, buffer) })
         }
     }
@@ -906,6 +958,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_xor_all_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_xor_all_into_buffer(index, len, buffer) })
         }
     }
@@ -930,6 +986,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
+        // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+        // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::sum_all_in_place`
+        // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+        // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
         self.keep_lock(unsafe { self.array.array.sum_all_in_place(src_and_dst) })
     }
     /// # Lock
@@ -950,6 +1010,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
+        // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+        // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::max_all_in_place`
+        // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+        // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
         self.keep_lock(unsafe { self.array.array.max_all_in_place(src_and_dst) })
     }
     /// # Lock
@@ -970,6 +1034,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
+        // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+        // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::min_all_in_place`
+        // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+        // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
         self.keep_lock(unsafe { self.array.array.min_all_in_place(src_and_dst) })
     }
     /// # Lock
@@ -990,6 +1058,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
+        // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+        // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::prod_all_in_place`
+        // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+        // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
         self.keep_lock(unsafe { self.array.array.prod_all_in_place(src_and_dst) })
     }
     /// # Lock
@@ -1010,6 +1082,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
+        // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+        // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_and_all_in_place`
+        // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+        // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
         self.keep_lock(unsafe { self.array.array.bit_and_all_in_place(src_and_dst) })
     }
     /// # Lock
@@ -1030,6 +1106,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
+        // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+        // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_or_all_in_place`
+        // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+        // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
         self.keep_lock(unsafe { self.array.array.bit_or_all_in_place(src_and_dst) })
     }
     /// # Lock
@@ -1050,6 +1130,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
         &self,
         src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
+        // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+        // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_xor_all_in_place`
+        // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+        // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
         self.keep_lock(unsafe { self.array.array.bit_xor_all_in_place(src_and_dst) })
     }
 }
@@ -1107,6 +1191,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::sum_at_pe`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.sum_at_pe(index, len, pe) })
         }
     }
@@ -1167,6 +1255,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::prod_at_pe`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.prod_at_pe(index, len, pe) })
         }
     }
@@ -1225,6 +1317,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::max_at_pe`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.max_at_pe(index, len, pe) })
         }
     }
@@ -1280,6 +1376,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::min_at_pe`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.min_at_pe(index, len, pe) })
         }
     }
@@ -1343,6 +1443,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_and_at_pe`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_and_at_pe(index, len, pe) })
         }
     }
@@ -1403,6 +1507,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_or_at_pe`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_or_at_pe(index, len, pe) })
         }
     }
@@ -1463,6 +1571,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_xor_at_pe`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_xor_at_pe(index, len, pe) })
         }
     }
@@ -1528,6 +1640,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::sum_at_pe_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.sum_at_pe_into_buffer(index, len, target) })
         }
     }
@@ -1590,6 +1706,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::prod_at_pe_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.prod_at_pe_into_buffer(index, len, target) })
         }
     }
@@ -1655,6 +1775,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::max_at_pe_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.max_at_pe_into_buffer(index, len, target) })
         }
     }
@@ -1717,6 +1841,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::min_at_pe_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.min_at_pe_into_buffer(index, len, target) })
         }
     }
@@ -1782,6 +1910,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_and_at_pe_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe {
                 self.array
                     .array
@@ -1848,6 +1980,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_or_at_pe_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe {
                 self.array
                     .array
@@ -1914,6 +2050,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_xor_at_pe_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe {
                 self.array
                     .array
@@ -2033,6 +2173,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::gather_all`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.gather_all(index, len) })
         }
     }
@@ -2095,6 +2239,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::gather_all_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.gather_all_into_buffer(index, len, buffer) })
         }
     }
@@ -2157,6 +2305,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::gather_at_pe`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.gather_at_pe(index, len, pe) })
         }
     }
@@ -2219,6 +2371,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::gather_at_pe_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe {
                 self.array
                     .array
@@ -2279,6 +2435,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::alltoall`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.alltoall(index, len) })
         }
     }
@@ -2341,6 +2501,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::alltoall_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.alltoall_into_buffer(index, len, buffer) })
         }
     }
@@ -2480,6 +2644,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::broadcast_from_pe_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.broadcast_from_pe_into_buffer(target, len) })
         }
     }
@@ -2564,6 +2732,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                 },
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::scatter_from_pe`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.scatter_from_pe(src_or_root_pe, len) })
         }
     }
@@ -2651,6 +2823,10 @@ impl<T: Dist + Default> GlobalLockCollectiveMutLocalData<T> {
                 },
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::scatter_from_pe_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe {
                 self.array
                     .array
@@ -2712,6 +2888,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::sum_scatter`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.sum_scatter(index, len) })
         }
     }
@@ -2766,6 +2946,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::prod_scatter`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.prod_scatter(index, len) })
         }
     }
@@ -2823,6 +3007,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::max_scatter`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.max_scatter(index, len) })
         }
     }
@@ -2877,6 +3065,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::min_scatter`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.min_scatter(index, len) })
         }
     }
@@ -2938,6 +3130,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_and_scatter`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_and_scatter(index, len) })
         }
     }
@@ -2996,6 +3192,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_or_scatter`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_or_scatter(index, len) })
         }
     }
@@ -3054,6 +3254,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_xor_scatter`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.bit_xor_scatter(index, len) })
         }
     }
@@ -3108,6 +3312,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::sum_scatter_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.sum_scatter_into_buffer(index, len, buffer) })
         }
     }
@@ -3159,6 +3367,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::prod_scatter_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe {
                 self.array
                     .array
@@ -3217,6 +3429,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::max_scatter_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.max_scatter_into_buffer(index, len, buffer) })
         }
     }
@@ -3268,6 +3484,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::min_scatter_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe { self.array.array.min_scatter_into_buffer(index, len, buffer) })
         }
     }
@@ -3322,6 +3542,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_and_scatter_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe {
                 self.array
                     .array
@@ -3377,6 +3601,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_or_scatter_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe {
                 self.array
                     .array
@@ -3432,6 +3660,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
                 lock_keepalive: Some(self.lock_keepalive()),
             }
         } else {
+            // SAFETY: every PE holds the array's collective write lock through this guard, and `keep_lock` ties it to the
+            // returned handle, so no other array access overlaps the collective (the exclusion `UnsafeArray::bit_xor_scatter_into_buffer`
+            // leaves to its caller); index/length/buffer sizes are bounds-checked inside the collective path. NOT fully
+            // justified: the guard's own `DerefMut` can reach the local elements while the handle is pending (BE-GLC1).
             self.keep_lock(unsafe {
                 self.array
                     .array
