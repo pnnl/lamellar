@@ -750,7 +750,8 @@ fn create_buf_ops(
             }
             #[allow(non_snake_case)]
             fn #dist_single_val_multi_idx_am_buf_name(array: #lamellar::array::LamellarByteArray, op: #lamellar::array::ArrayOpCmd<Vec<u8>>, val: Vec<u8>, indicies: Vec<u8>, index_size: u8) -> Arc<dyn RemoteActiveMessage + Sync + Send>{
-                    let val_slice = unsafe {std::slice::from_raw_parts(val.as_ptr() as *const #typeident, std::mem::size_of::<#typeident>())};
+                    // `val` holds exactly one element (size_of::<T>() bytes), so the slice length is 1 element.
+                    let val_slice = unsafe {std::slice::from_raw_parts(val.as_ptr() as *const #typeident, 1)};
                     let val = val_slice[0];
                     Arc::new(#single_val_multi_idx_am_buf_name{
                         data: Into::into(array),
@@ -954,7 +955,8 @@ fn create_buf_ops(
                 }
                 #[allow(non_snake_case)]
                 fn #dist_single_val_multi_idx_am_buf_result_name(array: #lamellar::array::LamellarByteArray, op: #lamellar::array::ArrayOpCmd<Vec<u8>>, val: Vec<u8>, indicies: Vec<u8>, index_size: u8) -> Arc<dyn RemoteActiveMessage + Sync + Send>{
-                        let val_slice = unsafe {std::slice::from_raw_parts(val.as_ptr() as *const #typeident, std::mem::size_of::<#typeident>())};
+                        // `val` holds exactly one element (size_of::<T>() bytes), so the slice length is 1 element.
+                    let val_slice = unsafe {std::slice::from_raw_parts(val.as_ptr() as *const #typeident, 1)};
                         let val = val_slice[0];
                         Arc::new(#single_val_multi_idx_am_buf_result_name{
                             data: Into::into(array),
@@ -1183,7 +1185,8 @@ fn create_buf_ops(
         }
         #[allow(non_snake_case)]
         fn #dist_single_val_multi_idx_am_buf_fetch_name(array: #lamellar::array::LamellarByteArray, op: #lamellar::array::ArrayOpCmd<Vec<u8>>, val: Vec<u8>, indicies: Vec<u8>,index_size: u8) -> Arc<dyn RemoteActiveMessage + Sync + Send>{
-                let val_slice = unsafe {std::slice::from_raw_parts(val.as_ptr() as *const #typeident, std::mem::size_of::<#typeident>())};
+                // `val` holds exactly one element (size_of::<T>() bytes), so the slice length is 1 element.
+                    let val_slice = unsafe {std::slice::from_raw_parts(val.as_ptr() as *const #typeident, 1)};
                 let val = val_slice[0];
                 Arc::new(#single_val_multi_idx_am_buf_fetch_name{
                     data: Into::into(array),
