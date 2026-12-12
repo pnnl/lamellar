@@ -93,13 +93,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceState::CollectiveAllReduceManual(
@@ -109,7 +107,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Sum,
@@ -157,13 +154,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceState::CollectiveAllReduceManual(
@@ -173,7 +168,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Prod,
@@ -223,13 +217,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceState::CollectiveAllReduceManual(
@@ -239,7 +231,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Max,
@@ -287,13 +278,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceState::CollectiveAllReduceManual(
@@ -303,7 +292,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Min,
@@ -357,13 +345,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceState::CollectiveAllReduceManual(
@@ -373,7 +359,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitAnd,
@@ -425,13 +410,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceState::CollectiveAllReduceManual(
@@ -441,7 +424,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitXor,
@@ -489,13 +471,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceState::CollectiveAllReduceManual(
@@ -505,7 +485,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitOr,
@@ -563,13 +542,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBufferManual(
@@ -579,7 +556,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Sum,
@@ -636,13 +612,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBufferManual(
@@ -652,7 +626,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Prod,
@@ -711,13 +684,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBufferManual(
@@ -727,7 +698,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Max,
@@ -784,13 +754,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBufferManual(
@@ -800,7 +768,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Min,
@@ -859,13 +826,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBufferManual(
@@ -875,7 +840,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitAnd,
@@ -932,13 +896,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBufferManual(
@@ -948,7 +910,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitXor,
@@ -1005,13 +966,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllReduceIntoBufferState::CollectiveAllReduceIntoBufferManual(
@@ -1021,7 +980,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitOr,
@@ -1117,13 +1075,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceState::CollectiveReduceManual(
@@ -1133,7 +1089,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     pe,
@@ -1188,13 +1143,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceState::CollectiveReduceManual(
@@ -1204,7 +1157,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     pe,
@@ -1261,13 +1213,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceState::CollectiveReduceManual(
@@ -1277,7 +1227,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     pe,
@@ -1332,13 +1281,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceState::CollectiveReduceManual(
@@ -1348,7 +1295,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     pe,
@@ -1405,13 +1351,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceState::CollectiveReduceManual(
@@ -1421,7 +1365,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     pe,
@@ -1476,13 +1419,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceState::CollectiveReduceManual(
@@ -1492,7 +1433,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     pe,
@@ -1547,13 +1487,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceState::CollectiveReduceManual(
@@ -1563,7 +1501,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc.clone(),
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     pe,
@@ -1623,13 +1560,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBufferManual(
@@ -1639,7 +1574,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Sum,
@@ -1697,13 +1631,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBufferManual(
@@ -1713,7 +1645,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Prod,
@@ -1773,13 +1704,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBufferManual(
@@ -1789,7 +1718,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Max,
@@ -1847,13 +1775,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBufferManual(
@@ -1863,7 +1789,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Min,
@@ -1923,13 +1848,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBufferManual(
@@ -1939,7 +1862,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitAnd,
@@ -1997,13 +1919,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBufferManual(
@@ -2013,7 +1933,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitXor,
@@ -2071,13 +1990,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceIntoBufferState::CollectiveReduceIntoBufferManual(
@@ -2087,7 +2004,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitOr,
@@ -2217,13 +2133,11 @@ macro_rules! atomic_array_collectives {
                     let sync_alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let alloc = sync_alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllGatherHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllGatherState::CollectiveAllGatherManual(
@@ -2233,7 +2147,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     alloc.clone(),
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                 )),
@@ -2288,13 +2201,11 @@ macro_rules! atomic_array_collectives {
                     let sync_alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let alloc = sync_alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllGatherIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllGatherIntoBufferState::CollectiveAllGatherIntoBufferManual(
@@ -2304,7 +2215,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     alloc.clone(),
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     buffer,
@@ -2360,13 +2270,11 @@ macro_rules! atomic_array_collectives {
                     let sync_alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let alloc = sync_alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveGatherHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveGatherState::CollectiveGatherManual(
@@ -2376,7 +2284,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     alloc.clone(),
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     pe,
@@ -2432,13 +2339,11 @@ macro_rules! atomic_array_collectives {
                     let sync_alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let alloc = sync_alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveGatherIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveGatherIntoBufferState::CollectiveGatherIntoBufferManual(
@@ -2448,7 +2353,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     alloc.clone(),
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     target,
@@ -2499,13 +2403,11 @@ macro_rules! atomic_array_collectives {
                     let sync_alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let alloc = sync_alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllToAllHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllToAllState::CollectiveAllToAllManual(
@@ -2515,7 +2417,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     alloc.clone(),
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                 )),
@@ -2570,13 +2471,11 @@ macro_rules! atomic_array_collectives {
                     let sync_alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let alloc = sync_alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveAllToAllIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveAllToAllIntoBufferState::CollectiveAllToAllIntoBufferManual(
@@ -2586,7 +2485,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     alloc.clone(),
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     buffer,
@@ -2640,13 +2538,11 @@ macro_rules! atomic_array_collectives {
                     let sync_alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let alloc = sync_alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
 
                     match src_or_root_pe {
                         BroadcastInput::Root(index) => ArrayCollectiveBroadcastHandle {
@@ -2658,7 +2554,6 @@ macro_rules! atomic_array_collectives {
                                         self.array.inner.data.mem_region.scheduler.clone(),
                                         alloc.clone(),
                                         my_ticket,
-                                        now_serving,
                                         index,
                                         len,
                                         self.my_pe(),
@@ -2678,7 +2573,6 @@ macro_rules! atomic_array_collectives {
                                         self.array.inner.data.mem_region.scheduler.clone(),
                                         alloc.clone(),
                                         my_ticket,
-                                        now_serving,
                                         0,
                                         len,
                                         root,
@@ -2734,13 +2628,11 @@ macro_rules! atomic_array_collectives {
                     let sync_alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let alloc = sync_alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveBroadcastIntoBufferHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveBroadcastIntoBufferState::CollectiveBroadcastIntoBufferManual(
@@ -2750,7 +2642,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     alloc.clone(),
                                     my_ticket,
-                                    now_serving,
                                     len,
                                     target,
                                 )),
@@ -2803,13 +2694,11 @@ macro_rules! atomic_array_collectives {
                     let sync_alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let alloc = sync_alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
 
                     match src_or_root_pe {
                         ScatterInput::Root(index) => ArrayCollectiveScatterHandle {
@@ -2821,7 +2710,6 @@ macro_rules! atomic_array_collectives {
                                         self.array.inner.data.mem_region.scheduler.clone(),
                                         alloc.clone(),
                                         my_ticket,
-                                        now_serving,
                                         index,
                                         len,
                                         self.my_pe(),
@@ -2841,7 +2729,6 @@ macro_rules! atomic_array_collectives {
                                         self.array.inner.data.mem_region.scheduler.clone(),
                                         alloc.clone(),
                                         my_ticket,
-                                        now_serving,
                                         0,
                                         len,
                                         root,
@@ -2899,13 +2786,11 @@ macro_rules! atomic_array_collectives {
                     let sync_alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let alloc = sync_alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
 
                     match src_or_root_pe {
                         ScatterInput::Root(index) => ArrayCollectiveScatterIntoBufferHandle {
@@ -2917,7 +2802,6 @@ macro_rules! atomic_array_collectives {
                                         self.array.inner.data.mem_region.scheduler.clone(),
                                         alloc.clone(),
                                         my_ticket,
-                                        now_serving,
                                         index,
                                         len,
                                         self.my_pe(),
@@ -2938,7 +2822,6 @@ macro_rules! atomic_array_collectives {
                                         self.array.inner.data.mem_region.scheduler.clone(),
                                         alloc.clone(),
                                         my_ticket,
-                                        now_serving,
                                         0,
                                         len,
                                         root,
@@ -2998,13 +2881,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterState::CollectiveReduceScatterManual(
@@ -3014,7 +2895,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Sum,
@@ -3067,13 +2947,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterState::CollectiveReduceScatterManual(
@@ -3083,7 +2961,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Prod,
@@ -3138,13 +3015,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterState::CollectiveReduceScatterManual(
@@ -3154,7 +3029,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Max,
@@ -3207,13 +3081,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterState::CollectiveReduceScatterManual(
@@ -3223,7 +3095,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::Min,
@@ -3278,13 +3149,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterState::CollectiveReduceScatterManual(
@@ -3294,7 +3163,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitAnd,
@@ -3347,13 +3215,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterState::CollectiveReduceScatterManual(
@@ -3363,7 +3229,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitXor,
@@ -3416,13 +3281,11 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterHandle {
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterState::CollectiveReduceScatterManual(
@@ -3432,7 +3295,6 @@ macro_rules! atomic_array_collectives {
                                     self.array.inner.data.mem_region.scheduler.clone(),
                                     sync_alloc,
                                     my_ticket,
-                                    now_serving,
                                     index,
                                     len,
                                     ReduceOp::BitOr,
@@ -3490,17 +3352,15 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterIntoBufferHandle{
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBufferManual(CollectiveReduceScatterIntoBufferManualOpHandle {
-                            future: Box::pin(do_reduce_scatter_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, now_serving, index, len, ReduceOp::Sum, buffer)),
+                            future: Box::pin(do_reduce_scatter_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, index, len, ReduceOp::Sum, buffer)),
                             scheduler: self.array.inner.data.mem_region.scheduler.clone(),
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
@@ -3551,17 +3411,15 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterIntoBufferHandle{
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBufferManual(CollectiveReduceScatterIntoBufferManualOpHandle {
-                            future: Box::pin(do_reduce_scatter_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, now_serving, index, len, ReduceOp::Prod, buffer)),
+                            future: Box::pin(do_reduce_scatter_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, index, len, ReduceOp::Prod, buffer)),
                             scheduler: self.array.inner.data.mem_region.scheduler.clone(),
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
@@ -3614,17 +3472,15 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterIntoBufferHandle{
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBufferManual(CollectiveReduceScatterIntoBufferManualOpHandle {
-                            future: Box::pin(do_reduce_scatter_comparison_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, now_serving, index, len, ReduceOp::Max, buffer)),
+                            future: Box::pin(do_reduce_scatter_comparison_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, index, len, ReduceOp::Max, buffer)),
                             scheduler: self.array.inner.data.mem_region.scheduler.clone(),
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
@@ -3675,17 +3531,15 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterIntoBufferHandle{
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBufferManual(CollectiveReduceScatterIntoBufferManualOpHandle {
-                            future: Box::pin(do_reduce_scatter_comparison_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, now_serving, index, len, ReduceOp::Min, buffer)),
+                            future: Box::pin(do_reduce_scatter_comparison_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, index, len, ReduceOp::Min, buffer)),
                             scheduler: self.array.inner.data.mem_region.scheduler.clone(),
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
@@ -3738,17 +3592,15 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterIntoBufferHandle{
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBufferManual(CollectiveReduceScatterIntoBufferManualOpHandle {
-                            future: Box::pin(do_reduce_scatter_bitwise_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, now_serving, index, len, ReduceOp::BitAnd, buffer)),
+                            future: Box::pin(do_reduce_scatter_bitwise_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, index, len, ReduceOp::BitAnd, buffer)),
                             scheduler: self.array.inner.data.mem_region.scheduler.clone(),
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
@@ -3799,17 +3651,15 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterIntoBufferHandle{
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBufferManual(CollectiveReduceScatterIntoBufferManualOpHandle {
-                            future: Box::pin(do_reduce_scatter_bitwise_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, now_serving, index, len, ReduceOp::BitXor, buffer)),
+                            future: Box::pin(do_reduce_scatter_bitwise_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, index, len, ReduceOp::BitXor, buffer)),
                             scheduler: self.array.inner.data.mem_region.scheduler.clone(),
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),
@@ -3860,17 +3710,15 @@ macro_rules! atomic_array_collectives {
                     let alloc = self.array.inner.data.mem_region.get_collective_sync_alloc();
 
                     let sync_alloc = alloc.unwrap();
-                    let (ticket_ctr, now_serving) = self
+                    let my_ticket = self
                         .array
                         .inner
                         .data
-                        .mem_region
-                        .get_collective_ticket_state();
-                    let my_ticket = ticket_ctr.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        .mem_region.take_collective_ticket();
                     ArrayCollectiveReduceScatterIntoBufferHandle{
                         array: self.array.as_lamellar_byte_array(),
                         state: ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBufferManual(CollectiveReduceScatterIntoBufferManualOpHandle {
-                            future: Box::pin(do_reduce_scatter_bitwise_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, now_serving, index, len, ReduceOp::BitOr, buffer)),
+                            future: Box::pin(do_reduce_scatter_bitwise_in_buffer(self.clone(), self.array.inner.data.mem_region.scheduler.clone(), sync_alloc, my_ticket, index, len, ReduceOp::BitOr, buffer)),
                             scheduler: self.array.inner.data.mem_region.scheduler.clone(),
                             counters: self.array.inner.data.mem_region.counters.clone(),
                         }),

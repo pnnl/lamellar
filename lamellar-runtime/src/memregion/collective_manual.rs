@@ -10,7 +10,7 @@
 //! Memory without a sync allocation (external memory, local regions) cannot run the algorithms, so it keeps calling
 //! the native implementation and gets its panic message if the backend has none.
 
-use std::{pin::Pin, sync::Arc, sync::atomic::Ordering};
+use std::{pin::Pin, sync::Arc};
 
 use crate::{
     AsLamellarBuffer, LamellarBuffer,
@@ -52,7 +52,7 @@ use crate::{
         },
     },
     lamellar_team::LamellarTeamRT,
-    memregion::{CollTicketGate, MemoryRegion, SharedMemoryRegion},
+    memregion::{CollTicket, MemoryRegion, SharedMemoryRegion},
 };
 
 // A region is a valid source for the Manual algorithms: they only need the position in the team, a barrier, a remote
@@ -380,8 +380,7 @@ fn boxed<R, F: Future<Output = R> + Send + 'static>(
 // What a Manual collective needs besides its arguments; taking it draws this call's ticket.
 struct ManualCtx {
     sync_alloc: Arc<CommAlloc>,
-    ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    ticket: CollTicket,
 }
 
 // Calls a `do_*` algorithm on this region with the common leading arguments.
@@ -392,7 +391,6 @@ macro_rules! run {
             $s.base.scheduler.clone(),
             $c.sync_alloc,
             $c.ticket,
-            $c.now_serving,
             $($arg),*
         )
     };
@@ -468,11 +466,9 @@ impl<T: Remote> RegionCollective<T> {
             return None;
         }
         let sync_alloc = self.base.get_collective_sync_alloc()?;
-        let (ticket_ctr, now_serving) = self.base.get_collective_ticket_state();
         Some(ManualCtx {
             sync_alloc,
-            ticket: ticket_ctr.fetch_add(1, Ordering::SeqCst),
-            now_serving,
+            ticket: self.base.take_collective_ticket(),
         })
     }
 

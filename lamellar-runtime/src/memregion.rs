@@ -834,39 +834,156 @@ pub(crate) enum Mode {
 /// Serves a memregion's manual collectives in ticket order. A waiter parks its task until its
 /// ticket comes up instead of yield-spinning, so many queued collectives don't flood the
 /// scheduler with requeues.
+///
+/// Tickets are drawn in call order when a collective handle is created (see [`CollTicket`]); a ticket whose handle
+/// is dropped before its turn is *skipped*, so it does not wedge the collectives queued behind it (H-14).
 #[derive(Debug, Default)]
 pub(crate) struct CollTicketGate {
+    // written only under `state`'s lock; read without it on the fast path of `wait`
     now_serving: AtomicUsize,
-    waiters: parking_lot::Mutex<std::collections::HashMap<usize, std::task::Waker>>,
+    state: parking_lot::Mutex<GateState>,
+}
+
+#[derive(Debug, Default)]
+struct GateState {
+    waiters: std::collections::HashMap<usize, std::task::Waker>,
+    // tickets dropped before their turn; `advance` passes over them
+    skipped: std::collections::HashSet<usize>,
 }
 
 impl CollTicketGate {
     /// Resolves once `ticket` is being served.
-    pub(crate) fn wait(&self, ticket: usize) -> impl std::future::Future<Output = ()> + '_ {
+    fn wait(&self, ticket: usize) -> impl std::future::Future<Output = ()> + '_ {
         std::future::poll_fn(move |cx| {
             if self.now_serving.load(std::sync::atomic::Ordering::Acquire) == ticket {
                 return std::task::Poll::Ready(());
             }
-            let mut waiters = self.waiters.lock();
-            // recheck under the lock: `release` bumps the counter before taking it
+            let mut state = self.state.lock();
+            // recheck under the lock: `advance` moves the counter only while holding it
             if self.now_serving.load(std::sync::atomic::Ordering::Acquire) == ticket {
-                waiters.remove(&ticket);
+                state.waiters.remove(&ticket);
                 return std::task::Poll::Ready(());
             }
-            waiters.insert(ticket, cx.waker().clone());
+            state.waiters.insert(ticket, cx.waker().clone());
             std::task::Poll::Pending
         })
     }
 
-    /// Finishes the current ticket and wakes the holder of the next one.
-    pub(crate) fn release(&self) {
-        let next = self
-            .now_serving
-            .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-            + 1;
-        let waker = self.waiters.lock().remove(&next);
+    /// Finishes the ticket being served and wakes the holder of the next live one.
+    fn release(&self) {
+        let waker = self.advance(&mut self.state.lock());
         if let Some(w) = waker {
             w.wake();
+        }
+    }
+
+    /// Gives up `ticket` without running it: released now if it is being served, else passed over when its turn
+    /// comes.
+    fn skip(&self, ticket: usize) {
+        let mut state = self.state.lock();
+        let waker = if self.now_serving.load(std::sync::atomic::Ordering::Acquire) == ticket {
+            self.advance(&mut state)
+        } else {
+            state.waiters.remove(&ticket);
+            state.skipped.insert(ticket);
+            None
+        };
+        drop(state);
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+
+    // Moves `now_serving` past the current ticket and any skipped ones; returns the waker of the ticket now served.
+    fn advance(&self, state: &mut GateState) -> Option<std::task::Waker> {
+        let mut next = self.now_serving.load(std::sync::atomic::Ordering::Acquire) + 1;
+        while state.skipped.remove(&next) {
+            next += 1;
+        }
+        self.now_serving
+            .store(next, std::sync::atomic::Ordering::Release);
+        state.waiters.remove(&next)
+    }
+}
+
+/// One manual collective's place in its memory region's [`CollTicketGate`], drawn when the collective's handle is
+/// created and owned by the collective's future, so dropping the handle drops it.
+///
+/// On drop:
+/// - never served (the handle was dropped, or the task torn down, before its turn): the ticket is skipped, so later
+///   collectives on this region are not wedged;
+/// - served and finished ([`CollTicket::release`]): nothing to do;
+/// - served but not finished (dropped or panicked mid-operation): the gate is left stuck on purpose and an error is
+///   printed. The other PEs are still in the protocol and keep writing this PE's sync allocation, so letting the
+///   next collective start on it would mix two operations' signals. Every later manual collective on this region
+///   on this PE then waits forever.
+#[derive(Debug)]
+pub(crate) struct CollTicket {
+    gate: Arc<CollTicketGate>,
+    ticket: usize,
+    state: CollTicketState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CollTicketState {
+    Waiting,
+    Served,
+    Released,
+}
+
+impl CollTicket {
+    fn take(counter: &AtomicUsize, gate: Arc<CollTicketGate>) -> Self {
+        Self {
+            ticket: counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            gate,
+            state: CollTicketState::Waiting,
+        }
+    }
+
+    /// This ticket's number (for logs).
+    pub(crate) fn number(&self) -> usize {
+        self.ticket
+    }
+
+    /// Waits for this ticket's turn.
+    pub(crate) async fn wait(&mut self) {
+        debug_assert_eq!(self.state, CollTicketState::Waiting);
+        self.gate.wait(self.ticket).await;
+        self.state = CollTicketState::Served;
+    }
+
+    /// Ends this ticket's turn after the collective finished, and lets the next one run.
+    pub(crate) fn release(&mut self) {
+        debug_assert_eq!(self.state, CollTicketState::Served);
+        self.state = CollTicketState::Released;
+        self.gate.release();
+    }
+}
+
+impl Drop for CollTicket {
+    fn drop(&mut self) {
+        match self.state {
+            CollTicketState::Waiting => self.gate.skip(self.ticket),
+            CollTicketState::Released => {}
+            CollTicketState::Served => {
+                let why = if std::thread::panicking() {
+                    "panicked"
+                } else {
+                    "was dropped"
+                };
+                tracing::error!(
+                    target: "collective::ticket",
+                    ticket = self.ticket,
+                    "manual collective {why} part-way through; its memory region's collectives are now blocked on this PE"
+                );
+                eprintln!(
+                    "[LAMELLAR ERROR] a collective operation {why} part-way through (ticket {}). The other PEs may still \
+                     be writing this memory region's collective sync buffer, so it is not reused: every later \
+                     put/get-based collective on this array or memory region will wait forever on this PE. Poll \
+                     (spawn/block/await) collective handles to completion on every PE.",
+                    self.ticket
+                );
+            }
         }
     }
 }
@@ -1103,8 +1220,9 @@ impl<T: Remote> MemoryRegion<T> {
         self.coll_sync_alloc.clone()
     }
 
-    pub(crate) fn get_collective_ticket_state(&self) -> (Arc<AtomicUsize>, Arc<CollTicketGate>) {
-        (self.coll_ticket.clone(), self.coll_now_serving.clone())
+    /// Draws this region's next collective ticket, in call order; see [`CollTicket`].
+    pub(crate) fn take_collective_ticket(&self) -> CollTicket {
+        CollTicket::take(&self.coll_ticket, self.coll_now_serving.clone())
     }
 
     pub(crate) unsafe fn put<E: Remote>(&self, pe: usize, index: usize, data: E) -> RdmaHandle<E> {
@@ -2158,5 +2276,62 @@ impl<T: Remote> std::fmt::Debug for MemoryRegion<T> {
             self.backend,
             // self.freeable // self.cnt.load(Ordering::SeqCst)
         )
+    }
+}
+
+#[cfg(test)]
+mod coll_ticket_tests {
+    use super::{CollTicket, CollTicketGate};
+    use futures_util::FutureExt;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicUsize;
+
+    fn gate() -> (AtomicUsize, Arc<CollTicketGate>) {
+        (AtomicUsize::new(0), Arc::new(CollTicketGate::default()))
+    }
+
+    // true when `t`'s turn has come (its wait resolves at once)
+    fn served_now(t: &mut CollTicket) -> bool {
+        t.wait().now_or_never().is_some()
+    }
+
+    #[test]
+    fn dropped_unpolled_ticket_does_not_wedge_the_next() {
+        let (ctr, g) = gate();
+        let first = CollTicket::take(&ctr, g.clone());
+        let mut second = CollTicket::take(&ctr, g.clone());
+        drop(first); // H-14: a collective handle dropped before its first poll
+        assert!(served_now(&mut second));
+        second.release();
+    }
+
+    #[test]
+    fn ticket_dropped_while_queued_is_skipped_when_its_turn_comes() {
+        let (ctr, g) = gate();
+        let mut first = CollTicket::take(&ctr, g.clone());
+        let second = CollTicket::take(&ctr, g.clone());
+        let mut third = CollTicket::take(&ctr, g.clone());
+        assert!(served_now(&mut first));
+        assert!(!served_now_peek(&g, 2));
+        drop(second); // queued behind `first`
+        first.release();
+        assert!(served_now(&mut third));
+        third.release();
+        assert_eq!(g.now_serving.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[test]
+    fn ticket_dropped_mid_operation_leaves_the_gate_stuck() {
+        let (ctr, g) = gate();
+        let mut first = CollTicket::take(&ctr, g.clone());
+        let mut second = CollTicket::take(&ctr, g.clone());
+        assert!(served_now(&mut first));
+        drop(first); // served, never released: remote PEs may still be writing the sync buffer
+        assert!(!served_now(&mut second));
+        // `second` is still waiting, so dropping it skips it rather than reporting a stuck operation
+    }
+
+    fn served_now_peek(g: &CollTicketGate, ticket: usize) -> bool {
+        g.now_serving.load(std::sync::atomic::Ordering::SeqCst) == ticket
     }
 }

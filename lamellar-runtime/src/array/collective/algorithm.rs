@@ -2,7 +2,7 @@ use std::sync::{Arc, atomic::AtomicUsize};
 
 use crate::Distribution;
 use crate::array::private::ArrayExecAm;
-use crate::memregion::CollTicketGate;
+use crate::memregion::CollTicket;
 use crate::scheduler::Scheduler;
 use crate::utils::yield_now;
 use crate::{
@@ -541,18 +541,17 @@ pub(crate) async fn do_scatter<A: ManualCollectiveSource<T>, T: Remote>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     root: usize,
 ) -> Vec<T> {
-    debug!(target: "collective::ticket", func = "do_scatter", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_scatter", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_scatter", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_scatter", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_scatter_impl(array, &scheduler, sync_alloc, index, local_length, root).await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_scatter", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_scatter", my_ticket = my_ticket.number(), "released next ticket holder");
     res
 }
 
@@ -564,19 +563,18 @@ pub(crate) async fn do_scatter_in_buffer<
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     root: usize,
     mut result: LamellarBuffer<T, B>,
 ) {
-    debug!(target: "collective::ticket", func = "do_scatter_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_scatter_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_scatter_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_scatter_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_scatter_impl(array, &scheduler, sync_alloc, index, local_length, root).await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_scatter_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_scatter_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
     result
         .as_mut_slice()
         .iter_mut()
@@ -643,15 +641,14 @@ pub(crate) async fn do_gather_in_buffer<
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     target: RootOrLamellarBuffer<T, B>,
 ) {
-    debug!(target: "collective::ticket", func = "do_gather_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_gather_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_gather_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_gather_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     match target {
         RootOrLamellarBuffer::Root(mut buffer) => {
@@ -681,23 +678,22 @@ pub(crate) async fn do_gather_in_buffer<
             .await;
         }
     };
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_gather_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_gather_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 }
 
 pub(crate) async fn do_gather<A: ManualCollectiveSource<T>, T: Remote>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     root: usize,
 ) -> Option<Vec<T>> {
-    debug!(target: "collective::ticket", func = "do_gather", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_gather", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_gather", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_gather", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let num_pes = array.num_pes();
     let mut res = if my_pe == root {
@@ -715,8 +711,8 @@ pub(crate) async fn do_gather<A: ManualCollectiveSource<T>, T: Remote>(
         &mut res,
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_gather", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_gather", my_ticket = my_ticket.number(), "released next ticket holder");
 
     if my_pe == root { Some(res) } else { None }
 }
@@ -806,19 +802,18 @@ pub(crate) async fn do_all_to_all<A: ManualCollectiveSource<T>, T: Remote>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
 ) -> Vec<T> {
-    debug!(target: "collective::ticket", func = "do_all_to_all", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_to_all", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_all_to_all", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_all_to_all", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let num_pes = array.num_pes();
     let mut res = zeroed_vec::<T>(num_pes * local_length); // allocate result buffer
     do_all_to_all_impl(array, &scheduler, sync_alloc, index, local_length, &mut res).await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_to_all", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_all_to_all", my_ticket = my_ticket.number(), "released next ticket holder");
     res
 }
 
@@ -830,15 +825,14 @@ pub(crate) async fn do_all_to_all_in_buffer<
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     mut result: LamellarBuffer<T, B>,
 ) {
-    debug!(target: "collective::ticket", func = "do_all_to_all_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_to_all_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_all_to_all_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_all_to_all_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     do_all_to_all_impl(
         array,
         &scheduler,
@@ -848,8 +842,8 @@ pub(crate) async fn do_all_to_all_in_buffer<
         result.as_mut_slice(),
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_to_all_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_all_to_all_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 }
 
 pub(crate) async fn do_broadcast_impl<A, T>(
@@ -893,18 +887,17 @@ pub(crate) async fn do_broadcast<A: ManualCollectiveSource<T>, T: Remote>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     root: usize,
 ) -> Option<Vec<T>> {
-    debug!(target: "collective::ticket", func = "do_broadcast", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_broadcast", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_broadcast", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_broadcast", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_broadcast_impl(array, &scheduler, sync_alloc, index, local_length, root).await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_broadcast", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_broadcast", my_ticket = my_ticket.number(), "released next ticket holder");
     res
 }
 
@@ -916,14 +909,13 @@ pub(crate) async fn do_broadcast_in_buffer<
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     local_length: usize,
     target: RootSrcOrLamellarBuffer<T, B>,
 ) {
-    debug!(target: "collective::ticket", func = "do_broadcast_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_broadcast_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_broadcast_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_broadcast_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     match target {
         RootSrcOrLamellarBuffer::Root(index) => {
@@ -943,16 +935,15 @@ pub(crate) async fn do_broadcast_in_buffer<
             }
         }
     };
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_broadcast_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_broadcast_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 }
 
 pub(crate) async fn do_all_gather<A, T>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
 ) -> Vec<T>
@@ -960,9 +951,9 @@ where
     A: ManualCollectiveSource<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_all_gather", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_gather", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_all_gather", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_all_gather", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let mut result = zeroed_vec::<T>(array.num_pes() * local_length);
     do_all_gather_impl(
         array,
@@ -973,8 +964,8 @@ where
         &mut result,
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_gather", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_all_gather", my_ticket = my_ticket.number(), "released next ticket holder");
     result
 }
 
@@ -982,8 +973,7 @@ pub(crate) async fn do_all_gather_in_buffer<A, T, B: AsLamellarBuffer<T>>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     mut result: LamellarBuffer<T, B>,
@@ -991,9 +981,9 @@ pub(crate) async fn do_all_gather_in_buffer<A, T, B: AsLamellarBuffer<T>>(
     A: ManualCollectiveSource<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_all_gather_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_gather_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_all_gather_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_all_gather_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     do_all_gather_impl(
         array,
         &scheduler,
@@ -1003,8 +993,8 @@ pub(crate) async fn do_all_gather_in_buffer<A, T, B: AsLamellarBuffer<T>>(
         result.as_mut_slice(),
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_gather_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_all_gather_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 }
 
 pub(crate) async fn do_all_gather_impl<A, T>(
@@ -1270,15 +1260,14 @@ pub(crate) async fn do_all_reduce<A: ManualCollectiveUpdate<T>, T: Remote>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
 ) -> Vec<T> {
-    debug!(target: "collective::ticket", func = "do_all_reduce", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_reduce", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_all_reduce", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_all_reduce", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let mut result = zeroed_vec::<T>(local_length);
     do_all_reduce_impl(
         array,
@@ -1292,8 +1281,8 @@ pub(crate) async fn do_all_reduce<A: ManualCollectiveUpdate<T>, T: Remote>(
         &mut result,
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_reduce", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_all_reduce", my_ticket = my_ticket.number(), "released next ticket holder");
 
     result
 }
@@ -1302,8 +1291,7 @@ pub(crate) async fn do_all_reduce_bitwise<A, T>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
@@ -1312,9 +1300,9 @@ where
     A: ManualCollectiveUpdateBitwise<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let mut result = zeroed_vec::<T>(local_length);
     do_all_reduce_impl(
         array,
@@ -1328,8 +1316,8 @@ where
         &mut result,
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise", my_ticket = my_ticket.number(), "released next ticket holder");
 
     result
 }
@@ -1342,16 +1330,15 @@ pub(crate) async fn do_all_reduce_in_buffer<
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
     mut result: LamellarBuffer<T, B>,
 ) {
-    debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     do_all_reduce_impl(
         array,
         &scheduler,
@@ -1364,8 +1351,8 @@ pub(crate) async fn do_all_reduce_in_buffer<
         result.as_mut_slice(),
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 }
 
 // The in-place all-reduce reduces a caller's buffer, which peers cannot read. As the native implementations do, it stages
@@ -1377,12 +1364,11 @@ macro_rules! all_reduce_in_place {
             array: A,
             scheduler: Arc<Scheduler>,
             sync_alloc: Arc<CommAlloc>,
-            my_ticket: usize,
-            now_serving: Arc<CollTicketGate>,
+            mut my_ticket: CollTicket,
             op: ReduceOp,
             mut buffer: LamellarBuffer<T, B>,
         ) {
-            now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
+            my_ticket.wait().await; // wait for this call's ticket to be served
             let len = buffer.len();
             let mut saved = zeroed_vec::<T>(len);
             array.copy_local_data(0, len, &mut saved);
@@ -1400,7 +1386,7 @@ macro_rules! all_reduce_in_place {
             )
             .await;
             array.store_to_local_data(0, len, &saved);
-            now_serving.release(); // release the next ticket holder
+            my_ticket.release(); // release the next ticket holder
         }
     };
 }
@@ -1425,8 +1411,7 @@ pub(crate) async fn do_all_reduce_bitwise_in_buffer<A, T, B: AsLamellarBuffer<T>
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
@@ -1435,9 +1420,9 @@ pub(crate) async fn do_all_reduce_bitwise_in_buffer<A, T, B: AsLamellarBuffer<T>
     A: ManualCollectiveUpdateBitwise<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     do_all_reduce_impl(
         array,
         &scheduler,
@@ -1450,16 +1435,15 @@ pub(crate) async fn do_all_reduce_bitwise_in_buffer<A, T, B: AsLamellarBuffer<T>
         result.as_mut_slice(),
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 }
 
 pub(crate) async fn do_all_reduce_comparison<A, T>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
@@ -1468,9 +1452,9 @@ where
     A: ManualCollectiveUpdateComparison<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_all_reduce_comparison", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_reduce_comparison", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_all_reduce_comparison", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_all_reduce_comparison", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let mut result = zeroed_vec::<T>(local_length);
     do_all_reduce_impl(
         array,
@@ -1484,8 +1468,8 @@ where
         &mut result,
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_reduce_comparison", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_all_reduce_comparison", my_ticket = my_ticket.number(), "released next ticket holder");
 
     result
 }
@@ -1494,8 +1478,7 @@ pub(crate) async fn do_all_reduce_comparison_in_buffer<A, T, B: AsLamellarBuffer
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
@@ -1504,9 +1487,9 @@ pub(crate) async fn do_all_reduce_comparison_in_buffer<A, T, B: AsLamellarBuffer
     A: ManualCollectiveUpdateComparison<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     do_all_reduce_impl(
         array,
         &scheduler,
@@ -1519,8 +1502,8 @@ pub(crate) async fn do_all_reduce_comparison_in_buffer<A, T, B: AsLamellarBuffer
         result.as_mut_slice(),
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 }
 
 async fn do_reduce_impl<A, T, F>(
@@ -1610,16 +1593,15 @@ pub(crate) async fn do_reduce<T: Remote, A: ManualCollectiveUpdate<T>>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     root: usize,
     op: ReduceOp,
 ) -> Option<Vec<T>> {
-    debug!(target: "collective::ticket", func = "do_reduce", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let mut res = if my_pe == root {
         zeroed_vec::<T>(local_length) // allocate result buffer on root PE
@@ -1639,8 +1621,8 @@ pub(crate) async fn do_reduce<T: Remote, A: ManualCollectiveUpdate<T>>(
         &mut res,
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce", my_ticket = my_ticket.number(), "released next ticket holder");
 
     if my_pe == root { Some(res) } else { None }
 }
@@ -1649,16 +1631,15 @@ pub(crate) async fn do_reduce_bitwise<T: Remote, A: ManualCollectiveUpdateBitwis
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     root: usize,
     op: ReduceOp,
 ) -> Option<Vec<T>> {
-    debug!(target: "collective::ticket", func = "do_reduce_bitwise", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_bitwise", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_bitwise", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_bitwise", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let mut res = if my_pe == root {
         zeroed_vec::<T>(local_length) // allocate result buffer on root PE
@@ -1678,8 +1659,8 @@ pub(crate) async fn do_reduce_bitwise<T: Remote, A: ManualCollectiveUpdateBitwis
         &mut res,
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_bitwise", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_bitwise", my_ticket = my_ticket.number(), "released next ticket holder");
 
     if my_pe == root { Some(res) } else { None }
 }
@@ -1692,16 +1673,15 @@ pub(crate) async fn do_reduce_in_buffer<
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
     target: RootOrLamellarBuffer<T, B>,
 ) {
-    debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     match target {
         RootOrLamellarBuffer::Root(mut result) => {
             let root = array.my_pe();
@@ -1735,8 +1715,8 @@ pub(crate) async fn do_reduce_in_buffer<
             .await
         }
     };
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 }
 
 pub(crate) async fn do_reduce_bitwise_in_buffer<
@@ -1747,16 +1727,15 @@ pub(crate) async fn do_reduce_bitwise_in_buffer<
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
     target: RootOrLamellarBuffer<T, B>,
 ) {
-    debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     match target {
         RootOrLamellarBuffer::Root(mut result) => {
             let root = array.my_pe();
@@ -1790,24 +1769,23 @@ pub(crate) async fn do_reduce_bitwise_in_buffer<
             .await
         }
     };
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 }
 
 pub(crate) async fn do_reduce_comparison<T: Remote, A: ManualCollectiveUpdateComparison<T>>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     root: usize,
     op: ReduceOp,
 ) -> Option<Vec<T>> {
-    debug!(target: "collective::ticket", func = "do_reduce_comparison", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_comparison", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_comparison", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_comparison", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let mut res = if my_pe == root {
         zeroed_vec::<T>(local_length) // allocate result buffer on root PE
@@ -1827,8 +1805,8 @@ pub(crate) async fn do_reduce_comparison<T: Remote, A: ManualCollectiveUpdateCom
         &mut res,
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_comparison", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_comparison", my_ticket = my_ticket.number(), "released next ticket holder");
 
     if my_pe == root { Some(res) } else { None }
 }
@@ -1841,16 +1819,15 @@ pub(crate) async fn do_reduce_comparison_in_buffer<
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
     target: RootOrLamellarBuffer<T, B>,
 ) {
-    debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     match target {
         RootOrLamellarBuffer::Root(mut result) => {
             let root = array.my_pe();
@@ -1884,8 +1861,8 @@ pub(crate) async fn do_reduce_comparison_in_buffer<
             .await
         }
     };
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 }
 
 async fn do_reduce_scatter_impl<T, A, F>(
@@ -1993,8 +1970,7 @@ pub(crate) async fn do_reduce_scatter<T, A>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
@@ -2003,9 +1979,9 @@ where
     A: ManualCollectiveUpdate<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_reduce_scatter", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_scatter", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_scatter", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_scatter", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_reduce_scatter_impl(
         array,
         &scheduler,
@@ -2017,8 +1993,8 @@ where
         },
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_scatter", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_scatter", my_ticket = my_ticket.number(), "released next ticket holder");
     res
 }
 
@@ -2026,8 +2002,7 @@ pub(crate) async fn do_reduce_scatter_bitwise<T, A>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
@@ -2036,9 +2011,9 @@ where
     A: ManualCollectiveUpdateBitwise<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_reduce_scatter_impl(
         array,
         &scheduler,
@@ -2050,8 +2025,8 @@ where
         },
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise", my_ticket = my_ticket.number(), "released next ticket holder");
     res
 }
 
@@ -2059,8 +2034,7 @@ pub(crate) async fn do_reduce_scatter_in_buffer<T, A, B: AsLamellarBuffer<T>>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
@@ -2075,9 +2049,9 @@ pub(crate) async fn do_reduce_scatter_in_buffer<T, A, B: AsLamellarBuffer<T>>(
         local_length,
         array.num_pes(),
     );
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_reduce_scatter_impl(
         array,
         &scheduler,
@@ -2089,8 +2063,8 @@ pub(crate) async fn do_reduce_scatter_in_buffer<T, A, B: AsLamellarBuffer<T>>(
         },
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 
     result
         .as_mut_slice()
@@ -2105,8 +2079,7 @@ pub(crate) async fn do_reduce_scatter_comparison<T, A>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
@@ -2115,9 +2088,9 @@ where
     A: ManualCollectiveUpdateComparison<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_reduce_scatter_impl(
         array,
         &scheduler,
@@ -2129,8 +2102,8 @@ where
         },
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison", my_ticket = my_ticket.number(), "released next ticket holder");
     res
 }
 
@@ -2138,8 +2111,7 @@ pub(crate) async fn do_reduce_scatter_comparison_in_buffer<T, A, B: AsLamellarBu
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
@@ -2154,9 +2126,9 @@ pub(crate) async fn do_reduce_scatter_comparison_in_buffer<T, A, B: AsLamellarBu
         local_length,
         array.num_pes(),
     );
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
 
     let res = do_reduce_scatter_impl(
         array,
@@ -2169,8 +2141,8 @@ pub(crate) async fn do_reduce_scatter_comparison_in_buffer<T, A, B: AsLamellarBu
         },
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 
     result
         .as_mut_slice()
@@ -2185,8 +2157,7 @@ pub(crate) async fn do_reduce_scatter_bitwise_in_buffer<T, A, B: AsLamellarBuffe
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
-    my_ticket: usize,
-    now_serving: Arc<CollTicketGate>,
+    mut my_ticket: CollTicket,
     index: usize,
     local_length: usize,
     op: ReduceOp,
@@ -2201,9 +2172,9 @@ pub(crate) async fn do_reduce_scatter_bitwise_in_buffer<T, A, B: AsLamellarBuffe
         local_length,
         array.num_pes(),
     );
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise_in_buffer", my_ticket, "waiting for ticket");
-    now_serving.wait(my_ticket).await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise_in_buffer", my_ticket, "ticket served, proceeding");
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+    my_ticket.wait().await; // wait for this call's ticket to be served
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
 
     let res = do_reduce_scatter_impl(
         array,
@@ -2216,8 +2187,8 @@ pub(crate) async fn do_reduce_scatter_bitwise_in_buffer<T, A, B: AsLamellarBuffe
         },
     )
     .await;
-    now_serving.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise_in_buffer", my_ticket, "released next ticket holder");
+    my_ticket.release(); // release the next ticket holder
+    debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
 
     result
         .as_mut_slice()
