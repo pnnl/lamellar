@@ -139,10 +139,30 @@ impl<T: ElementComparePartialEqOps, A: AtomicArrayOpsForCollectiveOpsUpdateCompa
     }
 }
 
+// The local window `index..index + count` of a GlobalLockArray, as a raw slice built from the base pointer, so the
+// references made from it cover exactly the elements the collective touches and never the rest of the PE's data
+// (a whole-slice `&mut` would also claim elements other tasks and remote gets may be reading).
+//
+// Turning it into a reference relies on the GlobalLockArray collective contract: they are called through
+// `GlobalLockCollectiveMutLocalData`, the collective write guard, which keeps other local GlobalLockArray accesses out,
+// and other PEs read this window only where the algorithm's barriers and flags allow. Open (BACKLOG): the
+// handle does not keep the guard alive, so a caller may drop the guard while the collective still runs.
+fn global_lock_window<T: Dist>(array: &GlobalLockArray<T>, index: usize, count: usize) -> *mut [T] {
+    let len = array.array.num_elems_local();
+    assert!(
+        index.checked_add(count).is_some_and(|end| end <= len),
+        "collective window {index}..{index}+{count} exceeds the {len} local elements"
+    );
+    // SAFETY: `index + count <= len` (checked above), so the offset stays within this PE's local elements.
+    let start = unsafe { array.array.local_as_mut_ptr().add(index) };
+    std::ptr::slice_from_raw_parts_mut(start, count)
+}
+
 impl<T: Dist> AtomicArrayOpsForCollectiveOps<T> for GlobalLockArray<T> {
     fn copy_local_data(&self, index: usize, count: usize, buffer: &mut [T]) {
-        unsafe { &mut self.array.local_as_mut_slice()[index..index + count] }
-            .iter_mut()
+        // SAFETY: see `global_lock_window`; this only reads the window.
+        unsafe { &*global_lock_window(self, index, count) }
+            .iter()
             .zip(buffer.iter_mut())
             .for_each(|(elem, slot)| {
                 *slot = *elem;
@@ -150,7 +170,8 @@ impl<T: Dist> AtomicArrayOpsForCollectiveOps<T> for GlobalLockArray<T> {
     }
 
     fn store_to_local_data(&self, index: usize, count: usize, data: &[T]) {
-        unsafe { &mut self.array.local_as_mut_slice()[index..index + count] }
+        // SAFETY: see `global_lock_window`.
+        unsafe { &mut *global_lock_window(self, index, count) }
             .iter_mut()
             .zip(data.iter())
             .for_each(|(elem, val)| {
@@ -187,7 +208,8 @@ impl<T: Dist> AtomicArrayOpsForCollectiveOps<T> for GlobalLockArray<T> {
 
 impl<T: ElementArithmeticOps> AtomicArrayOpsForCollectiveOpsUpdate<T> for GlobalLockArray<T> {
     fn update_local_data(&self, index: usize, count: usize, data: &[T], op: ReduceOp) {
-        unsafe { &mut self.array.local_as_mut_slice()[index..index + count] }
+        // SAFETY: see `global_lock_window`.
+        unsafe { &mut *global_lock_window(self, index, count) }
             .iter_mut()
             .zip(data.iter())
             .for_each(|(elem, val)| {
@@ -202,7 +224,8 @@ impl<T: ElementArithmeticOps> AtomicArrayOpsForCollectiveOpsUpdate<T> for Global
 
 impl<T: ElementBitWiseOps> AtomicArrayOpsForCollectiveOpsUpdateBitwise<T> for GlobalLockArray<T> {
     fn update_local_data_bitwise(&self, index: usize, count: usize, data: &[T], op: ReduceOp) {
-        unsafe { &mut self.array.local_as_mut_slice()[index..index + count] }
+        // SAFETY: see `global_lock_window`.
+        unsafe { &mut *global_lock_window(self, index, count) }
             .iter_mut()
             .zip(data.iter())
             .for_each(|(elem, val)| {
@@ -220,7 +243,8 @@ impl<T: ElementComparePartialEqOps> AtomicArrayOpsForCollectiveOpsUpdateComparis
     for GlobalLockArray<T>
 {
     fn update_local_data_comparison(&self, index: usize, count: usize, data: &[T], op: ReduceOp) {
-        unsafe { &mut self.array.local_as_mut_slice()[index..index + count] }
+        // SAFETY: see `global_lock_window`.
+        unsafe { &mut *global_lock_window(self, index, count) }
             .iter_mut()
             .zip(data.iter())
             .for_each(|(elem, val)| {
