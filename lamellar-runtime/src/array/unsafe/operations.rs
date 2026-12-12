@@ -337,13 +337,78 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
 }
 
 impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
-    pub(crate) fn dummy_val(&self) -> T {
-        // SAFETY: one element is copied out by value, only as the placeholder operand that the `Load` paths in
-        // read_only.rs and network_atomic/operations.rs must pass (the load ignores it). That needs no PE to be
-        // writing local element 0 at this moment, which nothing here enforces (open BE-MR1 follow-up: a value-free
-        // `Load` path). Panics on an empty local part.
+    // Byte width of the packed local indices in a batch op AM (same rule as the `initiate_batch_*` fns).
+    fn batch_index_size(&self) -> usize {
+        let max_local_size = self.inner.max_num_elems_pe_bound();
+        match config().array_index_size {
+            IndexType::Dynamic => {
+                let bits_needed = usize::BITS as usize - max_local_size.leading_zeros() as usize;
+                bits_needed.div_ceil(8).next_power_of_two().min(8)
+            }
+            IndexType::Static => std::mem::size_of::<usize>(),
+        }
+    }
+
+    // The operand bytes a software `Load` sends. The load ignores the operand, but every receiving AM still decodes
+    // one `T` from these bytes.
+    // - Built-in scalar types (ints, floats, bool and their `Option`s): zeroed bytes, built without creating or
+    //   reading any `T`; all-zero is a valid value of each of those types.
+    // - User `ArrayOps` types: the generated AMs read the operand as a `T`, and nothing in `Dist` says all-zero is
+    //   a valid `T`, so the bytes of local element 0 are sent instead. That still needs a non-empty local part
+    //   (panics otherwise) and no concurrent writer of element 0. The value-free fix (no operand in the derive's
+    //   expansion or the AM payload for `Load`) is planned for 0.10.
+    fn load_operand_bytes(&self) -> Vec<u8> {
+        if ScalarType::get_type::<T>().is_some() {
+            return vec![0u8; std::mem::size_of::<T>()];
+        }
+        // SAFETY: user `ArrayOps` types only (see above). One element is copied out by value; nothing enforces
+        // that no PE is writing local element 0 at this moment (open until 0.10). Panics on an empty local part.
         let local = unsafe { self.mem_region.as_slice() };
-        local[0]
+        let val: T = local[0];
+        // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
+        unsafe {
+            std::slice::from_raw_parts((&raw const val).cast::<u8>(), std::mem::size_of::<T>())
+        }
+        .to_vec()
+    }
+
+    // `Load` of each index in `index`: `initiate_batch_fetch_op_2` with one (placeholder) operand, without the
+    // caller having to supply a `T`.
+    pub(crate) fn initiate_batch_load<'a>(
+        &self,
+        index: impl OpInput<'a, usize>,
+        byte_array: LamellarByteArray,
+    ) -> ArrayFetchBatchOpHandle<T> {
+        let op = ArrayOpCmd::Load;
+        if let LamellarByteArray::NetworkAtomicArray(_) = &byte_array {
+            crate::array::network_atomic::operations::check_network_atomic_cmd(self, &op);
+        }
+        let (indices, i_len) = index.as_op_input();
+        let res: VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)> = if i_len == 0 {
+            VecDeque::new()
+        } else {
+            let operand = self.load_operand_bytes();
+            if i_len == 1 {
+                self.single_val_bytes_single_index::<OneSidedMemoryRegion<u8>>(
+                    byte_array.clone(),
+                    &operand,
+                    indices[0].first(),
+                    op,
+                    BatchReturnType::Vals,
+                )
+            } else {
+                self.one_val_bytes_multi_indices::<OneSidedMemoryRegion<u8>>(
+                    byte_array.clone(),
+                    &operand,
+                    indices,
+                    op,
+                    BatchReturnType::Vals,
+                    self.batch_index_size(),
+                )
+            }
+        };
+        let len = if res.is_empty() { 0 } else { i_len };
+        ArrayFetchBatchOpHandle::new_one_sided_memory_region(byte_array, res, len)
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -605,11 +670,30 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         &self,
         byte_array: LamellarByteArray,
         val: T,
+        indices: Vec<OpInputEnum<usize>>,
+        op: ArrayOpCmd<T>,
+        ret: BatchReturnType,
+        index_size: usize,
+    ) -> VecDeque<(AmHandle<R>, Vec<usize>)> {
+        // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
+        let val_bytes = unsafe {
+            std::slice::from_raw_parts((&raw const val).cast::<u8>(), std::mem::size_of::<T>())
+        };
+        self.one_val_bytes_multi_indices(byte_array, val_bytes, indices, op, ret, index_size)
+    }
+
+    // As `one_val_multi_indices`, with the operand already in wire form (`size_of::<T>()` bytes).
+    fn one_val_bytes_multi_indices<R: AmDist>(
+        &self,
+        byte_array: LamellarByteArray,
+        val_bytes: &[u8],
         mut indices: Vec<OpInputEnum<usize>>,
         op: ArrayOpCmd<T>,
         ret: BatchReturnType,
         index_size: usize,
     ) -> VecDeque<(AmHandle<R>, Vec<usize>)> {
+        debug_assert_eq!(val_bytes.len(), std::mem::size_of::<T>());
+        let val_bytes: Arc<[u8]> = Arc::from(val_bytes);
         let num_per_batch = (config().am_size_threshold as f32 / index_size as f32).ceil() as usize;
 
         let num_pes = self.inner.data.num_pes;
@@ -619,17 +703,13 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         let results = Arc::new(Mutex::new(VecDeque::new()));
         let mut start_i = 0;
 
-        // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
-        let val_bytes_slice = unsafe {
-            std::slice::from_raw_parts((&raw const val).cast::<u8>(), std::mem::size_of::<T>())
-        };
-
         // println!("single_val_multi_index");
 
         for (_i, index) in indices.drain(..).enumerate() {
             let tasks_done2 = tasks_done.clone();
             let results2 = results.clone();
             let byte_array2 = byte_array.clone();
+            let val_bytes_slice = val_bytes.clone();
             let len = index.len();
             self.inner.data.array_counters.inc_outstanding(1);
             self.inner.data.team.inc_outstanding(1);
@@ -951,6 +1031,22 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         op: ArrayOpCmd<T>,
         ret: BatchReturnType,
     ) -> VecDeque<(AmHandle<R>, Vec<usize>)> {
+        // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
+        let val_bytes = unsafe {
+            std::slice::from_raw_parts((&raw const val).cast::<u8>(), std::mem::size_of::<T>())
+        };
+        self.single_val_bytes_single_index(byte_array, val_bytes, index, op, ret)
+    }
+
+    // As `single_val_single_index`, with the operand already in wire form (`size_of::<T>()` bytes).
+    fn single_val_bytes_single_index<R: AmDist>(
+        &self,
+        byte_array: LamellarByteArray,
+        val_bytes: &[u8],
+        index: usize,
+        op: ArrayOpCmd<T>,
+        ret: BatchReturnType,
+    ) -> VecDeque<(AmHandle<R>, Vec<usize>)> {
         let (pe, local_index) = match self.pe_and_offset_for_global_index(index) {
             Some((pe, local_index)) => (pe, local_index),
             None => panic!(
@@ -960,7 +1056,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         };
         let index_size = std::mem::size_of::<usize>();
         let mut idx_val = PackedIdxVal::new_with_capacity::<T>(index_size, 1);
-        idx_val.push(local_index, val);
+        idx_val.push_bytes(local_index, val_bytes);
         let res_buff = vec![0];
 
         self.inner.data.array_counters.inc_outstanding(1);

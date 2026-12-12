@@ -578,15 +578,19 @@ impl PackedIdxVal {
         }
     }
     pub(crate) fn push<T>(&mut self, idx: usize, value: T) {
+        // SAFETY: `value` is a live local `T` and the slice length is exactly size_of::<T>().
+        let value_bytes = unsafe {
+            std::slice::from_raw_parts((&raw const value).cast::<u8>(), std::mem::size_of::<T>())
+        };
+        self.push_bytes(idx, value_bytes);
+    }
+    // As `push`, with the value already in wire form (`size_of::<T>()` bytes for the array's `T`).
+    pub(crate) fn push_bytes(&mut self, idx: usize, value_bytes: &[u8]) {
         let idx_byte_width = self.idx_byte_width;
         // SAFETY: `idx` is a live local `usize`. This is sound only while `idx_byte_width <= size_of::<usize>()`, which is not checked here: the width comes from `array_index_size`, capped at 8 bytes. The low bytes are taken, which assumes a little-endian target.
         let idx_bytes =
             unsafe { std::slice::from_raw_parts((&raw const idx).cast::<u8>(), idx_byte_width) };
         self.data.extend_from_slice(idx_bytes);
-        // SAFETY: `value` is a live local `T` and the slice length is exactly size_of::<T>().
-        let value_bytes = unsafe {
-            std::slice::from_raw_parts((&raw const value).cast::<u8>(), std::mem::size_of::<T>())
-        };
         self.data.extend_from_slice(value_bytes);
     }
     pub(crate) fn as_ptr(&self) -> *const u8 {

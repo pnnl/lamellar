@@ -14,15 +14,9 @@ use crate::lamellae::AtomicOp;
 impl<T: ElementOps + 'static> ReadOnlyOps<T> for NetworkAtomicArray<T> {
     fn load<'a>(&self, index: usize) -> ArrayFetchOpHandle<T> {
         if !self.op_support.load {
-            let dummy_val = self.inner_array().dummy_val();
             return self
                 .array
-                .initiate_batch_fetch_op_2(
-                    dummy_val,
-                    index,
-                    ArrayOpCmd::Load,
-                    self.as_lamellar_byte_array(),
-                )
+                .initiate_batch_load(index, self.as_lamellar_byte_array())
                 .into();
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {
@@ -43,15 +37,9 @@ impl<T: ElementOps + 'static> ReadOnlyOps<T> for NetworkAtomicArray<T> {
 
     fn blocking_load(&self, index: usize) -> T {
         if !self.op_support.load {
-            let dummy_val = self.inner_array().dummy_val();
             return self
                 .array
-                .initiate_batch_fetch_op_2(
-                    dummy_val,
-                    index,
-                    ArrayOpCmd::Load,
-                    self.as_lamellar_byte_array(),
-                )
+                .initiate_batch_load(index, self.as_lamellar_byte_array())
                 .block()[0];
         }
         if let Some((pe, offset)) = self.array.pe_and_rdma_offset_for_global_index(index) {

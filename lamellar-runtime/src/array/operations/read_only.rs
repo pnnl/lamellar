@@ -54,6 +54,11 @@ pub trait ReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// A future is returned as the result of this call, which is used to retrieve
     /// the result after the (possibly remote) operation as finished.
     ///
+    /// # Element types from `#[derive(ArrayOps)]`
+    /// For element types other than the built-in scalars (integers, floats, `bool` and their `Option`s),
+    /// this currently reads this PE's local element 0 as a placeholder operand, so it panics on a PE that holds no
+    /// elements of the array. Removing that (no operand for loads) is planned for 0.10.
+    ///
     /// # Note
     /// This future is only lazy with respect to retrieving the result, not
     /// with respect to launching the operation. That is, the operation will
@@ -73,15 +78,8 @@ pub trait ReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     ///```
     //#[tracing::instrument(skip_all, level = "debug")]
     fn load<'a>(&self, index: usize) -> ArrayFetchOpHandle<T> {
-        let dummy_val = self.inner_array().dummy_val(); //we dont actually do anything with this except satisfy apis;
-        // let array = self.inner_array();
         self.inner_array()
-            .initiate_batch_fetch_op_2(
-                dummy_val,
-                index,
-                ArrayOpCmd::Load,
-                self.as_lamellar_byte_array(),
-            )
+            .initiate_batch_load(index, self.as_lamellar_byte_array())
             .into()
     }
 
@@ -100,6 +98,11 @@ pub trait ReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     ///
     /// A future is returned as the result of this call, which is used to retrieve
     /// the results after the (possibly remote) operations have finished.
+    ///
+    /// # Element types from `#[derive(ArrayOps)]`
+    /// For element types other than the built-in scalars (integers, floats, `bool` and their `Option`s),
+    /// this currently reads this PE's local element 0 as a placeholder operand, so it panics on a PE that holds no
+    /// elements of the array. Removing that (no operand for loads) is planned for 0.10.
     ///
     /// # Note
     /// This future is only lazy with respect to retrieving the result, not
@@ -122,13 +125,8 @@ pub trait ReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     ///```
     //#[tracing::instrument(skip_all, level = "debug")]
     fn batch_load<'a>(&self, index: impl OpInput<'a, usize>) -> ArrayFetchBatchOpHandle<T> {
-        let dummy_val = self.inner_array().dummy_val(); //we dont actually do anything with this except satisfy apis;
-        self.inner_array().initiate_batch_fetch_op_2(
-            dummy_val,
-            index,
-            ArrayOpCmd::Load,
-            self.as_lamellar_byte_array(),
-        )
+        self.inner_array()
+            .initiate_batch_load(index, self.as_lamellar_byte_array())
     }
 }
 
@@ -189,6 +187,11 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// A future is returned as the result of this call, which is used to retrieve
     /// the result after the (possibly remote) operation as finished.
     ///
+    /// # Element types from `#[derive(ArrayOps)]`
+    /// For element types other than the built-in scalars (integers, floats, `bool` and their `Option`s),
+    /// this currently reads this PE's local element 0 as a placeholder operand, so it panics on a PE that holds no
+    /// elements of the array. Removing that (no operand for loads) is planned for 0.10.
+    ///
     /// # Note
     /// This future is only lazy with respect to retrieving the result, not
     /// with respect to launching the operation. That is, the operation will
@@ -211,15 +214,8 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// See the [trait-level safety section](UnsafeReadOnlyOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn load<'a>(&self, index: usize) -> ArrayFetchOpHandle<T> {
-        let dummy_val = self.inner_array().dummy_val(); //we dont actually do anything with this except satisfy apis;
-        // let array = self.inner_array();
         self.inner_array()
-            .initiate_batch_fetch_op_2(
-                dummy_val,
-                index,
-                ArrayOpCmd::Load,
-                self.as_lamellar_byte_array(),
-            )
+            .initiate_batch_load(index, self.as_lamellar_byte_array())
             .into()
     }
 
@@ -231,6 +227,11 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     ///
     /// A future is returned as the result of this call, which is used to retrieve
     /// the results after the (possibly remote) operations have finished.
+    ///
+    /// # Element types from `#[derive(ArrayOps)]`
+    /// For element types other than the built-in scalars (integers, floats, `bool` and their `Option`s),
+    /// this currently reads this PE's local element 0 as a placeholder operand, so it panics on a PE that holds no
+    /// elements of the array. Removing that (no operand for loads) is planned for 0.10.
     ///
     /// # Note
     /// This future is only lazy with respect to retrieving the result, not
@@ -256,13 +257,8 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     /// See the [trait-level safety section](UnsafeReadOnlyOps#safety).
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_load<'a>(&self, index: impl OpInput<'a, usize>) -> ArrayFetchBatchOpHandle<T> {
-        let dummy_val = self.inner_array().dummy_val(); //we dont actually do anything with this except satisfy apis;
-        self.inner_array().initiate_batch_fetch_op_2(
-            dummy_val,
-            index,
-            ArrayOpCmd::Load,
-            self.as_lamellar_byte_array(),
-        )
+        self.inner_array()
+            .initiate_batch_load(index, self.as_lamellar_byte_array())
     }
 }
 
