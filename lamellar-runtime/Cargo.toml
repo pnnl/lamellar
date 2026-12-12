@@ -591,6 +591,10 @@ name = "load_store_test"
 path = "tests/array/atomic_ops/load_store_test.rs"
 
 [[example]]
+name = "empty_local_load_test"
+path = "tests/array/atomic_ops/empty_local_load_test.rs"
+
+[[example]]
 name = "swap_test"
 path = "tests/array/atomic_ops/swap_test.rs"
 
@@ -706,6 +710,10 @@ path = "tests/array/collective/xor_at_pe_test.rs"
 [[example]]
 name = "sum_scatter_test"
 path = "tests/array/collective/sum_scatter_test.rs"
+
+[[example]]
+name = "collective_drop_test"
+path = "tests/array/collective/collective_drop_test.rs"
 
 [[example]]
 name = "prod_scatter_test"
