@@ -1721,19 +1721,21 @@ pub(crate) trait ActiveMessageEngine {
         } else {
             lamellae.comm().local_addr(pe, team_addr)
         };
-        let team_rt = unsafe {
-            let team_ptr = *local_team_addr.as_ptr::<*const DarcInner<LamellarTeamRT>>();
-            trace!(
-                "team_ptr from local_team_addr {:?} {:?} {:?}",
-                local_team_addr,
-                team_ptr,
-                local_team_addr.as_ref::<*const Darc<LamellarTeamRT>>()
-            );
-            // println!("{:x} {:?} {:?} {:?}", team_hash,team_ptr, (team_hash as *mut (*const LamellarTeamRT)).as_ref(), (*(team_hash as *mut (*const LamellarTeamRT))).as_ref());
-            // Arc::increment_strong_count(team_ptr);
-            // Pin::new_unchecked(Arc::from_raw(team_ptr))
-            Darc::cloned_team_from_raw(team_ptr)
-        };
+        // `local_team_addr` is the start of the team Darc's allocation, which is that team's DarcInner. (This used to read
+        // the DarcInner's first field, `team`, instead: that is the team itself only for the world team; for a sub-team
+        // it is the parent, so AMs sent on a sub-team ran with the parent team, BE-AM1.)
+        let team_ptr = local_team_addr.as_ptr::<DarcInner<LamellarTeamRT>>();
+        trace!(
+            "team_ptr from local_team_addr {:?} {:?}",
+            local_team_addr, team_ptr
+        );
+        // SAFETY: `team_ptr` is the DarcInner of a live team Darc on this PE: the world team's (it lives until the world's
+        // collective shutdown, which waits for all outstanding AMs) or a sub-team's from `SUB_TEAMS` (registered before
+        // the sub-team's creation barriers, removed when it is dropped). The sender holds its team reference until this
+        // AM's reply arrives, and a team Darc's allocation is freed on a PE only after the darc drop protocol has seen
+        // every member release it, so it stays live while this AM is processed. It was allocated by the lamellae, as
+        // `cloned_team_from_raw` requires; that fn takes its own local count for the returned Darc.
+        let team_rt = unsafe { Darc::cloned_team_from_raw(team_ptr) };
         let world_rt = if let Some(world) = team_rt.world.clone() {
             world
         } else {
@@ -1747,6 +1749,11 @@ pub(crate) trait ActiveMessageEngine {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn send_data_to_user_handle(&self, req_id: ReqId, pe: usize, data: InternalResult) {
         trace!("returned req_id: {:?}", req_id);
+        // SAFETY: `req_id.id` is the pointer of an `Arc<LamellarRequestResult>` on this PE: the requester leaked one strong
+        // count per expected reply (`Arc::into_raw` + `increment_strong_count` in lamellar_team.rs, or the task group's
+        // `increment_strong_count` on its `rt_*_req`), and each reply reaches this fn exactly once, so this takes back one
+        // of those counts. The id travels through the AM wire format unchanged; a corrupted or replayed reply would break
+        // this (the runtime trusts the PEs of its job and its transport here).
         let req = unsafe { Arc::from_raw(req_id.id as *const LamellarRequestResult) };
         trace!("strong count recv: {:?} ", Arc::strong_count(&req));
         req.add_result(pe, req_id.sub_id, data);

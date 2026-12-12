@@ -231,7 +231,10 @@ impl AdaptiveBatcher {
         let over = {
             let mut s = d.stage.lock();
             s.set_ctx(req_data);
-            wire::append(&mut s.buf, rec_len, encode);
+            // SAFETY: every caller of `push` passes one of the `wire::enc_*` encoders with the `rec_len` of the matching
+            // `wire::*_rec_len` (send_am_record: `enc_am` + `copy_from_slice` of the payload; the data, unit and units
+            // records), and each writes exactly that many bytes and reads none.
+            unsafe { wire::append(&mut s.buf, rec_len, encode) };
             if let Some(am) = am {
                 s.keep.push(am);
             }
@@ -329,7 +332,11 @@ impl AdaptiveBatcher {
             let d = &self.dests[dst];
             let mut s = d.stage.lock();
             s.set_ctx(&req_data);
-            wire::append(&mut s.buf, rec_len, encode);
+            // SAFETY: NOT fully justified (BE-AM2). `encode` is `enc_am`, whose fixed fields fill the `am_rec_len` bytes
+            // before the payload, and `serialize_into` must then write `size = am.serialized_size()` payload bytes. That
+            // holds for the generated `LamellarSerde` impls only while the AM's `Serialize` output has the same length
+            // on both calls (postcard sizes it, then writes it), which safe user code can break.
+            unsafe { wire::append(&mut s.buf, rec_len, encode) };
             s.keep.push(am);
             d.take_overflow(&mut s, self.high_water)
         };
@@ -372,7 +379,11 @@ impl AdaptiveBatcher {
         let over = {
             let mut s = d.stage.lock();
             s.set_ctx(&req_data);
-            wire::append(&mut s.buf, rec_len, encode);
+            // SAFETY: NOT fully justified (BE-AM2). `encode` is `enc_am`, whose fixed fields fill the `am_rec_len` bytes
+            // before the payload, and `serialize_into` must then write `size = am.serialized_size()` payload bytes. That
+            // holds for the generated `LamellarSerde` impls only while the AM's `Serialize` output has the same length
+            // on both calls (postcard sizes it, then writes it), which safe user code can break.
+            unsafe { wire::append(&mut s.buf, rec_len, encode) };
             s.keep.push(am);
             d.take_overflow(&mut s, self.high_water)
         };

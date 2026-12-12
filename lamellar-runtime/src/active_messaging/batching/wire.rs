@@ -97,19 +97,26 @@ pub(crate) fn units_rec_len<'a>(reqs: impl Iterator<Item = &'a ReqId>) -> usize 
     REC_HDR_LEN + 4 + reqs.map(|r| 8 + varint_len(r.sub_id as u64)).sum::<usize>()
 }
 
-/// Appends a `rec_len`-byte record that `enc` writes in place. `enc` must write every
-/// byte and never read them (the spare capacity is not zero-filled: a memset per AM).
+/// Appends a `rec_len`-byte record that `enc` writes in place (the spare capacity is not
+/// zero-filled: that would be a memset per AM).
+///
+/// # Safety
+/// `enc` must write every byte of the slice it is given, and must not read a byte before
+/// writing it: the slice is uninitialized capacity, and it becomes part of `buf` when `enc`
+/// returns. (If `enc` panics, `buf` is left as it was.)
 #[inline(always)]
-pub(crate) fn append(buf: &mut Vec<u8>, rec_len: usize, enc: impl FnOnce(&mut [u8])) {
+pub(crate) unsafe fn append(buf: &mut Vec<u8>, rec_len: usize, enc: impl FnOnce(&mut [u8])) {
     buf.reserve(rec_len);
     let start = buf.len();
-    unsafe {
-        enc(std::slice::from_raw_parts_mut(
-            buf.as_mut_ptr().add(start),
-            rec_len,
-        ));
-        buf.set_len(start + rec_len);
-    }
+    let spare: *mut [std::mem::MaybeUninit<u8>] = &mut buf.spare_capacity_mut()[..rec_len];
+    // SAFETY: NOT fully justified (BE-AM2). `spare` is `rec_len` bytes of `buf`'s own capacity, exclusively borrowed
+    // here, and u8 has the layout of MaybeUninit<u8>. But the bytes are uninitialized, and std documents a `&mut [u8]`
+    // over uninitialized memory as not allowed even if nothing reads it; the caller's contract only rules out reads.
+    let dst = unsafe { &mut *(spare as *mut [u8]) };
+    enc(dst);
+    // SAFETY: `reserve` made the capacity at least `start + rec_len`, and the caller guarantees `enc` initialized all
+    // `rec_len` bytes after `start`.
+    unsafe { buf.set_len(start + rec_len) };
 }
 
 /// Encodes an AM (`ret == false`) or return-AM record into `dst`, which must be exactly
@@ -175,15 +182,21 @@ pub(crate) fn put_am(
     team_addr: usize,
     payload: &[u8],
 ) {
-    put_am_with(buf, ret, am_id, req_id, team_addr, payload.len(), |dst| {
-        dst.copy_from_slice(payload)
-    });
+    // SAFETY: `copy_from_slice` writes all `payload.len()` payload bytes (or panics), and reads none of them.
+    unsafe {
+        put_am_with(buf, ret, am_id, req_id, team_addr, payload.len(), |dst| {
+            dst.copy_from_slice(payload)
+        })
+    };
 }
 
 /// Like `put_am`, but `fill` writes the `payload_len` payload bytes in place, so an AM
 /// can be serialized straight into the frame.
+///
+/// # Safety
+/// `fill` must write all `payload_len` bytes it is given and read none before writing it (see [`append`]).
 #[inline]
-pub(crate) fn put_am_with(
+pub(crate) unsafe fn put_am_with(
     buf: &mut Vec<u8>,
     ret: bool,
     am_id: AmId,
@@ -192,23 +205,33 @@ pub(crate) fn put_am_with(
     payload_len: usize,
     fill: impl FnOnce(&mut [u8]),
 ) {
-    append(buf, am_rec_len(req_id, payload_len), |d| {
-        enc_am(d, ret, am_id, req_id, team_addr, fill)
-    });
+    // SAFETY: `enc_am` writes the header, am id, req id and team key, which fill exactly the `am_rec_len` bytes before
+    // the payload, and the caller guarantees `fill` writes the `payload_len` payload bytes.
+    unsafe {
+        append(buf, am_rec_len(req_id, payload_len), |d| {
+            enc_am(d, ret, am_id, req_id, team_addr, fill)
+        })
+    };
 }
 
 /// Appends a data (remote result) record.
 #[cfg_attr(not(test), allow(dead_code))] // Vec encoders used by the codec tests
 pub(crate) fn put_data(buf: &mut Vec<u8>, req_id: &ReqId, darcs: &[u8], payload: &[u8]) {
-    append(buf, data_rec_len(req_id, darcs.len(), payload.len()), |d| {
-        enc_data(d, req_id, darcs, payload)
-    });
+    // SAFETY: `data_rec_len` counts exactly the fields `enc_data` writes (header, req id, darc length, darcs, payload),
+    // and it only writes them.
+    unsafe {
+        append(buf, data_rec_len(req_id, darcs.len(), payload.len()), |d| {
+            enc_data(d, req_id, darcs, payload)
+        })
+    };
 }
 
 /// Appends one units record carrying every req id in `reqs` (must be non-empty).
 #[cfg_attr(not(test), allow(dead_code))] // Vec encoders used by the codec tests
 pub(crate) fn put_units(buf: &mut Vec<u8>, reqs: &[ReqId]) {
-    append(buf, units_rec_len(reqs.iter()), |d| enc_units(d, reqs));
+    // SAFETY: `units_rec_len` counts exactly what `enc_units` writes (header, count, and per req its id and varint
+    // sub id, sized by the same `varint_len`), and it only writes them.
+    unsafe { append(buf, units_rec_len(reqs.iter()), |d| enc_units(d, reqs)) };
 }
 
 #[inline(always)]

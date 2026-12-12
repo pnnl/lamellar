@@ -49,7 +49,11 @@ impl std::fmt::Debug for AmHandleInner {
     }
 }
 
-// we use the ready bool to protect access to the data field
+// SAFETY: the only field that is not Sync is `data: Cell<Option<InternalResult>>`. It is written once, by the single
+// runtime thread that delivers this request's one result (`add_result`), before `ready` is stored with SeqCst; it is
+// read (`replace(None)`) only by the owner of the AmHandle (`&mut self` or `self` in blocking_wait/poll), after it has
+// loaded `ready == true` with SeqCst, which orders the write before the read. `val(&self)` also reads it without
+// checking `ready`, but it is never called. No two threads access the Cell at the same time.
 unsafe impl Sync for AmHandleInner {}
 
 impl LamellarRequestAddResult for AmHandleInner {

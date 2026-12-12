@@ -4069,12 +4069,6 @@ impl CommAllocAddr {
         self.0 as *mut T
     }
 
-    pub(crate) unsafe fn as_ref<T>(&self) -> Option<&T> {
-        // SAFETY: a non-null address must point to a valid, aligned, initialized `T` with no conflicting mutable access,
-        // which is the contract of this unsafe fn.
-        unsafe { self.as_ptr::<T>().as_ref() }
-    }
-
     // pub(crate) unsafe fn as_mut<T>(&self) -> Option<&mut T> {
     //     self.as_mut_ptr::<T>().as_mut()
     // }

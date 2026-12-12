@@ -224,8 +224,6 @@ impl LamellarAM for FinishedAm {
 #[doc(hidden)]
 #[repr(C)]
 pub struct DarcInner<T> {
-    // `team` MUST stay the first field: `get_team_and_world` (active_messaging.rs) reads it from offset 0 of a team
-    // Darc's allocation.
     team: *const DarcInner<LamellarTeamRT>,
     // Identity of this Darc, the same on every PE of its team: (team hash, creation sequence number within the team).
     // Received Darc handles are resolved by it through `LIVE_DARCS`.
