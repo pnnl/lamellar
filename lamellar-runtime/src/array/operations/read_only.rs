@@ -56,8 +56,9 @@ pub trait ReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     ///
     /// # Element types from `#[derive(ArrayOps)]`
     /// For element types other than the built-in scalars (integers, floats, `bool` and their `Option`s),
-    /// this currently reads this PE's local element 0 as a placeholder operand, so it panics on a PE that holds no
-    /// elements of the array. Removing that (no operand for loads) is planned for 0.10.
+    /// this currently reads this PE's local element 0 (or, on a PE that holds no elements, the unused slot of its
+    /// allocation) as a placeholder operand. The read is not synchronized with concurrent writes to that element.
+    /// Removing it (no operand for loads) is planned for 0.10.
     ///
     /// # Note
     /// This future is only lazy with respect to retrieving the result, not
@@ -101,8 +102,9 @@ pub trait ReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     ///
     /// # Element types from `#[derive(ArrayOps)]`
     /// For element types other than the built-in scalars (integers, floats, `bool` and their `Option`s),
-    /// this currently reads this PE's local element 0 as a placeholder operand, so it panics on a PE that holds no
-    /// elements of the array. Removing that (no operand for loads) is planned for 0.10.
+    /// this currently reads this PE's local element 0 (or, on a PE that holds no elements, the unused slot of its
+    /// allocation) as a placeholder operand. The read is not synchronized with concurrent writes to that element.
+    /// Removing it (no operand for loads) is planned for 0.10.
     ///
     /// # Note
     /// This future is only lazy with respect to retrieving the result, not
@@ -189,8 +191,9 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     ///
     /// # Element types from `#[derive(ArrayOps)]`
     /// For element types other than the built-in scalars (integers, floats, `bool` and their `Option`s),
-    /// this currently reads this PE's local element 0 as a placeholder operand, so it panics on a PE that holds no
-    /// elements of the array. Removing that (no operand for loads) is planned for 0.10.
+    /// this currently reads this PE's local element 0 (or, on a PE that holds no elements, the unused slot of its
+    /// allocation) as a placeholder operand. The read is not synchronized with concurrent writes to that element.
+    /// Removing it (no operand for loads) is planned for 0.10.
     ///
     /// # Note
     /// This future is only lazy with respect to retrieving the result, not
@@ -230,8 +233,9 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     ///
     /// # Element types from `#[derive(ArrayOps)]`
     /// For element types other than the built-in scalars (integers, floats, `bool` and their `Option`s),
-    /// this currently reads this PE's local element 0 as a placeholder operand, so it panics on a PE that holds no
-    /// elements of the array. Removing that (no operand for loads) is planned for 0.10.
+    /// this currently reads this PE's local element 0 (or, on a PE that holds no elements, the unused slot of its
+    /// allocation) as a placeholder operand. The read is not synchronized with concurrent writes to that element.
+    /// Removing it (no operand for loads) is planned for 0.10.
     ///
     /// # Note
     /// This future is only lazy with respect to retrieving the result, not

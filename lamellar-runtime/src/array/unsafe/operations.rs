@@ -354,15 +354,17 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     // - Built-in scalar types (ints, floats, bool and their `Option`s): zeroed bytes, built without creating or
     //   reading any `T`; all-zero is a valid value of each of those types.
     // - User `ArrayOps` types: the generated AMs read the operand as a `T`, and nothing in `Dist` says all-zero is
-    //   a valid `T`, so the bytes of local element 0 are sent instead. That still needs a non-empty local part
-    //   (panics otherwise) and no concurrent writer of element 0. The value-free fix (no operand in the derive's
-    //   expansion or the AM payload for `Load`) is planned for 0.10.
+    //   a valid `T`, so the bytes of local element 0 are sent instead. That needs no concurrent writer of element 0.
+    //   Every PE's allocation has at least one slot (`max(len, num_pes) / num_pes`, rounded up, filled at
+    //   creation), so a PE with no elements reads that unused slot rather than panicking. The value-free fix (no
+    //   operand in the derive's expansion or the AM payload for `Load`) is planned for 0.10.
     fn load_operand_bytes(&self) -> Vec<u8> {
         if ScalarType::get_type::<T>().is_some() {
             return vec![0u8; std::mem::size_of::<T>()];
         }
         // SAFETY: user `ArrayOps` types only (see above). One element is copied out by value; nothing enforces
-        // that no PE is writing local element 0 at this moment (open until 0.10). Panics on an empty local part.
+        // that no PE is writing local element 0 at this moment (open until 0.10). The local allocation always has
+        // at least one slot (see above).
         let local = unsafe { self.mem_region.as_slice() };
         let val: T = local[0];
         // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
