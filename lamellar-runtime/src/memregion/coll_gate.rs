@@ -3,8 +3,9 @@
 //! - [`CollTicketGate`] serves the region's collectives on this PE in ticket order.
 //! - [`CollTicket`] is one collective's place in that order, drawn when its handle is created.
 //! - [`desc`] is the word each running collective publishes in slot 1 of the region's sync allocation (slot 0 is the
-//!   window index, slots `2..` the per-partner flags). After the algorithm's first barrier every PE compares its word
-//!   with its ring successor's (`algorithm.rs`, `CollCheck`), so PEs that run different collectives against each other
+//!   window index, slots `2..` the per-partner flags, the last word a receive slot). Each PE also puts its word into
+//!   its ring successor's receive slot and compares the one its predecessor put into its own with its word
+//!   (`algorithm.rs`, `CollCheck`), so PEs that run different collectives against each other
 //!   panic with both descriptions instead of returning wrong values or hanging. A PE that finds a mismatch, or that
 //!   drops a collective part-way through, overwrites slot 1 on every PE with a *poison* word; peers that are inside a
 //!   collective on the region see it in their wait loops and barriers, and later collectives see it when they start.
@@ -409,7 +410,7 @@ impl Drop for CollTicket {
                 // Tell the peers. Not while unwinding: the panic hook has already shut the runtime down (and a panic
                 // raised by the mismatch check has notified the peers itself).
                 if !panicking && let Some((sync_alloc, _)) = &self.published {
-                    // SAFETY: slot 1 (a `usize`) of every PE's sync allocation: `team size + 2` `AtomicUsize`s per PE,
+                    // SAFETY: slot 1 (a `usize`) of every PE's sync allocation: `team size + 3` `AtomicUsize`s per PE,
                     // `usize`-aligned, so in range and aligned. Peers read and compare-exchange that slot only with
                     // atomic operations (the flag protocol), and the value is sent by value.
                     unsafe { sync_alloc.put_all_unmanaged(word, 1) };

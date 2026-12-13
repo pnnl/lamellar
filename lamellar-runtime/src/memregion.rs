@@ -941,10 +941,10 @@ impl<T: Remote> MemoryRegion<T> {
                 let bytes = match &alloc {
                     AllocationType::Local => unreachable!(),
                     AllocationType::Global => {
-                        (lamellae.comm().num_pes() + 2) * std::mem::size_of::<AtomicUsize>()
+                        (lamellae.comm().num_pes() + 3) * std::mem::size_of::<AtomicUsize>()
                     }
                     AllocationType::Sub(pes) => {
-                        (pes.len() + 2) * std::mem::size_of::<AtomicUsize>()
+                        (pes.len() + 3) * std::mem::size_of::<AtomicUsize>()
                     }
                 };
                 let sync_alloc = lamellae.comm().alloc(

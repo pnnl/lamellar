@@ -1,14 +1,12 @@
 use std::future::Future;
-use std::pin::Pin;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
-use std::task::Context;
+use std::task::Poll;
 
 use crate::Distribution;
 use crate::array::private::ArrayExecAm;
-use crate::lamellae::RdmaGetHandle;
 use crate::memregion::{CollTicket, coll_gate::desc};
 use crate::scheduler::Scheduler;
 use crate::utils::yield_now;
@@ -91,20 +89,30 @@ fn local_copy<A: ManualCollectiveSource<T>, T: Remote>(
 }
 
 // H-14 mismatch detection for one run of a put/get algorithm on this PE (see `memregion::coll_gate`). Slot 1 of this
-// PE's sync allocation holds the descriptor the collective's wrapper published (`CollTicket::start`). After the
-// algorithm's first barrier every PE reads its ring successor's slot 1 (one small get, issued at once and awaited at the
-// next point where the algorithm waits anyway) and compares it with its own: if any two PEs run different collectives,
-// some pair of ring neighbours differs. The PE that sees the difference writes a poison word to slot 1 on every PE and
-// panics; the others panic when they see the poison in their wait loops and barriers (`poll_poison`, `barrier`). On a
-// correct program nothing changes but the extra get and a local load per wait-loop iteration.
+// PE's sync allocation holds the descriptor the collective's wrapper published (`CollTicket::start`); the allocation's
+// last word is this PE's receive slot. Right after the algorithm's first barrier every PE puts its descriptor into its
+// ring successor's receive slot; before its last barrier it takes (swaps out) its own receive slot, waiting for the put if
+// it has not arrived yet, and compares it with its own descriptor: if any two PEs run different collectives, some pair
+// of ring neighbours differs. The PE that sees the difference writes a poison word to slot 1 on every PE and panics;
+// the others panic when they see the poison in their wait loops and barriers (`tick`, `barrier`).
+//
+// Reuse: the predecessor's next push comes from its next collective, which it starts only after this collective's last
+// barrier, which needs this PE to have arrived there, after its check; so a receive slot holds at most one descriptor.
+// Visibility: no barrier is relied on to make the put visible (the barriers flush only their own allocation); the
+// receiver waits for the value itself. If nothing arrives within the deadlock-warning timeout, it reads the
+// predecessor's slot 1 once, so a predecessor that is not in a put/get collective at all is still reported.
+// On a correct program the cost is one small put and a local swap, and a local load per wait-loop iteration.
 struct CollCheck<'a> {
     sync_alloc: &'a CommAlloc,
     scheduler: &'a Arc<Scheduler>,
     slot: &'a AtomicUsize,
+    recv: &'a AtomicUsize,
     mine: usize,
     my_world_pe: usize,
-    // the successor's world PE and the get of its slot 1, until compared
-    pending: Option<(usize, RdmaGetHandle<usize>)>,
+    // the predecessor's world PE, until its descriptor has been compared
+    pred: Option<usize>,
+    // the successor's world PE and the receive slot's index, until this PE's descriptor has been pushed
+    push: Option<(usize, usize)>,
 }
 
 impl<'a> CollCheck<'a> {
@@ -115,54 +123,94 @@ impl<'a> CollCheck<'a> {
         sync_alloc: &'a CommAlloc,
         sync_slice: &'a [AtomicUsize],
     ) -> Self {
+        let num_pes = array.num_pes();
+        let my_pe = array.my_pe();
+        let recv_slot = sync_slice.len() - 1;
+        let (pred, push) = if num_pes >= 2 {
+            (
+                Some(array.world_pe((my_pe + num_pes - 1) % num_pes)),
+                Some((array.world_pe((my_pe + 1) % num_pes), recv_slot)),
+            )
+        } else {
+            (None, None)
+        };
         let check = CollCheck {
             sync_alloc,
             scheduler,
             slot: &sync_slice[1],
+            recv: &sync_slice[recv_slot],
             mine: sync_slice[1].load(Ordering::SeqCst),
-            my_world_pe: array.world_pe(array.my_pe()),
-            pending: None,
+            my_world_pe: array.world_pe(my_pe),
+            pred,
+            push,
         };
         check.poll_poison();
         check
     }
 
-    // Right after the first barrier, when every PE's descriptor is in place: start reading the successor's.
-    fn start<A: ManualCollectiveSource<T>, T: Remote>(&mut self, array: &A) {
-        let num_pes = array.num_pes();
-        if num_pes < 2 {
-            return;
-        }
-        let succ = array.world_pe((array.my_pe() + 1) % num_pes);
-        // SAFETY: slot 1 (a `usize`) of PE `succ`'s sync allocation: `team size + 2` `AtomicUsize`s per PE, allocated
-        // with their alignment for this region's team, so it is in range and aligned; `world_pe` maps the team rank to
-        // a PE of that allocation. `succ` stored its descriptor there before the first barrier; the only other writes
-        // to it are whole-word poison puts, and the get returns the value by value.
-        let mut get = unsafe { self.sync_alloc.get::<usize>(self.scheduler, None, succ, 1) };
-        // issue it now, so it overlaps with the algorithm's own first transfers
-        let _ = Pin::new(&mut get).poll(&mut Context::from_waker(std::task::Waker::noop()));
-        self.pending = Some((succ, get));
-    }
-
-    // Completes the successor check, if still open. On a mismatch, poisons the region on every PE and panics.
-    async fn verified(&mut self) {
-        let Some((succ, get)) = self.pending.take() else {
+    // Right after the algorithm's first barrier, not before it: a region's first collective may otherwise reach a
+    // successor that is still zeroing its fresh sync allocation, which would wipe the descriptor.
+    fn push(&mut self) {
+        let Some((succ, recv_slot)) = self.push.take() else {
             return;
         };
-        let theirs = get.await;
-        if theirs == self.mine {
-            return;
+        // SAFETY: the last word (a `usize`) of PE `succ`'s sync allocation, `team size + 3` `AtomicUsize`s per PE
+        // allocated with their alignment for this region's team, so in range and aligned; `world_pe` maps the team rank
+        // to a PE of that allocation. Only this PE (`succ`'s ring predecessor) writes it, once per collective, and
+        // `succ` swaps it out atomically before its last barrier, which this PE's next push cannot precede; the value
+        // is sent by value.
+        unsafe { self.sync_alloc.put_unmanaged(self.mine, succ, recv_slot) };
+    }
+
+    // Takes the predecessor's descriptor if it has arrived; on a mismatch returns the predecessor and its descriptor.
+    fn poll_check(&mut self) -> Option<(usize, usize)> {
+        let pred = self.pred?;
+        let theirs = self.recv.swap(desc::IDLE, Ordering::SeqCst);
+        if theirs == desc::IDLE {
+            return None;
         }
+        self.pred = None;
+        (theirs != self.mine).then_some((pred, theirs))
+    }
+
+    // Completes the predecessor check, if still open. On a mismatch, poisons the region on every PE and panics.
+    async fn verified(&mut self) {
+        let mut since = std::time::Instant::now();
+        while let Some(pred) = self.pred {
+            if let Some((pe, theirs)) = self.poll_check() {
+                self.mismatch(pe, theirs).await;
+            }
+            if self.pred.is_none() {
+                return;
+            }
+            self.poll_poison();
+            if since.elapsed().as_secs_f64() > crate::config().deadlock_warning_timeout {
+                // nothing pushed: is the predecessor in this collective at all?
+                // SAFETY: slot 1 (a `usize`) of PE `pred`'s sync allocation, `team size + 3` `AtomicUsize`s per PE,
+                // `usize`-aligned, so in range and aligned; `pred` is a PE of the allocation. Peers write it only with
+                // whole-word atomic operations; the get returns the value by value.
+                let theirs =
+                    unsafe { self.sync_alloc.get::<usize>(self.scheduler, None, pred, 1) }.await;
+                if theirs != self.mine {
+                    self.mismatch(pred, theirs).await;
+                }
+                since = std::time::Instant::now();
+            }
+            yield_now().await;
+        }
+    }
+
+    async fn mismatch(&self, pred: usize, theirs: usize) -> ! {
         if desc::is_poison(theirs) {
             self.fail(theirs);
         }
         let word = desc::poison(self.mine, desc::Reason::Mismatch, self.my_world_pe);
-        // SAFETY: slot 1 (a `usize`) of every PE's sync allocation (`team size + 2` `AtomicUsize`s per PE,
+        // SAFETY: slot 1 (a `usize`) of every PE's sync allocation (`team size + 3` `AtomicUsize`s per PE,
         // `usize`-aligned), so in range and aligned; peers access it only with atomic operations, and the value is
         // sent by value. Awaited, so the peers have the poison before this PE panics.
         unsafe { self.sync_alloc.put_all(self.scheduler, None, word, 1) }.await;
         panic!(
-            "[LAMELLAR ERROR] collective mismatch on an array or memory region: PE {} is running {} but PE {succ} is \
+            "[LAMELLAR ERROR] collective mismatch on an array or memory region: PE {} is running {} but PE {pred} is \
              running {} (H-14). Every PE must issue the same collectives on an array or memory region in the same \
              order, and poll each collective handle to completion on every PE or drop it unpolled on every PE.",
             self.my_world_pe,
@@ -180,7 +228,7 @@ impl<'a> CollCheck<'a> {
         );
     }
 
-    // Panics if a peer has poisoned the region; for the algorithms' wait loops.
+    // Panics if a peer has poisoned the region.
     fn poll_poison(&self) {
         let word = self.slot.load(Ordering::Relaxed);
         if desc::is_poison(word) {
@@ -188,22 +236,38 @@ impl<'a> CollCheck<'a> {
         }
     }
 
-    // The algorithm's barrier, after the successor check, failing if a peer poisons the region meanwhile.
-    async fn barrier<A: ManualCollectiveSource<T>, T: Remote>(&mut self, array: &A) {
-        self.verified().await;
-        let barrier = array.async_barrier();
-        let mut barrier = std::pin::pin!(barrier);
-        std::future::poll_fn(|cx| {
-            self.poll_poison();
-            barrier.as_mut().poll(cx)
-        })
-        .await
+    // One iteration of an algorithm's wait loop: advances the predecessor check and fails if a peer poisoned the region.
+    async fn tick(&mut self) {
+        if let Some((pred, theirs)) = self.poll_check() {
+            self.mismatch(pred, theirs).await;
+        }
+        self.poll_poison();
     }
 
-    // Before a wait loop: the successor check must be complete before this PE waits on anything a peer sends.
-    async fn before_wait(&mut self) {
+    // One of the algorithm's barriers before its last, advancing the predecessor check meanwhile and failing if a peer
+    // poisons the region.
+    async fn barrier<A: ManualCollectiveSource<T>, T: Remote>(&mut self, array: &A) {
+        let barrier = array.async_barrier();
+        let mut barrier = std::pin::pin!(barrier);
+        let found = std::future::poll_fn(|cx| {
+            if let Some(found) = self.poll_check() {
+                return Poll::Ready(Some(found));
+            }
+            self.poll_poison();
+            barrier.as_mut().poll(cx).map(|()| None)
+        })
+        .await;
+        if let Some((pred, theirs)) = found {
+            self.mismatch(pred, theirs).await;
+        }
+        self.push();
+    }
+
+    // The algorithm's last barrier: the predecessor check completes first, since past this barrier the predecessor may
+    // push its next collective's descriptor.
+    async fn last_barrier<A: ManualCollectiveSource<T>, T: Remote>(&mut self, array: &A) {
         self.verified().await;
-        self.poll_poison();
+        self.barrier(array).await;
     }
 }
 
@@ -820,14 +884,13 @@ where
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
     chk.barrier(&array).await; // ensure all PEs have initialized their sync array
-    chk.start(&array);
 
     // PE `p` receives the `p`-th chunk of the root's data, whichever PE is the root (as in UCC's scatterv)
     let local_offset = local * count;
     let start = if local == root {
         index + local_offset
     } else {
-        // SAFETY: slot 0 (a `usize`) of PE `root`'s sync allocation: `team size + 2` `AtomicUsize`s per PE, allocated
+        // SAFETY: slot 0 (a `usize`) of PE `root`'s sync allocation: `team size + 3` `AtomicUsize`s per PE, allocated
         // with their alignment for this region's team, so it is in range and aligned; `world_pe` maps the team rank to a
         // PE of that allocation. `root` stored its index there before the algorithm's first barrier and does not change
         // it during this call.
@@ -837,7 +900,7 @@ where
     };
     // let indices = array.get_global_indices(root, num_pes, start, count);
     let res = ManualCollectiveSource::batch_load(&array, root, num_pes, start, count).await;
-    chk.barrier(&array).await; // ensure all PEs have received their data before returning
+    chk.last_barrier(&array).await; // ensure all PEs have received their data before returning
     res
 }
 
@@ -953,11 +1016,10 @@ pub(crate) async fn do_gather_impl<A, T>(
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
     chk.barrier(&array).await; // ensure all PEs have initialized their sync array
-    chk.start(&array);
 
     if local == root {
         for i in 0..num_pes {
-            // SAFETY: slot 0 (a `usize`) of PE `i`'s sync allocation: `team size + 2` `AtomicUsize`s per PE, allocated
+            // SAFETY: slot 0 (a `usize`) of PE `i`'s sync allocation: `team size + 3` `AtomicUsize`s per PE, allocated
             // with their alignment for this region's team, so it is in range and aligned; `world_pe` maps the team rank
             // to a PE of that allocation. `i` stored its index there before the algorithm's first barrier and does not
             // change it during this call.
@@ -970,7 +1032,7 @@ pub(crate) async fn do_gather_impl<A, T>(
             res.write(i * count, &tmp); // copy data from neighbor into correct location in res array
         }
     }
-    chk.barrier(&array).await; // ensure all PEs have received their data before returning
+    chk.last_barrier(&array).await; // ensure all PEs have received their data before returning
 }
 
 pub(crate) async fn do_all_to_all_impl<A, T>(
@@ -997,10 +1059,9 @@ pub(crate) async fn do_all_to_all_impl<A, T>(
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
     chk.barrier(&array).await; // ensure all PEs have initialized their sync array
-    chk.start(&array);
 
     for i in 0..num_pes {
-        // SAFETY: slot 0 (a `usize`) of PE `i`'s sync allocation: `team size + 2` `AtomicUsize`s per PE, allocated with
+        // SAFETY: slot 0 (a `usize`) of PE `i`'s sync allocation: `team size + 3` `AtomicUsize`s per PE, allocated with
         // their alignment for this region's team, so it is in range and aligned; `world_pe` maps the team rank to a PE
         // of that allocation. `i` stored its index there before the algorithm's first barrier and does not change it
         // during this call.
@@ -1012,7 +1073,7 @@ pub(crate) async fn do_all_to_all_impl<A, T>(
         // let tmp = array.batch_load(indices).await;
         res.write(i * count, &tmp); // copy data from neighbor into correct location in res array
     }
-    chk.barrier(&array).await; // ensure all PEs have received their data before returning
+    chk.last_barrier(&array).await; // ensure all PEs have received their data before returning
 }
 
 pub(crate) async fn do_all_to_all<A: ManualCollectiveSource<T>, T: Remote>(
@@ -1100,10 +1161,9 @@ where
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
     chk.barrier(&array).await; // ensure all PEs have initialized their sync array
-    chk.start(&array);
 
     let res = if local != root {
-        // SAFETY: slot 0 (a `usize`) of PE `root`'s sync allocation: `team size + 2` `AtomicUsize`s per PE, allocated
+        // SAFETY: slot 0 (a `usize`) of PE `root`'s sync allocation: `team size + 3` `AtomicUsize`s per PE, allocated
         // with their alignment for this region's team, so it is in range and aligned; `world_pe` maps the team rank to a
         // PE of that allocation. `root` stored its index there before the algorithm's first barrier and does not change
         // it during this call.
@@ -1117,7 +1177,7 @@ where
     } else {
         None
     };
-    chk.barrier(&array).await; // ensure all PEs (including root) run the same number of barrier rounds and root's data isn't overwritten before all reads complete
+    chk.last_barrier(&array).await; // ensure all PEs (including root) run the same number of barrier rounds and root's data isn't overwritten before all reads complete
     res
 }
 
@@ -1270,12 +1330,11 @@ pub(crate) async fn do_all_gather_impl<A, T>(
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
     chk.barrier(&array).await; // ensure all PEs have written the index before starting the gather
-    chk.start(&array);
 
     chk.barrier(&array).await; // ensure all PEs have published their offsets before starting the gather
 
     for i in 0..num_pes {
-        // SAFETY: slot 0 (a `usize`) of PE `i`'s sync allocation: `team size + 2` `AtomicUsize`s per PE, allocated with
+        // SAFETY: slot 0 (a `usize`) of PE `i`'s sync allocation: `team size + 3` `AtomicUsize`s per PE, allocated with
         // their alignment for this region's team, so it is in range and aligned; `world_pe` maps the team rank to a PE
         // of that allocation. `i` stored its index there before the algorithm's first barrier and does not change it
         // during this call.
@@ -1286,7 +1345,7 @@ pub(crate) async fn do_all_gather_impl<A, T>(
         res.write(i * count, &tmp); // copy data from neighbor into correct location in result array
     }
 
-    chk.barrier(&array).await; // ensure all PEs have received their data before returning
+    chk.last_barrier(&array).await; // ensure all PEs have received their data before returning
 }
 
 fn round_up_power_of_two(mut val: usize) -> usize {
@@ -1348,7 +1407,6 @@ async fn do_all_reduce_impl<A, T, F>(
     debug!(target: "collective::all_reduce", pe = my_pe, index, local_length, "sync array reset, entering barrier");
     let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
     chk.barrier(&array).await; // ensure all PEs have written the index before starting the gather
-    chk.start(&array);
     debug!(target: "collective::all_reduce", pe = my_pe, index, "passed initial barrier");
     let my_new_id;
 
@@ -1359,14 +1417,13 @@ async fn do_all_reduce_impl<A, T, F>(
     if local < 2 * rem {
         if local.is_multiple_of(2) {
             // SAFETY: slot `2 + my_pe` (`my_pe` is a team rank, below the team size) of PE `local + 1`'s sync
-            // allocation (`team size + 2` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe`
+            // allocation (`team size + 3` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe`
             // maps the rank to a PE of the allocation. Only this PE writes that slot and `local + 1` reads it with
             // atomic loads (the flag protocol); the value is by value.
             unsafe { sync_alloc.put_unmanaged(round, array.world_pe(local + 1), 2 + my_pe) };
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local + 1, "signaled partner (even leaf), waiting for ack");
-            chk.before_wait().await;
             while sync_slice[2 + local + 1].load(std::sync::atomic::Ordering::SeqCst) < round {
-                chk.poll_poison();
+                chk.tick().await;
                 yield_now().await; // wait for remote PE to signal that data is ready to move on to the next round
             }
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local + 1, "leaf exiting reduction (out of tree)");
@@ -1374,12 +1431,11 @@ async fn do_all_reduce_impl<A, T, F>(
         } else {
             // receive data from local - 1 and reduce into local data
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local - 1, "odd leaf waiting for partner data-ready signal");
-            chk.before_wait().await;
             while sync_slice[2 + local - 1].load(std::sync::atomic::Ordering::SeqCst) < round {
-                chk.poll_poison();
+                chk.tick().await;
                 yield_now().await; // wait for data to arrive
             }
-            // SAFETY: slot 0 (a `usize`) of PE `local - 1`'s sync allocation: `team size + 2` `AtomicUsize`s per PE,
+            // SAFETY: slot 0 (a `usize`) of PE `local - 1`'s sync allocation: `team size + 3` `AtomicUsize`s per PE,
             // allocated with their alignment for this region's team, so it is in range and aligned; `world_pe` maps the
             // team rank to a PE of that allocation. `local - 1` stored its index there before the algorithm's first
             // barrier and does not change it during this call.
@@ -1401,7 +1457,7 @@ async fn do_all_reduce_impl<A, T, F>(
             //     result.fetch_add(i, tmp[i]).await; // reduce data from local - 1 with local data
             // }
             // SAFETY: slot `2 + my_pe` (`my_pe` is a team rank, below the team size) of PE `local - 1`'s sync
-            // allocation (`team size + 2` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe`
+            // allocation (`team size + 3` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe`
             // maps the rank to a PE of the allocation. Only this PE writes that slot and `local - 1` reads it with
             // atomic loads (the flag protocol); the value is by value.
             unsafe { sync_alloc.put_unmanaged(round, array.world_pe(local - 1), 2 + my_pe) }; // signal local - 1 that reduction is complete and they can move on to the next round
@@ -1426,25 +1482,24 @@ async fn do_all_reduce_impl<A, T, F>(
             };
 
             // SAFETY: slot `2 + my_pe` (`my_pe` is a team rank, below the team size) of PE `partner_pe`'s sync
-            // allocation (`team size + 2` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe`
+            // allocation (`team size + 3` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe`
             // maps the rank to a PE of the allocation. Only this PE writes that slot and `partner_pe` reads it with
             // atomic loads (the flag protocol); the value is by value.
             unsafe { sync_alloc.put_unmanaged(round, array.world_pe(partner_pe), 2 + my_pe) }; // signal partner PE that data is ready
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, my_new_id, partner, partner_pe, "signaled partner ready, waiting for partner ready signal");
             let mut spin_count: u64 = 0;
-            chk.before_wait().await;
             while sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst) < round {
                 spin_count += 1;
                 if spin_count.is_multiple_of(200_000) {
                     debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner_pe, spin_count, observed = sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst), expected = round, "still spinning on partner ready signal");
                 }
-                chk.poll_poison();
+                chk.tick().await;
                 yield_now().await; // wait for partner PE to signal that their data is ready
             }
             round += 1;
 
             // receive data from partner
-            // SAFETY: slot 0 (a `usize`) of PE `partner_pe`'s sync allocation: `team size + 2` `AtomicUsize`s per PE,
+            // SAFETY: slot 0 (a `usize`) of PE `partner_pe`'s sync allocation: `team size + 3` `AtomicUsize`s per PE,
             // allocated with their alignment for this region's team, so it is in range and aligned; `world_pe` maps the
             // team rank to a PE of that allocation. `partner_pe` stored its index there before the algorithm's first
             // barrier and does not change it during this call.
@@ -1460,20 +1515,19 @@ async fn do_all_reduce_impl<A, T, F>(
             .await;
 
             // SAFETY: slot `2 + my_pe` (`my_pe` is a team rank, below the team size) of PE `partner_pe`'s sync
-            // allocation (`team size + 2` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe`
+            // allocation (`team size + 3` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe`
             // maps the rank to a PE of the allocation. Only this PE writes that slot and `partner_pe` reads it with
             // atomic loads (the flag protocol); the value is by value.
             unsafe { sync_alloc.put_unmanaged(round, array.world_pe(partner_pe), 2 + my_pe) }; // signal partner PE that I'm done processing their data
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner_pe, "fetched partner data, signaled done-processing, waiting for partner done-processing");
 
             let mut spin_count2: u64 = 0;
-            chk.before_wait().await;
             while sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst) < round {
                 spin_count2 += 1;
                 if spin_count2.is_multiple_of(200_000) {
                     debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner_pe, spin_count2, observed = sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst), expected = round, "still spinning on partner done-processing signal");
                 }
-                chk.poll_poison();
+                chk.tick().await;
                 yield_now().await; // wait for partner PE to signal that they are done processing my data
             }
 
@@ -1493,19 +1547,18 @@ async fn do_all_reduce_impl<A, T, F>(
         if local % 2 != 0 {
             // send reduced data to local - 1
             // SAFETY: slot `2 + my_pe` (`my_pe` is a team rank, below the team size) of PE `local - 1`'s sync
-            // allocation (`team size + 2` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe`
+            // allocation (`team size + 3` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe`
             // maps the rank to a PE of the allocation. Only this PE writes that slot and `local - 1` reads it with
             // atomic loads (the flag protocol); the value is by value.
             unsafe { sync_alloc.put_unmanaged(round, array.world_pe(local - 1), 2 + my_pe) }; // signal local - 1 that reduction is complete and they can move on to the next round
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local - 1, "final: signaled odd->leaf partner with reduced data");
         } else {
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local + 1, "final: leaf waiting for reduced data from partner");
-            chk.before_wait().await;
             while sync_slice[2 + local + 1].load(std::sync::atomic::Ordering::SeqCst) < round {
-                chk.poll_poison();
+                chk.tick().await;
                 yield_now().await; // wait for reduced data to arrive
             }
-            // SAFETY: slot 0 (a `usize`) of PE `local + 1`'s sync allocation: `team size + 2` `AtomicUsize`s per PE,
+            // SAFETY: slot 0 (a `usize`) of PE `local + 1`'s sync allocation: `team size + 3` `AtomicUsize`s per PE,
             // allocated with their alignment for this region's team, so it is in range and aligned; `world_pe` maps the
             // team rank to a PE of that allocation. `local + 1` stored its index there before the algorithm's first
             // barrier and does not change it during this call.
@@ -1534,7 +1587,7 @@ async fn do_all_reduce_impl<A, T, F>(
     }
 
     debug!(target: "collective::all_reduce", pe = my_pe, index, "entering final barrier");
-    chk.barrier(&array).await; // ensure all PEs have finished reduction before returning
+    chk.last_barrier(&array).await; // ensure all PEs have finished reduction before returning
     debug!(target: "collective::all_reduce", pe = my_pe, index, "passed final barrier, returning result");
     res.write_reduced(&local_copy(&array, index, count));
     array.store_to_local_data(index, count, &replace); // restore original data in case this PE needs to be used for another operation after the reduce
@@ -1845,7 +1898,6 @@ async fn do_reduce_impl<A, T, F>(
     debug!(target: "collective::reduce", pe = my_pe, index, root, "sync array reset, entering barrier");
     let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
     chk.barrier(&array).await; // ensure all PEs have written the index before starting the gather
-    chk.start(&array);
     debug!(target: "collective::reduce", pe = my_pe, index, "passed initial barrier");
 
     let mut step = 1;
@@ -1858,12 +1910,11 @@ async fn do_reduce_impl<A, T, F>(
             if virtual_partner < num_pes {
                 let partner = (virtual_partner + root) % num_pes;
                 debug!(target: "collective::reduce", pe = my_pe, index, step, virtual_id, partner, "waiting for partner data-ready signal");
-                chk.before_wait().await;
                 while sync_slice[2 + partner].load(std::sync::atomic::Ordering::SeqCst) != step {
-                    chk.poll_poison();
+                    chk.tick().await;
                     yield_now().await; // wait for remote PE to signal that data is ready to move on to the next round
                 }
-                // SAFETY: slot 0 (a `usize`) of PE `partner`'s sync allocation: `team size + 2` `AtomicUsize`s per PE,
+                // SAFETY: slot 0 (a `usize`) of PE `partner`'s sync allocation: `team size + 3` `AtomicUsize`s per PE,
                 // allocated with their alignment for this region's team, so it is in range and aligned; `world_pe` maps
                 // the team rank to a PE of that allocation. `partner` stored its index there before the algorithm's
                 // first barrier and does not change it during this call.
@@ -1885,7 +1936,7 @@ async fn do_reduce_impl<A, T, F>(
             let virtual_parent = virtual_id - step;
             let partner = (virtual_parent + root) % num_pes;
             // SAFETY: slot `2 + my_pe` (`my_pe` is a team rank, below the team size) of PE `partner`'s sync allocation
-            // (`team size + 2` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe` maps the
+            // (`team size + 3` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe` maps the
             // rank to a PE of the allocation. Only this PE writes that slot and `partner` reads it with atomic loads
             // (the flag protocol); the value is by value.
             unsafe { sync_alloc.put_unmanaged(step, array.world_pe(partner), 2 + my_pe) }; // signal partner PE that data is ready
@@ -1895,7 +1946,7 @@ async fn do_reduce_impl<A, T, F>(
         step *= 2;
     }
     debug!(target: "collective::reduce", pe = my_pe, index, "entering final barrier");
-    chk.barrier(&array).await; // ensure all PEs have finished reduction before returning
+    chk.last_barrier(&array).await; // ensure all PEs have finished reduction before returning
     debug!(target: "collective::reduce", pe = my_pe, index, "passed final barrier");
     if local == root {
         res.write_reduced(&local_copy(&array, index, count));
@@ -2245,7 +2296,6 @@ where
     debug!(target: "collective::reduce_scatter", pe = local, index, "sync array reset, entering barrier");
     let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
     chk.barrier(&array).await; // ensure all PEs have initialized their sync array
-    chk.start(&array);
     debug!(target: "collective::reduce_scatter", pe = local, index, "passed initial barrier, entering reduce phase");
 
     while step < num_pes {
@@ -2254,12 +2304,11 @@ where
             if virtual_partner < num_pes {
                 let partner = (virtual_partner + root) % num_pes;
                 debug!(target: "collective::reduce_scatter", pe = local, index, step, virtual_id, partner, "waiting for partner data-ready signal");
-                chk.before_wait().await;
                 while sync_slice[2 + partner].load(std::sync::atomic::Ordering::SeqCst) != step {
-                    chk.poll_poison();
+                    chk.tick().await;
                     yield_now().await; // wait for remote PE to signal that data is ready to move on to the next round
                 }
-                // SAFETY: slot 0 (a `usize`) of PE `partner`'s sync allocation: `team size + 2` `AtomicUsize`s per PE,
+                // SAFETY: slot 0 (a `usize`) of PE `partner`'s sync allocation: `team size + 3` `AtomicUsize`s per PE,
                 // allocated with their alignment for this region's team, so it is in range and aligned; `world_pe` maps
                 // the team rank to a PE of that allocation. `partner` stored its index there before the algorithm's
                 // first barrier and does not change it during this call.
@@ -2287,7 +2336,7 @@ where
             let virtual_parent = virtual_id - step;
             let partner = (virtual_parent + root) % num_pes;
             // SAFETY: slot `2 + local` (`local` is a team rank, below the team size) of PE `partner`'s sync allocation
-            // (`team size + 2` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe` maps the
+            // (`team size + 3` `AtomicUsize`s per PE, `usize`-aligned), so in range and aligned; `world_pe` maps the
             // rank to a PE of the allocation. Only this PE writes that slot and `partner` reads it with atomic loads
             // (the flag protocol); the value is by value.
             unsafe { sync_alloc.put_unmanaged(step, array.world_pe(partner), 2 + local) }; // signal partner PE that data is ready
@@ -2302,9 +2351,9 @@ where
     // remote blocking_get of a leaf's sync_slice[0] and could observe that transient zero
     // instead of the real index, silently corrupting its merge. Barrier here so no PE starts
     // the scatter sub-phase's reset until every PE has fully finished the reduce phase.
-    chk.barrier(&array).await;
+    chk.last_barrier(&array).await;
     debug!(target: "collective::reduce_scatter", pe = local, index, "reduce phase complete, entering scatter sub-phase (same ticket, no re-wait)");
-    drop(chk); // the scatter sub-phase runs its own check on the same descriptor
+    // `chk` ends here: the scatter sub-phase runs its own check (and push) on the same descriptor
     let res = do_scatter_impl(
         array.clone(),
         scheduler,
