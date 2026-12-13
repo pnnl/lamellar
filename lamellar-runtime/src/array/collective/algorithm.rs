@@ -1,9 +1,15 @@
 use std::future::Future;
-use std::sync::{Arc, atomic::AtomicUsize};
+use std::pin::Pin;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::task::Context;
 
 use crate::Distribution;
 use crate::array::private::ArrayExecAm;
-use crate::memregion::CollTicket;
+use crate::lamellae::RdmaGetHandle;
+use crate::memregion::{CollTicket, coll_gate::desc};
 use crate::scheduler::Scheduler;
 use crate::utils::yield_now;
 use crate::{
@@ -82,6 +88,123 @@ fn local_copy<A: ManualCollectiveSource<T>, T: Remote>(
         "local window {index}..{index}+{count} is incomplete"
     );
     data
+}
+
+// H-14 mismatch detection for one run of a put/get algorithm on this PE (see `memregion::coll_gate`). Slot 1 of this
+// PE's sync allocation holds the descriptor the collective's wrapper published (`CollTicket::start`). After the
+// algorithm's first barrier every PE reads its ring successor's slot 1 (one small get, issued at once and awaited at the
+// next point where the algorithm waits anyway) and compares it with its own: if any two PEs run different collectives,
+// some pair of ring neighbours differs. The PE that sees the difference writes a poison word to slot 1 on every PE and
+// panics; the others panic when they see the poison in their wait loops and barriers (`poll_poison`, `barrier`). On a
+// correct program nothing changes but the extra get and a local load per wait-loop iteration.
+struct CollCheck<'a> {
+    sync_alloc: &'a CommAlloc,
+    scheduler: &'a Arc<Scheduler>,
+    slot: &'a AtomicUsize,
+    mine: usize,
+    my_world_pe: usize,
+    // the successor's world PE and the get of its slot 1, until compared
+    pending: Option<(usize, RdmaGetHandle<usize>)>,
+}
+
+impl<'a> CollCheck<'a> {
+    // Before the algorithm's first barrier; `sync_slice` is this PE's view of `sync_alloc`.
+    fn new<A: ManualCollectiveSource<T>, T: Remote>(
+        array: &A,
+        scheduler: &'a Arc<Scheduler>,
+        sync_alloc: &'a CommAlloc,
+        sync_slice: &'a [AtomicUsize],
+    ) -> Self {
+        let check = CollCheck {
+            sync_alloc,
+            scheduler,
+            slot: &sync_slice[1],
+            mine: sync_slice[1].load(Ordering::SeqCst),
+            my_world_pe: array.world_pe(array.my_pe()),
+            pending: None,
+        };
+        check.poll_poison();
+        check
+    }
+
+    // Right after the first barrier, when every PE's descriptor is in place: start reading the successor's.
+    fn start<A: ManualCollectiveSource<T>, T: Remote>(&mut self, array: &A) {
+        let num_pes = array.num_pes();
+        if num_pes < 2 {
+            return;
+        }
+        let succ = array.world_pe((array.my_pe() + 1) % num_pes);
+        // SAFETY: slot 1 (a `usize`) of PE `succ`'s sync allocation: `team size + 2` `AtomicUsize`s per PE, allocated
+        // with their alignment for this region's team, so it is in range and aligned; `world_pe` maps the team rank to
+        // a PE of that allocation. `succ` stored its descriptor there before the first barrier; the only other writes
+        // to it are whole-word poison puts, and the get returns the value by value.
+        let mut get = unsafe { self.sync_alloc.get::<usize>(self.scheduler, None, succ, 1) };
+        // issue it now, so it overlaps with the algorithm's own first transfers
+        let _ = Pin::new(&mut get).poll(&mut Context::from_waker(std::task::Waker::noop()));
+        self.pending = Some((succ, get));
+    }
+
+    // Completes the successor check, if still open. On a mismatch, poisons the region on every PE and panics.
+    async fn verified(&mut self) {
+        let Some((succ, get)) = self.pending.take() else {
+            return;
+        };
+        let theirs = get.await;
+        if theirs == self.mine {
+            return;
+        }
+        if desc::is_poison(theirs) {
+            self.fail(theirs);
+        }
+        let word = desc::poison(self.mine, desc::Reason::Mismatch, self.my_world_pe);
+        // SAFETY: slot 1 (a `usize`) of every PE's sync allocation (`team size + 2` `AtomicUsize`s per PE,
+        // `usize`-aligned), so in range and aligned; peers access it only with atomic operations, and the value is
+        // sent by value. Awaited, so the peers have the poison before this PE panics.
+        unsafe { self.sync_alloc.put_all(self.scheduler, None, word, 1) }.await;
+        panic!(
+            "[LAMELLAR ERROR] collective mismatch on an array or memory region: PE {} is running {} but PE {succ} is \
+             running {} (H-14). Every PE must issue the same collectives on an array or memory region in the same \
+             order, and poll each collective handle to completion on every PE or drop it unpolled on every PE.",
+            self.my_world_pe,
+            desc::explain(self.mine),
+            desc::explain(theirs)
+        );
+    }
+
+    fn fail(&self, poison: usize) -> ! {
+        panic!(
+            "[LAMELLAR ERROR] collective {} on PE {} aborted: {} (H-14); see that PE's message.",
+            desc::explain(self.mine),
+            self.my_world_pe,
+            desc::explain(poison)
+        );
+    }
+
+    // Panics if a peer has poisoned the region; for the algorithms' wait loops.
+    fn poll_poison(&self) {
+        let word = self.slot.load(Ordering::Relaxed);
+        if desc::is_poison(word) {
+            self.fail(word);
+        }
+    }
+
+    // The algorithm's barrier, after the successor check, failing if a peer poisons the region meanwhile.
+    async fn barrier<A: ManualCollectiveSource<T>, T: Remote>(&mut self, array: &A) {
+        self.verified().await;
+        let barrier = array.async_barrier();
+        let mut barrier = std::pin::pin!(barrier);
+        std::future::poll_fn(|cx| {
+            self.poll_poison();
+            barrier.as_mut().poll(cx)
+        })
+        .await
+    }
+
+    // Before a wait loop: the successor check must be complete before this PE waits on anything a peer sends.
+    async fn before_wait(&mut self) {
+        self.verified().await;
+        self.poll_poison();
+    }
 }
 
 pub(crate) trait AtomicArrayOpsForCollectiveOps<T: Dist>:
@@ -624,7 +747,9 @@ pub(crate) async fn do_scatter<A: ManualCollectiveSource<T>, T: Remote>(
     root: usize,
 ) -> Vec<T> {
     debug!(target: "collective::ticket", func = "do_scatter", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::SCATTER, local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_scatter", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_scatter_impl(array, &scheduler, sync_alloc, index, local_length, root).await;
     my_ticket.release(); // release the next ticket holder
@@ -647,7 +772,9 @@ pub(crate) async fn do_scatter_in_buffer<
     mut result: LamellarBuffer<T, B>,
 ) {
     debug!(target: "collective::ticket", func = "do_scatter_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::SCATTER, local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_scatter_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_scatter_impl(array, &scheduler, sync_alloc, index, local_length, root).await;
     my_ticket.release(); // release the next ticket holder
@@ -680,11 +807,8 @@ where
     let local = array.my_pe();
     let num_pes = array.num_pes();
     let count = local_length; // number of elements in the array each PE is responsible for
-    sync_alloc
-        .as_comm_slice::<AtomicUsize>()
-        .as_slice()
-        .iter()
-        .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    // (no store over the whole sync array here: slot 1 holds this collective's H-14 descriptor; slot 0 and the flags
+    // are set below)
     let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
     // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
     // them would be wrong; atomics need only `&`.
@@ -694,7 +818,9 @@ where
         .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
-    array.async_barrier().await; // ensure all PEs have initialized their sync array
+    let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
+    chk.barrier(&array).await; // ensure all PEs have initialized their sync array
+    chk.start(&array);
 
     // PE `p` receives the `p`-th chunk of the root's data, whichever PE is the root (as in UCC's scatterv)
     let local_offset = local * count;
@@ -711,7 +837,7 @@ where
     };
     // let indices = array.get_global_indices(root, num_pes, start, count);
     let res = ManualCollectiveSource::batch_load(&array, root, num_pes, start, count).await;
-    array.async_barrier().await; // ensure all PEs have received their data before returning
+    chk.barrier(&array).await; // ensure all PEs have received their data before returning
     res
 }
 
@@ -729,7 +855,9 @@ pub(crate) async fn do_gather_in_buffer<
     target: RootOrLamellarBuffer<T, B>,
 ) {
     debug!(target: "collective::ticket", func = "do_gather_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::GATHER, local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_gather_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     match target {
@@ -772,7 +900,9 @@ pub(crate) async fn do_gather<A: ManualCollectiveSource<T>, T: Remote>(
     root: usize,
 ) -> Option<Vec<T>> {
     debug!(target: "collective::ticket", func = "do_gather", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::GATHER, local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_gather", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let num_pes = array.num_pes();
@@ -821,7 +951,9 @@ pub(crate) async fn do_gather_impl<A, T>(
         .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
-    array.async_barrier().await; // ensure all PEs have initialized their sync array
+    let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
+    chk.barrier(&array).await; // ensure all PEs have initialized their sync array
+    chk.start(&array);
 
     if local == root {
         for i in 0..num_pes {
@@ -838,7 +970,7 @@ pub(crate) async fn do_gather_impl<A, T>(
             res.write(i * count, &tmp); // copy data from neighbor into correct location in res array
         }
     }
-    array.async_barrier().await; // ensure all PEs have received their data before returning
+    chk.barrier(&array).await; // ensure all PEs have received their data before returning
 }
 
 pub(crate) async fn do_all_to_all_impl<A, T>(
@@ -863,7 +995,9 @@ pub(crate) async fn do_all_to_all_impl<A, T>(
         .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
-    array.async_barrier().await; // ensure all PEs have initialized their sync array
+    let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
+    chk.barrier(&array).await; // ensure all PEs have initialized their sync array
+    chk.start(&array);
 
     for i in 0..num_pes {
         // SAFETY: slot 0 (a `usize`) of PE `i`'s sync allocation: `team size + 2` `AtomicUsize`s per PE, allocated with
@@ -878,7 +1012,7 @@ pub(crate) async fn do_all_to_all_impl<A, T>(
         // let tmp = array.batch_load(indices).await;
         res.write(i * count, &tmp); // copy data from neighbor into correct location in res array
     }
-    array.async_barrier().await; // ensure all PEs have received their data before returning
+    chk.barrier(&array).await; // ensure all PEs have received their data before returning
 }
 
 pub(crate) async fn do_all_to_all<A: ManualCollectiveSource<T>, T: Remote>(
@@ -890,7 +1024,9 @@ pub(crate) async fn do_all_to_all<A: ManualCollectiveSource<T>, T: Remote>(
     local_length: usize,
 ) -> Vec<T> {
     debug!(target: "collective::ticket", func = "do_all_to_all", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::ALL_TO_ALL, local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_all_to_all", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let num_pes = array.num_pes();
     let mut res = Vec::with_capacity(num_pes * local_length); // the result, filled in PE order
@@ -922,7 +1058,9 @@ pub(crate) async fn do_all_to_all_in_buffer<
     mut result: LamellarBuffer<T, B>,
 ) {
     debug!(target: "collective::ticket", func = "do_all_to_all_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::ALL_TO_ALL, local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_all_to_all_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     do_all_to_all_impl(
         array,
@@ -960,7 +1098,9 @@ where
         .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
-    array.async_barrier().await; // ensure all PEs have initialized their sync array
+    let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
+    chk.barrier(&array).await; // ensure all PEs have initialized their sync array
+    chk.start(&array);
 
     let res = if local != root {
         // SAFETY: slot 0 (a `usize`) of PE `root`'s sync allocation: `team size + 2` `AtomicUsize`s per PE, allocated
@@ -977,7 +1117,7 @@ where
     } else {
         None
     };
-    array.async_barrier().await; // ensure all PEs (including root) run the same number of barrier rounds and root's data isn't overwritten before all reads complete
+    chk.barrier(&array).await; // ensure all PEs (including root) run the same number of barrier rounds and root's data isn't overwritten before all reads complete
     res
 }
 
@@ -991,7 +1131,9 @@ pub(crate) async fn do_broadcast<A: ManualCollectiveSource<T>, T: Remote>(
     root: usize,
 ) -> Option<Vec<T>> {
     debug!(target: "collective::ticket", func = "do_broadcast", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::BROADCAST, local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_broadcast", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_broadcast_impl(array, &scheduler, sync_alloc, index, local_length, root).await;
     my_ticket.release(); // release the next ticket holder
@@ -1012,7 +1154,9 @@ pub(crate) async fn do_broadcast_in_buffer<
     target: RootSrcOrLamellarBuffer<T, B>,
 ) {
     debug!(target: "collective::ticket", func = "do_broadcast_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::BROADCAST, local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_broadcast_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     match target {
@@ -1050,7 +1194,9 @@ where
     T: Remote,
 {
     debug!(target: "collective::ticket", func = "do_all_gather", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::ALL_GATHER, local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_all_gather", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let mut result = Vec::with_capacity(array.num_pes() * local_length); // the result, filled in PE order
     do_all_gather_impl(
@@ -1080,7 +1226,9 @@ pub(crate) async fn do_all_gather_in_buffer<A, T, B: AsLamellarBuffer<T>>(
     T: Remote,
 {
     debug!(target: "collective::ticket", func = "do_all_gather_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::ALL_GATHER, local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_all_gather_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     do_all_gather_impl(
         array,
@@ -1109,11 +1257,8 @@ pub(crate) async fn do_all_gather_impl<A, T>(
     let num_pes = array.num_pes();
     let count = local_length; // number of elements in the array each PE is responsible for
 
-    sync_alloc
-        .as_comm_slice::<AtomicUsize>()
-        .as_slice()
-        .iter()
-        .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    // (no store over the whole sync array here: slot 1 holds this collective's H-14 descriptor; slot 0 and the flags
+    // are set below)
     let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
     // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
     // them would be wrong; atomics need only `&`.
@@ -1123,9 +1268,11 @@ pub(crate) async fn do_all_gather_impl<A, T>(
         .iter()
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
-    array.async_barrier().await; // ensure all PEs have written the index before starting the gather
+    let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
+    chk.barrier(&array).await; // ensure all PEs have written the index before starting the gather
+    chk.start(&array);
 
-    array.async_barrier().await; // ensure all PEs have published their offsets before starting the gather
+    chk.barrier(&array).await; // ensure all PEs have published their offsets before starting the gather
 
     for i in 0..num_pes {
         // SAFETY: slot 0 (a `usize`) of PE `i`'s sync allocation: `team size + 2` `AtomicUsize`s per PE, allocated with
@@ -1139,7 +1286,7 @@ pub(crate) async fn do_all_gather_impl<A, T>(
         res.write(i * count, &tmp); // copy data from neighbor into correct location in result array
     }
 
-    array.async_barrier().await; // ensure all PEs have received their data before returning
+    chk.barrier(&array).await; // ensure all PEs have received their data before returning
 }
 
 fn round_up_power_of_two(mut val: usize) -> usize {
@@ -1187,11 +1334,8 @@ async fn do_all_reduce_impl<A, T, F>(
     let mut mask = 1;
     let count = local_length; // number of elements in the array each PE is responsible for reducing
 
-    sync_alloc
-        .as_comm_slice::<AtomicUsize>()
-        .as_slice()
-        .iter()
-        .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
+    // (no store over the whole sync array here: slot 1 holds this collective's H-14 descriptor; slot 0 and the flags
+    // are set below)
     let comm_slice = sync_alloc.as_comm_slice::<AtomicUsize>();
     // A shared view: peers write these slots by RDMA while this PE stores to and spins on them, so a `&mut` over
     // them would be wrong; atomics need only `&`.
@@ -1202,7 +1346,9 @@ async fn do_all_reduce_impl<A, T, F>(
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     debug!(target: "collective::all_reduce", pe = my_pe, index, local_length, "sync array reset, entering barrier");
-    array.async_barrier().await; // ensure all PEs have written the index before starting the gather
+    let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
+    chk.barrier(&array).await; // ensure all PEs have written the index before starting the gather
+    chk.start(&array);
     debug!(target: "collective::all_reduce", pe = my_pe, index, "passed initial barrier");
     let my_new_id;
 
@@ -1218,7 +1364,9 @@ async fn do_all_reduce_impl<A, T, F>(
             // atomic loads (the flag protocol); the value is by value.
             unsafe { sync_alloc.put_unmanaged(round, array.world_pe(local + 1), 2 + my_pe) };
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local + 1, "signaled partner (even leaf), waiting for ack");
+            chk.before_wait().await;
             while sync_slice[2 + local + 1].load(std::sync::atomic::Ordering::SeqCst) < round {
+                chk.poll_poison();
                 yield_now().await; // wait for remote PE to signal that data is ready to move on to the next round
             }
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local + 1, "leaf exiting reduction (out of tree)");
@@ -1226,7 +1374,9 @@ async fn do_all_reduce_impl<A, T, F>(
         } else {
             // receive data from local - 1 and reduce into local data
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local - 1, "odd leaf waiting for partner data-ready signal");
+            chk.before_wait().await;
             while sync_slice[2 + local - 1].load(std::sync::atomic::Ordering::SeqCst) < round {
+                chk.poll_poison();
                 yield_now().await; // wait for data to arrive
             }
             // SAFETY: slot 0 (a `usize`) of PE `local - 1`'s sync allocation: `team size + 2` `AtomicUsize`s per PE,
@@ -1282,11 +1432,13 @@ async fn do_all_reduce_impl<A, T, F>(
             unsafe { sync_alloc.put_unmanaged(round, array.world_pe(partner_pe), 2 + my_pe) }; // signal partner PE that data is ready
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, my_new_id, partner, partner_pe, "signaled partner ready, waiting for partner ready signal");
             let mut spin_count: u64 = 0;
+            chk.before_wait().await;
             while sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst) < round {
                 spin_count += 1;
                 if spin_count.is_multiple_of(200_000) {
                     debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner_pe, spin_count, observed = sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst), expected = round, "still spinning on partner ready signal");
                 }
+                chk.poll_poison();
                 yield_now().await; // wait for partner PE to signal that their data is ready
             }
             round += 1;
@@ -1315,11 +1467,13 @@ async fn do_all_reduce_impl<A, T, F>(
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner_pe, "fetched partner data, signaled done-processing, waiting for partner done-processing");
 
             let mut spin_count2: u64 = 0;
+            chk.before_wait().await;
             while sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst) < round {
                 spin_count2 += 1;
                 if spin_count2.is_multiple_of(200_000) {
                     debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner_pe, spin_count2, observed = sync_slice[2 + partner_pe].load(std::sync::atomic::Ordering::SeqCst), expected = round, "still spinning on partner done-processing signal");
                 }
+                chk.poll_poison();
                 yield_now().await; // wait for partner PE to signal that they are done processing my data
             }
 
@@ -1346,7 +1500,9 @@ async fn do_all_reduce_impl<A, T, F>(
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local - 1, "final: signaled odd->leaf partner with reduced data");
         } else {
             debug!(target: "collective::all_reduce", pe = my_pe, index, round, partner = local + 1, "final: leaf waiting for reduced data from partner");
+            chk.before_wait().await;
             while sync_slice[2 + local + 1].load(std::sync::atomic::Ordering::SeqCst) < round {
+                chk.poll_poison();
                 yield_now().await; // wait for reduced data to arrive
             }
             // SAFETY: slot 0 (a `usize`) of PE `local + 1`'s sync allocation: `team size + 2` `AtomicUsize`s per PE,
@@ -1378,7 +1534,7 @@ async fn do_all_reduce_impl<A, T, F>(
     }
 
     debug!(target: "collective::all_reduce", pe = my_pe, index, "entering final barrier");
-    array.async_barrier().await; // ensure all PEs have finished reduction before returning
+    chk.barrier(&array).await; // ensure all PEs have finished reduction before returning
     debug!(target: "collective::all_reduce", pe = my_pe, index, "passed final barrier, returning result");
     res.write_reduced(&local_copy(&array, index, count));
     array.store_to_local_data(index, count, &replace); // restore original data in case this PE needs to be used for another operation after the reduce
@@ -1394,7 +1550,9 @@ pub(crate) async fn do_all_reduce<A: ManualCollectiveUpdate<T>, T: Remote>(
     op: ReduceOp,
 ) -> Vec<T> {
     debug!(target: "collective::ticket", func = "do_all_reduce", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::all_reduce(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_all_reduce", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let mut result = Vec::with_capacity(local_length); // filled from the reduced window at the end
     do_all_reduce_impl(
@@ -1429,7 +1587,9 @@ where
     T: Remote,
 {
     debug!(target: "collective::ticket", func = "do_all_reduce_bitwise", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::all_reduce(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_all_reduce_bitwise", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let mut result = Vec::with_capacity(local_length); // filled from the reduced window at the end
     do_all_reduce_impl(
@@ -1467,7 +1627,9 @@ pub(crate) fn do_all_reduce_in_buffer<
     assert_reduce_buffer_len("all-reduce", local_length, result.len());
     async move {
         debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-        my_ticket.wait().await; // wait for this call's ticket to be served
+        my_ticket
+            .start(&sync_alloc, desc::CollOp::all_reduce(&op), local_length)
+            .await; // our turn; H-14 descriptor published
         debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
         do_all_reduce_impl(
             array,
@@ -1499,7 +1661,9 @@ macro_rules! all_reduce_in_place {
             op: ReduceOp,
             mut buffer: LamellarBuffer<T, B>,
         ) {
-            my_ticket.wait().await; // wait for this call's ticket to be served
+            my_ticket
+                .start(&sync_alloc, desc::CollOp::all_reduce(&op), buffer.len())
+                .await; // our turn; H-14 descriptor published
             let len = buffer.len();
             let saved = local_copy(&array, 0, len);
             array.store_to_local_data(0, len, buffer.as_slice());
@@ -1554,7 +1718,9 @@ where
     assert_reduce_buffer_len("all-reduce", local_length, result.len());
     async move {
         debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-        my_ticket.wait().await; // wait for this call's ticket to be served
+        my_ticket
+            .start(&sync_alloc, desc::CollOp::all_reduce(&op), local_length)
+            .await; // our turn; H-14 descriptor published
         debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
         do_all_reduce_impl(
             array,
@@ -1587,7 +1753,9 @@ where
     T: Remote,
 {
     debug!(target: "collective::ticket", func = "do_all_reduce_comparison", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::all_reduce(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_all_reduce_comparison", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let mut result = Vec::with_capacity(local_length); // filled from the reduced window at the end
     do_all_reduce_impl(
@@ -1625,7 +1793,9 @@ where
     assert_reduce_buffer_len("all-reduce", local_length, result.len());
     async move {
         debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-        my_ticket.wait().await; // wait for this call's ticket to be served
+        my_ticket
+            .start(&sync_alloc, desc::CollOp::all_reduce(&op), local_length)
+            .await; // our turn; H-14 descriptor published
         debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
         do_all_reduce_impl(
             array,
@@ -1673,7 +1843,9 @@ async fn do_reduce_impl<A, T, F>(
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     debug!(target: "collective::reduce", pe = my_pe, index, root, "sync array reset, entering barrier");
-    array.async_barrier().await; // ensure all PEs have written the index before starting the gather
+    let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
+    chk.barrier(&array).await; // ensure all PEs have written the index before starting the gather
+    chk.start(&array);
     debug!(target: "collective::reduce", pe = my_pe, index, "passed initial barrier");
 
     let mut step = 1;
@@ -1686,7 +1858,9 @@ async fn do_reduce_impl<A, T, F>(
             if virtual_partner < num_pes {
                 let partner = (virtual_partner + root) % num_pes;
                 debug!(target: "collective::reduce", pe = my_pe, index, step, virtual_id, partner, "waiting for partner data-ready signal");
+                chk.before_wait().await;
                 while sync_slice[2 + partner].load(std::sync::atomic::Ordering::SeqCst) != step {
+                    chk.poll_poison();
                     yield_now().await; // wait for remote PE to signal that data is ready to move on to the next round
                 }
                 // SAFETY: slot 0 (a `usize`) of PE `partner`'s sync allocation: `team size + 2` `AtomicUsize`s per PE,
@@ -1721,7 +1895,7 @@ async fn do_reduce_impl<A, T, F>(
         step *= 2;
     }
     debug!(target: "collective::reduce", pe = my_pe, index, "entering final barrier");
-    array.async_barrier().await; // ensure all PEs have finished reduction before returning
+    chk.barrier(&array).await; // ensure all PEs have finished reduction before returning
     debug!(target: "collective::reduce", pe = my_pe, index, "passed final barrier");
     if local == root {
         res.write_reduced(&local_copy(&array, index, count));
@@ -1745,7 +1919,9 @@ pub(crate) async fn do_reduce<T: Remote, A: ManualCollectiveUpdate<T>>(
     op: ReduceOp,
 ) -> Option<Vec<T>> {
     debug!(target: "collective::ticket", func = "do_reduce", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::reduce(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_reduce", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let mut res = if my_pe == root {
@@ -1783,7 +1959,9 @@ pub(crate) async fn do_reduce_bitwise<T: Remote, A: ManualCollectiveUpdateBitwis
     op: ReduceOp,
 ) -> Option<Vec<T>> {
     debug!(target: "collective::ticket", func = "do_reduce_bitwise", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::reduce(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_reduce_bitwise", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let mut res = if my_pe == root {
@@ -1829,7 +2007,9 @@ pub(crate) fn do_reduce_in_buffer<
     }
     async move {
         debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-        my_ticket.wait().await; // wait for this call's ticket to be served
+        my_ticket
+            .start(&sync_alloc, desc::CollOp::reduce(&op), local_length)
+            .await; // our turn; H-14 descriptor published
         debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
         match target {
             RootOrLamellarBuffer::Root(mut result) => {
@@ -1888,7 +2068,9 @@ pub(crate) fn do_reduce_bitwise_in_buffer<
     }
     async move {
         debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-        my_ticket.wait().await; // wait for this call's ticket to be served
+        my_ticket
+            .start(&sync_alloc, desc::CollOp::reduce(&op), local_length)
+            .await; // our turn; H-14 descriptor published
         debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
         match target {
             RootOrLamellarBuffer::Root(mut result) => {
@@ -1939,7 +2121,9 @@ pub(crate) async fn do_reduce_comparison<T: Remote, A: ManualCollectiveUpdateCom
     op: ReduceOp,
 ) -> Option<Vec<T>> {
     debug!(target: "collective::ticket", func = "do_reduce_comparison", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::reduce(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_reduce_comparison", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let my_pe = array.my_pe();
     let mut res = if my_pe == root {
@@ -1985,7 +2169,9 @@ pub(crate) fn do_reduce_comparison_in_buffer<
     }
     async move {
         debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-        my_ticket.wait().await; // wait for this call's ticket to be served
+        my_ticket
+            .start(&sync_alloc, desc::CollOp::reduce(&op), local_length)
+            .await; // our turn; H-14 descriptor published
         debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
         match target {
             RootOrLamellarBuffer::Root(mut result) => {
@@ -2057,7 +2243,9 @@ where
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     debug!(target: "collective::reduce_scatter", pe = local, index, "sync array reset, entering barrier");
-    array.async_barrier().await; // ensure all PEs have initialized their sync array
+    let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
+    chk.barrier(&array).await; // ensure all PEs have initialized their sync array
+    chk.start(&array);
     debug!(target: "collective::reduce_scatter", pe = local, index, "passed initial barrier, entering reduce phase");
 
     while step < num_pes {
@@ -2066,7 +2254,9 @@ where
             if virtual_partner < num_pes {
                 let partner = (virtual_partner + root) % num_pes;
                 debug!(target: "collective::reduce_scatter", pe = local, index, step, virtual_id, partner, "waiting for partner data-ready signal");
+                chk.before_wait().await;
                 while sync_slice[2 + partner].load(std::sync::atomic::Ordering::SeqCst) != step {
+                    chk.poll_poison();
                     yield_now().await; // wait for remote PE to signal that data is ready to move on to the next round
                 }
                 // SAFETY: slot 0 (a `usize`) of PE `partner`'s sync allocation: `team size + 2` `AtomicUsize`s per PE,
@@ -2112,8 +2302,9 @@ where
     // remote blocking_get of a leaf's sync_slice[0] and could observe that transient zero
     // instead of the real index, silently corrupting its merge. Barrier here so no PE starts
     // the scatter sub-phase's reset until every PE has fully finished the reduce phase.
-    array.async_barrier().await;
+    chk.barrier(&array).await;
     debug!(target: "collective::reduce_scatter", pe = local, index, "reduce phase complete, entering scatter sub-phase (same ticket, no re-wait)");
+    drop(chk); // the scatter sub-phase runs its own check on the same descriptor
     let res = do_scatter_impl(
         array.clone(),
         scheduler,
@@ -2149,7 +2340,9 @@ where
     T: Remote,
 {
     debug!(target: "collective::ticket", func = "do_reduce_scatter", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::reduce_scatter(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_reduce_scatter", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_reduce_scatter_impl(
         array,
@@ -2181,7 +2374,9 @@ where
     T: Remote,
 {
     debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::reduce_scatter(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_reduce_scatter_impl(
         array,
@@ -2219,7 +2414,9 @@ pub(crate) async fn do_reduce_scatter_in_buffer<T, A, B: AsLamellarBuffer<T>>(
         array.num_pes(),
     );
     debug!(target: "collective::ticket", func = "do_reduce_scatter_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::reduce_scatter(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_reduce_scatter_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_reduce_scatter_impl(
         array,
@@ -2258,7 +2455,9 @@ where
     T: Remote,
 {
     debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::reduce_scatter(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison", my_ticket = my_ticket.number(), "ticket served, proceeding");
     let res = do_reduce_scatter_impl(
         array,
@@ -2296,7 +2495,9 @@ pub(crate) async fn do_reduce_scatter_comparison_in_buffer<T, A, B: AsLamellarBu
         array.num_pes(),
     );
     debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::reduce_scatter(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_reduce_scatter_comparison_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
 
     let res = do_reduce_scatter_impl(
@@ -2342,7 +2543,9 @@ pub(crate) async fn do_reduce_scatter_bitwise_in_buffer<T, A, B: AsLamellarBuffe
         array.num_pes(),
     );
     debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
+    my_ticket
+        .start(&sync_alloc, desc::CollOp::reduce_scatter(&op), local_length)
+        .await; // our turn; H-14 descriptor published
     debug!(target: "collective::ticket", func = "do_reduce_scatter_bitwise_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
 
     let res = do_reduce_scatter_impl(

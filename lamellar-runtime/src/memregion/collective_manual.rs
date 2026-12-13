@@ -5,7 +5,10 @@
 //! the element type (`rofi_c` has no collectives at all), the operation runs as the same put/get algorithms the array
 //! collectives fall back to. They use the region's sync allocation (`coll_sync_alloc`) as scratch and flag space and the
 //! ticket gate (`coll_ticket` / `coll_now_serving`) to keep pipelined collectives in order, so, as for arrays, every PE
-//! must issue collectives on a region in the same order.
+//! must issue collectives on a region in the same order. A collective that runs against a different one on another PE
+//! (another operation or length, or another place in that order, for example after a handle was dropped on only some
+//! PEs) panics on every PE with both descriptions, and a collective dropped part-way through makes the later ones on the
+//! region panic, instead of returning wrong values or hanging (H-14; see `memregion::coll_gate`).
 //!
 //! Memory without a sync allocation (external memory, local regions) cannot run the algorithms, so it keeps calling
 //! the native implementation and gets its panic message if the backend has none.
