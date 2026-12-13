@@ -555,6 +555,10 @@ impl<T: Dist> GlobalLockArray<T> {
     /// Upon return every PE will hold a special collective write lock so that they can all access their local data simultaneous
     /// This lock prevents any other access from occuring on the array until it is dropped on all the PEs.
     ///
+    /// The collective operations on the returned guard (`sum_all`, `broadcast`, `scatter`, ...) keep the lock held until the
+    /// handle they return completes, even if the returned guard is dropped before then: the lock is released only once the guard
+    /// and every collective issued through it on this PE are done (or the handle is dropped without being run).
+    ///
     /// # Examples
     ///```
     /// use lamellar::array::prelude::*;

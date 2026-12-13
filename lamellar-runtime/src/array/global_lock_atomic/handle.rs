@@ -512,7 +512,12 @@ impl<T: Dist> Future for GlobalLockMutLocalDataHandle<T> {
 ///
 /// Once awaited/blocked the handle will not return while any readers or writer currently has access to the lock
 ///
-/// Returns an RAII guard which will drop the read access of the wrlock when dropped
+/// Returns an RAII guard which will drop the collective write access of the wrlock when dropped.
+///
+/// The collective operations on the returned guard (`sum_all`, `broadcast`, `scatter`, ...) keep the lock held until the
+/// handle they return completes, even if the guard is dropped before then: the lock is released only once the guard
+/// and every collective issued through it on this PE are done (or the handle is dropped without being run).
+///
 /// # Examples
 ///```
 /// use lamellar::array::prelude::*;
@@ -540,7 +545,12 @@ impl<T: Dist> GlobalLockCollectiveMutLocalDataHandle<T> {
     /// Handle used to retrieve the aquired mutable local data [GlobalLockMutLocalData] of a GlobalLockArray within a non async context
     /// with all PEs collectively accessing their local data
     ///
-    /// Returns an RAII guard which will drop the write access of the wrlock when dropped
+    /// Returns an RAII guard which will drop the write access of the wrlock when dropped.
+    ///
+    /// The collective operations on the returned guard (`sum_all`, `broadcast`, `scatter`, ...) keep the lock held until the
+    /// handle they return completes, even if the guard is dropped before then: the lock is released only once the guard
+    /// and every collective issued through it on this PE are done (or the handle is dropped without being run).
+    ///
     /// # Examples
     ///```
     /// use lamellar::array::prelude::*;
