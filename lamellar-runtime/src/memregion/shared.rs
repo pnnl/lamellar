@@ -2441,7 +2441,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2483,7 +2483,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2525,7 +2525,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2567,7 +2567,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2609,7 +2609,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2651,7 +2651,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2693,7 +2693,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2739,7 +2739,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2792,7 +2792,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2845,7 +2845,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2898,7 +2898,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -2951,7 +2951,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3004,7 +3004,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3057,7 +3057,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3106,7 +3106,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3147,7 +3147,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3188,7 +3188,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3229,7 +3229,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3270,7 +3270,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3311,7 +3311,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3352,7 +3352,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3392,7 +3392,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3434,7 +3434,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3476,7 +3476,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3518,7 +3518,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3560,7 +3560,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3602,7 +3602,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3644,7 +3644,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3690,7 +3690,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3741,7 +3741,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3792,7 +3792,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3843,7 +3843,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3894,7 +3894,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3945,7 +3945,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -3996,7 +3996,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4085,7 +4085,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4123,7 +4123,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4170,7 +4170,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4217,7 +4217,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4338,7 +4338,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4387,7 +4387,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4440,7 +4440,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4489,7 +4489,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4540,7 +4540,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4582,7 +4582,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4624,7 +4624,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4666,7 +4666,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4708,7 +4708,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4750,7 +4750,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4792,7 +4792,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4838,7 +4838,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4891,7 +4891,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4944,7 +4944,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -4997,7 +4997,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -5050,7 +5050,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -5103,7 +5103,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
@@ -5156,7 +5156,7 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
-    /// type supported by the selected native/manual algorithm; manual scratch requires a zero-valid type.
+    /// type supported by the selected native/manual algorithm.
     /// Exclude conflicting accesses until completion: manual algorithms may temporarily modify and restore
     /// the region's input, so even concurrent reads are not generally permitted. Keep backing and buffer
     /// ownership live; output buffers must have the operation's required capacity and not overlap inputs
