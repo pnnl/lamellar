@@ -2732,6 +2732,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// Performs a collective all-reduce minimum, storing results into `buffer`.
     /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
@@ -2780,6 +2784,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     }
     /// Performs a collective all-reduce maximum, storing results into `buffer`.
     /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
+    ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2830,6 +2838,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// Performs a collective all-reduce sum, storing results into `buffer`.
     /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
@@ -2878,6 +2890,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     }
     /// Performs a collective all-reduce product, storing results into `buffer`.
     /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
+    ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -2928,6 +2944,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// Performs a collective all-reduce bitwise OR, storing results into `buffer`.
     /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
@@ -2977,6 +2997,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// Performs a collective all-reduce bitwise XOR, storing results into `buffer`.
     /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
@@ -3025,6 +3049,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     }
     /// Performs a collective all-reduce bitwise AND, storing results into `buffer`.
     /// Returns a `CollectiveAllReduceIntoBufferOpHandle` that must be `block()`ed or `spawn()`ed.
+    ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3655,6 +3683,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     }
     /// Performs a collective reduce minimum to `root_pe`, storing results into `target`.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
@@ -3701,6 +3733,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         unsafe { self.collective_ops() }.reduce_into_buffer(ReduceOp::Min, index, len, target)
     }
     /// Performs a collective reduce maximum to `root_pe`, storing results into `target`.
+    ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3749,6 +3785,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     }
     /// Performs a collective reduce sum to `root_pe`, storing results into `target`.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
@@ -3795,6 +3835,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         unsafe { self.collective_ops() }.reduce_into_buffer(ReduceOp::Sum, index, len, target)
     }
     /// Performs a collective reduce product to `root_pe`, storing results into `target`.
+    ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
@@ -3843,6 +3887,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     }
     /// Performs a collective reduce bitwise OR to `root_pe`, storing results into `target`.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
@@ -3890,6 +3938,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     }
     /// Performs a collective reduce bitwise XOR to `root_pe`, storing results into `target`.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.
     /// Every selected input/output range must fit its backing and contain valid, initialized values of a
@@ -3936,6 +3988,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
         unsafe { self.collective_ops() }.reduce_into_buffer(ReduceOp::BitXor, index, len, target)
     }
     /// Performs a collective reduce bitwise AND to `root_pe`, storing results into `target`.
+    ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
     ///
     /// # Safety
     /// All participating PEs must launch matching operations, counts and root roles in the same order.

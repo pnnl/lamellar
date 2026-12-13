@@ -472,10 +472,14 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
     /// [`LamellarBuffer`] instead of allocating one internally.
     /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length.
-    /// The buffer must be large enough to hold the result.
+    /// The buffer must hold exactly `len` elements (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -537,10 +541,14 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
     /// [`LamellarBuffer`] instead of allocating one internally.
     /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length.
-    /// The buffer must be large enough to hold the result.
+    /// The buffer must hold exactly `len` elements (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -604,10 +612,14 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
     /// [`LamellarBuffer`] instead of allocating one internally.
     /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length.
-    /// The buffer must be large enough to hold the result.
+    /// The buffer must hold exactly `len` elements (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -669,10 +681,14 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
     /// [`LamellarBuffer`] instead of allocating one internally.
     /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length.
-    /// The buffer must be large enough to hold the result.
+    /// The buffer must hold exactly `len` elements (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -736,10 +752,14 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
     /// [`LamellarBuffer`] instead of allocating one internally.
     /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length.
-    /// The buffer must be large enough to hold the result.
+    /// The buffer must hold exactly `len` elements (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -801,10 +821,14 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
     /// [`LamellarBuffer`] instead of allocating one internally.
     /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length.
-    /// The buffer must be large enough to hold the result.
+    /// The buffer must hold exactly `len` elements (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -866,10 +890,14 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
     /// [`LamellarBuffer`] instead of allocating one internally.
     /// Returns an `ArrayCollectiveAllReduceIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length.
-    /// The buffer must be large enough to hold the result.
+    /// The buffer must hold exactly `len` elements (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -1623,10 +1651,14 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
     /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length. `dst` must be
-    /// large enough to hold one element.
+    /// exactly `len` elements long on the root PE (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -1689,10 +1721,14 @@ impl<T: ElementArithmeticOps + Default> NetworkAtomicArray<T> {
     /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length. `dst` must be
-    /// large enough to hold one element.
+    /// exactly `len` elements long on the root PE (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -1757,10 +1793,14 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
     /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length. `dst` must be
-    /// large enough to hold one element.
+    /// exactly `len` elements long on the root PE (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -1823,10 +1863,14 @@ impl<T: ElementComparePartialEqOps + Default> NetworkAtomicArray<T> {
     /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length. `dst` must be
-    /// large enough to hold one element.
+    /// exactly `len` elements long on the root PE (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -1891,10 +1935,14 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
     /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length. `dst` must be
-    /// large enough to hold one element.
+    /// exactly `len` elements long on the root PE (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -1957,10 +2005,14 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
     /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length. `dst` must be
-    /// large enough to hold one element.
+    /// exactly `len` elements long on the root PE (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.
@@ -2023,10 +2075,14 @@ impl<T: ElementBitWiseOps + Default> NetworkAtomicArray<T> {
     /// in the `dst` value. Returns an `ArrayCollectiveReduceIntoBufferHandle` that must be
     /// `spawn()`ed or `block()`ed.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// `NetworkAtomicArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length. `dst` must be
-    /// large enough to hold one element.
+    /// exactly `len` elements long on the root PE (checked, see Panics).
     ///
     /// # Collective Operation
     /// All PEs in the team must call this function.

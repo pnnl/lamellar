@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::sync::{Arc, atomic::AtomicUsize};
 
 use crate::Distribution;
@@ -16,6 +17,20 @@ use crate::{
     },
 };
 use tracing::debug;
+
+/// Panics unless an into-buffer reduce's result buffer holds exactly the `len` reduced elements (BE-COLL5).
+///
+/// Every into-buffer all-reduce / reduce checks this before it starts, on every backend and on both the native and the
+/// put/get (Manual) path: `RegionCollective` (shared memory regions, and `UnsafeArray`, which the other arrays use for
+/// their native path) and the Manual algorithms below (used directly by the atomic and lock arrays). The backends used
+/// to differ on a length mismatch: some panicked part-way, some wrote the common prefix.
+pub(crate) fn assert_reduce_buffer_len(what: &str, len: usize, buffer_len: usize) {
+    assert!(
+        buffer_len == len,
+        "{what} into buffer: the buffer holds {buffer_len} elements but the reduction is over {len} elements; \
+         the buffer length must equal `len`"
+    );
+}
 
 // Where a put/get algorithm below writes its result: a vector it builds (the forms that return the result) or the
 // caller's buffer (the `_in_buffer` forms; non-root PEs pass an empty one). The owned vector starts empty and only grows
@@ -1435,7 +1450,7 @@ where
     result
 }
 
-pub(crate) async fn do_all_reduce_in_buffer<
+pub(crate) fn do_all_reduce_in_buffer<
     A: ManualCollectiveUpdate<T>,
     T: Remote,
     B: AsLamellarBuffer<T>,
@@ -1448,24 +1463,27 @@ pub(crate) async fn do_all_reduce_in_buffer<
     local_length: usize,
     op: ReduceOp,
     mut result: LamellarBuffer<T, B>,
-) {
-    debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
-    do_all_reduce_impl(
-        array,
-        &scheduler,
-        sync_alloc,
-        index,
-        local_length,
-        |dst, val| {
-            dst.update_local_data(index, local_length, val, op.clone());
-        },
-        CollOut::Buffer(result.as_mut_slice()),
-    )
-    .await;
-    my_ticket.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+) -> impl Future<Output = ()> {
+    assert_reduce_buffer_len("all-reduce", local_length, result.len());
+    async move {
+        debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+        my_ticket.wait().await; // wait for this call's ticket to be served
+        debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
+        do_all_reduce_impl(
+            array,
+            &scheduler,
+            sync_alloc,
+            index,
+            local_length,
+            |dst, val| {
+                dst.update_local_data(index, local_length, val, op.clone());
+            },
+            CollOut::Buffer(result.as_mut_slice()),
+        )
+        .await;
+        my_ticket.release(); // release the next ticket holder
+        debug!(target: "collective::ticket", func = "do_all_reduce_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+    }
 }
 
 // The in-place all-reduce reduces a caller's buffer, which peers cannot read. As the native implementations do, it stages
@@ -1519,7 +1537,7 @@ all_reduce_in_place!(
     update_local_data_comparison
 );
 
-pub(crate) async fn do_all_reduce_bitwise_in_buffer<A, T, B: AsLamellarBuffer<T>>(
+pub(crate) fn do_all_reduce_bitwise_in_buffer<A, T, B: AsLamellarBuffer<T>>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
@@ -1528,27 +1546,31 @@ pub(crate) async fn do_all_reduce_bitwise_in_buffer<A, T, B: AsLamellarBuffer<T>
     local_length: usize,
     op: ReduceOp,
     mut result: LamellarBuffer<T, B>,
-) where
+) -> impl Future<Output = ()>
+where
     A: ManualCollectiveUpdateBitwise<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
-    do_all_reduce_impl(
-        array,
-        &scheduler,
-        sync_alloc,
-        index,
-        local_length,
-        |dst, val| {
-            dst.update_local_data_bitwise(index, local_length, val, op.clone());
-        },
-        CollOut::Buffer(result.as_mut_slice()),
-    )
-    .await;
-    my_ticket.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+    assert_reduce_buffer_len("all-reduce", local_length, result.len());
+    async move {
+        debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+        my_ticket.wait().await; // wait for this call's ticket to be served
+        debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
+        do_all_reduce_impl(
+            array,
+            &scheduler,
+            sync_alloc,
+            index,
+            local_length,
+            |dst, val| {
+                dst.update_local_data_bitwise(index, local_length, val, op.clone());
+            },
+            CollOut::Buffer(result.as_mut_slice()),
+        )
+        .await;
+        my_ticket.release(); // release the next ticket holder
+        debug!(target: "collective::ticket", func = "do_all_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+    }
 }
 
 pub(crate) async fn do_all_reduce_comparison<A, T>(
@@ -1586,7 +1608,7 @@ where
     result
 }
 
-pub(crate) async fn do_all_reduce_comparison_in_buffer<A, T, B: AsLamellarBuffer<T>>(
+pub(crate) fn do_all_reduce_comparison_in_buffer<A, T, B: AsLamellarBuffer<T>>(
     array: A,
     scheduler: Arc<Scheduler>,
     sync_alloc: Arc<CommAlloc>,
@@ -1595,27 +1617,31 @@ pub(crate) async fn do_all_reduce_comparison_in_buffer<A, T, B: AsLamellarBuffer
     local_length: usize,
     op: ReduceOp,
     mut result: LamellarBuffer<T, B>,
-) where
+) -> impl Future<Output = ()>
+where
     A: ManualCollectiveUpdateComparison<T>,
     T: Remote,
 {
-    debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
-    do_all_reduce_impl(
-        array,
-        &scheduler,
-        sync_alloc,
-        index,
-        local_length,
-        |dst, val| {
-            dst.update_local_data_comparison(index, local_length, val, op.clone());
-        },
-        CollOut::Buffer(result.as_mut_slice()),
-    )
-    .await;
-    my_ticket.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+    assert_reduce_buffer_len("all-reduce", local_length, result.len());
+    async move {
+        debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+        my_ticket.wait().await; // wait for this call's ticket to be served
+        debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
+        do_all_reduce_impl(
+            array,
+            &scheduler,
+            sync_alloc,
+            index,
+            local_length,
+            |dst, val| {
+                dst.update_local_data_comparison(index, local_length, val, op.clone());
+            },
+            CollOut::Buffer(result.as_mut_slice()),
+        )
+        .await;
+        my_ticket.release(); // release the next ticket holder
+        debug!(target: "collective::ticket", func = "do_all_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+    }
 }
 
 async fn do_reduce_impl<A, T, F>(
@@ -1784,7 +1810,7 @@ pub(crate) async fn do_reduce_bitwise<T: Remote, A: ManualCollectiveUpdateBitwis
     if my_pe == root { Some(res) } else { None }
 }
 
-pub(crate) async fn do_reduce_in_buffer<
+pub(crate) fn do_reduce_in_buffer<
     T: Remote,
     A: ManualCollectiveUpdate<T>,
     B: AsLamellarBuffer<T>,
@@ -1797,48 +1823,53 @@ pub(crate) async fn do_reduce_in_buffer<
     local_length: usize,
     op: ReduceOp,
     target: RootOrLamellarBuffer<T, B>,
-) {
-    debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
-    match target {
-        RootOrLamellarBuffer::Root(mut result) => {
-            let root = array.my_pe();
-            do_reduce_impl(
-                array,
-                &scheduler,
-                sync_alloc,
-                index,
-                local_length,
-                root,
-                |dst, val| {
-                    dst.update_local_data(index, local_length, val, op.clone());
-                },
-                CollOut::Buffer(result.as_mut_slice()),
-            )
-            .await
-        }
-        RootOrLamellarBuffer::NotRoot(root) => {
-            do_reduce_impl(
-                array,
-                &scheduler,
-                sync_alloc,
-                index,
-                local_length,
-                root,
-                |dst, val| {
-                    dst.update_local_data(index, local_length, val, op.clone());
-                },
-                CollOut::Buffer(&mut []), // non-root PEs don't receive a result
-            )
-            .await
-        }
-    };
-    my_ticket.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+) -> impl Future<Output = ()> {
+    if let RootOrLamellarBuffer::Root(buffer) = &target {
+        assert_reduce_buffer_len("reduce", local_length, buffer.len());
+    }
+    async move {
+        debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+        my_ticket.wait().await; // wait for this call's ticket to be served
+        debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
+        match target {
+            RootOrLamellarBuffer::Root(mut result) => {
+                let root = array.my_pe();
+                do_reduce_impl(
+                    array,
+                    &scheduler,
+                    sync_alloc,
+                    index,
+                    local_length,
+                    root,
+                    |dst, val| {
+                        dst.update_local_data(index, local_length, val, op.clone());
+                    },
+                    CollOut::Buffer(result.as_mut_slice()),
+                )
+                .await
+            }
+            RootOrLamellarBuffer::NotRoot(root) => {
+                do_reduce_impl(
+                    array,
+                    &scheduler,
+                    sync_alloc,
+                    index,
+                    local_length,
+                    root,
+                    |dst, val| {
+                        dst.update_local_data(index, local_length, val, op.clone());
+                    },
+                    CollOut::Buffer(&mut []), // non-root PEs don't receive a result
+                )
+                .await
+            }
+        };
+        my_ticket.release(); // release the next ticket holder
+        debug!(target: "collective::ticket", func = "do_reduce_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+    }
 }
 
-pub(crate) async fn do_reduce_bitwise_in_buffer<
+pub(crate) fn do_reduce_bitwise_in_buffer<
     T: Remote,
     A: ManualCollectiveUpdateBitwise<T>,
     B: AsLamellarBuffer<T>,
@@ -1851,45 +1882,50 @@ pub(crate) async fn do_reduce_bitwise_in_buffer<
     local_length: usize,
     op: ReduceOp,
     target: RootOrLamellarBuffer<T, B>,
-) {
-    debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
-    match target {
-        RootOrLamellarBuffer::Root(mut result) => {
-            let root = array.my_pe();
-            do_reduce_impl(
-                array,
-                &scheduler,
-                sync_alloc,
-                index,
-                local_length,
-                root,
-                |dst, val| {
-                    dst.update_local_data_bitwise(index, local_length, val, op.clone());
-                },
-                CollOut::Buffer(result.as_mut_slice()),
-            )
-            .await
-        }
-        RootOrLamellarBuffer::NotRoot(root) => {
-            do_reduce_impl(
-                array,
-                &scheduler,
-                sync_alloc,
-                index,
-                local_length,
-                root,
-                |dst, val| {
-                    dst.update_local_data_bitwise(index, local_length, val, op.clone());
-                },
-                CollOut::Buffer(&mut []), // non-root PEs don't receive a result
-            )
-            .await
-        }
-    };
-    my_ticket.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+) -> impl Future<Output = ()> {
+    if let RootOrLamellarBuffer::Root(buffer) = &target {
+        assert_reduce_buffer_len("reduce", local_length, buffer.len());
+    }
+    async move {
+        debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+        my_ticket.wait().await; // wait for this call's ticket to be served
+        debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
+        match target {
+            RootOrLamellarBuffer::Root(mut result) => {
+                let root = array.my_pe();
+                do_reduce_impl(
+                    array,
+                    &scheduler,
+                    sync_alloc,
+                    index,
+                    local_length,
+                    root,
+                    |dst, val| {
+                        dst.update_local_data_bitwise(index, local_length, val, op.clone());
+                    },
+                    CollOut::Buffer(result.as_mut_slice()),
+                )
+                .await
+            }
+            RootOrLamellarBuffer::NotRoot(root) => {
+                do_reduce_impl(
+                    array,
+                    &scheduler,
+                    sync_alloc,
+                    index,
+                    local_length,
+                    root,
+                    |dst, val| {
+                        dst.update_local_data_bitwise(index, local_length, val, op.clone());
+                    },
+                    CollOut::Buffer(&mut []), // non-root PEs don't receive a result
+                )
+                .await
+            }
+        };
+        my_ticket.release(); // release the next ticket holder
+        debug!(target: "collective::ticket", func = "do_reduce_bitwise_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+    }
 }
 
 pub(crate) async fn do_reduce_comparison<T: Remote, A: ManualCollectiveUpdateComparison<T>>(
@@ -1930,7 +1966,7 @@ pub(crate) async fn do_reduce_comparison<T: Remote, A: ManualCollectiveUpdateCom
     if my_pe == root { Some(res) } else { None }
 }
 
-pub(crate) async fn do_reduce_comparison_in_buffer<
+pub(crate) fn do_reduce_comparison_in_buffer<
     T: Remote,
     A: ManualCollectiveUpdateComparison<T>,
     B: AsLamellarBuffer<T>,
@@ -1943,45 +1979,50 @@ pub(crate) async fn do_reduce_comparison_in_buffer<
     local_length: usize,
     op: ReduceOp,
     target: RootOrLamellarBuffer<T, B>,
-) {
-    debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
-    my_ticket.wait().await; // wait for this call's ticket to be served
-    debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
-    match target {
-        RootOrLamellarBuffer::Root(mut result) => {
-            let root = array.my_pe();
-            do_reduce_impl(
-                array,
-                &scheduler,
-                sync_alloc,
-                index,
-                local_length,
-                root,
-                |dst, val| {
-                    dst.update_local_data_comparison(index, local_length, val, op.clone());
-                },
-                CollOut::Buffer(result.as_mut_slice()),
-            )
-            .await
-        }
-        RootOrLamellarBuffer::NotRoot(root) => {
-            do_reduce_impl(
-                array,
-                &scheduler,
-                sync_alloc,
-                index,
-                local_length,
-                root,
-                |dst, val| {
-                    dst.update_local_data_comparison(index, local_length, val, op.clone());
-                },
-                CollOut::Buffer(&mut []), // non-root PEs don't receive a result
-            )
-            .await
-        }
-    };
-    my_ticket.release(); // release the next ticket holder
-    debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+) -> impl Future<Output = ()> {
+    if let RootOrLamellarBuffer::Root(buffer) = &target {
+        assert_reduce_buffer_len("reduce", local_length, buffer.len());
+    }
+    async move {
+        debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "waiting for ticket");
+        my_ticket.wait().await; // wait for this call's ticket to be served
+        debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "ticket served, proceeding");
+        match target {
+            RootOrLamellarBuffer::Root(mut result) => {
+                let root = array.my_pe();
+                do_reduce_impl(
+                    array,
+                    &scheduler,
+                    sync_alloc,
+                    index,
+                    local_length,
+                    root,
+                    |dst, val| {
+                        dst.update_local_data_comparison(index, local_length, val, op.clone());
+                    },
+                    CollOut::Buffer(result.as_mut_slice()),
+                )
+                .await
+            }
+            RootOrLamellarBuffer::NotRoot(root) => {
+                do_reduce_impl(
+                    array,
+                    &scheduler,
+                    sync_alloc,
+                    index,
+                    local_length,
+                    root,
+                    |dst, val| {
+                        dst.update_local_data_comparison(index, local_length, val, op.clone());
+                    },
+                    CollOut::Buffer(&mut []), // non-root PEs don't receive a result
+                )
+                .await
+            }
+        };
+        my_ticket.release(); // release the next ticket holder
+        debug!(target: "collective::ticket", func = "do_reduce_comparison_in_buffer", my_ticket = my_ticket.number(), "released next ticket holder");
+    }
 }
 
 async fn do_reduce_scatter_impl<T, A, F>(

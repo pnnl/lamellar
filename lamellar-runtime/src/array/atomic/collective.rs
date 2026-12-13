@@ -296,9 +296,13 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.sum_all_into_buffer(0, 1, buf.into()) }.block();
     ///```
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// The input range must fit each local segment and all PEs must call compatible collectives in the same order.
-    /// `buffer` must hold at least `len` initialized, writable elements and must not overlap input being read.
+    /// `buffer` must hold exactly `len` initialized, writable elements and must not overlap input being read.
     /// Until completion, exclude conflicting input access and all access through aliases of the output buffer.
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn sum_all_into_buffer<B: AsLamellarBuffer<T>>(
@@ -341,9 +345,13 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.prod_all_into_buffer(0, 1, buf.into()) }.block();
     ///```
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// The input range must fit each local segment and all PEs must call compatible collectives in the same order.
-    /// `buffer` must hold at least `len` initialized, writable elements and must not overlap input being read.
+    /// `buffer` must hold exactly `len` initialized, writable elements and must not overlap input being read.
     /// Until completion, exclude conflicting input access and all access through aliases of the output buffer.
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn prod_all_into_buffer<B: AsLamellarBuffer<T>>(
@@ -388,9 +396,13 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.max_all_into_buffer(0, 1, buf.into()) }.block();
     ///```
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// The input range must fit each local segment and all PEs must call compatible collectives in the same order.
-    /// `buffer` must hold at least `len` initialized, writable elements and must not overlap input being read.
+    /// `buffer` must hold exactly `len` initialized, writable elements and must not overlap input being read.
     /// Until completion, exclude conflicting input access and all access through aliases of the output buffer.
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn max_all_into_buffer<B: AsLamellarBuffer<T>>(
@@ -433,9 +445,13 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.min_all_into_buffer(0, 1, buf.into()) }.block();
     ///```
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// The input range must fit each local segment and all PEs must call compatible collectives in the same order.
-    /// `buffer` must hold at least `len` initialized, writable elements and must not overlap input being read.
+    /// `buffer` must hold exactly `len` initialized, writable elements and must not overlap input being read.
     /// Until completion, exclude conflicting input access and all access through aliases of the output buffer.
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn min_all_into_buffer<B: AsLamellarBuffer<T>>(
@@ -480,9 +496,13 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.bit_and_all_into_buffer(0, 1, buf.into()) }.block();
     ///```
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// The input range must fit each local segment and all PEs must call compatible collectives in the same order.
-    /// `buffer` must hold at least `len` initialized, writable elements and must not overlap input being read.
+    /// `buffer` must hold exactly `len` initialized, writable elements and must not overlap input being read.
     /// Until completion, exclude conflicting input access and all access through aliases of the output buffer.
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn bit_and_all_into_buffer<B: AsLamellarBuffer<T>>(
@@ -525,9 +545,13 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.bit_xor_all_into_buffer(0, 1, buf.into()) }.block();
     ///```
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// The input range must fit each local segment and all PEs must call compatible collectives in the same order.
-    /// `buffer` must hold at least `len` initialized, writable elements and must not overlap input being read.
+    /// `buffer` must hold exactly `len` initialized, writable elements and must not overlap input being read.
     /// Until completion, exclude conflicting input access and all access through aliases of the output buffer.
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn bit_xor_all_into_buffer<B: AsLamellarBuffer<T>>(
@@ -570,9 +594,13 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.bit_or_all_into_buffer(0, 1, buf.into()) }.block();
     ///```
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// The input range must fit each local segment and all PEs must call compatible collectives in the same order.
-    /// `buffer` must hold at least `len` initialized, writable elements and must not overlap input being read.
+    /// `buffer` must hold exactly `len` initialized, writable elements and must not overlap input being read.
     /// Until completion, exclude conflicting input access and all access through aliases of the output buffer.
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn bit_or_all_into_buffer<B: AsLamellarBuffer<T>>(
@@ -1205,9 +1233,13 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.sum_at_pe_into_buffer(0, 1, RootOrLamellarBuffer::Root(buf.into())) }.block();
     ///```
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// Each local input range must be valid and all PEs must agree on compatible counts and collective order.
-    /// Exactly one team PE supplies `Root` with at least `len` initialized writable elements; every other PE
+    /// Exactly one team PE supplies `Root` with exactly `len` initialized writable elements; every other PE
     /// supplies `NotRoot` naming that same valid root. Until completion, exclude external input access and all
     /// output-alias access; root output must not overlap input that the collective reads or temporarily updates.
     #[deny(unsafe_op_in_unsafe_fn)]
@@ -1251,9 +1283,13 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.prod_at_pe_into_buffer(0, 1, RootOrLamellarBuffer::Root(buf.into())) }.block();
     ///```
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// Each local input range must be valid and all PEs must agree on compatible counts and collective order.
-    /// Exactly one team PE supplies `Root` with at least `len` initialized writable elements; every other PE
+    /// Exactly one team PE supplies `Root` with exactly `len` initialized writable elements; every other PE
     /// supplies `NotRoot` naming that same valid root. Until completion, exclude external input access and all
     /// output-alias access; root output must not overlap input that the collective reads or temporarily updates.
     #[deny(unsafe_op_in_unsafe_fn)]
@@ -1299,9 +1335,13 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.max_at_pe_into_buffer(0, 1, RootOrLamellarBuffer::Root(buf.into())) }.block();
     ///```
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// Each local input range must be valid and all PEs must agree on compatible counts and collective order.
-    /// Exactly one team PE supplies `Root` with at least `len` initialized writable elements; every other PE
+    /// Exactly one team PE supplies `Root` with exactly `len` initialized writable elements; every other PE
     /// supplies `NotRoot` naming that same valid root. Until completion, exclude external input access and all
     /// output-alias access; root output must not overlap input that the collective reads or temporarily updates.
     #[deny(unsafe_op_in_unsafe_fn)]
@@ -1345,9 +1385,13 @@ impl<T: ElementComparePartialEqOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.min_at_pe_into_buffer(0, 1, RootOrLamellarBuffer::Root(buf.into())) }.block();
     ///```
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// Each local input range must be valid and all PEs must agree on compatible counts and collective order.
-    /// Exactly one team PE supplies `Root` with at least `len` initialized writable elements; every other PE
+    /// Exactly one team PE supplies `Root` with exactly `len` initialized writable elements; every other PE
     /// supplies `NotRoot` naming that same valid root. Until completion, exclude external input access and all
     /// output-alias access; root output must not overlap input that the collective reads or temporarily updates.
     #[deny(unsafe_op_in_unsafe_fn)]
@@ -1393,9 +1437,13 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.bit_and_at_pe_into_buffer(0, 1, RootOrLamellarBuffer::Root(buf.into())) }.block();
     ///```
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// Each local input range must be valid and all PEs must agree on compatible counts and collective order.
-    /// Exactly one team PE supplies `Root` with at least `len` initialized writable elements; every other PE
+    /// Exactly one team PE supplies `Root` with exactly `len` initialized writable elements; every other PE
     /// supplies `NotRoot` naming that same valid root. Until completion, exclude external input access and all
     /// output-alias access; root output must not overlap input that the collective reads or temporarily updates.
     #[deny(unsafe_op_in_unsafe_fn)]
@@ -1439,9 +1487,13 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.bit_xor_at_pe_into_buffer(0, 1, RootOrLamellarBuffer::Root(buf.into())) }.block();
     ///```
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// Each local input range must be valid and all PEs must agree on compatible counts and collective order.
-    /// Exactly one team PE supplies `Root` with at least `len` initialized writable elements; every other PE
+    /// Exactly one team PE supplies `Root` with exactly `len` initialized writable elements; every other PE
     /// supplies `NotRoot` naming that same valid root. Until completion, exclude external input access and all
     /// output-alias access; root output must not overlap input that the collective reads or temporarily updates.
     #[deny(unsafe_op_in_unsafe_fn)]
@@ -1485,9 +1537,13 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// let buf = world.alloc_one_sided_mem_region::<usize>(1);
     /// unsafe { array.bit_or_at_pe_into_buffer(0, 1, RootOrLamellarBuffer::Root(buf.into())) }.block();
     ///```
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Safety
     /// Each local input range must be valid and all PEs must agree on compatible counts and collective order.
-    /// Exactly one team PE supplies `Root` with at least `len` initialized writable elements; every other PE
+    /// Exactly one team PE supplies `Root` with exactly `len` initialized writable elements; every other PE
     /// supplies `NotRoot` naming that same valid root. Until completion, exclude external input access and all
     /// output-alias access; root output must not overlap input that the collective reads or temporarily updates.
     #[deny(unsafe_op_in_unsafe_fn)]

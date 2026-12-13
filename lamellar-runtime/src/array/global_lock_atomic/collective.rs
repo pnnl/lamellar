@@ -501,6 +501,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -566,6 +570,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
     /// # Lock
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
+    ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
     ///
     /// # Examples
     ///```no_run
@@ -636,6 +644,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -701,6 +713,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
     /// # Lock
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
+    ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
     ///
     /// # Examples
     ///```no_run
@@ -771,6 +787,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -837,6 +857,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
     ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -902,6 +926,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
     /// # Lock
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
+    ///
+    /// # Panics
+    /// Panics if the result buffer's length is not `len`: the result has exactly `len` elements.
+    /// The check runs before the collective starts, on every backend.
     ///
     /// # Examples
     ///```no_run
@@ -1585,6 +1613,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1650,6 +1682,10 @@ impl<T: ElementArithmeticOps + Default> GlobalLockCollectiveMutLocalData<T> {
     /// # Lock
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
+    ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
     ///
     /// # Examples
     ///```no_run
@@ -1720,6 +1756,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1785,6 +1825,10 @@ impl<T: ElementComparePartialEqOps + Default> GlobalLockCollectiveMutLocalData<T
     /// # Lock
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
+    ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
     ///
     /// # Examples
     ///```no_run
@@ -1854,6 +1898,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
     /// # Lock
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
+    ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
     ///
     /// # Examples
     ///```no_run
@@ -1925,6 +1973,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
     ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
+    ///
     /// # Examples
     ///```no_run
     /// use lamellar::array::prelude::*;
@@ -1994,6 +2046,10 @@ impl<T: ElementBitWiseOps + Default> GlobalLockCollectiveMutLocalData<T> {
     /// # Lock
     /// The collective write lock stays held until the returned handle completes (or is dropped without
     /// being run), even if this guard is dropped first.
+    ///
+    /// # Panics
+    /// On the root PE, panics if the `Root` buffer's length is not `len`: the result has exactly
+    /// `len` elements. The check runs before the collective starts, on every backend.
     ///
     /// # Examples
     ///```no_run

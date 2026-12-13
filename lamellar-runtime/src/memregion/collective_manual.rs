@@ -16,14 +16,15 @@ use crate::{
     AsLamellarBuffer, LamellarBuffer,
     array::collective::algorithm::{
         ManualCollectiveSource, ManualCollectiveUpdate, ManualCollectiveUpdateBitwise,
-        ManualCollectiveUpdateComparison, do_all_gather, do_all_gather_in_buffer, do_all_reduce,
-        do_all_reduce_bitwise, do_all_reduce_bitwise_in_buffer, do_all_reduce_bitwise_in_place,
-        do_all_reduce_comparison, do_all_reduce_comparison_in_buffer,
-        do_all_reduce_comparison_in_place, do_all_reduce_in_buffer, do_all_reduce_in_place,
-        do_all_to_all, do_all_to_all_in_buffer, do_broadcast, do_broadcast_in_buffer, do_gather,
-        do_gather_in_buffer, do_reduce, do_reduce_bitwise, do_reduce_bitwise_in_buffer,
-        do_reduce_comparison, do_reduce_comparison_in_buffer, do_reduce_in_buffer,
-        do_reduce_scatter, do_reduce_scatter_bitwise, do_reduce_scatter_bitwise_in_buffer,
+        ManualCollectiveUpdateComparison, assert_reduce_buffer_len, do_all_gather,
+        do_all_gather_in_buffer, do_all_reduce, do_all_reduce_bitwise,
+        do_all_reduce_bitwise_in_buffer, do_all_reduce_bitwise_in_place, do_all_reduce_comparison,
+        do_all_reduce_comparison_in_buffer, do_all_reduce_comparison_in_place,
+        do_all_reduce_in_buffer, do_all_reduce_in_place, do_all_to_all, do_all_to_all_in_buffer,
+        do_broadcast, do_broadcast_in_buffer, do_gather, do_gather_in_buffer, do_reduce,
+        do_reduce_bitwise, do_reduce_bitwise_in_buffer, do_reduce_comparison,
+        do_reduce_comparison_in_buffer, do_reduce_in_buffer, do_reduce_scatter,
+        do_reduce_scatter_bitwise, do_reduce_scatter_bitwise_in_buffer,
         do_reduce_scatter_comparison, do_reduce_scatter_comparison_in_buffer,
         do_reduce_scatter_in_buffer, do_scatter, do_scatter_in_buffer,
     },
@@ -511,6 +512,7 @@ impl<T: Remote> RegionCollective<T> {
         op: ReduceOp,
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
+        assert_reduce_buffer_len("all-reduce", len, buffer.len());
         let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::AllReduce(op.clone())) else {
             return self.base.reduce_all_into_buffer(index, len, op, buffer);
@@ -596,6 +598,9 @@ impl<T: Remote> RegionCollective<T> {
         len: usize,
         root_or_buffer: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
+        if let RootOrLamellarBuffer::Root(buffer) = &root_or_buffer {
+            assert_reduce_buffer_len("reduce", len, buffer.len());
+        }
         let index = self.at(index);
         let Some(c) = self.manual_ctx(CollectiveOpKind::Reduce(op.clone())) else {
             return self.base.reduce_into_buffer(op, index, len, root_or_buffer);
