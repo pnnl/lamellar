@@ -642,6 +642,8 @@ fn create_buf_ops(
                     // println!("in multi val multi idx exec");
                     #slice
                     match self.index_size{
+                        // `IdxVal` is `#[repr(C, packed)]` (align 1), so these `&[IdxVal<_, T>]` views of `idx_vals: Vec<u8>` are
+                        // aligned and are left as they are (H-25 does not apply).
                         1 => {
                             let idx_vals = unsafe {std::slice::from_raw_parts(self.idx_vals.as_ptr() as *const IdxVal<u8,#typeident>, self.idx_vals.len()/std::mem::size_of::<IdxVal<u8,#typeident>>())};
                             match self.op {
@@ -720,26 +722,32 @@ fn create_buf_ops(
                                 #single_val_multi_idx_match_stmts
                             }
                         }
+                        // Multi-byte indices are decoded with from_ne_bytes: a typed `&[u16]`.. view of `indices: Vec<u8>` could be
+                        // misaligned (H-25). The `u8` view above is 1-aligned and needs no change.
                         2 => {
-                            let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const u16, self.indices.len()/std::mem::size_of::<u16>())};
+                            let indices_buf: Vec<u16> = self.indices.chunks_exact(std::mem::size_of::<u16>()).map(|b| { let mut a = [0u8; std::mem::size_of::<u16>()]; a.copy_from_slice(b); u16::from_ne_bytes(a) }).collect();
+                            let indices = indices_buf.as_slice();
                             match self.op {
                                 #single_val_multi_idx_match_stmts
                             }
                         }
                         4 => {
-                            let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const u32, self.indices.len()/std::mem::size_of::<u32>())};
+                            let indices_buf: Vec<u32> = self.indices.chunks_exact(std::mem::size_of::<u32>()).map(|b| { let mut a = [0u8; std::mem::size_of::<u32>()]; a.copy_from_slice(b); u32::from_ne_bytes(a) }).collect();
+                            let indices = indices_buf.as_slice();
                             match self.op {
                                 #single_val_multi_idx_match_stmts
                             }
                         }
                         8 => {
-                            let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const u64, self.indices.len()/std::mem::size_of::<u64>())};
+                            let indices_buf: Vec<u64> = self.indices.chunks_exact(std::mem::size_of::<u64>()).map(|b| { let mut a = [0u8; std::mem::size_of::<u64>()]; a.copy_from_slice(b); u64::from_ne_bytes(a) }).collect();
+                            let indices = indices_buf.as_slice();
                             match self.op {
                                 #single_val_multi_idx_match_stmts
                             }
                         }
                         _ => {
-                            let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const usize, self.indices.len()/std::mem::size_of::<usize>())};
+                            let indices_buf: Vec<usize> = self.indices.chunks_exact(std::mem::size_of::<usize>()).map(|b| { let mut a = [0u8; std::mem::size_of::<usize>()]; a.copy_from_slice(b); usize::from_ne_bytes(a) }).collect();
+                            let indices = indices_buf.as_slice();
                             match self.op {
                                 #single_val_multi_idx_match_stmts
                             }
@@ -750,9 +758,12 @@ fn create_buf_ops(
             }
             #[allow(non_snake_case)]
             fn #dist_single_val_multi_idx_am_buf_name(array: #lamellar::array::LamellarByteArray, op: #lamellar::array::ArrayOpCmd<Vec<u8>>, val: Vec<u8>, indicies: Vec<u8>, index_size: u8) -> Arc<dyn RemoteActiveMessage + Sync + Send>{
-                    // `val` holds exactly one element (size_of::<T>() bytes), so the slice length is 1 element.
-                    let val_slice = unsafe {std::slice::from_raw_parts(val.as_ptr() as *const #typeident, 1)};
-                    let val = val_slice[0];
+                    // `val` holds the bytes of one element, copied from a valid `T` on the sending PE. A `Vec<u8>` is only
+                    // 1-aligned, so the element is read with `read_unaligned` rather than through a `&[T]` view (H-25).
+                    assert!(val.len() >= std::mem::size_of::<#typeident>(), "array op operand is {} bytes, expected {}", val.len(), std::mem::size_of::<#typeident>());
+                    // SAFETY: the assert above guarantees `val` holds at least size_of::<T>() bytes, written from a valid `T`;
+                    // `read_unaligned` needs no alignment.
+                    let val: #typeident = unsafe { std::ptr::read_unaligned(val.as_ptr().cast::<#typeident>()) };
                     Arc::new(#single_val_multi_idx_am_buf_name{
                         data: Into::into(array),
                         op: op.into(),
@@ -783,7 +794,11 @@ fn create_buf_ops(
                 async fn exec(&self) {
                     // println!("in multi val single idx exec");
                     #slice
-                    let vals = unsafe {std::slice::from_raw_parts(self.vals.as_ptr() as *const #typeident, self.vals.len()/std::mem::size_of::<#typeident>())};
+                    // `vals` is the bytes of whole `T`s copied from valid values on the sending PE. A `Vec<u8>` is only 1-aligned,
+                    // so decode each element with `read_unaligned` into an aligned buffer instead of viewing it as `&[T]` (H-25).
+                    // SAFETY (closure): `chunks_exact` yields exactly size_of::<T>() bytes per chunk; `read_unaligned` needs no alignment.
+                    let vals_buf: Vec<#typeident> = self.vals.chunks_exact(std::mem::size_of::<#typeident>()).map(|b| unsafe { std::ptr::read_unaligned(b.as_ptr().cast::<#typeident>()) }).collect();
+                    let vals = vals_buf.as_slice();
                     let index = self.index;
                     match self.op {
                         #multi_val_single_idx_match_stmts
@@ -827,6 +842,8 @@ fn create_buf_ops(
                         #slice
                         let mut res = Vec::new();
                         match self.index_size{
+                            // `IdxVal` is `#[repr(C, packed)]` (align 1), so these `&[IdxVal<_, T>]` views of `idx_vals: Vec<u8>` are
+                            // aligned and are left as they are (H-25 does not apply).
                             1 => {
                                 let idx_vals = unsafe {std::slice::from_raw_parts(self.idx_vals.as_ptr() as *const IdxVal<u8,#typeident>, self.idx_vals.len()/std::mem::size_of::<IdxVal<u8,#typeident>>())};
                                 match self.op {
@@ -866,6 +883,7 @@ fn create_buf_ops(
                         }
                         let mem_region = mem_region.unwrap();
                         unsafe {
+                            // A `*const u8` view of `res` is 1-aligned (H-25 does not apply).
                             let res_bytes = std::slice::from_raw_parts(res.as_ptr() as *const u8, byte_len);
                             mem_region.local_copy_from_slice(res_bytes);
                         }
@@ -913,26 +931,32 @@ fn create_buf_ops(
                                     #single_val_multi_idx_result_match_stmts
                                 }
                             }
+                            // Multi-byte indices are decoded with from_ne_bytes: a typed `&[u16]`.. view of `indices: Vec<u8>` could be
+                            // misaligned (H-25). The `u8` view above is 1-aligned and needs no change.
                             2 => {
-                                let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const u16, self.indices.len()/std::mem::size_of::<u16>())};
+                                let indices_buf: Vec<u16> = self.indices.chunks_exact(std::mem::size_of::<u16>()).map(|b| { let mut a = [0u8; std::mem::size_of::<u16>()]; a.copy_from_slice(b); u16::from_ne_bytes(a) }).collect();
+                                let indices = indices_buf.as_slice();
                                 match self.op {
                                     #single_val_multi_idx_result_match_stmts
                                 }
                             }
                             4 => {
-                                let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const u32, self.indices.len()/std::mem::size_of::<u32>())};
+                                let indices_buf: Vec<u32> = self.indices.chunks_exact(std::mem::size_of::<u32>()).map(|b| { let mut a = [0u8; std::mem::size_of::<u32>()]; a.copy_from_slice(b); u32::from_ne_bytes(a) }).collect();
+                                let indices = indices_buf.as_slice();
                                 match self.op {
                                     #single_val_multi_idx_result_match_stmts
                                 }
                             }
                             8 => {
-                                let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const u64, self.indices.len()/std::mem::size_of::<u64>())};
+                                let indices_buf: Vec<u64> = self.indices.chunks_exact(std::mem::size_of::<u64>()).map(|b| { let mut a = [0u8; std::mem::size_of::<u64>()]; a.copy_from_slice(b); u64::from_ne_bytes(a) }).collect();
+                                let indices = indices_buf.as_slice();
                                 match self.op {
                                     #single_val_multi_idx_result_match_stmts
                                 }
                             }
                             _ => {
-                                let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const usize, self.indices.len()/std::mem::size_of::<usize>())};
+                                let indices_buf: Vec<usize> = self.indices.chunks_exact(std::mem::size_of::<usize>()).map(|b| { let mut a = [0u8; std::mem::size_of::<usize>()]; a.copy_from_slice(b); usize::from_ne_bytes(a) }).collect();
+                                let indices = indices_buf.as_slice();
                                 match self.op {
                                     #single_val_multi_idx_result_match_stmts
                                 }
@@ -947,6 +971,7 @@ fn create_buf_ops(
                         }
                         let mem_region = mem_region.unwrap();
                         unsafe {
+                            // A `*const u8` view of `res` is 1-aligned (H-25 does not apply).
                             let res_bytes = std::slice::from_raw_parts(res.as_ptr() as *const u8, byte_len);
                             mem_region.local_copy_from_slice(res_bytes);
                         }
@@ -955,9 +980,12 @@ fn create_buf_ops(
                 }
                 #[allow(non_snake_case)]
                 fn #dist_single_val_multi_idx_am_buf_result_name(array: #lamellar::array::LamellarByteArray, op: #lamellar::array::ArrayOpCmd<Vec<u8>>, val: Vec<u8>, indicies: Vec<u8>, index_size: u8) -> Arc<dyn RemoteActiveMessage + Sync + Send>{
-                        // `val` holds exactly one element (size_of::<T>() bytes), so the slice length is 1 element.
-                    let val_slice = unsafe {std::slice::from_raw_parts(val.as_ptr() as *const #typeident, 1)};
-                        let val = val_slice[0];
+                        // `val` holds the bytes of one element, copied from a valid `T` on the sending PE. A `Vec<u8>` is only
+                    // 1-aligned, so the element is read with `read_unaligned` rather than through a `&[T]` view (H-25).
+                    assert!(val.len() >= std::mem::size_of::<#typeident>(), "array op operand is {} bytes, expected {}", val.len(), std::mem::size_of::<#typeident>());
+                        // SAFETY: the assert above guarantees `val` holds at least size_of::<T>() bytes, written from a valid `T`;
+                        // `read_unaligned` needs no alignment.
+                        let val: #typeident = unsafe { std::ptr::read_unaligned(val.as_ptr().cast::<#typeident>()) };
                         Arc::new(#single_val_multi_idx_am_buf_result_name{
                             data: Into::into(array),
                             op: op.into(),
@@ -988,7 +1016,11 @@ fn create_buf_ops(
                     async fn exec(&self) -> #lamellar::memregion::OneSidedMemoryRegion<u8> {
                         // println!("in multi val single idx result exec");
                         #slice
-                        let vals = unsafe {std::slice::from_raw_parts(self.vals.as_ptr() as *const #typeident, self.vals.len()/std::mem::size_of::<#typeident>())};
+                        // `vals` is the bytes of whole `T`s copied from valid values on the sending PE. A `Vec<u8>` is only 1-aligned,
+                        // so decode each element with `read_unaligned` into an aligned buffer instead of viewing it as `&[T]` (H-25).
+                        // SAFETY (closure): `chunks_exact` yields exactly size_of::<T>() bytes per chunk; `read_unaligned` needs no alignment.
+                        let vals_buf: Vec<#typeident> = self.vals.chunks_exact(std::mem::size_of::<#typeident>()).map(|b| unsafe { std::ptr::read_unaligned(b.as_ptr().cast::<#typeident>()) }).collect();
+                        let vals = vals_buf.as_slice();
                         let index = self.index;
                         let mut res = Vec::new();
                         match self.op {
@@ -1002,6 +1034,7 @@ fn create_buf_ops(
                         }
                         let mem_region = mem_region.unwrap();
                         unsafe {
+                            // A `*const u8` view of `res` is 1-aligned (H-25 does not apply).
                             let res_bytes = std::slice::from_raw_parts(res.as_ptr() as *const u8, byte_len);
                             mem_region.local_copy_from_slice(res_bytes);
                         }
@@ -1047,6 +1080,8 @@ fn create_buf_ops(
                 #slice
                 let mut res = Vec::new();
                 match self.index_size{
+                    // `IdxVal` is `#[repr(C, packed)]` (align 1), so these `&[IdxVal<_, T>]` views of `idx_vals: Vec<u8>` are
+                    // aligned and are left as they are (H-25 does not apply).
                     1 => {
                         let idx_vals = unsafe {std::slice::from_raw_parts(self.idx_vals.as_ptr() as *const IdxVal<u8,#typeident>, self.idx_vals.len()/std::mem::size_of::<IdxVal<u8,#typeident>>())};
                         match self.op {
@@ -1086,6 +1121,7 @@ fn create_buf_ops(
                 }
                 let mem_region = mem_region.unwrap();
                 unsafe {
+                    // A `*const u8` view of `res` is 1-aligned (H-25 does not apply).
                     let res_bytes = std::slice::from_raw_parts(res.as_ptr() as *const u8, byte_len);
                     mem_region.local_copy_from_slice(res_bytes);
                 }
@@ -1139,29 +1175,35 @@ fn create_buf_ops(
                             #single_val_multi_idx_fetch_match_stmts
                         }
                     }
+                    // Multi-byte indices are decoded with from_ne_bytes: a typed `&[u16]`.. view of `indices: Vec<u8>` could be
+                    // misaligned (H-25). The `u8` view above is 1-aligned and needs no change.
                     2 => {
-                        let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const u16, self.indices.len()/std::mem::size_of::<u16>())};
+                        let indices_buf: Vec<u16> = self.indices.chunks_exact(std::mem::size_of::<u16>()).map(|b| { let mut a = [0u8; std::mem::size_of::<u16>()]; a.copy_from_slice(b); u16::from_ne_bytes(a) }).collect();
+                        let indices = indices_buf.as_slice();
                         res = Vec::with_capacity(self.indices.len()/std::mem::size_of::<u16>());
                         match self.op {
                             #single_val_multi_idx_fetch_match_stmts
                         }
                     }
                     4 => {
-                        let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const u32, self.indices.len()/std::mem::size_of::<u32>())};
+                        let indices_buf: Vec<u32> = self.indices.chunks_exact(std::mem::size_of::<u32>()).map(|b| { let mut a = [0u8; std::mem::size_of::<u32>()]; a.copy_from_slice(b); u32::from_ne_bytes(a) }).collect();
+                        let indices = indices_buf.as_slice();
                         res = Vec::with_capacity(self.indices.len()/std::mem::size_of::<u32>());
                         match self.op {
                             #single_val_multi_idx_fetch_match_stmts
                         }
                     }
                     8 => {
-                        let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const u64, self.indices.len()/std::mem::size_of::<u64>())};
+                        let indices_buf: Vec<u64> = self.indices.chunks_exact(std::mem::size_of::<u64>()).map(|b| { let mut a = [0u8; std::mem::size_of::<u64>()]; a.copy_from_slice(b); u64::from_ne_bytes(a) }).collect();
+                        let indices = indices_buf.as_slice();
                         res = Vec::with_capacity(self.indices.len()/std::mem::size_of::<u64>());
                         match self.op {
                             #single_val_multi_idx_fetch_match_stmts
                         }
                     }
                     _ => {
-                        let indices = unsafe {std::slice::from_raw_parts(self.indices.as_ptr() as *const usize, self.indices.len()/std::mem::size_of::<usize>())};
+                        let indices_buf: Vec<usize> = self.indices.chunks_exact(std::mem::size_of::<usize>()).map(|b| { let mut a = [0u8; std::mem::size_of::<usize>()]; a.copy_from_slice(b); usize::from_ne_bytes(a) }).collect();
+                        let indices = indices_buf.as_slice();
                         res = Vec::with_capacity(self.indices.len()/std::mem::size_of::<usize>());
                         match self.op {
                             #single_val_multi_idx_fetch_match_stmts
@@ -1177,6 +1219,7 @@ fn create_buf_ops(
                 }
                 let mem_region = mem_region.unwrap();
                 unsafe {
+                    // A `*const u8` view of `res` is 1-aligned (H-25 does not apply).
                     let res_bytes = std::slice::from_raw_parts(res.as_ptr() as *const u8, byte_len);
                     mem_region.local_copy_from_slice(res_bytes);
                 }
@@ -1185,9 +1228,12 @@ fn create_buf_ops(
         }
         #[allow(non_snake_case)]
         fn #dist_single_val_multi_idx_am_buf_fetch_name(array: #lamellar::array::LamellarByteArray, op: #lamellar::array::ArrayOpCmd<Vec<u8>>, val: Vec<u8>, indicies: Vec<u8>,index_size: u8) -> Arc<dyn RemoteActiveMessage + Sync + Send>{
-                // `val` holds exactly one element (size_of::<T>() bytes), so the slice length is 1 element.
-                    let val_slice = unsafe {std::slice::from_raw_parts(val.as_ptr() as *const #typeident, 1)};
-                let val = val_slice[0];
+                // `val` holds the bytes of one element, copied from a valid `T` on the sending PE. A `Vec<u8>` is only
+                    // 1-aligned, so the element is read with `read_unaligned` rather than through a `&[T]` view (H-25).
+                    assert!(val.len() >= std::mem::size_of::<#typeident>(), "array op operand is {} bytes, expected {}", val.len(), std::mem::size_of::<#typeident>());
+                // SAFETY: the assert above guarantees `val` holds at least size_of::<T>() bytes, written from a valid `T`;
+                // `read_unaligned` needs no alignment.
+                let val: #typeident = unsafe { std::ptr::read_unaligned(val.as_ptr().cast::<#typeident>()) };
                 Arc::new(#single_val_multi_idx_am_buf_fetch_name{
                     data: Into::into(array),
                     op: op.into(),
@@ -1221,7 +1267,11 @@ fn create_buf_ops(
             async fn exec(&self) -> #lamellar::memregion::OneSidedMemoryRegion<u8> {
                 // println!("in multi val single idx fetch exec");
                 #slice
-                let vals = unsafe {std::slice::from_raw_parts(self.vals.as_ptr() as *const #typeident, self.vals.len()/std::mem::size_of::<#typeident>())};
+                // `vals` is the bytes of whole `T`s copied from valid values on the sending PE. A `Vec<u8>` is only 1-aligned,
+                // so decode each element with `read_unaligned` into an aligned buffer instead of viewing it as `&[T]` (H-25).
+                // SAFETY (closure): `chunks_exact` yields exactly size_of::<T>() bytes per chunk; `read_unaligned` needs no alignment.
+                let vals_buf: Vec<#typeident> = self.vals.chunks_exact(std::mem::size_of::<#typeident>()).map(|b| unsafe { std::ptr::read_unaligned(b.as_ptr().cast::<#typeident>()) }).collect();
+                let vals = vals_buf.as_slice();
                 let index = self.index;
                 let mut res = Vec::new();
                 match self.op {
@@ -1236,6 +1286,7 @@ fn create_buf_ops(
                 }
                 let mem_region = mem_region.unwrap();
                 unsafe {
+                    // A `*const u8` view of `res` is 1-aligned (H-25 does not apply).
                     let res_bytes = std::slice::from_raw_parts(res.as_ptr() as *const u8, byte_len);
                     mem_region.local_copy_from_slice(res_bytes);
                 }
