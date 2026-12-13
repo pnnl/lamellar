@@ -250,8 +250,10 @@ pub struct DarcInner<T> {
     drop: Option<fn(&mut T) -> bool>,
     valid: AtomicBool,
 }
-// SAFETY: a DarcInner is reached only through a `Darc`, `WeakDarc`, `DarcCommPtr` or `DroppedWaitAM`, which carry
-// the bounds on `T` (see their impls; the gaps are BE-DARC1/BE-DARC2). Its own state is atomics, registered-memory
+// SAFETY: a DarcInner is reached only through a `Darc`, `WeakDarc` or `DarcCommPtr`, which carry the bounds on `T`
+// (see their impls; the remaining gaps are BE-DARC1 and the public `WeakDarc` bounds of BE-DARC2), or by the drop AM
+// through the erased `DarcCommPtr<()>` (see `DroppedWaitAM`). These impls stay unbounded: `DarcInner` is doc(hidden)
+// pub, so its auto traits are part of the public API. Its own state is atomics, registered-memory
 // slices that peers write by RDMA and this PE reads atomically, and pointers to the team's DarcInner, a `Barrier` and
 // `AMCounters`, all `Send + Sync` and kept alive until the inner is freed in `DroppedWaitAM`.
 unsafe impl<T> Send for DarcInner<T> {}
@@ -1784,11 +1786,11 @@ macro_rules! launch_drop {
         team.team_counters.inc_outstanding(1);
         team.world_counters.inc_outstanding(1); //ensure we don't trigger any warnings in wait all
         let am = team.exec_am_local(DroppedWaitAM {
-            inner: $inner_ptr,
+            inner: $inner_ptr.erase(),
             my_pe: $inner.my_pe,
             num_pes: $inner.num_pes,
             team: team.clone(),
-            phantom: PhantomData::<T>,
+            item_ops: DarcItemOps::of::<T>(),
         });
         let task = am.spawn();
         team.team_counters.dec_outstanding(1);
@@ -1883,16 +1885,83 @@ impl<T: 'static> Drop for Darc<T> {
     }
 }
 
+// The drop AM is not generic over the Darc's `T` (BE-DARC2): it holds the allocation as `DarcCommPtr<()>` and reaches
+// the `T`-specific steps (drop hook, freeing the item, releasing the header) through `DarcItemOps`, fn pointers
+// monomorphized for `T` where the AM is built (`Drop for Darc<T>`). So it is `Send`/`Sync` by its fields, and
+// `DarcCommPtr<T>` can carry the `T: Send + Sync` bound.
+//
+// Reading the `T`-independent fields through `DarcCommPtr<()>` (a `&DarcInner<()>` over a `DarcInner<T>`) is sound
+// because `DarcInner` is `#[repr(C)]` and `T` occurs only in `item: *const T` and `drop: Option<fn(&mut T) -> bool>`,
+// which have the same size and alignment for every (sized) `T`; so every field has the same offset and type in
+// `DarcInner<T>` and `DarcInner<()>`. The AM never reads `item`'s pointee or calls `drop` through the `()` view; only
+// `DarcItemOps` does, through the real type. (The runtime already reads Darc headers as `DarcInner<()>` elsewhere,
+// e.g. `FinishedAm`.)
 #[lamellar_impl::AmLocalDataRT]
-struct DroppedWaitAM<T> {
-    inner: DarcCommPtr<T>,
+struct DroppedWaitAM {
+    inner: DarcCommPtr<()>,
     my_pe: usize,
     num_pes: usize,
     team: Darc<LamellarTeamRT>, //we include this to insure the team isnt dropped until the darc has been fully dropped across the system.
-    phantom: PhantomData<T>,
+    item_ops: DarcItemOps,
 }
 
-impl<T: 'static> std::fmt::Debug for DroppedWaitAM<T> {
+/// The `T`-specific steps of freeing a Darc's allocation, as fn pointers for the Darc's `T` (see `DroppedWaitAM`).
+///
+/// Each fn must be called with the erased `DarcCommPtr<()>` of a live `DarcInner<T>` allocation for the same `T` that
+/// `DarcItemOps::of::<T>` was called with, by the drop AM only, after every local and remote reference is gone.
+#[derive(Clone, Copy, Debug)]
+struct DarcItemOps {
+    /// Calls the item's drop hook once if it has one: `None` if there is no hook, else whether the hook is done.
+    run_drop_hook: unsafe fn(&DarcCommPtr<()>) -> Option<bool>,
+    /// Drops the boxed item.
+    free_item: unsafe fn(&DarcCommPtr<()>),
+    /// Moves the `DarcInner<T>` header out of the allocation and drops it (releasing its CommSlices).
+    drop_header: unsafe fn(&DarcCommPtr<()>),
+}
+
+impl DarcItemOps {
+    fn of<T: 'static>() -> Self {
+        DarcItemOps {
+            run_drop_hook: darc_run_drop_hook::<T>,
+            free_item: darc_free_item::<T>,
+            drop_header: darc_drop_header::<T>,
+        }
+    }
+}
+
+/// # Safety
+/// `inner` is the erased pointer of a live `DarcInner<T>` allocation, and no other reference to its item exists.
+unsafe fn darc_run_drop_hook<T: 'static>(inner: &DarcCommPtr<()>) -> Option<bool> {
+    // SAFETY: the allocation holds a `DarcInner<T>` for this `T` (caller contract), live while `inner` exists.
+    let inner: &DarcInner<T> = unsafe { &*inner.as_ptr().cast::<DarcInner<T>>() };
+    let my_drop = inner.drop?;
+    // SAFETY: every local and remote reference is gone (caller contract), so this is the only access to the item,
+    // which `item` points to until the Box is reclaimed by `darc_free_item`.
+    Some(my_drop(unsafe { &mut *inner.item.cast_mut() }))
+}
+
+/// # Safety
+/// As `darc_run_drop_hook`; called once per allocation, after the drop hook is done.
+unsafe fn darc_free_item<T: 'static>(inner: &DarcCommPtr<()>) {
+    // SAFETY: the allocation holds a `DarcInner<T>` for this `T` (caller contract), live while `inner` exists.
+    let inner: &DarcInner<T> = unsafe { &*inner.as_ptr().cast::<DarcInner<T>>() };
+    // SAFETY: `item` came from `Box::into_raw` in the constructor and is reclaimed only here (Drop path) or in
+    // `into_inner`, which consumes the Darc instead of dropping it.
+    let _ = unsafe { Box::from_raw(inner.item.cast_mut()) };
+}
+
+/// # Safety
+/// As `darc_run_drop_hook`; called once per allocation, after the item is freed. Afterwards only the header's plain
+/// fields (`team`, `uid`) may be read from the allocation.
+unsafe fn darc_drop_header<T: 'static>(inner: &DarcCommPtr<()>) {
+    let inner_ptr = inner.as_ptr().cast::<DarcInner<T>>();
+    // SAFETY: the allocation starts with the initialized DarcInner<T> and stays live until `inner` drops; the
+    // moved-out copy is dropped at once (releasing its CommSlices), and afterwards only its plain fields (`team`,
+    // `uid`) are read from the allocation.
+    drop(unsafe { std::ptr::read(inner_ptr) });
+}
+
+impl std::fmt::Debug for DroppedWaitAM {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // write!(f, "DroppedWaitAM {{ inner_addr: {:?}, mode_addr: {:?}, my_pe: {:?}, num_pes: {:?}, team: {:?} }}", self.inner.addr(), self.inner.mode_slice, self.my_pe, self.num_pes, self.team)
         write!(
@@ -1902,14 +1971,6 @@ impl<T: 'static> std::fmt::Debug for DroppedWaitAM<T> {
         )
     }
 }
-
-// SAFETY: the AM runs `T`'s drop hook and destructor on whichever worker executes it, which needs `T: Send`. It is
-// created only by `Drop for Darc<T>`, and every safely constructed `Darc<T>` has `T: Send` (`Darc::new` needs
-// `Send + Sync`, `GlobalRwDarc::into_darc` `Send`); the bound cannot be written here because that `Drop` impl must stay
-// unbounded. Its other fields are the team Darc and a `DarcCommPtr`, both `Send + Sync`.
-unsafe impl<T> Send for DroppedWaitAM<T> {}
-// SAFETY: see the `Send` impl above; the AM is consumed by `exec` and gives out no shared access to `T`.
-unsafe impl<T> Sync for DroppedWaitAM<T> {}
 
 pub(crate) struct DarcCommPtr<T> {
     alloc: CommAlloc,
@@ -1922,10 +1983,12 @@ impl<T> std::fmt::Debug for DarcCommPtr<T> {
 }
 
 // SAFETY: a DarcCommPtr is the registered allocation holding a `DarcInner<T>` (an `Arc`'d `CommAllocInner`) and gives
-// out only `&DarcInner<T>` (there is no `DerefMut`), so it is as thread-safe as `DarcInner<T>` (see its impls).
-unsafe impl<T> Send for DarcCommPtr<T> {}
+// out only `&DarcInner<T>` (there is no `DerefMut`), through which the item is reached as `&T` on whichever thread
+// holds the pointer; so, like `Arc<T>`, it is sound to move or share only when `T: Send + Sync` (BE-DARC2). The drop
+// path, whose `T` is unbounded, uses the erased `DarcCommPtr<()>` instead (see `DroppedWaitAM`).
+unsafe impl<T: Send + Sync> Send for DarcCommPtr<T> {}
 // SAFETY: see the `Send` impl above.
-unsafe impl<T> Sync for DarcCommPtr<T> {}
+unsafe impl<T: Send + Sync> Sync for DarcCommPtr<T> {}
 
 // #[lamellar_prof::prof]
 impl<T> DarcCommPtr<T> {
@@ -1944,6 +2007,14 @@ impl<T> DarcCommPtr<T> {
 
     pub(crate) fn addr(&self) -> CommAllocAddr {
         self.alloc.comm_addr()
+    }
+
+    /// The same allocation, typed as `DarcCommPtr<()>`, for the `T`-independent drop path (see `DroppedWaitAM`).
+    fn erase(self) -> DarcCommPtr<()> {
+        DarcCommPtr {
+            alloc: self.alloc,
+            _phantom: std::marker::PhantomData,
+        }
     }
 
     pub(crate) fn transmute<U>(&self) -> DarcCommPtr<U> {
@@ -1979,7 +2050,7 @@ impl<T> std::ops::Deref for DarcCommPtr<T> {
 }
 
 #[lamellar_impl::rt_am_local]
-impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
+impl LamellarAM for DroppedWaitAM {
     //#[tracing::instrument(skip_all, level = "debug")]
 
     async fn exec(self) {
@@ -2075,19 +2146,20 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
 
         trace!("going to drop object");
 
-        if let Some(my_drop) = self.inner.drop {
-            let mut dropped_done = false;
+        let ops = self.item_ops;
+        // SAFETY: `ops` was built for this allocation's `T` in `Drop for Darc<T>` and `self.inner` is that allocation;
+        // every local and remote reference is gone (checked above), so this is the only access to the item.
+        if let Some(mut dropped_done) = unsafe { (ops.run_drop_hook)(&self.inner) } {
+            crate::utils::yield_now().await;
             while !dropped_done {
-                // SAFETY: every local and remote reference is gone (checked above), so this is the only access to
-                // the item, which `item` points to until the Box is reclaimed below.
-                dropped_done = my_drop(unsafe { &mut *self.inner.item.cast_mut() });
+                // SAFETY: as above.
+                dropped_done = unsafe { (ops.run_drop_hook)(&self.inner) }.unwrap_or(true);
                 crate::utils::yield_now().await;
             }
         }
 
-        // SAFETY: `item` came from `Box::into_raw` in the constructor and is reclaimed only here (Drop path) or in
-        // `into_inner`, which consumes the Darc instead of dropping it.
-        let _ = unsafe { Box::from_raw(self.inner.item.cast_mut()) };
+        // SAFETY: as above; the drop hook is done, and the item is freed once, here.
+        unsafe { (ops.free_item)(&self.inner) };
 
         trace!("afterdrop object");
 
@@ -2103,12 +2175,9 @@ impl<T: 'static> LamellarAM for DroppedWaitAM<T> {
         let _barrier = unsafe { Box::from_raw(self.inner.barrier) };
 
         //need to make sure we free all the sub allocs so need to copy the inner data out first and then let it drop
-        // SAFETY: `as_ptr` only casts the allocation's address; the read below justifies its use.
-        let inner_ptr = unsafe { self.inner.alloc.as_ptr::<DarcInner<T>>() };
-        // SAFETY: the allocation starts with the initialized DarcInner and stays live until `self.inner` drops; the
-        // moved-out copy is dropped at once (releasing its CommSlices), and afterwards only its plain fields (`team`,
-        // `uid`) are read from the allocation.
-        drop(unsafe { std::ptr::read(inner_ptr) });
+        // SAFETY: as above; the item is freed, the header is moved out once, here, and afterwards only its plain
+        // fields (`team`, `uid`) are read from the allocation.
+        unsafe { (ops.drop_header)(&self.inner) };
         // self.team.lamellae.comm().thread_wait(); not sure why we would need to wait here
 
         trace!("after darc_temp {:?}", self.inner.team);

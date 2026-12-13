@@ -191,3 +191,15 @@ fn public_darc_auto_traits_unchanged() {
     }
     assert_eq!(got, EXPECTED);
 }
+
+// The crate-internal types tightened by BE-DARC2: `DarcCommPtr<T>` is `Send`/`Sync` only for `T: Send + Sync`, and
+// the drop AM, no longer generic, is `Send + Sync` by its fields (it holds `DarcCommPtr<()>`). Checked at compile time.
+const _: () = {
+    use super::{DarcCommPtr, DroppedWaitAM};
+    assert!(<Probe<DarcCommPtr<SendSync>>>::SEND && <Probe<DarcCommPtr<SendSync>>>::SYNC);
+    assert!(!<Probe<DarcCommPtr<SendOnly>>>::SEND && !<Probe<DarcCommPtr<SendOnly>>>::SYNC);
+    assert!(!<Probe<DarcCommPtr<SyncOnly>>>::SEND && !<Probe<DarcCommPtr<SyncOnly>>>::SYNC);
+    assert!(!<Probe<DarcCommPtr<Neither>>>::SEND && !<Probe<DarcCommPtr<Neither>>>::SYNC);
+    assert!(<Probe<DarcCommPtr<()>>>::SEND && <Probe<DarcCommPtr<()>>>::SYNC);
+    assert!(<Probe<DroppedWaitAM>>::SEND && <Probe<DroppedWaitAM>>::SYNC);
+};
