@@ -1025,12 +1025,19 @@ impl<T: Remote> MemoryRegion<T> {
         lamellae: &Arc<Lamellae>,
         alloc: AllocationType,
     ) -> MemoryRegion<T> {
-        if let Ok(memreg) = MemoryRegion::try_new(num_elems, scheduler, counters, lamellae, alloc) {
-            memreg
-        } else {
-            // SAFETY: intentionally writes through a null pointer to crash the process (pre-existing behavior) before the panic.
-            unsafe { std::ptr::null_mut::<i32>().write(1) };
-            panic!("out of memory")
+        match MemoryRegion::try_new(num_elems, scheduler, counters, lamellae, alloc) {
+            Ok(memreg) => memreg,
+            Err(e) => {
+                // Out of memory on the registered heap. Abort rather than panic: other PEs may
+                // already be blocked on this allocation and unwinding cannot recover them.
+                eprintln!(
+                    "lamellar: out of memory allocating a memory region of {} elements x {} bytes = {} bytes: {e}",
+                    num_elems,
+                    std::mem::size_of::<T>(),
+                    num_elems.saturating_mul(std::mem::size_of::<T>())
+                );
+                std::process::abort()
+            }
         }
     }
     //#[tracing::instrument(skip_all, level = "debug")]
