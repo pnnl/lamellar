@@ -41,6 +41,7 @@ use crate::{
             CommAllocCollectiveReduceScatter, CommAllocCollectiveScatter, ReduceOp,
             RootOrLamellarBuffer, RootSrcOrLamellarBuffer, ScatterInput,
         },
+        comm::rdma::take_filled_vec,
     },
     scheduler::Scheduler,
     warnings::RuntimeWarning,
@@ -168,20 +169,55 @@ impl<R: Send + 'static> Drop for RofiCCollectiveFuture<R> {
     }
 }
 
-/// A buffer a collective writes its result to.
+/// A buffer a collective writes its result to. Until the collective has completed it is reached only through the raw
+/// pointer of `out_slots`, so a destination that does not hold `T`s yet (`Scratch`) is never viewed as `&mut [T]`.
 pub(crate) trait OutBuf<T>: Send + 'static {
-    fn slice_mut(&mut self) -> &mut [T];
+    /// Where the collective writes, and how many elements it may write there.
+    fn out_slots(&mut self) -> (*mut T, usize);
 }
 
-impl<T: Remote> OutBuf<T> for Vec<T> {
-    fn slice_mut(&mut self) -> &mut [T] {
-        self.as_mut_slice()
+/// Scratch destination of a collective: `len` elements of uninitialised storage, the spare capacity of a
+/// `Vec::with_capacity(len)` of length 0. No placeholder `T` is made, so `T` need not have a valid all-zero pattern
+/// (the native collectives other than the reductions copy any `T` as raw bytes). It becomes a `Vec<T>` only through
+/// `into_filled`, once the collective has written it; dropped unfilled (a rooted collective on a PE that gets no
+/// result), it drops no `T`.
+pub(crate) struct Scratch<T> {
+    vec: Vec<T>,
+    len: usize,
+}
+
+impl<T: Remote> Scratch<T> {
+    fn new(len: usize) -> Self {
+        Self {
+            vec: Vec::with_capacity(len),
+            len,
+        }
+    }
+
+    /// The `len` elements the collective wrote.
+    ///
+    /// # Safety
+    ///
+    /// The collective that writes this scratch has completed (its request's `progress` returned `true`; a failed
+    /// collective panics there instead) and, on this PE, writes every one of the `len` elements with a valid `T`.
+    unsafe fn into_filled(mut self) -> Vec<T> {
+        // SAFETY: `vec` was never taken, and the completed collective wrote its first `len` spare elements with valid
+        // `T`s (this fn's contract), which is `take_filled_vec`'s.
+        unsafe { take_filled_vec(&mut self.vec, self.len) }
+    }
+}
+
+impl<T: Remote> OutBuf<T> for Scratch<T> {
+    fn out_slots(&mut self) -> (*mut T, usize) {
+        // `with_capacity(len)` holds at least `len` elements
+        (self.vec.as_mut_ptr(), self.len)
     }
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> OutBuf<T> for LamellarBuffer<T, B> {
-    fn slice_mut(&mut self) -> &mut [T] {
-        self.as_mut_slice()
+    fn out_slots(&mut self) -> (*mut T, usize) {
+        let slice = self.as_mut_slice();
+        (slice.as_mut_ptr(), slice.len())
     }
 }
 
@@ -189,14 +225,14 @@ impl<T: Remote, B: AsLamellarBuffer<T>> OutBuf<T> for LamellarBuffer<T, B> {
 /// is given a buffer on every PE, but only the root's holds a result).
 pub(crate) enum RootBuf<T: Remote, B: AsLamellarBuffer<T>> {
     Buf(LamellarBuffer<T, B>),
-    Scratch(Vec<T>),
+    Scratch(Scratch<T>),
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> OutBuf<T> for RootBuf<T, B> {
-    fn slice_mut(&mut self) -> &mut [T] {
+    fn out_slots(&mut self) -> (*mut T, usize) {
         match self {
-            RootBuf::Buf(buf) => buf.as_mut_slice(),
-            RootBuf::Scratch(vec) => vec.as_mut_slice(),
+            RootBuf::Buf(buf) => buf.out_slots(),
+            RootBuf::Scratch(scratch) => scratch.out_slots(),
         }
     }
 }
@@ -227,6 +263,9 @@ struct CollectiveOp<T: Remote, D: OutBuf<T>, R: Send + 'static> {
     // the destination must hold at least this many elements
     dst_min: usize,
     dst: D,
+    // Turns the destination into the result. Called only once the collective has completed: `RofiCCollectiveFuture`
+    // calls it after the request's `progress` returned `true`, and a failed collective panics in `progress` instead, so
+    // by then ROFI has written everything this PE receives.
     finish: Box<dyn FnOnce(D) -> R + Send>,
     _t: PhantomData<T>,
 }
@@ -234,20 +273,31 @@ struct CollectiveOp<T: Remote, D: OutBuf<T>, R: Send + 'static> {
 impl<T: Remote, D: OutBuf<T>, R: Send + 'static> RofiCCollectiveOp<R> for CollectiveOp<T, D, R> {
     fn post(&mut self) -> RofiCCollectiveReq {
         let alloc_ptr = self.alloc.sub_data.cast::<T>();
-        let dst_len = self.dst.slice_mut().len();
+        let (dst_ptr, dst_len) = self.dst.out_slots();
         assert!(
             dst_len >= self.dst_min,
             "collective destination holds {dst_len} elements but the collective needs {}",
             self.dst_min
         );
-        let dst_ptr = self.dst.slice_mut().as_mut_ptr();
         if let Some(index) = self.fill_dst_from {
-            unsafe { std::ptr::copy_nonoverlapping(alloc_ptr.add(index), dst_ptr, self.count) };
+            // SAFETY: `index..index + count` is inside this PE's allocation (the region collective's contract: every
+            // selected range fits its backing), so the offset stays inside it.
+            let fill_src = unsafe { alloc_ptr.add(index) };
+            // SAFETY: `fill_src` is valid for `count` reads (above), and `dst_ptr` for `count` writes (a broadcast's
+            // `dst_min` is `count`, asserted above); the destination is a buffer or scratch, never the allocation.
+            // After this the root's destination holds `count` valid `T`s.
+            unsafe { std::ptr::copy_nonoverlapping(fill_src, dst_ptr, self.count) };
         }
         let src_ptr = match self.src {
             Source::None | Source::InPlace => dst_ptr.cast_const(),
+            // SAFETY: the input `index..` is inside this PE's allocation (the region collective's contract), so the
+            // offset stays inside it.
             Source::Alloc(index) => unsafe { alloc_ptr.add(index).cast_const() },
         };
+        // SAFETY: `src_ptr` (the allocation, or the destination) and `dst_ptr` (at least `dst_min` elements, asserted
+        // above) are valid for what the collective reads and writes, and this op owns the destination and a handle to
+        // the allocation until the request has completed: the future never drops the op before then. Matching order
+        // across PEs is the region collective's contract.
         unsafe {
             rofi_c_collective_post::<T>(
                 &self.kind,
@@ -263,10 +313,6 @@ impl<T: Remote, D: OutBuf<T>, R: Send + 'static> RofiCCollectiveOp<R> for Collec
     fn finish(self: Box<Self>) -> R {
         (self.finish)(self.dst)
     }
-}
-
-fn zeroed_vec<T: Remote>(len: usize) -> Vec<T> {
-    (0..len).map(|_| unsafe { std::mem::zeroed() }).collect()
 }
 
 // Builds the future of a `CollectiveOp`.
@@ -322,8 +368,12 @@ impl CommAllocCollectiveAllReduce for RofiCAlloc {
                 Source::Alloc(index),
                 None,
                 len,
-                zeroed_vec::<T>(len),
-                |dst| dst,
+                Scratch::<T>::new(len),
+                |dst| {
+                    // SAFETY: `finish` runs only once the collective has completed (see `CollectiveOp::finish`), and
+                    // every PE receives all `len` reduced elements, so the scratch is fully written.
+                    unsafe { dst.into_filled() }
+                },
             )),
         }
     }
@@ -402,8 +452,17 @@ impl CommAllocCollectiveReduce for RofiCAlloc {
                 Source::Alloc(index),
                 None,
                 len,
-                zeroed_vec::<T>(len),
-                move |dst| if is_root { Some(dst) } else { None },
+                Scratch::<T>::new(len),
+                move |dst| {
+                    if is_root {
+                        // SAFETY: `finish` runs only once the collective has completed (see `CollectiveOp::finish`),
+                        // and the root receives all `len` reduced elements, so the scratch is fully written.
+                        Some(unsafe { dst.into_filled() })
+                    } else {
+                        // nothing was received: the scratch is dropped unread
+                        None
+                    }
+                },
             )),
         }
     }
@@ -420,7 +479,7 @@ impl CommAllocCollectiveReduce for RofiCAlloc {
         let (dst, root) = match root_or_buffer {
             RootOrLamellarBuffer::Root(buffer) => (RootBuf::Buf(buffer), self.team_pe()),
             RootOrLamellarBuffer::NotRoot(root_pe) => {
-                (RootBuf::Scratch(zeroed_vec::<T>(len)), root_pe)
+                (RootBuf::Scratch(Scratch::new(len)), root_pe)
             }
         };
         CollectiveReduceIntoBufferOpHandle {
@@ -461,8 +520,13 @@ impl CommAllocCollectiveAllGather for RofiCAlloc {
                 Source::Alloc(index),
                 None,
                 total,
-                zeroed_vec::<T>(total),
-                |dst| dst,
+                Scratch::<T>::new(total),
+                |dst| {
+                    // SAFETY: `finish` runs only once the collective has completed (see `CollectiveOp::finish`), and
+                    // every PE receives `len` elements from each of the team's PEs, `total` in all, so the scratch is
+                    // fully written.
+                    unsafe { dst.into_filled() }
+                },
             )),
         }
     }
@@ -516,8 +580,18 @@ impl CommAllocCollectiveGather for RofiCAlloc {
                 Source::Alloc(index),
                 None,
                 total,
-                zeroed_vec::<T>(total),
-                move |dst| if is_root { Some(dst) } else { None },
+                Scratch::<T>::new(total),
+                move |dst| {
+                    if is_root {
+                        // SAFETY: `finish` runs only once the collective has completed (see `CollectiveOp::finish`),
+                        // and the root receives `len` elements from each of the team's PEs, `total` in all, so the
+                        // scratch is fully written.
+                        Some(unsafe { dst.into_filled() })
+                    } else {
+                        // nothing was received: the scratch is dropped unread
+                        None
+                    }
+                },
             )),
         }
     }
@@ -535,7 +609,7 @@ impl CommAllocCollectiveGather for RofiCAlloc {
                 (RootBuf::Buf(buffer), self.team_pe(), len * self.team_size())
             }
             RootOrLamellarBuffer::NotRoot(root_pe) => {
-                (RootBuf::Scratch(zeroed_vec::<T>(len)), root_pe, len)
+                (RootBuf::Scratch(Scratch::new(len)), root_pe, len)
             }
         };
         CollectiveGatherIntoBufferOpHandle {
@@ -578,8 +652,13 @@ impl CommAllocCollectiveAllToAll for RofiCAlloc {
                 Source::Alloc(index),
                 None,
                 total,
-                zeroed_vec::<T>(total),
-                |dst| dst,
+                Scratch::<T>::new(total),
+                |dst| {
+                    // SAFETY: `finish` runs only once the collective has completed (see `CollectiveOp::finish`), and
+                    // every PE receives `len` elements from each of the team's PEs, `total` in all (alltoall runs
+                    // as an all-gather), so the scratch is fully written.
+                    unsafe { dst.into_filled() }
+                },
             )),
         }
     }
@@ -633,8 +712,18 @@ impl CommAllocCollectiveBroadcast for RofiCAlloc {
                 Source::None,
                 fill,
                 len,
-                zeroed_vec::<T>(len),
-                move |dst| if is_root { None } else { Some(dst) },
+                Scratch::<T>::new(len),
+                move |dst| {
+                    if is_root {
+                        // the root broadcast from its own copy: the scratch is dropped unread
+                        None
+                    } else {
+                        // SAFETY: `finish` runs only once the collective has completed (see `CollectiveOp::finish`),
+                        // and every PE but the root receives the root's `len` elements, so the scratch is fully
+                        // written.
+                        Some(unsafe { dst.into_filled() })
+                    }
+                },
             )),
         }
     }
@@ -648,7 +737,7 @@ impl CommAllocCollectiveBroadcast for RofiCAlloc {
     ) -> CollectiveBroadcastIntoBufferOpHandle<T, B> {
         let (dst, root, fill) = match dst {
             RootSrcOrLamellarBuffer::Root(index) => (
-                RootBuf::Scratch(zeroed_vec::<T>(len)),
+                RootBuf::Scratch(Scratch::new(len)),
                 self.team_pe(),
                 Some(index),
             ),
@@ -697,8 +786,12 @@ impl CommAllocCollectiveScatter for RofiCAlloc {
                 src,
                 None,
                 len,
-                zeroed_vec::<T>(len),
-                |dst| dst,
+                Scratch::<T>::new(len),
+                |dst| {
+                    // SAFETY: `finish` runs only once the collective has completed (see `CollectiveOp::finish`), and
+                    // every PE receives its `len` elements from the root, so the scratch is fully written.
+                    unsafe { dst.into_filled() }
+                },
             )),
         }
     }
@@ -754,8 +847,12 @@ impl CommAllocCollectiveReduceScatter for RofiCAlloc {
                 Source::Alloc(index),
                 None,
                 per_pe,
-                zeroed_vec::<T>(per_pe),
-                |dst| dst,
+                Scratch::<T>::new(per_pe),
+                |dst| {
+                    // SAFETY: `finish` runs only once the collective has completed (see `CollectiveOp::finish`), and
+                    // every PE receives its `per_pe` reduced elements, so the scratch is fully written.
+                    unsafe { dst.into_filled() }
+                },
             )),
         }
     }
