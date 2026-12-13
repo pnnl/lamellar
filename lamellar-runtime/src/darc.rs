@@ -89,6 +89,9 @@ use self::handle::{DarcHandle, IntoGlobalRwDarcHandle, IntoLocalRwDarcHandle};
 
 pub(crate) mod handle;
 
+#[cfg(test)]
+mod auto_trait_bounds_test;
+
 static DARC_ID: AtomicUsize = AtomicUsize::new(0);
 
 // next Darc creation sequence number, per team (keyed by team hash); see `DarcInner::uid`
