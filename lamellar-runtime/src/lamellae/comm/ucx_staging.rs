@@ -200,6 +200,15 @@ impl<T: Copy> StagedGet<T> {
     }
 }
 
+impl<T> StagedGet<T> {
+    /// The get has completed but its result is not wanted (the future was dropped): return the block to the pool
+    /// without copying. Only once the request is over; while it is in flight let the `StagedGet` drop instead,
+    /// which leaks the block.
+    pub(crate) fn release(mut self) {
+        drop(self.staging.take());
+    }
+}
+
 impl<T> Drop for StagedGet<T> {
     fn drop(&mut self) {
         if let Some(staging) = self.staging.take() {

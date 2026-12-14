@@ -66,6 +66,28 @@ impl UcxBasicRequest {
         }
     }
 
+    /// Blocks until a get (or any non-`managed_put` request) is no longer in flight, so its buffer can be freed.
+    /// For a future dropped while its get is in flight (H-9): dropping an in-flight request only releases it to
+    /// UCX, which keeps writing the destination. A `managed_put` request tracks only remote visibility (the put
+    /// itself completed locally before it was returned), so there is nothing to wait for. Free when complete.
+    pub(crate) fn wait_local(&mut self) -> Result<(), Error> {
+        if self.managed_put || !UCS_PTR_IS_PTR(self.request) {
+            return Ok(());
+        }
+        let status = loop {
+            let _ = self.worker.progress();
+            // SAFETY: `request` is a live UCX request pointer (UCS_PTR_IS_PTR above, and it is nulled once freed).
+            let status = unsafe { ucp_request_check_status(self.request.cast()) };
+            if status != ucs_status_t::UCS_INPROGRESS {
+                break status;
+            }
+        };
+        // SAFETY: the request is complete and was not freed yet; it is nulled right after so it is freed only once.
+        unsafe { ucp_request_free(self.request.cast()) };
+        self.request = std::ptr::null_mut();
+        Error::from_status(status)
+    }
+
     pub(crate) fn wait(mut self) -> Result<(), Error> {
         if self.managed_put {
             self.worker

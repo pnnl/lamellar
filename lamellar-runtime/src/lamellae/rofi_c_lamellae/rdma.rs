@@ -191,6 +191,7 @@ impl<T: Remote> RofiCGetFuture<T> {
         self.exec_at();
         if self.issued_network {
             self.alloc.wait().expect("rofi_c_wait failed");
+            self.issued_network = false;
         }
         // SAFETY: Either the get was a local copy that finished in `exec_at` (`issued_network` false), or `rofi_c_get`
         // returned Ok and a later `rofi_c_wait` covering it has returned (`wait`, or `try_wait` clearing `wait_cnt`). A
@@ -211,6 +212,13 @@ impl<T: Remote> PinnedDrop for RofiCGetFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaGetHandle").print();
+        }
+        // Dropped while the get is in flight (select, timeout, task abort, or polled and then dropped): the NIC may
+        // still be writing the destination, which is freed right after this returns. Wait for it (H-9).
+        if self.issued_network
+            && let Err(e) = self.alloc.wait()
+        {
+            tracing::warn!("rofi_c get of a dropped handle failed: {:?}", e);
         }
     }
 }
@@ -237,6 +245,8 @@ impl<T: Remote> Future for RofiCGetFuture<T> {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
+            // complete: the drop guard has nothing to wait for
+            self.issued_network = false;
         }
         // SAFETY: Either the get was a local copy that finished in `exec_at` (`issued_network` false), or `rofi_c_get`
         // returned Ok and a later `rofi_c_wait` covering it has returned (`wait`, or `try_wait` clearing `wait_cnt`). A
@@ -300,6 +310,7 @@ impl<T: Remote> RofiCGetBufferFuture<T> {
         self.exec_at();
         if self.issued_network {
             self.alloc.wait().expect("rofi_c_wait failed");
+            self.issued_network = false;
         }
         // SAFETY: Either the get was a local copy that finished in `exec_at` (`issued_network` false), or `rofi_c_get`
         // returned Ok and a later `rofi_c_wait` covering it has returned (`wait`, or `try_wait` clearing `wait_cnt`). A
@@ -320,6 +331,13 @@ impl<T: Remote> PinnedDrop for RofiCGetBufferFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaGetBufferHandle").print();
+        }
+        // Dropped while the get is in flight (select, timeout, task abort, or polled and then dropped): the NIC may
+        // still be writing the destination, which is freed right after this returns. Wait for it (H-9).
+        if self.issued_network
+            && let Err(e) = self.alloc.wait()
+        {
+            tracing::warn!("rofi_c get of a dropped handle failed: {:?}", e);
         }
     }
 }
@@ -346,6 +364,8 @@ impl<T: Remote> Future for RofiCGetBufferFuture<T> {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
+            // complete: the drop guard has nothing to wait for
+            self.issued_network = false;
         }
         let len = self.len;
         // SAFETY: Either the get was a local copy that finished in `exec_at` (`issued_network` false), or `rofi_c_get`
@@ -397,6 +417,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RofiCGetIntoBufferFuture<T, B> {
         self.exec_op();
         if self.issued_network {
             self.alloc.wait().expect("rofi_c_wait failed");
+            self.issued_network = false;
         }
     }
 
@@ -412,6 +433,13 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for RofiCGetIntoBufferFuture<
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaGetIntoBufferHandle").print();
+        }
+        // Dropped while the get is in flight (select, timeout, task abort, or polled and then dropped): the NIC may
+        // still be writing the destination, which is freed right after this returns. Wait for it (H-9).
+        if self.issued_network
+            && let Err(e) = self.alloc.wait()
+        {
+            tracing::warn!("rofi_c get of a dropped handle failed: {:?}", e);
         }
     }
 }
@@ -440,6 +468,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for RofiCGetIntoBufferFuture<T, B
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
+            // complete: the drop guard has nothing to wait for
+            self.issued_network = false;
         }
         Poll::Ready(())
     }

@@ -356,6 +356,18 @@ impl UcxRequest {
         }
     }
 
+    /// Blocks until the operation has completed locally: a get's data has landed in its destination, a put's
+    /// source may be reused. Does not wait for a put's remote completion. For a future dropped while its operation
+    /// is in flight, whose destination or source is freed right after (H-9). Free when already complete.
+    pub(crate) fn wait_local(&mut self) -> Result<(), Error> {
+        let noop_waker = Waker::noop();
+        loop {
+            if let LocalPoll::Ready(res) = self.poll_local(noop_waker, true) {
+                return res;
+            }
+        }
+    }
+
     pub(crate) fn wait(mut self) -> Result<(), Error> {
         // No waker in a blocking wait -- spin `poll_local` with a no-op waker, using the
         // worker's fair blocking progress lock (see `poll_local`'s doc comment for why this

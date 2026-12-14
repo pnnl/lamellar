@@ -30,6 +30,19 @@ use super::{
     },
 };
 
+/// Drop guard for a future dropped while its operation is in flight (select, timeout, task abort, or a handle that
+/// was polled and then dropped): UCX may still be writing the get's destination (`result`, `dst`, a staging block)
+/// or reading the put's boxed source, all freed right after `drop` returns. Blocks, driving progress, until each
+/// request has completed locally (H-9). Free when the operation already completed.
+fn wait_in_flight<'a>(requests: impl IntoIterator<Item = &'a mut UcxRequest>) {
+    for request in requests {
+        if let Err(e) = request.wait_local() {
+            // The future is being dropped, so there is nobody to report to; the transfer is over either way.
+            tracing::warn!("ucx operation of a dropped handle failed: {:?}", e);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) enum AllocOp<T: Remote> {
     // Scalar sources are boxed: a ticketed put reads the source at DMA-completion
@@ -154,6 +167,7 @@ impl<T: Remote> PinnedDrop for UcxPutFuture<T> {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
+        wait_in_flight(self.project().requests.iter_mut());
     }
 }
 
@@ -259,6 +273,7 @@ impl<T> PinnedDrop for UcxGetFuture<T> {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
+        wait_in_flight(self.project().request.as_mut());
     }
 }
 
@@ -388,6 +403,12 @@ impl<T> PinnedDrop for UcxGetBufferFuture<T> {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
+        let this = self.project();
+        wait_in_flight(this.request.as_mut());
+        // the request is over, so the staging block can go back to the pool rather than being leaked
+        if let Some(staged) = this.staged.take() {
+            staged.release();
+        }
     }
 }
 
@@ -514,6 +535,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxGetIntoBufferFuture<T,
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
+        }
+        let this = self.project();
+        wait_in_flight(this.request.as_mut());
+        // the request is over, so the staging block can go back to the pool rather than being leaked
+        if let Some(staged) = this.staged.take() {
+            staged.release();
         }
     }
 }

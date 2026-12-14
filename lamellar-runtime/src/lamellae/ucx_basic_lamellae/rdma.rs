@@ -39,6 +39,19 @@ pub(super) enum AllocOp<T: Remote> {
     PutAllBuf(Vec<usize>, MemregionRdmaInputInner<T>),
 }
 
+/// Drop guard for a get future dropped while its get is in flight (select, timeout, task abort, or a handle that was
+/// polled and then dropped): UCX may still be writing the destination (`result`, `dst`, a staging block), which is
+/// freed right after `drop` returns. Blocks, driving progress, until the get has completed (H-9). Free when it
+/// already completed. (A put completes locally before its future gets its request, so puts need no guard.)
+fn wait_in_flight(request: Option<&mut UcxBasicRequest>) {
+    if let Some(request) = request
+        && let Err(e) = request.wait_local()
+    {
+        // The future is being dropped, so there is nobody to report to; the transfer is over either way.
+        tracing::warn!("ucx get of a dropped handle failed: {:?}", e);
+    }
+}
+
 #[pin_project(PinnedDrop)]
 pub(crate) struct UcxBasicPutFuture<T: Remote> {
     alloc: UcxBasicAlloc,
@@ -227,6 +240,7 @@ impl<T> PinnedDrop for UcxBasicGetFuture<T> {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
+        wait_in_flight(self.project().request.as_mut());
     }
 }
 
@@ -356,6 +370,12 @@ impl<T> PinnedDrop for UcxBasicGetBufferFuture<T> {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
+        let this = self.project();
+        wait_in_flight(this.request.as_mut());
+        // the request is over, so the staging block can go back to the pool rather than being leaked
+        if let Some(staged) = this.staged.take() {
+            staged.release();
+        }
     }
 }
 
@@ -482,6 +502,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for UcxBasicGetIntoBufferFutu
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
+        }
+        let this = self.project();
+        wait_in_flight(this.request.as_mut());
+        // the request is over, so the staging block can go back to the pool rather than being leaked
+        if let Some(staged) = this.staged.take() {
+            staged.release();
         }
     }
 }

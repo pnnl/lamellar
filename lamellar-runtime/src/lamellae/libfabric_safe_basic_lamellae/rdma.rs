@@ -50,6 +50,8 @@ pub(crate) struct LibfabricSafeBasicPutFuture<T: Remote> {
     staging: Option<LibfabricSafeBasicStaging>,
     local_op: bool,
     wait_cnt: Option<usize>,
+    /// Issued to the network and its completion not yet observed: a drop must wait for it (H-9).
+    in_flight: bool,
 }
 
 impl<T: Remote> LibfabricSafeBasicPutFuture<T> {
@@ -108,6 +110,8 @@ impl<T: Remote> LibfabricSafeBasicPutFuture<T> {
             }
         }
 
+        self.in_flight = !self.local_op;
+
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
@@ -116,7 +120,9 @@ impl<T: Remote> LibfabricSafeBasicPutFuture<T> {
         scheduler.block_in_place(move || {
             if !self.local_op {
                 self.alloc.ofi.wait_all().unwrap();
+                self.in_flight = false;
             }
+            drop(self); // its drop guard reads `in_flight`
         })
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -131,6 +137,14 @@ impl<T: Remote> PinnedDrop for LibfabricSafeBasicPutFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
+        }
+        // Dropped while the operation is in flight (select, timeout, task abort, or polled and then dropped): the
+        // NIC may still be writing the destination or staging block, or reading the source or staging block, all
+        // freed right after this returns. Wait for this PE's one-sided operations to complete (H-9).
+        if self.in_flight
+            && let Err(e) = self.alloc.ofi.wait_all()
+        {
+            tracing::warn!("libfabric operation of a dropped handle failed: {:?}", e);
         }
     }
 }
@@ -157,6 +171,7 @@ impl<T: Remote> Future for LibfabricSafeBasicPutFuture<T> {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
+            self.in_flight = false;
         }
 
         Poll::Ready(())
@@ -176,6 +191,8 @@ pub(crate) struct LibfabricSafeBasicGetFuture<T> {
     staging: Option<LibfabricSafeBasicStaging>,
     local_op: bool,
     wait_cnt: Option<usize>,
+    /// Issued to the network and its completion not yet observed: a drop must wait for it (H-9).
+    in_flight: bool,
 }
 
 impl<T: Remote> LibfabricSafeBasicGetFuture<T> {
@@ -201,6 +218,7 @@ impl<T: Remote> LibfabricSafeBasicGetFuture<T> {
             staging,
             local_op,
             wait_cnt: None,
+            in_flight: false,
         }
     }
 
@@ -217,6 +235,7 @@ impl<T: Remote> LibfabricSafeBasicGetFuture<T> {
                 .inner_get(self.pe, self.offset, dst, false)
                 .expect("error in get");
         }
+        self.in_flight = !self.local_op;
         self.spawned = true;
     }
 
@@ -250,6 +269,7 @@ impl<T: Remote> LibfabricSafeBasicGetFuture<T> {
             self.exec_at();
             if !self.local_op {
                 self.alloc.ofi.wait_all().unwrap();
+                self.in_flight = false;
             }
             self.copy_out();
             // SAFETY: see `take_result`; the wait above has returned.
@@ -268,6 +288,14 @@ impl<T> PinnedDrop for LibfabricSafeBasicGetFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
+        }
+        // Dropped while the operation is in flight (select, timeout, task abort, or polled and then dropped): the
+        // NIC may still be writing the destination or staging block, or reading the source or staging block, all
+        // freed right after this returns. Wait for this PE's one-sided operations to complete (H-9).
+        if self.in_flight
+            && let Err(e) = self.alloc.ofi.wait_all()
+        {
+            tracing::warn!("libfabric operation of a dropped handle failed: {:?}", e);
         }
     }
 }
@@ -295,6 +323,7 @@ impl<T: Remote> Future for LibfabricSafeBasicGetFuture<T> {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
+            self.in_flight = false;
         }
         self.copy_out();
         // SAFETY: see `take_result`; the completion check above reported done.
@@ -319,6 +348,8 @@ pub(crate) struct LibfabricSafeBasicGetBufferFuture<T> {
     staging: Option<LibfabricSafeBasicStaging>,
     local_op: bool,
     wait_cnt: Option<usize>,
+    /// Issued to the network and its completion not yet observed: a drop must wait for it (H-9).
+    in_flight: bool,
 }
 
 impl<T: Remote> LibfabricSafeBasicGetBufferFuture<T> {
@@ -349,6 +380,7 @@ impl<T: Remote> LibfabricSafeBasicGetBufferFuture<T> {
             staging,
             local_op,
             wait_cnt: None,
+            in_flight: false,
         }
     }
 
@@ -365,6 +397,7 @@ impl<T: Remote> LibfabricSafeBasicGetBufferFuture<T> {
             self.alloc
                 .inner_get(self.pe, self.offset, dst, false)
                 .expect("error in get_buffer");
+            self.in_flight = !self.local_op;
             self.spawned = true;
         }
     }
@@ -403,6 +436,7 @@ impl<T: Remote> LibfabricSafeBasicGetBufferFuture<T> {
 
             if !self.local_op {
                 self.alloc.ofi.wait_all().unwrap();
+                self.in_flight = false;
             }
             self.copy_out();
             // SAFETY: see `take_result`; the wait above has returned.
@@ -421,6 +455,14 @@ impl<T> PinnedDrop for LibfabricSafeBasicGetBufferFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
+        }
+        // Dropped while the operation is in flight (select, timeout, task abort, or polled and then dropped): the
+        // NIC may still be writing the destination or staging block, or reading the source or staging block, all
+        // freed right after this returns. Wait for this PE's one-sided operations to complete (H-9).
+        if self.in_flight
+            && let Err(e) = self.alloc.ofi.wait_all()
+        {
+            tracing::warn!("libfabric operation of a dropped handle failed: {:?}", e);
         }
     }
 }
@@ -447,6 +489,7 @@ impl<T: Remote> Future for LibfabricSafeBasicGetBufferFuture<T> {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
+            self.in_flight = false;
         }
         self.copy_out();
         // SAFETY: see `take_result`; the completion check above reported done.
@@ -469,6 +512,8 @@ pub(crate) struct LibfabricSafeBasicGetIntoBufferFuture<T: Remote, B: AsLamellar
     staging: Option<LibfabricSafeBasicStaging>,
     local_op: bool,
     wait_cnt: Option<usize>,
+    /// Issued to the network and its completion not yet observed: a drop must wait for it (H-9).
+    in_flight: bool,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSafeBasicGetIntoBufferFuture<T, B> {
@@ -501,6 +546,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSafeBasicGetIntoBufferFuture<T,
             staging,
             local_op: pe == my_pe,
             wait_cnt: None,
+            in_flight: false,
         }
     }
 
@@ -526,6 +572,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSafeBasicGetIntoBufferFuture<T,
             }
             .expect("error in get_into_buffer");
         };
+        self.in_flight = !self.local_op;
         self.spawned = true;
     }
 
@@ -543,6 +590,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSafeBasicGetIntoBufferFuture<T,
             self.exec_op();
             if !self.local_op {
                 self.alloc.ofi.wait_all().unwrap();
+                self.in_flight = false;
             }
             self.copy_out();
         })
@@ -559,6 +607,14 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for LibfabricSafeBasicGetInto
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
+        }
+        // Dropped while the operation is in flight (select, timeout, task abort, or polled and then dropped): the
+        // NIC may still be writing the destination or staging block, or reading the source or staging block, all
+        // freed right after this returns. Wait for this PE's one-sided operations to complete (H-9).
+        if self.in_flight
+            && let Err(e) = self.alloc.ofi.wait_all()
+        {
+            tracing::warn!("libfabric operation of a dropped handle failed: {:?}", e);
         }
     }
 }
@@ -587,6 +643,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricSafeBasicGetIntoBuff
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
             }
+            self.in_flight = false;
         }
         self.copy_out();
         Poll::Ready(())
@@ -774,6 +831,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
             counters,
             local_op: pe == self.ofi.my_pe,
             wait_cnt: None,
+            in_flight: false,
         }
         .into()
     }
@@ -824,6 +882,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
             counters,
             local_op: pe == self.ofi.my_pe,
             wait_cnt: None,
+            in_flight: false,
         }
         .into()
     }
@@ -863,6 +922,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
             counters,
             local_op: false,
             wait_cnt: None,
+            in_flight: false,
         }
         .into()
     }
@@ -899,6 +959,7 @@ impl CommAllocRdma for LibfabricSafeBasicAlloc {
             counters,
             local_op: false,
             wait_cnt: None,
+            in_flight: false,
         }
         .into()
     }
@@ -1072,6 +1133,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
             counters,
             local_op: pe == self.alloc.ofi.my_pe,
             wait_cnt: None,
+            in_flight: false,
         }
         .into()
     }
@@ -1140,6 +1202,7 @@ impl CommAllocRdma for OneSidedLibfabricSafeBasicAlloc {
             counters,
             local_op: pe == self.alloc.ofi.my_pe,
             wait_cnt: None,
+            in_flight: false,
         }
         .into()
     }
