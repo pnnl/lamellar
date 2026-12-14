@@ -125,6 +125,11 @@ pub enum ExecutorType {
     #[cfg(feature = "tokio-executor")]
     #[cfg_attr(docsrs, doc(cfg(feature = "tokio-executor")))]
     /// The tokio executor
+    ///
+    /// Do not call `block_on` (or a blocking `.block()`) from a thread that is driving async tasks: inside an active
+    /// message or a spawned task, or under `#[tokio::main]`. Tokio panics there ("Cannot start a runtime from within a
+    /// runtime"); `.await` the future instead. Inside `tokio::task::block_in_place` and on `spawn_blocking` threads it is
+    /// allowed. Debug builds detect the forbidden case and panic with a Lamellar message that says so.
     Tokio,
     /// Run every submitted future inline on the calling thread (no worker threads).
     SingleThread,

@@ -3,6 +3,30 @@ use tokio::runtime::Runtime;
 
 use std::sync::Arc;
 
+#[cfg(debug_assertions)]
+thread_local! {
+    /// How deep this thread is in Lamellar's own `block_in_place` (where `block_on` is allowed).
+    static IN_LAMELLAR_BLOCK_IN_PLACE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(debug_assertions)]
+struct InLamellarBlockInPlace;
+
+#[cfg(debug_assertions)]
+impl InLamellarBlockInPlace {
+    fn enter() -> Self {
+        IN_LAMELLAR_BLOCK_IN_PLACE.with(|d| d.set(d.get() + 1));
+        InLamellarBlockInPlace
+    }
+}
+
+#[cfg(debug_assertions)]
+impl Drop for InLamellarBlockInPlace {
+    fn drop(&mut self) {
+        IN_LAMELLAR_BLOCK_IN_PLACE.with(|d| d.set(d.get() - 1));
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct TokioRt {
     max_num_threads: usize,
@@ -59,14 +83,9 @@ impl LamellarExecutor for TokioRt {
     }
 
     fn block_on<F: Future>(&self, task: F) -> F::Output {
-        if !self.can_block_on_here() {
-            panic!(
-                "[LAMELLAR ERROR] block_on (or a blocking call such as `.block()`) was called from inside a tokio runtime, \
-                 for example inside an active message or a spawned task on the tokio executor, or under `#[tokio::main]`. \
-                 Tokio does not allow a thread that is driving async tasks to block. Use `.await` on the future (or on the \
-                 handle) instead, or `spawn()` it and await the returned task."
-            );
-        }
+        // debug builds only, see `nested_block_on_check`
+        #[cfg(debug_assertions)]
+        self.nested_block_on_check();
         // trace_span!("block_on").in_scope(||
         self.rt.block_on(task)
         // )
@@ -101,6 +120,8 @@ impl LamellarExecutor for TokioRt {
         F: FnOnce() -> R,
     {
         if tokio::runtime::Handle::try_current().is_ok() {
+            #[cfg(debug_assertions)]
+            let _in_bip = InLamellarBlockInPlace::enter();
             tokio::task::block_in_place(f)
         } else {
             f()
@@ -121,19 +142,37 @@ impl LamellarExecutor for TokioRt {
 }
 
 impl TokioRt {
-    /// Whether tokio lets this thread block on a future: not while it is driving async tasks (a tokio worker, or a
-    /// thread inside any runtime's `block_on`), unless it is inside `block_in_place`. Tokio has no public query for
-    /// that, and a handle (`Handle::try_current`) is also present inside `block_in_place`, where blocking is fine. So a
-    /// thread with a handle asks tokio itself: it blocks on an empty future, with the runtime's panic hook silent, and
-    /// sees whether tokio refused. With `panic = "abort"` the probe cannot be caught, and tokio's own panic is left.
-    fn can_block_on_here(&self) -> bool {
-        if tokio::runtime::Handle::try_current().is_err() || cfg!(panic = "abort") {
-            return true;
+    /// Debug builds: panic with a Lamellar message, instead of tokio's "Cannot start a runtime from within a runtime",
+    /// when `block_on` is called from a thread that is driving async tasks (a tokio worker outside `block_in_place`, or a
+    /// thread inside any runtime's `block_on`).
+    ///
+    /// Tokio has no public query for that, and the cheap signals are not exact: a handle (`Handle::try_current`) is also
+    /// present inside `block_in_place`, on `spawn_blocking` threads and under `Handle::enter`, where blocking is fine,
+    /// and a flag set by Lamellar's own `block_in_place` cannot see one the program calls itself. Deciding from them
+    /// would panic in programs that work. So only the cheap negatives are trusted (no handle, or inside Lamellar's
+    /// `block_in_place`), and otherwise the thread asks tokio: it blocks on an empty future, with the runtime's panic
+    /// hook silent, and sees whether tokio refused. That costs a runtime enter/exit per such call, which is why it is
+    /// left out of release builds; there tokio's own panic stays (as do the runtime's blocking-call warnings).
+    #[cfg(debug_assertions)]
+    fn nested_block_on_check(&self) {
+        if cfg!(panic = "abort")
+            || IN_LAMELLAR_BLOCK_IN_PLACE.with(std::cell::Cell::get) > 0
+            || tokio::runtime::Handle::try_current().is_err()
+        {
+            return;
         }
-        crate::lamellar_world::silence_panic_hook(|| {
+        let refused = crate::lamellar_world::silence_panic_hook(|| {
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.rt.block_on(async {})))
         })
-        .is_ok()
+        .is_err();
+        if refused {
+            panic!(
+                "[LAMELLAR ERROR] block_on (or a blocking call such as `.block()`) was called from inside a tokio runtime, \
+                 for example inside an active message or a spawned task on the tokio executor, or under `#[tokio::main]`. \
+                 Tokio does not allow a thread that is driving async tasks to block. Use `.await` on the future (or on the \
+                 handle) instead, or `spawn()` it and await the returned task. (This check runs in debug builds only.)"
+            );
+        }
     }
 
     /// `num_threads` is the requested thread count for the PE and includes the main thread

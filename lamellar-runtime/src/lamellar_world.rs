@@ -444,7 +444,10 @@ thread_local! {
 
 /// Run `f` with the runtime's panic hook (and the hooks it chains to) silent on this thread, for a panic the runtime
 /// raises on purpose and catches itself. A hook the program installed after the world was built is not affected.
-#[cfg_attr(not(feature = "tokio-executor"), allow(dead_code))]
+#[cfg_attr(
+    not(all(feature = "tokio-executor", debug_assertions)),
+    allow(dead_code)
+)]
 pub(crate) fn silence_panic_hook<R>(f: impl FnOnce() -> R) -> R {
     struct Reset(bool);
     impl Drop for Reset {
