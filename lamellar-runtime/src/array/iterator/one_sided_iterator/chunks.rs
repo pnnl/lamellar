@@ -51,6 +51,12 @@ where
 
     fn init(&mut self) {
         let array = self.array();
+        // An empty array (or a start at or past its end, after `skip`) has no chunk; asking for one fetched an empty
+        // range and then yielded it as a chunk, or underflowed `len - index` (review finding ARR-12b).
+        if self.index >= array.len() {
+            self.state = ChunkState::Finished;
+            return;
+        }
         let size = std::cmp::min(self.chunk_size, array.len() - self.index);
         // SAFETY: `size <= array.len() - index`, so the range is in bounds (and `get_buffer` checks it); the access
         // contract is the array type's, as for `OneSidedIter`.

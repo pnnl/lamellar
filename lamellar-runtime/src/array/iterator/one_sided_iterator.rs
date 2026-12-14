@@ -414,6 +414,13 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
         //     self.array.len()
         // );
         // let temp_buf = self.buf_0.split(0);
+        // An empty array (or an empty sub-array) has nothing to fetch: the first get used to run before this was
+        // checked and panicked, and a buffered iterator, whose buffer size is clamped to the length (0), read
+        // `data[0]` of an empty buffer (review finding ARR-12b).
+        if self.index >= self.array.len() {
+            self.state = State::Finished;
+            return;
+        }
         if self.buf_size == 1 {
             // SAFETY: `get` bounds-checks `index` (it panics past the end). `LamellarRdmaGet` leaves the access
             // contract to the array type (the safe array types meet it internally; `UnsafeArray` passes it to the user
@@ -423,11 +430,12 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
             self.state = State::SinglePending(req.spawn());
         } else {
             trace!("one sided iter init buffered get launched");
-            // SAFETY: `get_buffer` bounds-checks the range (`checked_transfer_range` panics past the end); `index` is
-            // not always 0 here, because `Skip::new` advances the iterator before `init` (see backlog ARR-OS1).
+            let num = std::cmp::min(self.buf_size, self.array.len() - self.index);
+            // SAFETY: `index + num <= array.len()` (`num` is clamped above); `index` is not always 0 here, because
+            // `Skip::new` advances the iterator before `init` (see backlog ARR-OS1).
             // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types meet it
             // internally; `UnsafeArray` passes it to the user through `unsafe fn onesided_iter`).
-            let req = unsafe { self.array.get_buffer(self.index, self.buf_size, Sealed) };
+            let req = unsafe { self.array.get_buffer(self.index, num, Sealed) };
             // req.launch();
             self.state = State::BufferedPending(req.spawn());
         }
