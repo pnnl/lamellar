@@ -107,8 +107,9 @@ static LIVE_DARCS: std::sync::LazyLock<
 > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashMap::new()));
 
 #[repr(u64)]
-#[derive(PartialEq, Copy, Clone, Debug)]
+#[derive(PartialEq, Copy, Clone, Debug, Default)]
 pub(crate) enum DarcMode {
+    #[default]
     Darc,
     LocalRw,
     GlobalRw,
@@ -132,13 +133,6 @@ impl DarcMode {
             self,
             DarcMode::Dropping | DarcMode::Dropped | DarcMode::RestartDrop
         )
-    }
-}
-
-#[lamellar_prof::prof]
-impl Default for DarcMode {
-    fn default() -> Self {
-        DarcMode::Darc
     }
 }
 

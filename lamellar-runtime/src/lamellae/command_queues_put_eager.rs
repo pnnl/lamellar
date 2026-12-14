@@ -76,8 +76,9 @@ impl Default for CmdMsg {
 }
 
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Default)]
 enum Cmd {
+    #[default]
     Clear = 1,
     Free,
     Release,
@@ -85,12 +86,6 @@ enum Cmd {
     Alloc,
     Panic,
     Ready,
-}
-#[lamellar_prof::prof]
-impl Default for Cmd {
-    fn default() -> Self {
-        Cmd::Clear
-    }
 }
 
 /// The value a sender puts in the done flag of one message (and in its `Tx` command). It is only a
