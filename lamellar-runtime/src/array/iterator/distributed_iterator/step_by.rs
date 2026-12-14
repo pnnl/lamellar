@@ -92,7 +92,9 @@ where
     }
     fn elems(&self, in_elems: usize) -> usize {
         let in_elems = self.iter.elems(in_elems);
-        (in_elems as f32 / self.step_size as f32).ceil() as usize
+        // integer ceil: the f32 quotient this replaced is wrong once in_elems exceeds 2^24 (e.g. 2^24 + 1 elements
+        // with step 1 gave 2^24, skipping the last element)
+        in_elems.div_ceil(self.step_size)
     }
     // fn global_index(&self, index: usize) -> Option<usize> {
     //     let g_index = self.iter.global_index(index * self.step_size)? / self.step_size;
