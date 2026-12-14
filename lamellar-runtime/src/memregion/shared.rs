@@ -1143,11 +1143,8 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_load(&self, pe: usize, index: usize) -> AtomicFetchOpHandle<T> {
-        self.mr.atomic_fetch_op(
-            pe,
-            self.sub_region_offset + index,
-            AtomicOp::read(),
-        )
+        self.mr
+            .atomic_fetch_op(pe, self.sub_region_offset + index, AtomicOp::read())
     }
 
     #[doc(alias("One-sided", "onesided"))]
@@ -1450,11 +1447,8 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_load_blocking(&self, pe: usize, index: usize) -> T {
-        self.mr.atomic_fetch_op_blocking(
-            pe,
-            self.sub_region_offset + index,
-            AtomicOp::read(),
-        )
+        self.mr
+            .atomic_fetch_op_blocking(pe, self.sub_region_offset + index, AtomicOp::read())
     }
 
     #[doc(alias("One-sided", "onesided"))]
