@@ -1211,10 +1211,14 @@ impl<T: Dist> LamellarRdmaPut<T> for NativeAtomicArray<T> {
         buf: U,
         _: Sealed,
     ) -> ArrayRdmaPutHandle<T> {
+        let buf = buf.into();
+        // ARR-6b: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray helpers do;
+        // the handler AMs never compared it with the length, so a Block transfer past the end was clamped silently.
+        crate::utils::checked_transfer_range(index, buf.len(), self.len(), "array put");
         let req = self.exec_am_local(NativeAtomicInitPutBufferAm {
             array: self.clone(),
             index,
-            buf: buf.into(),
+            buf,
         });
         ArrayRdmaPutHandle {
             array: self.as_lamellar_byte_array(),
@@ -1228,10 +1232,14 @@ impl<T: Dist> LamellarRdmaPut<T> for NativeAtomicArray<T> {
         buf: U,
         _: Sealed,
     ) {
+        let buf = buf.into();
+        // ARR-6b: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray helpers do;
+        // the handler AMs never compared it with the length, so a Block transfer past the end was clamped silently.
+        crate::utils::checked_transfer_range(index, buf.len(), self.len(), "array put");
         drop(self.spawn_am_local_tg(NativeAtomicInitPutBufferAm {
             array: self.clone(),
             index,
-            buf: buf.into(),
+            buf,
         }));
     }
     unsafe fn put_pe(&self, pe: usize, offset: usize, data: T, _: Sealed) -> ArrayRdmaPutHandle<T> {
@@ -1418,6 +1426,9 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         num_elems: usize,
         _: Sealed,
     ) -> ArrayRdmaGetBufferHandle<T> {
+        // ARR-6b: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray helpers do;
+        // the handler AMs never compared it with the length, so a Block transfer past the end was clamped silently.
+        crate::utils::checked_transfer_range(index, num_elems, self.len(), "array get");
         let req = self.exec_am_local(NativeAtomicInitGetBufferAm {
             array: self.clone(),
             index,
@@ -1441,6 +1452,9 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
+        // ARR-6b: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray helpers do;
+        // the handler AMs never compared it with the length, so a Block transfer past the end was clamped silently.
+        crate::utils::checked_transfer_range(index, data.len(), self.len(), "array get");
         let req = self.exec_am_local(NativeAtomicInitGetIntoBufferAm {
             array: self.clone(),
             index,

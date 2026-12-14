@@ -2290,20 +2290,26 @@ impl UnsafeArrayInner {
         index: usize,
         len: usize,
     ) -> Box<dyn Iterator<Item = usize>> {
+        // ARR-6b: a range past the end used to be clamped silently (Block returned no PE at all, so a put was
+        // dropped and a get returned unwritten elements).
+        let range = crate::utils::checked_transfer_range(index, len, self.size, "array transfer");
+        // an empty range has no PE (and the lookups below need a last element)
+        if range.is_empty() {
+            return Box::new(std::iter::empty());
+        }
         match self.distribution {
             Distribution::Block => {
-                if let Some(start_pe) = self.pe_for_dist_index(index) {
-                    //((global_start+1) as f64 / self.elem_per_pe).round() as usize;
-                    if let Some(end_pe) = self.pe_for_dist_index(index + len - 1) {
-                        //((global_end+1) as f64 / self.elem_per_pe).round() as usize;
-                        return Box::new(start_pe..=end_pe);
-                    }
-                }
-                Box::new(0..0)
+                let (Some(start_pe), Some(end_pe)) = (
+                    self.pe_for_dist_index(range.start),
+                    self.pe_for_dist_index(range.end - 1),
+                ) else {
+                    unreachable!("a checked, non-empty range has a first and a last element")
+                };
+                Box::new(start_pe..=end_pe)
             }
             Distribution::Cyclic => {
                 let global_start = self.offset + index;
-                let global_end = global_start + len - 1; //inclusive
+                let global_end = self.offset + range.end - 1; //inclusive
                 let num_pes = self.data.num_pes;
                 let mut pes = vec![];
                 for index in global_start..=global_end {
