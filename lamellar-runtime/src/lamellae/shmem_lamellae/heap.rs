@@ -524,6 +524,10 @@ impl ShmemHeap {
         false
     }
 
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "ctl is a mapped CtlHeader (repr(C), atomics), and the header and the CachePadded slots are multiples of 8 bytes"
+    )]
     #[cfg_attr(not(feature = "enable-xpmem"), allow(dead_code))]
     fn segid_slot(&self, pe: usize) -> &AtomicU64 {
         assert!(pe < self.num_pes);

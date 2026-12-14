@@ -314,6 +314,10 @@ impl ShmemAlloc {
         // usize is that block's ref count: inside the portion, aligned (`calc_alloc_padding_size_align` rounds the
         // block to the ref count's alignment) and only accessed atomically.
         let slot = unsafe { self.base_ptr.add(ref_cnt_offset) };
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "rt block start is aligned by BTreeAlloc and its length is rounded to the ref count's alignment, so its last usize is aligned"
+        )]
         // SAFETY: as above.
         let encoded_ref_count =
             unsafe { AtomicUsize::from_ptr(slot.cast::<usize>()) }.load(Ordering::SeqCst);
@@ -343,6 +347,10 @@ impl ShmemAlloc {
     }
 
     /// The collective allocation's reference count: the `usize` after its data and padding in this PE's portion.
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "the portion start is aligned to align >= align_of::<usize>() and calc_alloc_padding_size_align puts the count at a multiple of that"
+    )]
     #[inline(always)]
     fn fabric_ref_count(&self) -> &AtomicUsize {
         // SAFETY: `fabric_ref_cnt_offset = data_num_bytes + padding` from `calc_alloc_padding_size_align`, which sizes
@@ -355,6 +363,10 @@ impl ShmemAlloc {
     }
 
     /// The runtime sub-allocation's reference count. For a fabric or mailbox view this is the parent's slot.
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "rt blocks are aligned by BTreeAlloc and rounded to the ref count's alignment; the fabric slot is aligned as in fabric_ref_count"
+    )]
     #[inline(always)]
     fn rt_ref_count(&self) -> &AtomicUsize {
         // SAFETY: `rt_ref_cnt_offset` is either the fabric slot (inherited) or, for an rt block, the usize after that

@@ -113,6 +113,10 @@ impl Drop for ShmemDistEmuHandle {
             self.base_addr
                 .add(XP_CTR_RELEASED * std::mem::size_of::<AtomicIsize>())
         };
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "XP_CTR_RELEASED * 8 into a segment whose base is aligned to usize (header padding in attach_shmem_segment)"
+        )]
         // SAFETY: the counter lies inside the mapped segment, is `isize`-aligned and is only accessed atomically.
         let released = unsafe { AtomicIsize::from_ptr(slot.cast::<isize>()) };
         released.fetch_add(1, Ordering::SeqCst);
@@ -419,6 +423,10 @@ impl ShmemDistEmuAlloc {
         // usize is that block's ref count: inside the portion, aligned (`calc_alloc_padding_size_align` rounds the
         // block to the ref count's alignment) and only accessed atomically.
         let slot = unsafe { self.base_ptr.add(ref_cnt_offset) };
+        #[expect(
+            clippy::cast_ptr_alignment,
+            reason = "rt block start is aligned by BTreeAlloc and its length is rounded to the ref count's alignment, so its last usize is aligned"
+        )]
         // SAFETY: as above.
         let encoded_ref_count =
             unsafe { AtomicUsize::from_ptr(slot.cast::<usize>()) }.load(Ordering::SeqCst);
@@ -458,6 +466,10 @@ impl ShmemDistEmuAlloc {
     }
 
     /// The collective allocation's reference count: the `usize` after its data and padding in this PE's portion.
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "the portion start is aligned to align >= align_of::<usize>() and calc_alloc_padding_size_align puts the count at a multiple of that"
+    )]
     #[inline(always)]
     fn fabric_ref_count(&self) -> &AtomicUsize {
         // SAFETY: `fabric_ref_cnt_offset = data_num_bytes + padding` from `calc_alloc_padding_size_align`, which sizes
@@ -470,6 +482,10 @@ impl ShmemDistEmuAlloc {
     }
 
     /// The runtime sub-allocation's reference count. For a fabric view this is the parent's slot.
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "rt blocks are aligned by BTreeAlloc and rounded to the ref count's alignment; the fabric slot is aligned as in fabric_ref_count"
+    )]
     #[inline(always)]
     fn rt_ref_count(&self) -> &AtomicUsize {
         // SAFETY: `rt_ref_cnt_offset` is either the fabric slot (inherited) or, for an rt block, the usize after that
@@ -534,6 +550,10 @@ impl ShmemDistEmuAlloc {
     // all-reduce algorithm to synchronize root/non-root PEs. Distinct from
     // ShmemDistEmuAllocator::barrier(), which is a single global barrier shared across
     // all concurrent allocations and would cross-talk between unrelated collectives.
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "coll_meta_offset is size * n (size rounded to align >= 8) or XP_META_OFF (64), in a segment aligned to at least usize"
+    )]
     fn coll_barrier_atomic(&self) -> &AtomicUsize {
         // SAFETY: `coll_meta_offset` starts the `coll_meta_size` counter block inside the segment `shmem` maps (the
         // shared segment after the PEs' regions, or the small xpmem segment at `XP_META_OFF`).
@@ -545,6 +565,10 @@ impl ShmemDistEmuAlloc {
 
     // Per-root index register: which offset (in elements) within the root's data
     // the current collective op is targeting.
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "coll_meta_offset is size * n (size rounded to align >= 8) or XP_META_OFF (64), in a segment aligned to at least usize"
+    )]
     fn coll_index_atomic(&self, pe: usize) -> &AtomicUsize {
         // the block holds the barrier counter and one index register per PE of the allocation
         assert!(
@@ -774,19 +798,35 @@ impl ShmemDistEmuAllocator {
         trace!("new shmem allocated! base_pointer{:?}", base_ptr);
         ShmemDistEmuAllocator {
             _shmem: shmem,
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "segment attached with align_of::<usize>(); every offset in this layout is a multiple of 8"
+            )]
             mutex: base_ptr.cast::<AtomicIsize>(),
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "segment attached with align_of::<usize>(); every offset in this layout is a multiple of 8"
+            )]
             // SAFETY: inside the `size`-byte segment, per the layout `size` adds up (mutex, id, then four per-PE word arrays).
             id: unsafe {
                 base_ptr
                     .add(std::mem::size_of::<AtomicIsize>())
                     .cast::<AtomicUsize>()
             },
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "segment attached with align_of::<usize>(); every offset in this layout is a multiple of 8"
+            )]
             // SAFETY: as for `id`.
             barrier1: unsafe {
                 base_ptr
                     .add(std::mem::size_of::<AtomicIsize>() + std::mem::size_of::<AtomicUsize>())
                     .cast::<usize>()
             },
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "segment attached with align_of::<usize>(); every offset in this layout is a multiple of 8"
+            )]
             // SAFETY: as for `id`.
             barrier2: unsafe {
                 base_ptr
@@ -797,6 +837,10 @@ impl ShmemDistEmuAllocator {
                     )
                     .cast::<usize>()
             },
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "segment attached with align_of::<usize>(); every offset in this layout is a multiple of 8"
+            )]
             // SAFETY: as for `id`.
             tokens: unsafe {
                 base_ptr
@@ -807,6 +851,10 @@ impl ShmemDistEmuAllocator {
                     )
                     .cast::<AtomicU64>()
             },
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "segment attached with align_of::<usize>(); every offset in this layout is a multiple of 8"
+            )]
             // SAFETY: as for `id`.
             status: unsafe {
                 base_ptr
@@ -997,51 +1045,57 @@ impl ShmemDistEmuAllocator {
         } else {
             None
         };
-        let (shmem, my_base_ptr, coll_meta_offset, global_len) =
-            if let Some((shmem, my_base_ptr)) = xp {
-                (
-                    shmem,
-                    my_base_ptr,
-                    XP_META_OFF,
-                    XP_META_OFF + coll_meta_size,
-                )
-            } else {
-                // extra shmem-local (not shared with other allocations) space for this
-                // allocation's own collective barrier generation counter + one index
-                // register per potential root PE
-                let coll_meta_offset = size * n;
-                let shmem = attach_to_shmem(
-                    n,
-                    self.job_id,
-                    size * n + coll_meta_size,
-                    align,
-                    &alloc_id.to_string(),
-                    alloc_id,
-                    sub_alloc_pe_id == 0,
-                );
-                // SAFETY: the segment holds `size * n + coll_meta_size` bytes and `sub_alloc_pe_id < n`, so the offset stays inside it.
-                let my_base_ptr = unsafe { shmem.base_ptr().add(size * sub_alloc_pe_id) };
-                barrier2[self.my_pe].store(my_base_ptr as usize, Ordering::SeqCst); //save the start of my segment in my address space
+        let (shmem, my_base_ptr, coll_meta_offset, global_len) = if let Some((shmem, my_base_ptr)) =
+            xp
+        {
+            (
+                shmem,
+                my_base_ptr,
+                XP_META_OFF,
+                XP_META_OFF + coll_meta_size,
+            )
+        } else {
+            // extra shmem-local (not shared with other allocations) space for this
+            // allocation's own collective barrier generation counter + one index
+            // register per potential root PE
+            let coll_meta_offset = size * n;
+            let shmem = attach_to_shmem(
+                n,
+                self.job_id,
+                size * n + coll_meta_size,
+                align,
+                &alloc_id.to_string(),
+                alloc_id,
+                sub_alloc_pe_id == 0,
+            );
+            // SAFETY: the segment holds `size * n + coll_meta_size` bytes and `sub_alloc_pe_id < n`, so the offset stays inside it.
+            let my_base_ptr = unsafe { shmem.base_ptr().add(size * sub_alloc_pe_id) };
+            barrier2[self.my_pe].store(my_base_ptr as usize, Ordering::SeqCst); //save the start of my segment in my address space
 
-                if sub_alloc_pe_id == 0 {
-                    // SAFETY: `coll_meta_offset..+coll_meta_size` lies inside the segment (see its size above) and no other PE
-                    // touches the counters before the barrier below, which this PE (the leader) reaches only after the fill.
-                    let start = unsafe { shmem.base_ptr().add(coll_meta_offset) };
-                    // SAFETY: as above.
-                    unsafe { std::ptr::write_bytes(start, 0, coll_meta_size) };
-                }
+            if sub_alloc_pe_id == 0 {
+                // SAFETY: `coll_meta_offset..+coll_meta_size` lies inside the segment (see its size above) and no other PE
+                // touches the counters before the barrier below, which this PE (the leader) reaches only after the fill.
+                let start = unsafe { shmem.base_ptr().add(coll_meta_offset) };
+                // SAFETY: as above.
+                unsafe { std::ptr::write_bytes(start, 0, coll_meta_size) };
+            }
 
-                //temporarily use the first element of the shared segment as a counter barrier
-                // SAFETY: the segment base is non-null, page aligned and large enough for one `AtomicIsize`, which every
-                // PE of the allocation only accesses atomically.
-                let cnt = unsafe { AtomicIsize::from_ptr(shmem.base_ptr().cast::<isize>()) };
-                if sub_alloc_pe_id == 0 {
-                    cnt.fetch_add(pes.len() as isize, Ordering::SeqCst);
-                }
-                cnt.fetch_sub(1, Ordering::SeqCst);
-                while cnt.load(Ordering::SeqCst) != 0 {}
-                (shmem, my_base_ptr, coll_meta_offset, size * n)
-            };
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "segment base is aligned to the allocation's align, which calc_alloc_padding_size_align raises to at least align_of::<usize>()"
+            )]
+            //temporarily use the first element of the shared segment as a counter barrier
+            // SAFETY: the segment base is non-null, aligned to `align` (at least `align_of::<usize>()`, see
+            // `calc_alloc_padding_size_align`; the mapping is page aligned but the base sits after the header word and
+            // its padding) and large enough for one `AtomicIsize`, which every PE of the allocation only accesses atomically.
+            let cnt = unsafe { AtomicIsize::from_ptr(shmem.base_ptr().cast::<isize>()) };
+            if sub_alloc_pe_id == 0 {
+                cnt.fetch_add(pes.len() as isize, Ordering::SeqCst);
+            }
+            cnt.fetch_sub(1, Ordering::SeqCst);
+            while cnt.load(Ordering::SeqCst) != 0 {}
+            (shmem, my_base_ptr, coll_meta_offset, size * n)
+        };
         let addrs = barrier2
             .iter()
             .map(|a| a.load(Ordering::SeqCst))
@@ -1142,6 +1196,10 @@ impl ShmemDistEmuAllocator {
             // SAFETY: `i` is one of the few counter indices (0..=2) that fit before `XP_META_OFF`; the counter is aligned
             // and only accessed atomically.
             let slot = unsafe { sb.add(i * std::mem::size_of::<AtomicIsize>()) };
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "slot i * 8 of a segment attached with align_of::<usize>()"
+            )]
             // SAFETY: as above.
             let c = unsafe { AtomicIsize::from_ptr(slot.cast::<isize>()) };
             if leader {

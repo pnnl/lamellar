@@ -1786,6 +1786,23 @@ impl<T: Dist + AmDist + ElementBitWiseOps + 'static> NativeAtomicArray<T> {
     }
 }
 
+// ALIGN_CHECK: array memory is allocated with `align_of::<T>()` of the element type, but `AtomicN::from_ptr` needs
+// `align_of::<AtomicN>()`, which can be larger on some targets (e.g. `AtomicU64` on 32-bit x86). The element
+// accesses in `NativeAtomicType` and `NetworkAtomicType` rely on the two being equal, so check it at compile time.
+const _: () = {
+    use std::mem::align_of;
+    assert!(align_of::<AtomicI8>() == align_of::<i8>());
+    assert!(align_of::<AtomicI16>() == align_of::<i16>());
+    assert!(align_of::<AtomicI32>() == align_of::<i32>());
+    assert!(align_of::<AtomicI64>() == align_of::<i64>());
+    assert!(align_of::<AtomicIsize>() == align_of::<isize>());
+    assert!(align_of::<AtomicU8>() == align_of::<u8>());
+    assert!(align_of::<AtomicU16>() == align_of::<u16>());
+    assert!(align_of::<AtomicU32>() == align_of::<u32>());
+    assert!(align_of::<AtomicU64>() == align_of::<u64>());
+    assert!(align_of::<AtomicUsize>() == align_of::<usize>());
+};
+
 //for use within RDMA active messages to atomically read/write values
 /// `NativeAtomicType` represents the various native atomic types supported in Rust (like AtomicI8, AtomicUsize, etc.)
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug)]
@@ -1872,6 +1889,10 @@ impl NativeAtomicType {
                 };
             }
             NativeAtomicType::I16 => {
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `src_addr` is a live, aligned `i16` accessed only atomically (this fn's contract).
                 let src = unsafe { AtomicI16::from_ptr(src_addr.cast::<i16>()) };
                 // SAFETY: `dst_addr` is valid for an unaligned write of one `i16` (this fn's contract).
@@ -1882,6 +1903,10 @@ impl NativeAtomicType {
                 };
             }
             NativeAtomicType::I32 => {
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `src_addr` is a live, aligned `i32` accessed only atomically (this fn's contract).
                 let src = unsafe { AtomicI32::from_ptr(src_addr.cast::<i32>()) };
                 // SAFETY: `dst_addr` is valid for an unaligned write of one `i32` (this fn's contract).
@@ -1892,6 +1917,10 @@ impl NativeAtomicType {
                 };
             }
             NativeAtomicType::I64 => {
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `src_addr` is a live, aligned `i64` accessed only atomically (this fn's contract).
                 let src = unsafe { AtomicI64::from_ptr(src_addr.cast::<i64>()) };
                 // SAFETY: `dst_addr` is valid for an unaligned write of one `i64` (this fn's contract).
@@ -1902,6 +1931,10 @@ impl NativeAtomicType {
                 };
             }
             NativeAtomicType::Isize => {
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `src_addr` is a live, aligned `isize` accessed only atomically (this fn's contract).
                 let src = unsafe { AtomicIsize::from_ptr(src_addr.cast::<isize>()) };
                 // SAFETY: `dst_addr` is valid for an unaligned write of one `isize` (this fn's contract).
@@ -1922,6 +1955,10 @@ impl NativeAtomicType {
                 };
             }
             NativeAtomicType::U16 => {
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `src_addr` is a live, aligned `u16` accessed only atomically (this fn's contract).
                 let src = unsafe { AtomicU16::from_ptr(src_addr.cast::<u16>()) };
                 // SAFETY: `dst_addr` is valid for an unaligned write of one `u16` (this fn's contract).
@@ -1932,6 +1969,10 @@ impl NativeAtomicType {
                 };
             }
             NativeAtomicType::U32 => {
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `src_addr` is a live, aligned `u32` accessed only atomically (this fn's contract).
                 let src = unsafe { AtomicU32::from_ptr(src_addr.cast::<u32>()) };
                 // SAFETY: `dst_addr` is valid for an unaligned write of one `u32` (this fn's contract).
@@ -1942,6 +1983,10 @@ impl NativeAtomicType {
                 };
             }
             NativeAtomicType::U64 => {
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `src_addr` is a live, aligned `u64` accessed only atomically (this fn's contract).
                 let src = unsafe { AtomicU64::from_ptr(src_addr.cast::<u64>()) };
                 // SAFETY: `dst_addr` is valid for an unaligned write of one `u64` (this fn's contract).
@@ -1952,6 +1997,10 @@ impl NativeAtomicType {
                 };
             }
             NativeAtomicType::Usize => {
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `src_addr` is a live, aligned `usize` accessed only atomically (this fn's contract).
                 let src = unsafe { AtomicUsize::from_ptr(src_addr.cast::<usize>()) };
                 // SAFETY: `dst_addr` is valid for an unaligned write of one `usize` (this fn's contract).
@@ -1982,6 +2031,10 @@ impl NativeAtomicType {
             NativeAtomicType::I16 => {
                 // SAFETY: `src_addr` is valid for an unaligned read of one `i16` (this fn's contract).
                 let src = unsafe { src_addr.cast::<i16>().read_unaligned() };
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `dst_addr` is a live, aligned `i16` accessed only atomically (this fn's contract).
                 let dst = unsafe { AtomicI16::from_ptr(dst_addr.cast::<i16>()) };
                 dst.store(src, Ordering::SeqCst);
@@ -1989,6 +2042,10 @@ impl NativeAtomicType {
             NativeAtomicType::I32 => {
                 // SAFETY: `src_addr` is valid for an unaligned read of one `i32` (this fn's contract).
                 let src = unsafe { src_addr.cast::<i32>().read_unaligned() };
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `dst_addr` is a live, aligned `i32` accessed only atomically (this fn's contract).
                 let dst = unsafe { AtomicI32::from_ptr(dst_addr.cast::<i32>()) };
                 dst.store(src, Ordering::SeqCst);
@@ -1996,6 +2053,10 @@ impl NativeAtomicType {
             NativeAtomicType::I64 => {
                 // SAFETY: `src_addr` is valid for an unaligned read of one `i64` (this fn's contract).
                 let src = unsafe { src_addr.cast::<i64>().read_unaligned() };
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `dst_addr` is a live, aligned `i64` accessed only atomically (this fn's contract).
                 let dst = unsafe { AtomicI64::from_ptr(dst_addr.cast::<i64>()) };
                 dst.store(src, Ordering::SeqCst);
@@ -2003,6 +2064,10 @@ impl NativeAtomicType {
             NativeAtomicType::Isize => {
                 // SAFETY: `src_addr` is valid for an unaligned read of one `isize` (this fn's contract).
                 let src = unsafe { src_addr.cast::<isize>().read_unaligned() };
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `dst_addr` is a live, aligned `isize` accessed only atomically (this fn's contract).
                 let dst = unsafe { AtomicIsize::from_ptr(dst_addr.cast::<isize>()) };
                 dst.store(src, Ordering::SeqCst);
@@ -2017,6 +2082,10 @@ impl NativeAtomicType {
             NativeAtomicType::U16 => {
                 // SAFETY: `src_addr` is valid for an unaligned read of one `u16` (this fn's contract).
                 let src = unsafe { src_addr.cast::<u16>().read_unaligned() };
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `dst_addr` is a live, aligned `u16` accessed only atomically (this fn's contract).
                 let dst = unsafe { AtomicU16::from_ptr(dst_addr.cast::<u16>()) };
                 dst.store(src, Ordering::SeqCst);
@@ -2024,6 +2093,10 @@ impl NativeAtomicType {
             NativeAtomicType::U32 => {
                 // SAFETY: `src_addr` is valid for an unaligned read of one `u32` (this fn's contract).
                 let src = unsafe { src_addr.cast::<u32>().read_unaligned() };
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `dst_addr` is a live, aligned `u32` accessed only atomically (this fn's contract).
                 let dst = unsafe { AtomicU32::from_ptr(dst_addr.cast::<u32>()) };
                 dst.store(src, Ordering::SeqCst);
@@ -2031,6 +2104,10 @@ impl NativeAtomicType {
             NativeAtomicType::U64 => {
                 // SAFETY: `src_addr` is valid for an unaligned read of one `u64` (this fn's contract).
                 let src = unsafe { src_addr.cast::<u64>().read_unaligned() };
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `dst_addr` is a live, aligned `u64` accessed only atomically (this fn's contract).
                 let dst = unsafe { AtomicU64::from_ptr(dst_addr.cast::<u64>()) };
                 dst.store(src, Ordering::SeqCst);
@@ -2038,6 +2115,10 @@ impl NativeAtomicType {
             NativeAtomicType::Usize => {
                 // SAFETY: `src_addr` is valid for an unaligned read of one `usize` (this fn's contract).
                 let src = unsafe { src_addr.cast::<usize>().read_unaligned() };
+                #[expect(
+                    clippy::cast_ptr_alignment,
+                    reason = "array element: allocated with align_of::<T>(), at a multiple of size_of::<T>() (see ALIGN_CHECK)"
+                )]
                 // SAFETY: `dst_addr` is a live, aligned `usize` accessed only atomically (this fn's contract).
                 let dst = unsafe { AtomicUsize::from_ptr(dst_addr.cast::<usize>()) };
                 dst.store(src, Ordering::SeqCst);

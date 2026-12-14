@@ -66,6 +66,10 @@ unsafe impl Sync for ShmemSegment {}
 /// # Safety
 /// `map` must be the start of a live mapping of at least `size_of::<usize>()` bytes that stays mapped while the
 /// returned reference is used; every process accesses the word only through this function.
+#[expect(
+    clippy::cast_ptr_alignment,
+    reason = "map is the page-aligned start of a mapping (this fn's contract)"
+)]
 unsafe fn header_word<'a>(map: *mut u8) -> &'a std::sync::atomic::AtomicUsize {
     // SAFETY: per the caller, `map` is a live page-aligned mapping of at least a usize, only accessed atomically.
     unsafe { std::sync::atomic::AtomicUsize::from_ptr(map.cast::<usize>()) }
