@@ -323,8 +323,8 @@ fn operand_ptr<T: Copy + 'static>(op: &mut AtomicOp<T>) -> *const T {
         | AtomicOp::FetchProd(val)
         | AtomicOp::FetchBitOr(val)
         | AtomicOp::FetchBitXor(val)
-        | AtomicOp::FetchBitAnd(val)
-        | AtomicOp::Read(val) => val.as_ref().get_ref(),
+        | AtomicOp::FetchBitAnd(val) => val.as_ref().get_ref(),
+        AtomicOp::Read(zero) => zero.as_ptr(),
         AtomicOp::Cas => unreachable!("CAS operations do not have a source value"),
         AtomicOp::Sub(val) | AtomicOp::FetchSub(val) => {
             unsafe {

@@ -2046,7 +2046,7 @@ impl UcxBasicAlloc {
                     );
                 };
                 self.endpoints[pe].atomic_get(
-                    &raw const **zero,
+                    zero.as_ptr(),
                     result.as_mut_ptr(),
                     remote_addr + offset,
                     rkey,

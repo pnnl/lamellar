@@ -65,6 +65,7 @@ pub(crate) fn atomic_type_supported<T: 'static>() -> bool {
 use pin_project::pin_project;
 use std::{
     cmp::PartialEq,
+    mem::MaybeUninit,
     pin::Pin,
     sync::{Arc, atomic::*},
     task::{Context, Poll},
@@ -444,7 +445,6 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
 
 // we need to pin box the values in the AtomicOp because these will be passed as input to the remote operation, and their address need to remain stable for the duration of the operation,
 // #[allow(dead_code)]
-#[derive(Clone)]
 pub(crate) enum AtomicOp<T> {
     // Non-fetch operations
     Min(Pin<Box<T>>),
@@ -465,8 +465,14 @@ pub(crate) enum AtomicOp<T> {
     FetchBitOr(Pin<Box<T>>),
     FetchBitXor(Pin<Box<T>>),
     FetchBitAnd(Pin<Box<T>>),
-    #[allow(unused)]
-    Read(Pin<Box<T>>), // ucx requires us to do a fetch-add with an addend of 0 in order to do a remote read, so we can use the FetchSum variant with an addend of 0 for that case, but we want to be able to distinguish that from an actual fetch-add operation where the addend is 0, so we have a separate Read variant for that case
+    // The operand is only a zero-filled buffer that some backends need as a source (ucx atomic_get, the rofi and
+    // libfabric operand pointers); it is never read as a `T`, so it is a `MaybeUninit` and any `T` is allowed
+    // (an all-zero `T` need not be valid). Build it with `AtomicOp::read`.
+    #[allow(
+        dead_code,
+        reason = "the operand is read only by the ucx, rofi_c and libfabric backends"
+    )]
+    Read(Pin<Box<MaybeUninit<T>>>), // ucx requires us to do a fetch-add with an addend of 0 in order to do a remote read, so we can use the FetchSum variant with an addend of 0 for that case, but we want to be able to distinguish that from an actual fetch-add operation where the addend is 0, so we have a separate Read variant for that case
     // Only matched since the capability checks take `AtomicOpType`; dropping it touches every backend's atomic paths, so it
     // goes with the backend merges (C-2).
     #[expect(dead_code, reason = "no longer constructed; see the comment above")]
@@ -526,6 +532,13 @@ impl<T> AtomicOp<T> {
     }
 }
 
+impl<T> AtomicOp<T> {
+    /// An atomic load: [`AtomicOp::Read`] with its zero-filled placeholder operand.
+    pub(crate) fn read() -> Self {
+        AtomicOp::Read(Box::pin(MaybeUninit::zeroed()))
+    }
+}
+
 impl<T> std::fmt::Debug for AtomicOp<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -576,8 +589,8 @@ impl<T> AtomicOp<T> {
             | AtomicOp::FetchProd(val)
             | AtomicOp::FetchBitOr(val)
             | AtomicOp::FetchBitXor(val)
-            | AtomicOp::FetchBitAnd(val)
-            | AtomicOp::Read(val) => val.as_ref().get_ref(),
+            | AtomicOp::FetchBitAnd(val) => val.as_ref().get_ref(),
+            AtomicOp::Read(zero) => zero.as_ptr(),
             AtomicOp::Cas => panic!("CAS operations do not have a source value"),
         }
     }
@@ -1015,3 +1028,31 @@ unsafe fn typed_atomic_compare_exchange<A: AsAtomic, T: Copy>(
 }
 
 //TODO compare and swap
+
+#[cfg(test)]
+mod tests {
+    use super::AtomicOp;
+    use std::num::NonZeroU64;
+
+    fn assert_zero_filled<T>() {
+        let AtomicOp::Read(zero) = AtomicOp::<T>::read() else {
+            panic!("AtomicOp::read() must build a Read")
+        };
+        assert_eq!(size_of_val(&*zero), size_of::<T>());
+        // SAFETY: `MaybeUninit::zeroed` initialized all `size_of::<T>()` bytes behind `zero`, so they can be read as
+        // `u8`s (no `T` is formed).
+        let bytes =
+            unsafe { std::slice::from_raw_parts(zero.as_ptr().cast::<u8>(), size_of::<T>()) };
+        assert!(bytes.iter().all(|&b| b == 0));
+    }
+
+    /// MR-ATOM-ZERO: the load placeholder used to be `mem::zeroed::<T>()`, which aborts (std's zero-init check) for
+    /// a `Remote` type with no all-zero value. It is now zeroed `MaybeUninit<T>` bytes, valid for any `T`.
+    #[test]
+    fn read_placeholder_needs_no_all_zero_t() {
+        assert_zero_filled::<NonZeroU64>();
+        assert_zero_filled::<&'static u8>();
+        assert_zero_filled::<fn()>();
+        assert_zero_filled::<u32>();
+    }
+}

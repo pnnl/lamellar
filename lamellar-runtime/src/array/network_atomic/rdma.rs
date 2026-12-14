@@ -1324,10 +1324,7 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
             let req = self.array.mem_region.atomic_fetch_op(
                 self.array.world_pe(pe),
                 offset,
-                // SAFETY: a NetworkAtomicArray only exists for the primitive integer types accepted by
-                // `NetworkAtomicType::of` (it panics otherwise), and all-zero bytes are a valid value of each.
-                // The zero is only the placeholder operand the fetch overwrites with the remote element.
-                AtomicOp::Read(Box::pin(unsafe { std::mem::zeroed() })),
+                AtomicOp::read(),
             );
             ArrayRdmaGetHandle {
                 array: self.as_lamellar_byte_array(),
@@ -1343,10 +1340,7 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
             self.array.mem_region.atomic_fetch_op_blocking(
                 self.array.world_pe(pe),
                 offset,
-                // SAFETY: a NetworkAtomicArray only exists for the primitive integer types accepted by
-                // `NetworkAtomicType::of` (it panics otherwise), and all-zero bytes are a valid value of each.
-                // The zero is only the placeholder operand the fetch overwrites with the remote element.
-                AtomicOp::Read(Box::pin(unsafe { std::mem::zeroed() })),
+                AtomicOp::read(),
             )
         } else {
             panic!("index out of bounds in LamellarArray get");
@@ -1435,10 +1429,7 @@ impl<T: Dist> LamellarRdmaGet<T> for NetworkAtomicArray<T> {
         let req = self.array.mem_region.atomic_fetch_op(
             self.array.world_pe(pe),
             offset,
-            // SAFETY: a NetworkAtomicArray only exists for the primitive integer types accepted by
-            // `NetworkAtomicType::of` (it panics otherwise), and all-zero bytes are a valid value of each.
-            // The zero is only the placeholder operand the fetch overwrites with the remote element.
-            AtomicOp::Read(Box::pin(unsafe { std::mem::zeroed() })),
+            AtomicOp::read(),
         );
         ArrayRdmaGetHandle {
             array: self.as_lamellar_byte_array(),

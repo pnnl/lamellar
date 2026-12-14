@@ -23,8 +23,7 @@ impl<T: ElementOps + 'static> ReadOnlyOps<T> for NetworkAtomicArray<T> {
             let handle = self.array.mem_region.atomic_fetch_op(
                 self.array.world_pe(pe),
                 offset,
-                // SAFETY: `T: Dist` is plain data for which the all-zero bit pattern is valid.
-                AtomicOp::Read(unsafe { Box::pin(std::mem::zeroed()) }),
+                AtomicOp::read(),
             );
             ArrayFetchOpHandle {
                 array: self.clone().into(),
@@ -46,8 +45,7 @@ impl<T: ElementOps + 'static> ReadOnlyOps<T> for NetworkAtomicArray<T> {
             self.array.mem_region.atomic_fetch_op_blocking(
                 self.array.world_pe(pe),
                 offset,
-                // SAFETY: `T: Dist` is plain data for which the all-zero bit pattern is valid.
-                AtomicOp::Read(unsafe { Box::pin(std::mem::zeroed()) }),
+                AtomicOp::read(),
             )
         } else {
             panic!("invalid index");
@@ -1517,7 +1515,7 @@ macro_rules! ImplNetworkAtomicOps {
                 let v = unsafe { val.cast::<$t>().read() };
                 let fetch = |op: AtomicOp<$t>| mr.atomic_fetch_op_blocking::<$t>(pe, off, op);
                 let native: Option<$t> = match kind {
-                    LocalOpKind::Load if sup.load => Some(fetch(AtomicOp::Read(Box::pin(0)))),
+                    LocalOpKind::Load if sup.load => Some(fetch(AtomicOp::read())),
                     LocalOpKind::Store if sup.store => {
                         mr.atomic_op_blocking::<$t>(pe, off, AtomicOp::Write(Box::pin(v)));
                         Some(v)

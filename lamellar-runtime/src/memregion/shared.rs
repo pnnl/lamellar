@@ -1123,7 +1123,6 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
     /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
     /// ownership live and observe the operation's existing completion contract before conflicting accesses.
-    /// The all-zero bit pattern must also be a valid `T` for this method's existing placeholder operand.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1144,13 +1143,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_load(&self, pe: usize, index: usize) -> AtomicFetchOpHandle<T> {
-        // let res = MaybeUninit::uninit().assume_init();
-        // SAFETY: this primitive must have an all-zero valid T representation for the placeholder operand.
-        // Remote alone does not establish that property; the unsafe atomic-call contract requires it.
         self.mr.atomic_fetch_op(
             pe,
             self.sub_region_offset + index,
-            AtomicOp::Read(Box::pin(unsafe { std::mem::zeroed() })),
+            AtomicOp::read(),
         )
     }
 
@@ -1435,7 +1431,6 @@ impl<T: Remote> SharedMemoryRegion<T> {
     /// this atomic operation/type. Coordinate all aliases with the backend's atomic domain; a CPU reference or
     /// incompatible local/remote access is not made safe merely by issuing an atomic operation. Keep backing
     /// ownership live and observe the operation's existing completion contract before conflicting accesses.
-    /// The all-zero bit pattern must also be a valid `T` for this method's existing placeholder operand.
     /// # One-sided Operation
     /// The calling PE initiates the atomic operation; the target PE is not notified.
     ///
@@ -1455,12 +1450,10 @@ impl<T: Remote> SharedMemoryRegion<T> {
     ///```
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn atomic_load_blocking(&self, pe: usize, index: usize) -> T {
-        // SAFETY: this primitive must have an all-zero valid T representation for the placeholder operand.
-        // Remote alone does not establish that property; the unsafe atomic-call contract requires it.
         self.mr.atomic_fetch_op_blocking(
             pe,
             self.sub_region_offset + index,
-            AtomicOp::Read(Box::pin(unsafe { std::mem::zeroed() })),
+            AtomicOp::read(),
         )
     }
 
