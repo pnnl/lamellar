@@ -699,8 +699,21 @@ impl LamellarWorldBuilder {
                 ExecutorType::Smol
             }
             "lamellar" => ExecutorType::LamellarWorkStealing,
-            "lamellar2" => ExecutorType::LamellarWorkStealing2,
-            "lamellar3" => ExecutorType::LamellarWorkStealing3,
+            // deprecated, removed in 0.10 (SCHEDULER-REVIEW 14 Dec)
+            #[allow(deprecated)]
+            name @ ("lamellar2" | "lamellar3") => {
+                static WARNED: std::sync::Once = std::sync::Once::new();
+                WARNED.call_once(|| {
+                    eprintln!(
+                        "[LAMELLAR WARNING]: LAMELLAR_EXECUTOR={name} selects a deprecated executor: it is experimental, unmaintained and slower than 'lamellar' in most configurations, and will be removed in 0.10. Please set LAMELLAR_EXECUTOR to 'lamellar'."
+                    );
+                });
+                if name == "lamellar2" {
+                    ExecutorType::LamellarWorkStealing2
+                } else {
+                    ExecutorType::LamellarWorkStealing3
+                }
+            }
             "single_thread" => ExecutorType::SingleThread,
             _ => panic!(
                 "[LAMELLAR WARNING]: unexpected executor type, please set LAMELLAR_EXECUTOR to one of the following 'lamellar', 'single_thread', 'smol', or (if tokio-executor feature is enabled) 'tokio'."

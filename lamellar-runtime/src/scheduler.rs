@@ -109,8 +109,16 @@ pub enum ExecutorType {
     /// The default work stealing executor
     LamellarWorkStealing,
     /// Experimental numa-aware(ish) work stealing executor
+    #[deprecated(
+        since = "0.9.2",
+        note = "experimental and unmaintained, slower than `LamellarWorkStealing` (`lamellar`) in most configurations; will be removed in 0.10"
+    )]
     LamellarWorkStealing2,
     /// Experimental numa-aware(ish) work stealing executor
+    #[deprecated(
+        since = "0.9.2",
+        note = "experimental and unmaintained, slower than `LamellarWorkStealing` (`lamellar`) in most configurations; will be removed in 0.10"
+    )]
     LamellarWorkStealing3,
     /// executor built on the smol `async-executor` crate
     Smol,
@@ -791,6 +799,8 @@ impl Scheduler {
         trace!(target: "drop", "leaving force_shutdown");
     }
 
+    // the deprecated LamellarWorkStealing2/3 stay selectable until 0.10
+    #[allow(deprecated)]
     pub(crate) fn max_threads(executor: &ExecutorType, num_workers: usize) -> usize {
         match executor {
             ExecutorType::LamellarWorkStealing
@@ -806,6 +816,7 @@ impl Scheduler {
             ExecutorType::SingleThread => 1,
         }
     }
+    #[allow(deprecated)]
     pub(crate) fn create_scheduler(
         executor: ExecutorType,
         num_pes: usize,
