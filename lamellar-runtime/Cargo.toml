@@ -1010,6 +1010,10 @@ name = "am_return_usize"
 path = "examples/active_message_examples/am_return_usize.rs"
 
 [[example]]
+name = "am_size_change"
+path = "examples/active_message_examples/am_size_change.rs"
+
+[[example]]
 name = "am_return_ordered"
 path = "examples/active_message_examples/am_return_ordered.rs"
 

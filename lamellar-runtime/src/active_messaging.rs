@@ -1016,11 +1016,190 @@ impl<T> DarcSerde for &T {
     // fn des(&self, _cur_pe: Result<usize, IdError>) {}
 }
 
+/// Returned by [`WireBuf`] writes that do not fit in the remaining space.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WireBufFull;
+
+/// A write cursor over a fixed-size, possibly uninitialized byte slot (an AM record's payload inside a send frame).
+///
+/// It only ever writes initialized bytes, and it tracks how many it has written itself, so the code that owns the
+/// slot knows exactly which prefix is initialized without trusting the encoder (BE-AM2). Writes that do not fit fail
+/// with [`WireBufFull`] and leave the cursor where it was.
+#[doc(hidden)]
+pub struct WireBuf<'a> {
+    buf: &'a mut [std::mem::MaybeUninit<u8>],
+    len: usize,
+}
+
+impl<'a> WireBuf<'a> {
+    /// A cursor over uninitialized space (for example a Vec's spare capacity).
+    pub(crate) fn new(buf: &'a mut [std::mem::MaybeUninit<u8>]) -> Self {
+        WireBuf { buf, len: 0 }
+    }
+
+    /// A cursor over initialized memory (for example a shared-memory ring slot).
+    pub(crate) fn from_init(buf: &'a mut [u8]) -> Self {
+        let len = buf.len();
+        let ptr = buf.as_mut_ptr().cast::<std::mem::MaybeUninit<u8>>();
+        // SAFETY: `MaybeUninit<u8>` has the layout of `u8`, and `ptr`/`len` come from a live `&mut [u8]` whose
+        // exclusive borrow moves into the result for `'a`. The bytes stay initialized for the slice's owner: a
+        // `WireBuf` only stores initialized `u8` values (every write goes through its own methods or `WireBufFlavor`).
+        let buf = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
+        WireBuf { buf, len: 0 }
+    }
+
+    /// Bytes written so far (all initialized).
+    #[inline(always)]
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    /// Whether nothing has been written yet.
+    #[inline(always)]
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    /// The bytes written so far.
+    #[inline(always)]
+    pub(crate) fn written(&self) -> &[u8] {
+        let init = &self.buf[..self.len];
+        // SAFETY: the first `len` bytes of `buf` are initialized: every write (`try_extend`, `try_push`, `patch`,
+        // `fill_zero`, and `WireBufFlavor`) stores initialized `u8` values and advances `len` only over what it wrote.
+        unsafe { init.assume_init_ref() }
+    }
+
+    /// Size of the slot.
+    #[inline(always)]
+    pub fn capacity(&self) -> usize {
+        self.buf.len()
+    }
+
+    /// Bytes still free.
+    #[inline(always)]
+    pub fn remaining(&self) -> usize {
+        self.buf.len() - self.len
+    }
+
+    /// Appends `data`, or fails without writing anything if it does not fit.
+    #[inline(always)]
+    pub fn try_extend(&mut self, data: &[u8]) -> Result<(), WireBufFull> {
+        if data.len() > self.buf.len() - self.len {
+            return Err(WireBufFull);
+        }
+        let end = self.len + data.len();
+        self.buf[self.len..end].write_copy_of_slice(data);
+        self.len = end;
+        Ok(())
+    }
+
+    /// Appends one byte, or fails if the slot is full.
+    #[inline(always)]
+    pub fn try_push(&mut self, byte: u8) -> Result<(), WireBufFull> {
+        if self.len >= self.buf.len() {
+            return Err(WireBufFull);
+        }
+        self.buf[self.len].write(byte);
+        self.len += 1;
+        Ok(())
+    }
+
+    /// Appends `data`, which the caller sized to fit. Panics if it does not (a runtime bug).
+    #[inline(always)]
+    pub(crate) fn put(&mut self, data: &[u8]) {
+        self.try_extend(data)
+            .expect("[LAMELLAR INTERNAL ERROR] wire record larger than its computed size");
+    }
+
+    /// Overwrites already-written bytes at `offset` (used to patch a record header). Panics past `len()`.
+    #[inline(always)]
+    pub(crate) fn patch(&mut self, offset: usize, data: &[u8]) {
+        assert!(
+            offset + data.len() <= self.len,
+            "patch past the written prefix"
+        );
+        self.buf[offset..offset + data.len()].write_copy_of_slice(data);
+    }
+
+    /// A postcard flavor that appends to this buffer (committed when the serialization finishes).
+    #[inline(always)]
+    pub(crate) fn flavor(&mut self) -> WireBufFlavor<'_> {
+        WireBufFlavor {
+            rest: &mut self.buf[self.len..],
+            n: 0,
+            len: &mut self.len,
+        }
+    }
+
+    /// Forgets what was written (the slot is rewritten from the start).
+    pub(crate) fn clear(&mut self) {
+        self.len = 0;
+    }
+
+    /// Fills the rest of the slot with zero bytes.
+    pub(crate) fn fill_zero(&mut self) {
+        for b in &mut self.buf[self.len..] {
+            b.write(0);
+        }
+        self.len = self.buf.len();
+    }
+}
+
+// postcard writes straight into a `WireBuf`'s free space (no intermediate buffer, no `&mut [u8]` over uninitialized
+// memory). The write position is kept by value here, as in postcard's own `Slice` flavor, so the encoder's byte loop
+// keeps it in a register; `finalize` commits the bytes to the `WireBuf`. On an error nothing is committed.
+pub(crate) struct WireBufFlavor<'b> {
+    rest: &'b mut [std::mem::MaybeUninit<u8>],
+    n: usize,
+    len: &'b mut usize,
+}
+
+impl postcard::ser_flavors::Flavor for WireBufFlavor<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn try_extend(&mut self, data: &[u8]) -> postcard::Result<()> {
+        if data.len() > self.rest.len() - self.n {
+            return Err(postcard::Error::SerializeBufferFull);
+        }
+        let end = self.n + data.len();
+        self.rest[self.n..end].write_copy_of_slice(data);
+        self.n = end;
+        Ok(())
+    }
+    #[inline(always)]
+    fn try_push(&mut self, data: u8) -> postcard::Result<()> {
+        if self.n >= self.rest.len() {
+            return Err(postcard::Error::SerializeBufferFull);
+        }
+        self.rest[self.n].write(data);
+        self.n += 1;
+        Ok(())
+    }
+    #[inline(always)]
+    fn finalize(self) -> postcard::Result<()> {
+        // `rest[..n]` was written by `try_extend`/`try_push` above, and `rest` starts at the buffer's `len`
+        *self.len += self.n;
+        Ok(())
+    }
+}
+
 #[doc(hidden)]
 pub trait LamellarSerde: SyncSend {
     fn serialized_size(&self) -> usize;
-    fn serialize_into(&self, buf: &mut [u8]);
+    /// Superseded by [`try_serialize_into`](LamellarSerde::try_serialize_into), which the runtime uses; kept, with a
+    /// default, so that existing implementations still compile. Panics if `buf` is too small.
+    fn serialize_into(&self, buf: &mut [u8]) {
+        let bytes = self.serialize();
+        buf[..bytes.len()].copy_from_slice(&bytes);
+    }
     fn serialize(&self) -> Vec<u8>;
+    /// Serializes into `buf` and returns `Err` if the output does not fit. The number of bytes written is
+    /// `buf.len()` afterwards (tracked by the buffer, not reported by the implementation). The default goes through
+    /// [`serialize`](LamellarSerde::serialize); generated impls write in place.
+    fn try_serialize_into(&self, buf: &mut WireBuf<'_>) -> Result<(), WireBufFull> {
+        buf.try_extend(&self.serialize())
+    }
 }
 
 #[doc(hidden)]

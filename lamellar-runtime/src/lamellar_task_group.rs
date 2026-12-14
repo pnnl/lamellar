@@ -1717,28 +1717,41 @@ impl LamellarSerde for AmGroupAm {
         size
     }
     fn serialize_into(&self, buf: &mut [u8]) {
-        let mut i = 0;
-        // let timer = std::time::Instant::now();
-        let num = self.ei - self.si;
-        buf[i..i + AM_GROUP_NUM_LEN].copy_from_slice(num.as_bytes());
-        i += AM_GROUP_NUM_LEN;
-        for am in &self.ams[self.si..self.ei] {
-            let id = am.am_id();
-            buf[i..i + AM_GROUP_ID_LEN].copy_from_slice(id.as_bytes());
-            i += AM_GROUP_ID_LEN;
-            let bytes = am.serialize();
-            buf[i..i + AM_GROUP_LEN_LEN].copy_from_slice(bytes.len().as_bytes());
-            i += AM_GROUP_LEN_LEN;
-            buf[i..i + bytes.len()].copy_from_slice(&bytes);
-            i += bytes.len();
-        }
-        // println!("serialize time: {:?} elem cnt {:?} ({}-{})", timer.elapsed().as_secs_f64(),self.ei-self.si,self.ei,self.si);
+        let bytes = self.serialize();
+        buf[..bytes.len()].copy_from_slice(&bytes);
     }
     fn serialize(&self) -> Vec<u8> {
-        let ser_size = self.serialized_size();
-        let mut data = vec![0; ser_size];
-        self.serialize_into(&mut data);
+        // Built by appending, so a sub-AM whose output differs from its `serialized_size()` cannot overrun or
+        // leave a gap (BE-AM2): each sub-AM carries its explicit length.
+        let mut data = Vec::with_capacity(self.serialized_size());
+        self.write_group(|bytes| {
+            data.extend_from_slice(bytes);
+            Ok(())
+        })
+        .expect("a Vec never runs out of space");
         data
+    }
+    fn try_serialize_into(&self, buf: &mut WireBuf<'_>) -> Result<(), WireBufFull> {
+        self.write_group(|bytes| buf.try_extend(bytes))
+    }
+}
+
+impl AmGroupAm {
+    // Emits the group encoding (count, then id, length and bytes per sub-AM) through `out`.
+    fn write_group(
+        &self,
+        mut out: impl FnMut(&[u8]) -> Result<(), WireBufFull>,
+    ) -> Result<(), WireBufFull> {
+        let num = self.ei - self.si;
+        out(num.as_bytes())?;
+        for am in &self.ams[self.si..self.ei] {
+            let id = am.am_id();
+            out(id.as_bytes())?;
+            let bytes = am.serialize();
+            out(bytes.len().as_bytes())?;
+            out(&bytes)?;
+        }
+        Ok(())
     }
 }
 
@@ -1858,6 +1871,9 @@ impl LamellarSerde for AmGroupAmReturn {
     }
     fn serialize(&self) -> Vec<u8> {
         crate::serialize(self, true).unwrap()
+    }
+    fn try_serialize_into(&self, buf: &mut WireBuf<'_>) -> Result<(), WireBufFull> {
+        crate::serialize_into_wire_buf(buf, &self.val)
     }
 }
 

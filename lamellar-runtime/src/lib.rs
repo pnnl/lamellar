@@ -406,6 +406,18 @@ where
     Ok(())
 }
 
+#[doc(hidden)]
+/// Serializes `obj` into `buf` in place; `Err` if it does not fit (the bytes written are `buf.len()`).
+pub fn serialize_into_wire_buf<T>(
+    buf: &mut active_messaging::WireBuf<'_>,
+    obj: &T,
+) -> Result<(), active_messaging::WireBufFull>
+where
+    T: serde::Serialize + ?Sized,
+{
+    postcard::serialize_with_flavor(obj, buf.flavor()).map_err(|_| active_messaging::WireBufFull)
+}
+
 /// Wrapper function for deserializing data.
 ///
 /// # Examples

@@ -154,6 +154,77 @@ impl std::fmt::Debug for AdaptiveBatcher {
     }
 }
 
+/// Where `AdaptiveBatcher::stage_am` put an AM.
+enum StagedAm {
+    /// Written into the stream ring.
+    Done,
+    /// Appended to the staging buffer; the backlog to send, if `take_overflow` took one.
+    Staged(Option<Frame>),
+    /// Its re-serialized bytes are too big for a record: send them on the serde path (darcs already serialized).
+    Serde(LamellarArcAm, Vec<u8>),
+}
+
+/// The result of serializing one AM into its sized record slot (BE-AM2).
+#[derive(Default)]
+struct AmEncodeOutcome {
+    /// The serialized length differed from `serialized_size()`.
+    changed: bool,
+    /// The output outgrew the slot: the AM re-serialized into a `Vec`.
+    fallback: Option<Vec<u8>>,
+}
+
+impl AmEncodeOutcome {
+    #[inline(always)]
+    fn encode(
+        &mut self,
+        p: &mut WireBuf<'_>,
+        am: &LamellarArcAm,
+        size: usize,
+    ) -> Result<(), WireBufFull> {
+        // One guard frame for both attempts: a memregion handle the failed attempt already accounted for is not
+        // counted again by the re-serialization (the frame tracks the handles it has seen).
+        let _mrg = crate::memregion::one_sided::MemRegionSendGuard::new(1);
+        let start = p.len();
+        let res = am.try_serialize_into(p);
+        match res {
+            Ok(()) => self.changed = p.len() - start != size,
+            Err(_) => {
+                self.changed = true;
+                self.fallback = Some(am.serialize());
+            }
+        }
+        res
+    }
+
+    #[inline(always)]
+    fn warn(&self, am_id: AmId) {
+        if self.changed {
+            warn_am_size_changed(am_id);
+        }
+    }
+}
+
+/// Warns once per AM type that its serialized size changed between sizing and encoding (BE-AM2).
+#[cold]
+#[inline(never)]
+fn warn_am_size_changed(am_id: AmId) {
+    static WARNED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<AmId>>> =
+        std::sync::LazyLock::new(Default::default);
+    if !WARNED
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .insert(am_id)
+    {
+        return;
+    }
+    let name = AMS_IDS
+        .iter()
+        .find(|(_, id)| **id == am_id)
+        .map(|(name, _)| *name)
+        .unwrap_or("<unknown>");
+    crate::warnings::RuntimeWarning::AmSizeChanged(name).print();
+}
+
 /// A record whose body exceeds the 24-bit length field must go out as a serde single.
 #[inline(always)]
 fn too_big(rec_len: usize) -> bool {
@@ -197,50 +268,134 @@ impl AdaptiveBatcher {
         }
     }
 
-    /// Stream mode: encodes the record straight into the ring to `dst`. Hands `encode`
-    /// back when the record must be staged instead.
+    /// Stream mode: encodes the record straight into the ring to `dst`. Returns `None` when the record must be
+    /// staged instead (`encode` was not called), else whether `encode` produced a usable record (if not, its slot
+    /// was turned into padding).
     #[inline(always)]
-    fn try_stream<F: FnOnce(&mut [u8])>(
+    fn try_stream(
         &self,
         dst: usize,
         req_data: &ReqMetaData,
         rec_len: usize,
-        encode: F,
-    ) -> Result<(), F> {
-        if self.stream {
-            req_data.lamellae.stream_write(dst, rec_len, encode)
-        } else {
-            Err(encode)
+        encode: &mut impl FnMut(&mut WireBuf<'_>) -> bool,
+    ) -> Option<bool> {
+        if !self.stream {
+            return None;
         }
+        let mut ok = false;
+        req_data
+            .lamellae
+            .stream_write(dst, rec_len, |slot| {
+                let mut c = WireBuf::from_init(slot);
+                ok = encode(&mut c);
+                // the ring slot was claimed at `rec_len` bytes; a shorter or failed record must still fill it
+                if !ok || c.remaining() != 0 {
+                    wire::seal_slot(&mut c, ok);
+                }
+            })
+            .ok()?;
+        Some(ok)
     }
 
     /// Appends one `rec_len`-byte record for `dst` and then sends or defers according to
-    /// the flush rule.
+    /// the flush rule. `encode` must be an exact encoder (it always writes the whole record).
     async fn push(
         &self,
         dst: usize,
         req_data: &ReqMetaData,
         am: Option<LamellarArcAm>,
         rec_len: usize,
-        encode: impl FnOnce(&mut [u8]),
+        mut encode: impl FnMut(&mut WireBuf<'_>) -> bool,
     ) {
-        let Err(encode) = self.try_stream(dst, req_data, rec_len, encode) else {
+        if self
+            .try_stream(dst, req_data, rec_len, &mut encode)
+            .is_some()
+        {
             return;
-        };
+        }
         let d = &self.dests[dst];
         let over = {
             let mut s = d.stage.lock();
             s.set_ctx(req_data);
-            // SAFETY: every caller of `push` passes one of the `wire::enc_*` encoders with the `rec_len` of the matching
-            // `wire::*_rec_len` (send_am_record: `enc_am` + `copy_from_slice` of the payload; the data, unit and units
-            // records), and each writes exactly that many bytes and reads none.
-            unsafe { wire::append(&mut s.buf, rec_len, encode) };
+            wire::append(&mut s.buf, rec_len, encode);
             if let Some(am) = am {
                 s.keep.push(am);
             }
             d.take_overflow(&mut s, self.high_water)
         };
         self.kick(dst, over).await;
+    }
+
+    /// Serializes `am` (sized at `size` payload bytes) as an AM record for `dst`: straight into the stream ring if
+    /// possible, otherwise into the staging buffer. If the AM's serialized output changed length between sizing and
+    /// encoding (BE-AM2), a shorter record carries its true length, and an output that outgrew its slot is
+    /// re-serialized into a `Vec` and appended from there (or sent on the serde path if that is too big for a
+    /// record). The AM's darcs must already be serialized (`ser`), and are not serialized again.
+    #[inline(always)]
+    fn stage_am(
+        &self,
+        dst: usize,
+        req_data: &ReqMetaData,
+        am: LamellarArcAm,
+        am_id: AmId,
+        size: usize,
+    ) -> StagedAm {
+        let team_addr = req_data.team.wire_key();
+        let rec_len = wire::am_rec_len(&req_data.id, size);
+        let mut out = AmEncodeOutcome::default();
+        let mut encode = |c: &mut WireBuf<'_>| {
+            wire::enc_am(c, false, am_id, &req_data.id, team_addr, |p| {
+                out.encode(p, &am, size)
+            })
+        };
+        match self.try_stream(dst, req_data, rec_len, &mut encode) {
+            Some(true) => {
+                out.warn(am_id);
+                StagedAm::Done
+            }
+            Some(false) => {
+                out.warn(am_id);
+                self.stage_fallback(dst, req_data, am, am_id, team_addr, out.fallback)
+            }
+            None => {
+                let d = &self.dests[dst];
+                let mut s = d.stage.lock();
+                s.set_ctx(req_data);
+                if wire::append(&mut s.buf, rec_len, encode) {
+                    s.keep.push(am);
+                    let over = d.take_overflow(&mut s, self.high_water);
+                    drop(s);
+                    out.warn(am_id);
+                    StagedAm::Staged(over)
+                } else {
+                    drop(s);
+                    out.warn(am_id);
+                    self.stage_fallback(dst, req_data, am, am_id, team_addr, out.fallback)
+                }
+            }
+        }
+    }
+
+    // Appends the re-serialized bytes of an AM whose output outgrew its sized slot.
+    fn stage_fallback(
+        &self,
+        dst: usize,
+        req_data: &ReqMetaData,
+        am: LamellarArcAm,
+        am_id: AmId,
+        team_addr: usize,
+        bytes: Option<Vec<u8>>,
+    ) -> StagedAm {
+        let bytes = bytes.expect("a failed AM encode leaves its re-serialized bytes");
+        if too_big(wire::am_rec_len(&req_data.id, bytes.len())) {
+            return StagedAm::Serde(am, bytes);
+        }
+        let d = &self.dests[dst];
+        let mut s = d.stage.lock();
+        s.set_ctx(req_data);
+        wire::put_am(&mut s.buf, false, am_id, &req_data.id, team_addr, &bytes);
+        s.keep.push(am);
+        StagedAm::Staged(d.take_overflow(&mut s, self.high_water))
     }
 
     /// Applies the flush rule after an append to `dst`; `over` is the backlog taken by
@@ -317,30 +472,13 @@ impl AdaptiveBatcher {
         }
         let mut darcs = vec![];
         am.ser(1, &mut darcs);
-        let team_addr = req_data.team.wire_key();
-        let rec_len = wire::am_rec_len(&req_data.id, size);
-        let encode = |b: &mut [u8]| {
-            wire::enc_am(b, false, am_id, &req_data.id, team_addr, |p| {
-                let _mrg = crate::memregion::one_sided::MemRegionSendGuard::new(1);
-                am.serialize_into(p)
-            })
-        };
-        let Err(encode) = self.try_stream(dst, &req_data, rec_len, encode) else {
-            return;
-        };
-        let over = {
-            let d = &self.dests[dst];
-            let mut s = d.stage.lock();
-            s.set_ctx(&req_data);
-            // SAFETY: NOT fully justified (BE-AM2). `encode` is `enc_am`, whose fixed fields fill the `am_rec_len` bytes
-            // before the payload, and `serialize_into` must then write `size = am.serialized_size()` payload bytes. That
-            // holds for the generated `LamellarSerde` impls only while the AM's `Serialize` output has the same length
-            // on both calls (postcard sizes it, then writes it), which safe user code can break.
-            unsafe { wire::append(&mut s.buf, rec_len, encode) };
-            s.keep.push(am);
-            d.take_overflow(&mut s, self.high_water)
-        };
-        self.kick(dst, over).await;
+        match self.stage_am(dst, &req_data, am, am_id, size) {
+            StagedAm::Done => {}
+            StagedAm::Staged(over) => self.kick(dst, over).await,
+            StagedAm::Serde(am, am_bytes) => {
+                send_am_serde_inner(req_data, am, am_id, am_bytes, Cmd::Am, false).await
+            }
+        }
     }
 
     /// Synchronous sink used by `Scheduler::submit_am`: stages a small point-to-point AM
@@ -364,29 +502,17 @@ impl AdaptiveBatcher {
         }
         let mut darcs = vec![];
         am.ser(1, &mut darcs);
-        let team_addr = req_data.team.wire_key();
-        let rec_len = wire::am_rec_len(&req_data.id, size);
-        let encode = |b: &mut [u8]| {
-            wire::enc_am(b, false, am_id, &req_data.id, team_addr, |p| {
-                let _mrg = crate::memregion::one_sided::MemRegionSendGuard::new(1);
-                am.serialize_into(p)
-            })
-        };
-        let Err(encode) = self.try_stream(dst, &req_data, rec_len, encode) else {
-            return Ok(());
+        let over = match self.stage_am(dst, &req_data, am, am_id, size) {
+            StagedAm::Done => return Ok(()),
+            StagedAm::Staged(over) => over,
+            StagedAm::Serde(am, am_bytes) => {
+                self.executor.submit_io_task(async move {
+                    send_am_serde_inner(req_data, am, am_id, am_bytes, Cmd::Am, false).await;
+                });
+                return Ok(());
+            }
         };
         let d = &self.dests[dst];
-        let over = {
-            let mut s = d.stage.lock();
-            s.set_ctx(&req_data);
-            // SAFETY: NOT fully justified (BE-AM2). `encode` is `enc_am`, whose fixed fields fill the `am_rec_len` bytes
-            // before the payload, and `serialize_into` must then write `size = am.serialized_size()` payload bytes. That
-            // holds for the generated `LamellarSerde` impls only while the AM's `Serialize` output has the same length
-            // on both calls (postcard sizes it, then writes it), which safe user code can break.
-            unsafe { wire::append(&mut s.buf, rec_len, encode) };
-            s.keep.push(am);
-            d.take_overflow(&mut s, self.high_water)
-        };
         if let Some(frame) = over {
             let this = self.clone();
             self.executor.submit_io_task(async move {
@@ -416,9 +542,9 @@ impl AdaptiveBatcher {
                 let mut darcs = vec![];
                 am.ser(1, &mut darcs);
                 let rec_len = wire::am_rec_len(&req_data.id, am_bytes.len());
-                self.push(dst, &req_data, Some(am), rec_len, |b| {
-                    wire::enc_am(b, ret, am_id, &req_data.id, team_addr, |p| {
-                        p.copy_from_slice(&am_bytes)
+                self.push(dst, &req_data, Some(am), rec_len, |c| {
+                    wire::enc_am(c, ret, am_id, &req_data.id, team_addr, |p| {
+                        p.try_extend(&am_bytes)
                     })
                 })
                 .await;
@@ -481,8 +607,8 @@ impl Batcher for AdaptiveBatcher {
             return send_data_am_serde(req_data, darc_bytes, data_bytes).await;
         }
         let dst = req_data.dst.expect("data return must have a destination");
-        self.push(dst, &req_data, None, rec_len, |b| {
-            wire::enc_data(b, &req_data.id, &darc_bytes, &data_bytes)
+        self.push(dst, &req_data, None, rec_len, |c| {
+            wire::enc_data(c, &req_data.id, &darc_bytes, &data_bytes)
         })
         .await;
     }
@@ -490,8 +616,8 @@ impl Batcher for AdaptiveBatcher {
     async fn add_unit_am_to_batch(&self, req_data: ReqMetaData, _stall_mark: usize) {
         let dst = req_data.dst.expect("unit return must have a destination");
         let ids = std::slice::from_ref(&req_data.id);
-        self.push(dst, &req_data, None, wire::units_rec_len(ids.iter()), |b| {
-            wire::enc_units(b, ids)
+        self.push(dst, &req_data, None, wire::units_rec_len(ids.iter()), |c| {
+            wire::enc_units(c, ids)
         })
         .await;
     }
@@ -511,8 +637,8 @@ impl Batcher for AdaptiveBatcher {
                 end += 1;
             }
             let rec_len = wire::units_rec_len(ids.iter());
-            self.push(dst, &reqs[start], None, rec_len, |b| {
-                wire::enc_units(b, &ids)
+            self.push(dst, &reqs[start], None, rec_len, |c| {
+                wire::enc_units(c, &ids)
             })
             .await;
             start = end;

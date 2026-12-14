@@ -13,6 +13,8 @@ pub(crate) enum RuntimeWarning<'a> {
     BarrierTimeout(f64),
     /// (threads this PE will run, cores available to it)
     Oversubscribed(usize, usize),
+    /// An AM's serialized size changed between sizing and encoding (the AM's type name).
+    AmSizeChanged(&'a str),
 }
 
 impl<'a> RuntimeWarning<'a> {
@@ -54,7 +56,7 @@ impl<'a> RuntimeWarning<'a> {
                 RuntimeWarning::BarrierTimeout(elapsed) => {
                     elapsed > &config().deadlock_warning_timeout
                 }
-                RuntimeWarning::Oversubscribed(_, _) => true,
+                RuntimeWarning::Oversubscribed(_, _) | RuntimeWarning::AmSizeChanged(_) => true,
             }
         } else {
             false
@@ -100,6 +102,11 @@ impl<'a> RuntimeWarning<'a> {
                 RuntimeWarning::Oversubscribed(threads, cores) => {
                     format!("[LAMELLAR WARNING] This PE will run {threads} threads but only {cores} cores are available to it, so threads will compete for cores. 
                     Worker threads poll for work, so this can badly hurt performance. Reduce the thread count (LAMELLAR_THREADS or --threads-per-pe) or give each PE more cores.")
+                }
+                RuntimeWarning::AmSizeChanged(name) => {
+                    format!("[LAMELLAR WARNING] The serialized size of active message {name} changed between sizing and encoding it for sending. 
+                    This usually means the AM (or data it holds, for example behind a Mutex) is mutated concurrently while it is being sent, or its Serialize impl is not deterministic. 
+                    The AM was sent as it serialized at encoding time; this warning is printed once per AM type.")
                 }
                 RuntimeWarning::BarrierTimeout(_) => {
                     format!("[LAMELLAR WARNING][{:?}] You have encountered a barrier timeout. Potential deadlock detected.

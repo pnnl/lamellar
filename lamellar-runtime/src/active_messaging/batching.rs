@@ -943,6 +943,18 @@ pub(crate) async fn send_am_serde(
     am_bytes: Vec<u8>,
     cmd: Cmd,
 ) {
+    send_am_serde_inner(req_data, am, am_id, am_bytes, cmd, true).await
+}
+
+/// `send_am_serde`, with `ser_darcs == false` when the caller has already serialized the AM's darcs (`ser`).
+pub(crate) async fn send_am_serde_inner(
+    req_data: ReqMetaData,
+    am: LamellarArcAm,
+    am_id: AmId,
+    am_bytes: Vec<u8>,
+    cmd: Cmd,
+    ser_darcs: bool,
+) {
     let my_pe = req_data.team.world_pe;
     let am_size = am_bytes.len();
     let header = SerializeHeader {
@@ -970,8 +982,10 @@ pub(crate) async fn send_am_serde(
             Err(_) => req_data.team.num_pes(),
         },
     };
-    let mut darcs = vec![];
-    am.ser(darc_ser_cnt, &mut darcs);
+    if ser_darcs {
+        let mut darcs = vec![];
+        am.ser(darc_ser_cnt, &mut darcs);
+    }
     data_slice[header_len..header_len + am_size].copy_from_slice(&am_bytes);
     req_data
         .lamellae

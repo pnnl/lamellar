@@ -92,6 +92,9 @@ pub(crate) fn impl_lamellar_serde_trait(
                 fn serialize(&self)->Vec<u8>{
                     <Self as #lamellar::IntoBytes>::as_bytes(self).to_vec()
                 }
+                fn try_serialize_into(&self,buf: &mut #lamellar::active_messaging::WireBuf<'_>)->Result<(),#lamellar::active_messaging::WireBufFull>{
+                    buf.try_extend(<Self as #lamellar::IntoBytes>::as_bytes(self))
+                }
             }
         }
     } else {
@@ -106,6 +109,9 @@ pub(crate) fn impl_lamellar_serde_trait(
                 }
                 fn serialize(&self)->Vec<u8>{
                     #lamellar::serialize(self,true).expect("can serialize")
+                }
+                fn try_serialize_into(&self,buf: &mut #lamellar::active_messaging::WireBuf<'_>)->Result<(),#lamellar::active_messaging::WireBufFull>{
+                    #lamellar::serialize_into_wire_buf(buf,self)
                 }
             }
         }
@@ -129,6 +135,9 @@ fn impl_return_lamellar_serde_trait(
             }
             fn serialize(&self)->Vec<u8>{
                 #lamellar::serialize(self,true).expect("can serialize")
+            }
+            fn try_serialize_into(&self,buf: &mut #lamellar::active_messaging::WireBuf<'_>)->Result<(),#lamellar::active_messaging::WireBufFull>{
+                #lamellar::serialize_into_wire_buf(buf,&self.val)
             }
         }
     }

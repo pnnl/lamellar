@@ -13,6 +13,7 @@
 
 use crate::active_messaging::ReqId;
 use crate::active_messaging::registered_active_message::AmId;
+use crate::active_messaging::{WireBuf, WireBufFull};
 
 pub(crate) const REC_HDR_LEN: usize = 4;
 pub(crate) const MAX_REC_BODY: usize = (1 << 24) - 1;
@@ -58,33 +59,22 @@ fn varint_len(mut v: u64) -> usize {
     n
 }
 
-/// Write cursor over a record-sized slot (a Vec's spare capacity or a stream ring region).
-struct Cur<'a> {
-    b: &'a mut [u8],
-    i: usize,
+/// Request-id fields of a record.
+#[inline(always)]
+fn put_req(c: &mut WireBuf<'_>, req_id: &ReqId) {
+    c.put(&(req_id.id as u64).to_le_bytes());
+    if req_id.sub_id != 0 {
+        c.put(&(req_id.sub_id as u64).to_le_bytes());
+    }
 }
 
-impl Cur<'_> {
-    #[inline(always)]
-    fn put(&mut self, s: &[u8]) {
-        self.b[self.i..self.i + s.len()].copy_from_slice(s);
-        self.i += s.len();
+#[inline(always)]
+fn put_varint(c: &mut WireBuf<'_>, mut v: u64) {
+    while v >= 0x80 {
+        c.put(&[(v as u8) | 0x80]);
+        v >>= 7;
     }
-    #[inline(always)]
-    fn put_req(&mut self, req_id: &ReqId) {
-        self.put(&(req_id.id as u64).to_le_bytes());
-        if req_id.sub_id != 0 {
-            self.put(&(req_id.sub_id as u64).to_le_bytes());
-        }
-    }
-    #[inline(always)]
-    fn put_varint(&mut self, mut v: u64) {
-        while v >= 0x80 {
-            self.put(&[(v as u8) | 0x80]);
-            v >>= 7;
-        }
-        self.put(&[v as u8]);
-    }
+    c.put(&[v as u8]);
 }
 
 /// Total encoded size (header included) of an AM / return-AM record.
@@ -104,74 +94,121 @@ pub(crate) fn units_rec_len<'a>(reqs: impl Iterator<Item = &'a ReqId>) -> usize 
     REC_HDR_LEN + 4 + reqs.map(|r| 8 + varint_len(r.sub_id as u64)).sum::<usize>()
 }
 
-/// Appends a `rec_len`-byte record that `enc` writes in place (the spare capacity is not
-/// zero-filled: that would be a memset per AM).
-///
-/// # Safety
-/// `enc` must write every byte of the slice it is given, and must not read a byte before
-/// writing it: the slice is uninitialized capacity, and it becomes part of `buf` when `enc`
-/// returns. (If `enc` panics, `buf` is left as it was.)
+/// Appends a record of at most `rec_len` bytes that `enc` writes in place into `buf`'s spare capacity (not
+/// zero-filled first: that would be a memset per AM). `enc` returns whether it wrote a record; if so, the bytes it
+/// wrote (counted by the [`WireBuf`] itself) become part of `buf`, otherwise `buf` is left as it was.
 #[inline(always)]
-pub(crate) unsafe fn append(buf: &mut Vec<u8>, rec_len: usize, enc: impl FnOnce(&mut [u8])) {
+pub(crate) fn append(
+    buf: &mut Vec<u8>,
+    rec_len: usize,
+    enc: impl FnOnce(&mut WireBuf<'_>) -> bool,
+) -> bool {
     buf.reserve(rec_len);
     let start = buf.len();
-    let spare: *mut [std::mem::MaybeUninit<u8>] = &mut buf.spare_capacity_mut()[..rec_len];
-    // SAFETY: NOT fully justified (BE-AM2). `spare` is `rec_len` bytes of `buf`'s own capacity, exclusively borrowed
-    // here, and u8 has the layout of MaybeUninit<u8>. But the bytes are uninitialized, and std documents a `&mut [u8]`
-    // over uninitialized memory as not allowed even if nothing reads it; the caller's contract only rules out reads.
-    let dst = unsafe { &mut *(spare as *mut [u8]) };
-    enc(dst);
-    // SAFETY: `reserve` made the capacity at least `start + rec_len`, and the caller guarantees `enc` initialized all
-    // `rec_len` bytes after `start`.
-    unsafe { buf.set_len(start + rec_len) };
+    let written = {
+        let mut c = WireBuf::new(&mut buf.spare_capacity_mut()[..rec_len]);
+        if !enc(&mut c) {
+            return false;
+        }
+        c.len()
+    };
+    // SAFETY: `reserve` made the capacity at least `start + rec_len`, and `written <= rec_len` bytes after `start`
+    // are initialized: a `WireBuf` counts exactly the prefix it has written, and it writes only initialized bytes.
+    unsafe { buf.set_len(start + written) };
+    true
 }
 
-/// Encodes an AM (`ret == false`) or return-AM record into `dst`, which must be exactly
-/// `am_rec_len` bytes; `fill` writes the payload in place.
+/// Encodes an AM (`ret == false`) or return-AM record into `c`, whose capacity must be exactly the record's
+/// `am_rec_len`; `fill` writes the payload in place. Returns `false` (the record is unusable) if `fill` failed,
+/// for example because the payload outgrew the slot. If `fill` wrote less than the slot holds, the header carries
+/// the true length and `c.len()` is the record's real size.
 #[inline(always)]
 pub(crate) fn enc_am(
-    dst: &mut [u8],
+    c: &mut WireBuf<'_>,
     ret: bool,
     am_id: AmId,
     req_id: &ReqId,
     team_addr: usize,
-    fill: impl FnOnce(&mut [u8]),
-) {
+    fill: impl FnOnce(&mut WireBuf<'_>) -> Result<(), WireBufFull>,
+) -> bool {
     let kind = if ret { KIND_RETURN_AM } else { KIND_AM };
-    let body_len = dst.len() - REC_HDR_LEN;
-    let mut c = Cur { b: dst, i: 0 };
-    c.put(&hdr_word(kind, sub_flags(req_id), body_len).to_le_bytes());
+    let flags = sub_flags(req_id);
+    let body_len = c.capacity() - REC_HDR_LEN;
+    c.put(&hdr_word(kind, flags, body_len).to_le_bytes());
     c.put(&(am_id as u32).to_le_bytes());
-    c.put_req(req_id);
+    put_req(c, req_id);
     c.put(&(team_addr as u64).to_le_bytes());
-    let Cur { b, i } = c;
-    fill(&mut b[i..]);
+    if fill(c).is_err() {
+        return false;
+    }
+    if c.remaining() != 0 {
+        // the payload came out shorter than sized (BE-AM2): record the length actually written
+        c.patch(
+            0,
+            &hdr_word(kind, flags, c.len() - REC_HDR_LEN).to_le_bytes(),
+        );
+    }
+    true
 }
 
-/// Encodes a data (remote result) record into `dst` (exactly `data_rec_len` bytes).
+/// Makes the record of `c.len()` bytes at the start of a fixed-size slot (a stream ring slot, which cannot shrink)
+/// fill the whole slot, after an encoder wrote less than the slot holds. With room for a PAD record, the gap becomes
+/// one (zeroed body); otherwise the record's body is widened over the gap, with zero bytes (the gap is at most 3
+/// bytes, and the AM payload decoders ignore trailing bytes). If `ok` is false the record is unusable and the whole
+/// slot becomes a PAD record.
+pub(crate) fn seal_slot(c: &mut WireBuf<'_>, ok: bool) {
+    if !ok {
+        c.clear();
+        c.fill_zero();
+        c.patch(0, &pad_hdr(c.capacity()));
+        return;
+    }
+    let used = c.len();
+    let gap = c.remaining();
+    if gap == 0 {
+        return;
+    }
+    if gap >= REC_HDR_LEN {
+        c.fill_zero();
+        c.patch(used, &pad_hdr(gap));
+    } else {
+        let w = u32::from_le_bytes(
+            *c.written()
+                .first_chunk::<REC_HDR_LEN>()
+                .expect("record header written"),
+        );
+        let body = u32::try_from(c.capacity() - REC_HDR_LEN)
+            .expect("a record body fits its 24-bit length");
+        let widened = (w & !0x00ff_ffff) | body;
+        c.fill_zero();
+        c.patch(0, &widened.to_le_bytes());
+    }
+}
+
+/// Encodes a data (remote result) record into `c` (capacity exactly `data_rec_len`).
 #[inline(always)]
-pub(crate) fn enc_data(dst: &mut [u8], req_id: &ReqId, darcs: &[u8], payload: &[u8]) {
-    let body_len = dst.len() - REC_HDR_LEN;
-    let mut c = Cur { b: dst, i: 0 };
+pub(crate) fn enc_data(c: &mut WireBuf<'_>, req_id: &ReqId, darcs: &[u8], payload: &[u8]) -> bool {
+    let body_len = c.capacity() - REC_HDR_LEN;
     c.put(&hdr_word(KIND_DATA, sub_flags(req_id), body_len).to_le_bytes());
-    c.put_req(req_id);
+    put_req(c, req_id);
     c.put(&(darcs.len() as u32).to_le_bytes());
     c.put(darcs);
     c.put(payload);
+    true
 }
 
-/// Encodes one units record for `reqs` (non-empty) into `dst` (exactly `units_rec_len`).
+/// Encodes one units record for `reqs` (non-empty) into `c` (capacity exactly `units_rec_len`).
 #[inline(always)]
-pub(crate) fn enc_units(dst: &mut [u8], reqs: &[ReqId]) {
+pub(crate) fn enc_units(c: &mut WireBuf<'_>, reqs: &[ReqId]) -> bool {
     debug_assert!(!reqs.is_empty());
-    let body_len = dst.len() - REC_HDR_LEN;
-    let mut c = Cur { b: dst, i: 0 };
+    let body_len = c.capacity() - REC_HDR_LEN;
     c.put(&hdr_word(KIND_UNITS, 0, body_len).to_le_bytes());
     c.put(&(reqs.len() as u32).to_le_bytes());
     for r in reqs {
         c.put(&(r.id as u64).to_le_bytes());
-        c.put_varint(r.sub_id as u64);
+        put_varint(c, r.sub_id as u64);
     }
+    true
 }
 
 /// Header word of a PAD record spanning `rec_len` (>= REC_HDR_LEN) bytes.
@@ -189,56 +226,23 @@ pub(crate) fn put_am(
     team_addr: usize,
     payload: &[u8],
 ) {
-    // SAFETY: `copy_from_slice` writes all `payload.len()` payload bytes (or panics), and reads none of them.
-    unsafe {
-        put_am_with(buf, ret, am_id, req_id, team_addr, payload.len(), |dst| {
-            dst.copy_from_slice(payload)
-        })
-    };
-}
-
-/// Like `put_am`, but `fill` writes the `payload_len` payload bytes in place, so an AM
-/// can be serialized straight into the frame.
-///
-/// # Safety
-/// `fill` must write all `payload_len` bytes it is given and read none before writing it (see [`append`]).
-#[inline]
-pub(crate) unsafe fn put_am_with(
-    buf: &mut Vec<u8>,
-    ret: bool,
-    am_id: AmId,
-    req_id: &ReqId,
-    team_addr: usize,
-    payload_len: usize,
-    fill: impl FnOnce(&mut [u8]),
-) {
-    // SAFETY: `enc_am` writes the header, am id, req id and team key, which fill exactly the `am_rec_len` bytes before
-    // the payload, and the caller guarantees `fill` writes the `payload_len` payload bytes.
-    unsafe {
-        append(buf, am_rec_len(req_id, payload_len), |d| {
-            enc_am(d, ret, am_id, req_id, team_addr, fill)
-        })
-    };
+    append(buf, am_rec_len(req_id, payload.len()), |c| {
+        enc_am(c, ret, am_id, req_id, team_addr, |p| p.try_extend(payload))
+    });
 }
 
 /// Appends a data (remote result) record.
 #[cfg_attr(not(test), allow(dead_code))] // Vec encoders used by the codec tests
 pub(crate) fn put_data(buf: &mut Vec<u8>, req_id: &ReqId, darcs: &[u8], payload: &[u8]) {
-    // SAFETY: `data_rec_len` counts exactly the fields `enc_data` writes (header, req id, darc length, darcs, payload),
-    // and it only writes them.
-    unsafe {
-        append(buf, data_rec_len(req_id, darcs.len(), payload.len()), |d| {
-            enc_data(d, req_id, darcs, payload)
-        })
-    };
+    append(buf, data_rec_len(req_id, darcs.len(), payload.len()), |c| {
+        enc_data(c, req_id, darcs, payload)
+    });
 }
 
 /// Appends one units record carrying every req id in `reqs` (must be non-empty).
 #[cfg_attr(not(test), allow(dead_code))] // Vec encoders used by the codec tests
 pub(crate) fn put_units(buf: &mut Vec<u8>, reqs: &[ReqId]) {
-    // SAFETY: `units_rec_len` counts exactly what `enc_units` writes (header, count, and per req its id and varint
-    // sub id, sized by the same `varint_len`), and it only writes them.
-    unsafe { append(buf, units_rec_len(reqs.iter()), |d| enc_units(d, reqs)) };
+    append(buf, units_rec_len(reqs.iter()), |c| enc_units(c, reqs));
 }
 
 #[inline(always)]
@@ -462,5 +466,87 @@ mod tests {
             }
             _ => panic!(),
         }
+    }
+
+    fn am_payloads(buf: &[u8]) -> Vec<Option<Vec<u8>>> {
+        // Some(payload) per AM record, None per PAD record
+        RecordIter::new(buf)
+            .map(|r| match r {
+                Record::Am { payload, .. } => Some(payload.to_vec()),
+                Record::Pad => None,
+                _ => panic!("unexpected record"),
+            })
+            .collect()
+    }
+
+    // BE-AM2: an AM payload shorter than sized shrinks its record (Vec path), and the next record still parses.
+    #[test]
+    fn am_payload_shorter_than_sized() {
+        let r = ReqId { id: 3, sub_id: 0 };
+        let mut buf = Vec::new();
+        assert!(append(&mut buf, am_rec_len(&r, 10), |c| {
+            enc_am(c, false, 1, &r, 0, |p| p.try_extend(b"abc"))
+        }));
+        assert_eq!(buf.len(), am_rec_len(&r, 3));
+        put_am(&mut buf, false, 2, &r, 0, b"next");
+        assert_eq!(
+            am_payloads(&buf),
+            vec![Some(b"abc".to_vec()), Some(b"next".to_vec())]
+        );
+        // the normal path is byte-identical to `put_am`
+        let mut a = Vec::new();
+        put_am(&mut a, false, 1, &r, 0, b"abc");
+        assert_eq!(&buf[..a.len()], &a[..]);
+    }
+
+    // BE-AM2: an AM payload that outgrows its slot leaves the buffer unchanged.
+    #[test]
+    fn am_payload_longer_than_sized() {
+        let r = ReqId { id: 3, sub_id: 9 };
+        let mut buf = Vec::new();
+        put_am(&mut buf, false, 2, &r, 0, b"first");
+        let before = buf.clone();
+        assert!(!append(&mut buf, am_rec_len(&r, 2), |c| {
+            enc_am(c, false, 1, &r, 0, |p| p.try_extend(b"too long"))
+        }));
+        assert_eq!(buf, before);
+    }
+
+    // BE-AM2, stream ring slots (fixed size): a shorter record is followed by a PAD record, or widened with zeros
+    // when the gap is too small for a PAD header; a failed record becomes one PAD record.
+    #[test]
+    fn seal_fixed_slot() {
+        let r = ReqId { id: 5, sub_id: 0 };
+        for (sized, written) in [(20usize, 4usize), (6, 4), (5, 4), (4, 4)] {
+            let len = am_rec_len(&r, sized);
+            let mut slot = vec![0xeeu8; len];
+            {
+                let mut c = WireBuf::from_init(&mut slot);
+                let ok = enc_am(&mut c, false, 1, &r, 0, |p| {
+                    p.try_extend(&b"wxyz"[..written])
+                });
+                seal_slot(&mut c, ok);
+                assert_eq!(c.len(), len);
+            }
+            let recs = am_payloads(&slot);
+            let gap = sized - written;
+            if gap >= REC_HDR_LEN {
+                assert_eq!(recs, vec![Some(b"wxyz".to_vec()), None]);
+            } else {
+                let mut want = b"wxyz".to_vec();
+                want.resize(sized, 0);
+                assert_eq!(recs, vec![Some(want)]);
+            }
+        }
+        let len = am_rec_len(&r, 2);
+        let mut slot = vec![0xeeu8; len];
+        {
+            let mut c = WireBuf::from_init(&mut slot);
+            let ok = enc_am(&mut c, false, 1, &r, 0, |p| p.try_extend(b"too long"));
+            assert!(!ok);
+            seal_slot(&mut c, ok);
+        }
+        assert_eq!(am_payloads(&slot), vec![None]);
+        assert!(slot[REC_HDR_LEN..].iter().all(|b| *b == 0));
     }
 }
