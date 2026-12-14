@@ -893,7 +893,7 @@ impl SimpleBatcher {
     fn create_header(src: usize) -> SerializeHeader {
         // println!("create_header");
         let msg = Msg {
-            src: src as u16,
+            src: Msg::src_field(src),
             cmd: Cmd::BatchedMsg,
             padding: [0; 1],
         };

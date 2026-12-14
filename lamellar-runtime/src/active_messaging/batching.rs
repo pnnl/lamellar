@@ -573,7 +573,7 @@ pub(crate) async fn send_am_zerocopy(
     let my_pe = req_data.team.world_pe;
     let header = SerializeHeader {
         msg: Msg {
-            src: my_pe as u16,
+            src: Msg::src_field(my_pe),
             cmd,
             padding: [0; 1],
         },
@@ -627,7 +627,7 @@ pub(crate) async fn send_data_am_zerocopy(
     let my_pe = req_data.team.world_pe;
     let header = SerializeHeader {
         msg: Msg {
-            src: my_pe as u16,
+            src: Msg::src_field(my_pe),
             cmd: Cmd::Data,
             padding: [0; 1],
         },
@@ -650,7 +650,7 @@ pub(crate) async fn send_unit_am_zerocopy(req_data: ReqMetaData) {
     let my_pe = req_data.team.world_pe;
     let header = SerializeHeader {
         msg: Msg {
-            src: my_pe as u16,
+            src: Msg::src_field(my_pe),
             cmd: Cmd::Unit,
             padding: [0; 1],
         },
@@ -947,7 +947,7 @@ pub(crate) async fn send_am_serde(
     let am_size = am_bytes.len();
     let header = SerializeHeader {
         msg: Msg {
-            src: my_pe as u16,
+            src: Msg::src_field(my_pe),
             cmd,
             padding: [0; 1],
         },
@@ -988,7 +988,7 @@ pub(crate) async fn send_data_am_serde(
     let my_pe = req_data.team.world_pe;
     let header = SerializeHeader {
         msg: Msg {
-            src: my_pe as u16,
+            src: Msg::src_field(my_pe),
             cmd: Cmd::Data,
             padding: [0; 1],
         },
@@ -1023,7 +1023,7 @@ pub(crate) async fn send_unit_am_serde(req_data: ReqMetaData) {
     let my_pe = req_data.team.world_pe;
     let header = SerializeHeader {
         msg: Msg {
-            src: my_pe as u16,
+            src: Msg::src_field(my_pe),
             cmd: Cmd::Unit,
             padding: [0; 1],
         },

@@ -1211,6 +1211,19 @@ pub(crate) struct Msg {
     padding: [u8; 1], //padding to enable IntoBytes
 }
 
+impl Msg {
+    /// The header's 16-bit `src` field for world PE `pe`. Panics, rather than silently wrapping to another PE's id, when
+    /// `pe` does not fit: the batch header format supports at most 65536 PEs.
+    #[inline(always)]
+    pub(crate) fn src_field(pe: usize) -> u16 {
+        u16::try_from(pe).unwrap_or_else(|_| {
+            panic!(
+                "world PE {pe} does not fit the 16-bit source field of the active message batch header (at most 65536 PEs are supported)"
+            )
+        })
+    }
+}
+
 #[expect(dead_code)]
 #[derive(serde::Serialize, serde::Deserialize, Debug)]
 pub(crate) enum RetType {

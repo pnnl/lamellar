@@ -795,7 +795,7 @@ impl TeamAmBatcher {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn create_header(src: usize) -> SerializeHeader {
         let msg = Msg {
-            src: src as u16,
+            src: Msg::src_field(src),
             cmd: Cmd::BatchedMsg,
             padding: [0; 1],
         };

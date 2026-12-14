@@ -40,7 +40,7 @@ impl VecSimpleBatcher {
     ) -> Self {
         let header = SerializeHeader {
             msg: Msg {
-                src: my_pe as u16,
+                src: Msg::src_field(my_pe),
                 cmd: Cmd::BatchedMsg,
                 padding: [0; 1],
             },

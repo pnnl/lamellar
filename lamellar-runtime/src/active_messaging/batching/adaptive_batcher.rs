@@ -164,7 +164,7 @@ fn too_big(rec_len: usize) -> bool {
 pub(crate) fn stream_header(src: usize) -> SerializeHeader {
     SerializeHeader {
         msg: Msg {
-            src: src as u16,
+            src: Msg::src_field(src),
             cmd: Cmd::Stream,
             padding: [0; 1],
         },

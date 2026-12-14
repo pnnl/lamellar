@@ -27,8 +27,15 @@ pub(crate) const F_SUB0: u8 = 1;
 
 #[inline(always)]
 fn hdr_word(kind: u8, flags: u8, body_len: usize) -> u32 {
-    debug_assert!(body_len <= MAX_REC_BODY);
-    (body_len as u32) | ((flags as u32 & 0xf) << 24) | ((kind as u32) << 28)
+    // a longer body would spill into the flag and kind bits and corrupt the record (and with it the frame), so this is a
+    // hard check rather than a debug one: AM and data records are capped by `too_big`, but units records are not
+    let len = u32::try_from(body_len)
+        .ok()
+        .filter(|&l| l < 1 << 24)
+        .unwrap_or_else(|| {
+            panic!("AM batch record body of {body_len} bytes exceeds the 24-bit length field (max {MAX_REC_BODY})")
+        });
+    len | ((flags as u32 & 0xf) << 24) | ((kind as u32) << 28)
 }
 
 #[inline(always)]
