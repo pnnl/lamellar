@@ -69,6 +69,12 @@
 //!    calling PE (a plain local update), and the slices returned by the `local_data` family are not atomic with respect to
 //!    CPU atomics or device atomics. Do not write to words that other PEs update atomically.
 //!
+//! # Into-buffer reductions: a wrong buffer length on some PEs
+//! The into-buffer reductions (for example `sum_all_into_buffer` and `sum_at_pe_into_buffer`) check the buffer length
+//! on each PE before they start, but only against that PE's own `len` (see their `# Panics` sections). When only some
+//! PEs pass a wrong length, only those PEs panic, at once; the other PEs are left waiting in the collective. Treat that
+//! panic as fatal to the program. A check that the whole team agrees on the length is planned for 0.10.
+//!
 //! # Multiple array types
 //! We provide several array types, each with their own saftey gaurantees with respect to how data is accessed (further details can be found in the documentation for each type)
 //!  - [UnsafeArray]: No safety gaurantees - PEs are free to read/write to anywhere in the array with no access control
