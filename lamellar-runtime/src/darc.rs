@@ -231,8 +231,11 @@ pub struct DarcInner<T> {
     num_pes: usize,         // with respect to LamellarArch used to create this object
     local_cnt: AtomicUsize, // cnt of times weve cloned for local access
     total_local_cnt: AtomicUsize,
-    weak_local_cnt: AtomicUsize, // cnt of times weve cloned for local access with a weak reference
-    dist_cnt: AtomicUsize,       // cnt of times weve cloned (serialized) for distributed access
+    // Local WeakDarcs plus one implicit reference held by the strong side (set at creation, given up by the drop AM
+    // once the item is freed), as `std::sync::Arc` does. Whoever brings it to zero releases the header and the team
+    // reference (`release_darc_header`), so the drop AM never waits for WeakDarcs (DARC-WAIT1).
+    weak_local_cnt: AtomicUsize,
+    dist_cnt: AtomicUsize, // cnt of times weve cloned (serialized) for distributed access
     total_dist_cnt: AtomicUsize,
     ref_cnt_slice: CommSlice<usize>, // array of cnts for accesses from remote pes
     total_ref_cnt_slice: CommSlice<usize>,
@@ -249,7 +252,8 @@ pub struct DarcInner<T> {
 // through the erased `DarcCommPtr<()>` (see `DroppedWaitAM`). These impls stay unbounded: `DarcInner` is doc(hidden)
 // pub, so its auto traits are part of the public API. Its own state is atomics, registered-memory
 // slices that peers write by RDMA and this PE reads atomically, and pointers to the team's DarcInner, a `Barrier` and
-// `AMCounters`, all `Send + Sync` and kept alive until the inner is freed in `DroppedWaitAM`.
+// `AMCounters`, all `Send + Sync`; the barrier and AM counters are kept alive until the drop AM frees the item, the team
+// until `release_darc_header` (drop AM or last WeakDarc).
 unsafe impl<T> Send for DarcInner<T> {}
 // SAFETY: see the `Send` impl above.
 unsafe impl<T> Sync for DarcInner<T> {}
@@ -456,7 +460,17 @@ impl<T> Drop for WeakDarc<T> {
         trace!(target: "drop", "begin drop WeakDarc");
         let inner = &*self.inner;
         // println!("dropping weak darc\n {:?}", inner);
-        inner.weak_local_cnt.fetch_sub(1, Ordering::SeqCst);
+        if inner.weak_local_cnt.fetch_sub(1, Ordering::SeqCst) == 1 {
+            // The count includes the strong side's implicit reference until the drop AM has freed the item, so reaching
+            // zero here means the item is gone and this is the last reference of any kind on this PE: the AM has
+            // finished its part, and no Darc or other WeakDarc exists (none can be made: `upgrade` fails once `valid` is
+            // false, and cloning or downgrading needs a live handle). The SeqCst RMW chain orders this after the AM's
+            // writes.
+            let erased = self.inner.transmute::<()>();
+            // SAFETY: as above, this is the one release of this allocation's header and team reference;
+            // `darc_drop_header::<T>` is for this WeakDarc's own `T`, and `erased` keeps the allocation alive.
+            unsafe { release_darc_header(&erased, darc_drop_header::<T>) };
+        }
         trace!(target: "drop", "end drop WeakDarc");
     }
 }
@@ -531,6 +545,16 @@ impl<T: 'static> DarcInner<T> {
         ref_cnt.fetch_add(amt, Ordering::SeqCst)
     }
 
+    /// Atomically stores `state` in this PE's own mode slot.
+    fn store_own_mode(&self, state: DarcMode) {
+        let p = self.mode_slice.index_addr(self.my_pe).as_mut_ptr::<u64>();
+        // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's
+        // registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the
+        // pointer comes from the allocation's address, not from a reference, and this PE's threads only access the
+        // slot atomically.
+        unsafe { AtomicU64::from_ptr(p) }.store(state as u64, Ordering::SeqCst);
+    }
+
     fn set_dropping(&self) -> DarcMode {
         // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, so it may be written through, and the slot is only accessed atomically.
         let mode = {
@@ -538,8 +562,25 @@ impl<T: 'static> DarcInner<T> {
             // SAFETY: see the comment above this block.
             unsafe { AtomicU64::from_ptr(p) }
         };
-        mode.swap(DarcMode::Dropping as u64, Ordering::SeqCst)
-            .into()
+        // Never move this PE's slot back from Dropped: once the drop AM has set it, a Darc that `upgrade` made from a
+        // WeakDarc in the meantime (allowed until the AM clears `valid`) drops through here again, and swapping the
+        // slot to Dropping left the AM waiting forever for Dropped (DARC-UPG1). The AM's later local-count wait
+        // already waits for such a Darc.
+        let mut cur = mode.load(Ordering::SeqCst);
+        loop {
+            if cur == DarcMode::Dropped as u64 {
+                return DarcMode::Dropped;
+            }
+            match mode.compare_exchange(
+                cur,
+                DarcMode::Dropping as u64,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(prev) => return prev.into(),
+                Err(actual) => cur = actual,
+            }
+        }
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -689,10 +730,16 @@ impl<T: 'static> DarcInner<T> {
         );
         for pe in team.arch.team_iter() {
             trace!("putting state {:?} to pe {}", state, pe);
+            if pe == team.world_pe {
+                // this PE's own slot: other threads of this PE (a Darc drop's `set_dropping`) update it atomically, so
+                // write it atomically too instead of through a put (a plain copy on the local and shmem backends)
+                inner.store_own_mode(state);
+                continue;
+            }
             // SAFETY: `mode_slice` holds the team's `num_pes` `DarcMode`s at an offset padded to their alignment in the
             // Darc allocation (laid out in `Darc::new` on every team PE, range asserted by `comm_slice_at_byte_offset`),
             // so element `my_pe` (this PE's team rank) is in range and aligned, and the target PE comes from the team's
-            // arch. Each element has one writer (its rank) and is read with atomic loads; put by value.
+            // arch. Each element has one writer PE (its rank), whose own threads write it atomically (above); put by value.
             unsafe { inner.mode_slice.put_unmanaged(state, pe, my_pe) };
         }
         rdma.thread_wait(); //just need to wait for puts initiaited on this thread to complete
@@ -1068,6 +1115,7 @@ impl<T: 'static> fmt::Debug for DarcInner<T> {
         write!(f, "id: {} ", self.id)?;
         write!(f, "lc: {:?} ", self.local_cnt.load(Ordering::SeqCst))?;
         write!(f, "dc: {:?} ", self.dist_cnt.load(Ordering::SeqCst))?;
+        // raw count: the WeakDarcs plus 1 until the drop AM has freed the item
         write!(f, "wc: {:?} ", self.weak_local_cnt.load(Ordering::SeqCst))?;
         write!(f, "ref_cnt: {:?} ", self.ref_cnt_slice.as_slice())?;
         write!(
@@ -1255,7 +1303,7 @@ impl<T> Darc<T> {
         let _ = unsafe { Box::from_raw(this.inner().barrier) };
         trace!("into_inner after barrier");
         // as the Drop path does: this Darc is gone on this PE, so stop resolving handles to it before its allocation
-        // is released. (The Drop path's wait for `weak_local_cnt == 0` is not needed here: the only caller is world
+        // is released. (The Drop path's `weak_local_cnt` hand-off is not needed here: the only caller is world
         // teardown, on the world team's Darc, of which the runtime never makes a WeakDarc and users cannot.)
         LIVE_DARCS.write().remove(&this.inner().uid);
         {
@@ -1556,7 +1604,7 @@ impl<T: Send + Sync> Darc<T> {
                 num_pes,
                 local_cnt: AtomicUsize::new(1),
                 total_local_cnt: AtomicUsize::new(1),
-                weak_local_cnt: AtomicUsize::new(0),
+                weak_local_cnt: AtomicUsize::new(1), // the strong side's implicit reference
                 dist_cnt: AtomicUsize::new(0),
                 total_dist_cnt: AtomicUsize::new(0),
                 ref_cnt_slice,
@@ -1763,6 +1811,11 @@ macro_rules! launch_drop {
         let team = $inner.darc_rt_team();
         // let rdma = team.lamellae.comm();
         for pe in team.arch.team_iter() {
+            if pe == team.world_pe {
+                // `set_dropping` already stored Dropping in this PE's own slot, atomically (another thread may update
+                // the slot at the same time, so it must not be written by a put, a plain copy on local and shmem)
+                continue;
+            }
             let dropping = DarcMode::Dropping;
             trace!(
                 "[{:?}] putting dropping to pe {:?} at offset {:?} mode_slice ptr: {:?}",
@@ -1774,7 +1827,7 @@ macro_rules! launch_drop {
             // SAFETY: `mode_slice` holds the team's `num_pes` `DarcMode`s at an offset padded to their alignment in the
             // Darc allocation (laid out in `Darc::new` on every team PE, range asserted by `comm_slice_at_byte_offset`),
             // so element `my_pe` (this PE's team rank) is in range and aligned, and the target PE comes from the team's
-            // arch. Each element has one writer (its rank) and is read with atomic loads; put by value.
+            // arch. Each element has one writer PE (its rank), whose own threads write it atomically; put by value.
             unsafe { $inner.mode_slice.put_unmanaged::<DarcMode>(dropping, pe, $inner.my_pe) };
         }
         team.team_counters.inc_outstanding(1);
@@ -1902,7 +1955,8 @@ struct DroppedWaitAM {
 /// The `T`-specific steps of freeing a Darc's allocation, as fn pointers for the Darc's `T` (see `DroppedWaitAM`).
 ///
 /// Each fn must be called with the erased `DarcCommPtr<()>` of a live `DarcInner<T>` allocation for the same `T` that
-/// `DarcItemOps::of::<T>` was called with, by the drop AM only, after every local and remote reference is gone.
+/// `DarcItemOps::of::<T>` was called with, after every local and remote reference is gone: `run_drop_hook` and
+/// `free_item` by the drop AM, `drop_header` through `release_darc_header` (the drop AM or the last WeakDarc).
 #[derive(Clone, Copy, Debug)]
 struct DarcItemOps {
     /// Calls the item's drop hook once if it has one: `None` if there is no hook, else whether the hook is done.
@@ -1945,14 +1999,40 @@ unsafe fn darc_free_item<T: 'static>(inner: &DarcCommPtr<()>) {
 }
 
 /// # Safety
-/// As `darc_run_drop_hook`; called once per allocation, after the item is freed. Afterwards only the header's plain
-/// fields (`team`, `uid`) may be read from the allocation.
+/// As `darc_run_drop_hook`, and also no WeakDarc remains; called once per allocation (by `release_darc_header`), after
+/// the item is freed. Afterwards only the header's plain fields (`team`, `uid`) may be read from the allocation.
 unsafe fn darc_drop_header<T: 'static>(inner: &DarcCommPtr<()>) {
     let inner_ptr = inner.as_ptr().cast::<DarcInner<T>>();
     // SAFETY: the allocation starts with the initialized DarcInner<T> and stays live until `inner` drops; the
     // moved-out copy is dropped at once (releasing its CommSlices), and afterwards only its plain fields (`team`,
     // `uid`) are read from the allocation.
     drop(unsafe { std::ptr::read(inner_ptr) });
+}
+
+/// The last step of freeing a Darc on this PE, run exactly once by whichever of the drop AM or the last `WeakDarc`
+/// takes `weak_local_cnt` to zero: drops the header (releasing its CommSlices) and then returns the team reference
+/// the header took in the constructor.
+///
+/// Ownership: the header lives in the Darc's own registered allocation, which every `DarcCommPtr` (the AM's, each
+/// WeakDarc's, each CommSlice) keeps alive through its `Arc<CommAllocInner>`, so it is valid for as long as the
+/// caller's `inner`. The team reference is held until this runs, so the team (and, for the world team, world
+/// teardown, which waits for the world team's references in `into_inner`) outlives every WeakDarc: a WeakDarc can
+/// never read or free into a torn-down lamellae allocation.
+///
+/// # Safety
+/// `inner` is this allocation (erased), `weak_local_cnt` has just been taken to zero by the caller (so no Darc or
+/// WeakDarc to it remains on this PE and the item is already freed), and `drop_header` is `darc_drop_header::<T>`
+/// for the allocation's `T`.
+unsafe fn release_darc_header(inner: &DarcCommPtr<()>, drop_header: unsafe fn(&DarcCommPtr<()>)) {
+    let team = inner.team;
+    // SAFETY: caller contract: the item is freed and this is the one release, so the header is moved out once, here;
+    // afterwards nothing reads it.
+    unsafe { drop_header(inner) };
+    trace!("after darc_temp {:?}", team);
+    // SAFETY: `team` points to the live team DarcInner (this header's reference keeps it alive until now), and this
+    // returns the reference count taken by `into_raw` in the constructor, once.
+    unsafe { Darc::team_from_raw(team) };
+    trace!("after team from raw {:?}", team);
 }
 
 impl std::fmt::Debug for DroppedWaitAM {
@@ -2148,6 +2228,21 @@ impl LamellarAM for DroppedWaitAM {
             while !dropped_done {
                 // SAFETY: as above.
                 dropped_done = unsafe { (ops.run_drop_hook)(&self.inner) }.unwrap_or(true);
+                if !dropped_done
+                    && timeout.elapsed().as_secs_f64() > config().deadlock_warning_timeout
+                {
+                    println!(
+                        "[{:?}][WARNING] -- Potential deadlock detected when trying to free distributed object.\n\
+                        The runtime is currently waiting for the object's drop hook to report that it is done.\n\
+                        the deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
+                        To view backtrace set RUST_LIB_BACKTRACE=1\n\
+                        {}",
+                        std::thread::current().id(),
+                        config().deadlock_warning_timeout,
+                        std::backtrace::Backtrace::capture()
+                    );
+                    timeout = std::time::Instant::now();
+                }
                 crate::utils::yield_now().await;
             }
         }
@@ -2157,31 +2252,24 @@ impl LamellarAM for DroppedWaitAM {
 
         trace!("afterdrop object");
 
-        while self.inner.weak_local_cnt.load(Ordering::SeqCst) != 0 {
-            //we can't actually free the darc memory until all weak pointers are gone too
-            crate::utils::yield_now().await;
-        }
-        // let _team = Arc::from_raw(self.inner.team); //return to rust to drop appropriately
-        // let team = Box::from_raw(self.inner.team as *mut LamellarTeamRT);
+        // The item is gone; release what no WeakDarc can reach. A WeakDarc only reads the header's counters and `valid`
+        // (false since above, so `upgrade` returns None), never the barrier, the AM counters or LIVE_DARCS.
         // SAFETY: the DarcInner's own reference from `Arc::into_raw` in the constructor, reclaimed once here.
         let _am_counters = unsafe { Arc::from_raw(self.inner.am_counters) };
         // SAFETY: `barrier` came from `Box::into_raw` in the constructor and is reclaimed once here.
         let _barrier = unsafe { Box::from_raw(self.inner.barrier) };
-
-        //need to make sure we free all the sub allocs so need to copy the inner data out first and then let it drop
-        // SAFETY: as above; the item is freed, the header is moved out once, here, and afterwards only its plain
-        // fields (`team`, `uid`) are read from the allocation.
-        unsafe { (ops.drop_header)(&self.inner) };
-        // self.team.lamellae.comm().thread_wait(); not sure why we would need to wait here
-
-        trace!("after darc_temp {:?}", self.inner.team);
-        //recapture the team darc so we can drop it properly
-        // SAFETY: `team` points to the live team DarcInner (a team outlives its Darcs), and this returns the reference
-        // count taken by `into_raw` in the constructor, once, when the Darc is freed.
-        unsafe { Darc::team_from_raw(self.inner.team) };
-        trace!("after team from raw {:?}", self.inner.team);
-        // this Darc is gone on this PE: stop resolving handles to it (before its allocation is released)
+        // this Darc is gone on this PE: stop resolving handles to it (every PE is in Dropped mode and no remote
+        // reference is left, so no handle to it can still arrive)
         LIVE_DARCS.write().remove(&self.inner.uid);
+
+        // Give up the strong side's implicit weak reference instead of waiting for the WeakDarcs (DARC-WAIT1): this AM
+        // is counted by wait_all, so waiting here kept wait_all from returning while a WeakDarc was alive. Whoever
+        // takes the count to zero, this AM or the last `WeakDarc::drop`, releases the header and the team reference.
+        if self.inner.weak_local_cnt.fetch_sub(1, Ordering::SeqCst) == 1 {
+            // SAFETY: the count reached zero here, so no WeakDarc is left and none can be made (see `WeakDarc::drop`):
+            // this is the one release. `ops.drop_header` was built for this allocation's `T`.
+            unsafe { release_darc_header(&self.inner, ops.drop_header) };
+        }
         // now we can free the alloc
         // self.team.lamellae.comm().free(self.inner.alloc.clone());
         // in theory this shoudl be done by the drop of CommAlloc
