@@ -3,6 +3,11 @@ name: Runtime miri (advisory)
 # Undefined-behaviour check of the runtime's unit tests under miri. Miri needs nightly; this is internal
 # dev tooling only, releases build on stable (rust-toolchain.toml). Advisory: never blocks a merge.
 # Tests that are too slow under miri are marked #[cfg_attr(miri, ignore)].
+#
+# The main job runs under Tree Borrows. Stacked Borrows rejects crossbeam-epoch 0.9.21's intrusive-list cast
+# (`<Local as IsElement>::element_of`, crossbeam-epoch src/internal.rs:567), which every work-stealing scheduler
+# steal reaches through `epoch::pin`; a plain two-thread crossbeam-deque program hits it too (SCHED-EPOCH1, an
+# upstream issue, not Lamellar's). The Stacked Borrows job below is kept for reference and is allowed to fail.
 
 on:
   schedule:
@@ -12,7 +17,6 @@ on:
 env:
   CARGO_TERM_COLOR: always
   NIGHTLY: nightly-2026-12-08   # pinned; bump deliberately
-  MIRIFLAGS: -Zmiri-disable-isolation
 
 defaults:
   run:
@@ -20,9 +24,12 @@ defaults:
 
 jobs:
   miri:
+    name: miri (Tree Borrows)
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 300
+    env:
+      MIRIFLAGS: -Zmiri-disable-isolation -Zmiri-tree-borrows
     steps:
       - uses: actions/checkout@v3
       - name: Install pinned nightly with miri
@@ -30,4 +37,23 @@ jobs:
       - name: miri setup
         run: cargo +"$NIGHTLY" miri setup
       - name: miri unit tests
+        run: cargo +"$NIGHTLY" miri test --lib --no-default-features
+
+  miri-stacked-borrows:
+    # Expected to fail on the known crossbeam-epoch report (src/internal.rs:567, SCHED-EPOCH1) whenever a test
+    # runs the multi-threaded scheduler; look for any OTHER Stacked Borrows report.
+    name: miri (Stacked Borrows, known crossbeam-epoch failure)
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 300
+    env:
+      MIRIFLAGS: -Zmiri-disable-isolation
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install pinned nightly with miri
+        run: rustup toolchain install "$NIGHTLY" --profile minimal --component miri,rust-src
+      - name: miri setup
+        run: cargo +"$NIGHTLY" miri setup
+      - name: miri unit tests (Stacked Borrows)
         run: cargo +"$NIGHTLY" miri test --lib --no-default-features
