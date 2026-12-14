@@ -110,6 +110,7 @@ impl<T: Dist> ArrayCollectiveAllGatherHandle<T> {
     /// This function returns a handle that can be used to wait for the operation to complete
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(mut self) -> LamellarTask<Vec<T>> {
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let task = match self.state {
             ArrayCollectiveAllGatherState::CollectiveAllGather(req) => req.spawn(),
             ArrayCollectiveAllGatherState::CollectiveAllGatherManual(req) => req.spawn(),
@@ -135,6 +136,7 @@ impl<T: Dist> ArrayCollectiveAllGatherHandle<T> {
         )
         .print();
         self.spawned = true;
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveAllGatherState::CollectiveAllGather(req) => req.block(),
@@ -147,6 +149,7 @@ impl<T: Dist> Future for ArrayCollectiveAllGatherHandle<T> {
     type Output = Vec<T>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
+        CollectiveLockKeepalive::mark_started(this.lock_keepalive);
         let res = match this.state.project() {
             ArrayCollectiveAllGatherStateProj::CollectiveAllGather(req) => req.poll(cx),
             ArrayCollectiveAllGatherStateProj::CollectiveAllGatherManual(req) => req.poll(cx),
@@ -201,6 +204,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveAllGatherIntoBufferHandle<T
     /// This function returns a handle that can be used to wait for the operation to complete
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(mut self) -> LamellarTask<()> {
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let task = match self.state {
             ArrayCollectiveAllGatherIntoBufferState::CollectiveAllGatherIntoBuffer(req) => {
                 req.spawn()
@@ -232,6 +236,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveAllGatherIntoBufferHandle<T
         )
         .print();
         self.spawned = true;
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveAllGatherIntoBufferState::CollectiveAllGatherIntoBuffer(req) => {
@@ -248,6 +253,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayCollectiveAllGatherIntoBuf
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
+        CollectiveLockKeepalive::mark_started(this.lock_keepalive);
         let res = match this.state.project() {
             ArrayCollectiveAllGatherIntoBufferStateProj::CollectiveAllGatherIntoBuffer(req) => {
                 req.poll(cx)
@@ -358,6 +364,7 @@ impl<T: Dist> ArrayCollectiveGatherHandle<T> {
     /// This function returns a handle that can be used to wait for the operation to complete
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(mut self) -> LamellarTask<Option<Vec<T>>> {
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let task = match self.state {
             ArrayCollectiveGatherState::CollectiveGather(req) => req.spawn(),
             ArrayCollectiveGatherState::CollectiveGatherManual(req) => req.spawn(),
@@ -383,6 +390,7 @@ impl<T: Dist> ArrayCollectiveGatherHandle<T> {
         )
         .print();
         self.spawned = true;
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveGatherState::CollectiveGather(req) => req.block(),
@@ -395,6 +403,7 @@ impl<T: Dist> Future for ArrayCollectiveGatherHandle<T> {
     type Output = Option<Vec<T>>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
+        CollectiveLockKeepalive::mark_started(this.lock_keepalive);
         let res = match this.state.project() {
             ArrayCollectiveGatherStateProj::CollectiveGather(req) => req.poll(cx),
             ArrayCollectiveGatherStateProj::CollectiveGatherManual(req) => req.poll(cx),
@@ -449,6 +458,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveGatherIntoBufferHandle<T, B
     /// This function returns a handle that can be used to wait for the operation to complete
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(mut self) -> LamellarTask<()> {
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let task = match self.state {
             ArrayCollectiveGatherIntoBufferState::CollectiveGatherIntoBuffer(req) => req.spawn(),
             ArrayCollectiveGatherIntoBufferState::CollectiveGatherIntoBufferManual(req) => {
@@ -478,6 +488,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveGatherIntoBufferHandle<T, B
         )
         .print();
         self.spawned = true;
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveGatherIntoBufferState::CollectiveGatherIntoBuffer(req) => req.block(),
@@ -492,6 +503,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future for ArrayCollectiveGatherIntoBuffer
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
+        CollectiveLockKeepalive::mark_started(this.lock_keepalive);
         let res = match this.state.project() {
             ArrayCollectiveGatherIntoBufferStateProj::CollectiveGatherIntoBuffer(req) => {
                 req.poll(cx)

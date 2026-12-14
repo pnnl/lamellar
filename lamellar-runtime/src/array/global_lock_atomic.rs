@@ -11,6 +11,7 @@ mod iteration;
 pub(crate) mod operations;
 mod rdma;
 use crate::Remote;
+use crate::array::collective::CollectiveActivity;
 use crate::array::private::ArrayExecAm;
 use crate::array::r#unsafe::__UnsafeByteArray;
 use crate::barrier::BarrierHandle;
@@ -137,6 +138,18 @@ impl<T: Dist> DerefMut for GlobalLockMutLocalData<T> {
 /// The collective operations on this guard (`sum_all`, `broadcast`, `scatter`, ...) keep the lock held until the
 /// handle they return completes, even if this guard is dropped before then: the lock is released only once the guard
 /// and every collective issued through it on this PE are done (or the handle is dropped without being run).
+///
+/// # Panics
+/// Dereferencing this guard (`Deref` or `DerefMut`, including indexing and iteration through the slice) panics while
+/// a collective issued through it is running on this PE: from the moment its handle is spawned, blocked on or first
+/// polled until it completes (or its handle is dropped). The collective, and the other PEs through RDMA, read or
+/// write these local elements, so an access then would be a data race. Finish the collective first (`.await` or
+/// `.block()` the handle, or await the task returned by `.spawn()`). A handle that was created but not yet started
+/// does not count.
+///
+/// The check cannot see a reference taken *before* the collective starts: in
+/// `let v = &*guard; let t = guard.broadcast(..).spawn(); v[0]` the read through `v` is not caught, and it races
+/// with the collective. Do not keep slices or element references from this guard across a collective call.
 #[derive(Debug)]
 pub struct GlobalLockCollectiveMutLocalData<T: Dist> {
     pub(crate) array: GlobalLockArray<T>,
@@ -145,6 +158,8 @@ pub struct GlobalLockCollectiveMutLocalData<T: Dist> {
     // Shared with the collective handles created through this guard (`CollectiveLockKeepalive`), so the lock outlives
     // the guard binding while one of them is pending.
     _lock_guard: Arc<GlobalRwDarcCollectiveWriteGuard<()>>,
+    // Which collectives issued through this guard are running; `Deref`/`DerefMut` panic while any is (BE-GLC1).
+    pub(crate) collective_activity: Arc<CollectiveActivity>,
 }
 
 // impl<T: Dist> Drop for GlobalLockCollectiveMutLocalData<T>{
@@ -156,6 +171,9 @@ pub struct GlobalLockCollectiveMutLocalData<T: Dist> {
 impl<T: Dist> Deref for GlobalLockCollectiveMutLocalData<T> {
     type Target = [T];
     fn deref(&self) -> &Self::Target {
+        // A running collective may write these elements (broadcast, scatter, in-place forms), so a shared borrow is
+        // refused too, not only a mutable one (BE-GLC1).
+        self.collective_activity.check_idle("deref");
         // SAFETY: this guard holds the array's write lock for its lifetime, so nothing else writes the local elements
         // while the shared slice (tied to `&self`) lives. `local_as_slice` builds it from the raw local pointer, so no
         // `&mut` over the whole local segment is formed just to read.
@@ -164,7 +182,11 @@ impl<T: Dist> Deref for GlobalLockCollectiveMutLocalData<T> {
 }
 impl<T: Dist> DerefMut for GlobalLockCollectiveMutLocalData<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the local slice.
+        self.collective_activity.check_idle("deref_mut");
+        // SAFETY: this local-data wrapper holds the array's lock handle for its lifetime, which protects access to the
+        // local slice from every other lock holder, and `check_idle` just confirmed that no collective issued through
+        // this guard is running. NOT fully justified: a reference taken before such a collective started is not seen
+        // by the check (BE-GLC1).
         unsafe { &mut self.array.array.local_as_mut_slice()[self.start_index..self.end_index] }
     }
 }
@@ -558,6 +580,11 @@ impl<T: Dist> GlobalLockArray<T> {
     /// The collective operations on the returned guard (`sum_all`, `broadcast`, `scatter`, ...) keep the lock held until the
     /// handle they return completes, even if the returned guard is dropped before then: the lock is released only once the guard
     /// and every collective issued through it on this PE are done (or the handle is dropped without being run).
+    ///
+    /// # Panics
+    /// Dereferencing the returned guard panics while a collective issued through it is running on this PE; see
+    /// [GlobalLockCollectiveMutLocalData#panics]. References taken from the guard before a collective starts are not
+    /// checked, so do not keep them across a collective call.
     ///
     /// # Examples
     ///```

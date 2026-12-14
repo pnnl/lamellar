@@ -82,6 +82,7 @@ impl<T: Dist> ArrayCollectiveReduceScatterHandle<T> {
     /// This function returns a handle that can be used to wait for the operation to complete
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(mut self) -> LamellarTask<Vec<T>> {
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let task = match self.state {
             ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req) => req.spawn(),
             ArrayCollectiveReduceScatterState::CollectiveReduceScatterManual(req) => req.spawn(),
@@ -107,6 +108,7 @@ impl<T: Dist> ArrayCollectiveReduceScatterHandle<T> {
         )
         .print();
         self.spawned = true;
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveReduceScatterState::CollectiveReduceScatter(req) => req.block(),
@@ -119,6 +121,7 @@ impl<T: Dist> Future for ArrayCollectiveReduceScatterHandle<T> {
     type Output = Vec<T>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
+        CollectiveLockKeepalive::mark_started(this.lock_keepalive);
         let res = match this.state.project() {
             ArrayCollectiveReduceScatterStateProj::CollectiveReduceScatter(req) => req.poll(cx),
             ArrayCollectiveReduceScatterStateProj::CollectiveReduceScatterManual(req) => {
@@ -202,6 +205,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveReduceScatterIntoBufferHand
     /// This function returns a handle that can be used to wait for the operation to complete
     #[must_use = "this function returns a future used to poll for completion. Call '.await' on the future otherwise, if  it is ignored (via ' let _ = *.spawn()') or dropped the only way to ensure completion is calling 'wait_all()' on the world or array. Alternatively it may be acceptable to call '.block()' instead of 'spawn()'"]
     pub fn spawn(mut self) -> LamellarTask<()> {
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let task = match self.state {
             ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBuffer(req) => req.spawn(),
             ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBufferManual(req) => req.spawn(),
@@ -229,6 +233,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> ArrayCollectiveReduceScatterIntoBufferHand
         )
         .print();
         self.spawned = true;
+        CollectiveLockKeepalive::mark_started(&mut self.lock_keepalive);
         let _lock_keepalive = self.lock_keepalive.take();
         match self.state {
             ArrayCollectiveReduceScatterIntoBufferState::CollectiveReduceScatterIntoBuffer(req) => req.block(),
@@ -243,6 +248,7 @@ impl<T: Dist, B: AsLamellarBuffer<T>> Future
     type Output = ();
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.project();
+        CollectiveLockKeepalive::mark_started(this.lock_keepalive);
         let res = match this.state.project() {
             ArrayCollectiveReduceScatterIntoBufferStateProj::CollectiveReduceScatterIntoBuffer(req) => {
                 req.poll(cx)

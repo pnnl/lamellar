@@ -613,6 +613,7 @@ impl<T: Dist> Future for GlobalLockCollectiveMutLocalDataHandle<T> {
                 end_index: *this.end_index,
                 // lock: self.lock.clone(),
                 _lock_guard: Arc::new(val),
+                collective_activity: Default::default(),
             }),
             Poll::Pending => Poll::Pending,
         }
