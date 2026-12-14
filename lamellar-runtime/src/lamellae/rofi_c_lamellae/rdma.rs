@@ -459,6 +459,8 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         pe: usize,
         offset: usize,
     ) -> RdmaHandle<T> {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(offset * std::mem::size_of::<T>() + std::mem::size_of::<T>() <= self.num_bytes());
         RofiCPutFuture {
             my_pe: self.my_pe,
             addr: CommAllocAddr(self.start()),
@@ -474,6 +476,8 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
     }
 
     unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(offset * std::mem::size_of::<T>() + std::mem::size_of::<T>() <= self.num_bytes());
         let dst = (self.start() + offset * std::mem::size_of::<T>()) as usize;
         if pe != self.my_pe {
             trace!(
@@ -497,6 +501,8 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         pe: usize,
         offset: usize,
     ) {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(offset * std::mem::size_of::<T>() + std::mem::size_of::<T>() <= self.num_bytes());
         let dst = (self.start() + offset * std::mem::size_of::<T>()) as usize;
         if pe != self.my_pe {
             trace!(
@@ -520,11 +526,17 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         pe: usize,
         offset: usize,
     ) -> RdmaHandle<T> {
+        let src = src.into();
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(
+            offset * std::mem::size_of::<T>() + src.len() * std::mem::size_of::<T>()
+                <= self.num_bytes()
+        );
         RofiCPutFuture {
             my_pe: self.my_pe,
             addr: CommAllocAddr(self.start()),
             offset,
-            op: AllocOp::PutBuf(pe, src.into()),
+            op: AllocOp::PutBuf(pe, src),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,
@@ -541,6 +553,11 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         offset: usize,
     ) {
         let src = src.into();
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(
+            offset * std::mem::size_of::<T>() + src.len() * std::mem::size_of::<T>()
+                <= self.num_bytes()
+        );
         let dst = (self.start() + offset * std::mem::size_of::<T>()) as usize;
         if pe != self.my_pe {
             let bytes = src.len() * std::mem::size_of::<T>();
@@ -570,6 +587,8 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         src: T,
         offset: usize,
     ) -> RdmaHandle<T> {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(offset * std::mem::size_of::<T>() + std::mem::size_of::<T>() <= self.num_bytes());
         RofiCPutFuture {
             my_pe: self.my_pe,
             addr: CommAllocAddr(self.start()),
@@ -585,6 +604,8 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
     }
 
     unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(offset * std::mem::size_of::<T>() + std::mem::size_of::<T>() <= self.num_bytes());
         for pe in self.all_pes() {
             let dst = (self.start() + offset * std::mem::size_of::<T>()) as usize;
             if pe != self.my_pe {
@@ -606,11 +627,17 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         src: impl Into<MemregionRdmaInputInner<T>>,
         offset: usize,
     ) -> RdmaHandle<T> {
+        let src = src.into();
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(
+            offset * std::mem::size_of::<T>() + src.len() * std::mem::size_of::<T>()
+                <= self.num_bytes()
+        );
         RofiCPutFuture {
             my_pe: self.my_pe,
             addr: CommAllocAddr(self.start()),
             offset,
-            op: AllocOp::PutAllBuf(self.all_pes(), src.into()),
+            op: AllocOp::PutAllBuf(self.all_pes(), src),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,
@@ -626,6 +653,11 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         offset: usize,
     ) {
         let src = src.into();
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(
+            offset * std::mem::size_of::<T>() + src.len() * std::mem::size_of::<T>()
+                <= self.num_bytes()
+        );
         let bytes = src.len() * std::mem::size_of::<T>();
         // see `put_buffer_unmanaged`: a payload of at least the inject size is read after rofi_put returns, so the (boxed) input is kept
         // until a wait has completed every put that reads it
@@ -655,6 +687,8 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         pe: usize,
         offset: usize,
     ) -> RdmaGetHandle<T> {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(offset * std::mem::size_of::<T>() + std::mem::size_of::<T>() <= self.num_bytes());
         RofiCGetFuture {
             my_pe: self.my_pe,
             addr: CommAllocAddr(self.start()),
@@ -677,6 +711,8 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         pe: usize,
         offset: usize,
     ) -> T {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(offset * std::mem::size_of::<T>() + std::mem::size_of::<T>() <= self.num_bytes());
         let mut val = MaybeUninit::<T>::uninit();
         let val_slice = std::slice::from_mut(&mut val);
         let src = (self.start() + offset * std::mem::size_of::<T>()) as usize;
@@ -707,6 +743,10 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         offset: usize,
         len: usize,
     ) -> RdmaGetBufferHandle<T> {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(
+            offset * std::mem::size_of::<T>() + len * std::mem::size_of::<T>() <= self.num_bytes()
+        );
         RofiCGetBufferFuture {
             my_pe: self.my_pe,
             addr: CommAllocAddr(self.start()),
@@ -731,6 +771,10 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         offset: usize,
         len: usize,
     ) -> Vec<T> {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(
+            offset * std::mem::size_of::<T>() + len * std::mem::size_of::<T>() <= self.num_bytes()
+        );
         let mut dst = Vec::<T>::with_capacity(len);
         let src = (self.start() + offset * std::mem::size_of::<T>()) as usize;
         if pe == self.my_pe {
@@ -766,6 +810,11 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) -> RdmaGetIntoBufferHandle<T, B> {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(
+            offset * std::mem::size_of::<T>() + dst.len() * std::mem::size_of::<T>()
+                <= self.num_bytes()
+        );
         RofiCGetIntoBufferFuture {
             my_pe: self.my_pe,
             addr: CommAllocAddr(self.start()),
@@ -788,6 +837,11 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         offset: usize,
         mut dst: LamellarBuffer<T, B>,
     ) {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(
+            offset * std::mem::size_of::<T>() + dst.len() * std::mem::size_of::<T>()
+                <= self.num_bytes()
+        );
         let src = (self.start() + offset * std::mem::size_of::<T>()) as usize;
         if pe == self.my_pe {
             unsafe { std::ptr::copy(src as *const T, dst.as_mut_slice().as_mut_ptr(), dst.len()) }
@@ -805,6 +859,11 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
         offset: usize,
         mut dst: LamellarBuffer<T, B>,
     ) {
+        // ROFI-OOB1: the same window check as the shmem, ucx and libfabric backends, before any address is formed.
+        assert!(
+            offset * std::mem::size_of::<T>() + dst.len() * std::mem::size_of::<T>()
+                <= self.num_bytes()
+        );
         let src = (self.start() + offset * std::mem::size_of::<T>()) as usize;
         if pe == self.my_pe {
             unsafe { std::ptr::copy(src as *const T, dst.as_mut_slice().as_mut_ptr(), dst.len()) }
