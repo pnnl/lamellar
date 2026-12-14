@@ -234,7 +234,7 @@ impl LamellarExecutor for WorkStealing2 {
         let schedule = move |runnable| work_inj.push(runnable);
         let (runnable, task) = Builder::new()
             .metadata(0)
-            .spawn(move |_task_id| async move { task.await }, schedule);
+            .spawn(move |_task_id| task, schedule);
 
         runnable.schedule();
         LamellarTask {
@@ -252,7 +252,7 @@ impl LamellarExecutor for WorkStealing2 {
         let schedule = move |runnable| work_inj.push(runnable);
         let (runnable, task) = Builder::new()
             .metadata(0)
-            .spawn(move |_task_id| async move { task.await }, schedule);
+            .spawn(move |_task_id| task, schedule);
 
         runnable.schedule();
         task.detach();
@@ -268,7 +268,7 @@ impl LamellarExecutor for WorkStealing2 {
         let schedule = move |runnable| work_inj.push(runnable);
         let (runnable, task) = Builder::new()
             .metadata(0)
-            .spawn(move |_task_id| async move { task.await }, schedule);
+            .spawn(move |_task_id| task, schedule);
 
         runnable.schedule();
         task.detach();
@@ -284,7 +284,7 @@ impl LamellarExecutor for WorkStealing2 {
         let schedule = move |runnable| io_inj.push(runnable);
         let (runnable, task) = Builder::new()
             .metadata(0)
-            .spawn(move |_task_id| async move { task.await }, schedule);
+            .spawn(move |_task_id| task, schedule);
 
         runnable.schedule();
         task.detach();
@@ -300,7 +300,7 @@ impl LamellarExecutor for WorkStealing2 {
         let schedule = move |runnable| imm_inj.push(runnable);
         let (runnable, task) = Builder::new()
             .metadata(0)
-            .spawn(move |_task_id| async move { task.await }, schedule);
+            .spawn(move |_task_id| task, schedule);
 
         runnable.run(); //try to run immediately
         task.detach();
@@ -319,7 +319,7 @@ impl LamellarExecutor for WorkStealing2 {
         let (runnable, mut task) = unsafe {
             Builder::new()
                 .metadata(0)
-                .spawn_unchecked(move |_task_id| async move { fut.await }, schedule)
+                .spawn_unchecked(move |_task_id| fut, schedule)
         };
         let waker = runnable.waker();
         runnable.run(); //try to run immediately

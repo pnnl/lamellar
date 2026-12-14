@@ -105,7 +105,6 @@
  "clippy::new_without_default|src/lamellar_world": 1,
  "clippy::ptr_arg|src/lamellae/command_queues_batched": 1,
  "clippy::ptr_offset_with_cast|src/array/unsafe": 1,
- "clippy::redundant_async_block|src/scheduler": 16,
  "clippy::redundant_closure|src/active_messaging": 2,
  "clippy::redundant_closure|src/lamellae/command_queues_batched": 1,
  "clippy::redundant_closure|src/lamellae/shmem_dist_emu_lamellae": 1,

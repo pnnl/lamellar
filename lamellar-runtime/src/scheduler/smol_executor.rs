@@ -31,7 +31,7 @@ impl LamellarExecutor for SmolRt {
         F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
-        self.ex.spawn(async move { task.await }).detach();
+        self.ex.spawn(task).detach();
         // });
     }
 
@@ -40,7 +40,7 @@ impl LamellarExecutor for SmolRt {
         F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
-        self.ex.spawn(async move { task.await }).detach();
+        self.ex.spawn(task).detach();
         // });
     }
     fn submit_io_task<F>(&self, task: F)
@@ -48,7 +48,7 @@ impl LamellarExecutor for SmolRt {
         F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
-        self.ex.spawn(async move { task.await }).detach();
+        self.ex.spawn(task).detach();
         // });
     }
 
@@ -57,7 +57,7 @@ impl LamellarExecutor for SmolRt {
         F: Future<Output: Send> + Send + 'static,
     {
         // trace_span!("submit_task").in_scope(|| {
-        self.ex.spawn(async move { task.await }).detach();
+        self.ex.spawn(task).detach();
         // });
     }
 
