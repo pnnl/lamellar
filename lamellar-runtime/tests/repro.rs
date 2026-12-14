@@ -328,12 +328,11 @@ fn core1_weak_darc_does_not_upgrade_after_conversion() {
     );
 }
 
-/// CORE-2 (reproduced): `Darc<T>` has public serde impls that carry no type information, so bytes produced
+/// CORE-2 (reproduced, FIXED by H-2): `Darc<T>` has public serde impls that carry no type information, so bytes produced
 /// from a `Darc<usize>` deserialize as a `Darc<[u64; 8]>` and the result reads 64 bytes from an 8-byte item.
 /// The review notes the original reproducer then hangs at exit because the round trip skips the reference
 /// counting; the deadline wrapper here turns that into a failure as well.
 #[test]
-#[ignore = "CORE-2 / H-2: Darc serde round trip has no type check; Darc<usize> bytes decode as Darc<[u64; 8]>"]
 fn core2_darc_deserialize_as_different_type_is_rejected() {
     let finished = finishes_within(Duration::from_secs(20), || {
         let world = local_world();

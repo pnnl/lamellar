@@ -78,7 +78,7 @@ impl LamellarRequestResult {
                 for darc in darcs {
                     match darc {
                         RemotePtr::NetworkDarc(darc) => {
-                            let _temp: Darc<()> = darc.into();
+                            let _temp = Darc::<()>::from_network_darc_untyped(darc);
                         }
                         RemotePtr::NetMemRegionHandle(_mr) => {
                             // let temp: Arc<MemRegionHandleInner> = mr.into();

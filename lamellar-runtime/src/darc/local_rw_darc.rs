@@ -326,6 +326,9 @@ impl<T: Sync + Send> LocalRwDarc<T> {
     /// let five_as_globaldarc = world.block_on(async move {five.into_globalrw().await});
     /// ```
     pub fn into_globalrw(self) -> IntoGlobalRwDarcHandle<T> {
+        crate::darc::live_darc_allow_type::<crate::darc::global_rw_darc::DistRwLock<T>>(
+            self.darc.inner().uid,
+        );
         // let wrapped_inner = WrappedInner {
         //     inner: NonNull::new(self.darc.inner as *mut DarcInner<T>)
         //         .expect("invalid darc pointer"),
@@ -368,6 +371,7 @@ impl<T: Send + Sync> LocalRwDarc<T> {
     /// let five_as_darc = five.into_darc().block();
     /// ```
     pub fn into_darc(self) -> IntoDarcHandle<T> {
+        crate::darc::live_darc_allow_type::<T>(self.darc.inner().uid);
         // let wrapped_inner = WrappedInner {
         //     inner: NonNull::new(self.darc.inner as *mut DarcInner<T>)
         //         .expect("invalid darc pointer"),
@@ -454,7 +458,7 @@ where
     // };
     // println!("lrwdarc from net darc");
     // println!("ndarc {:?}",ndarc);
-    Ok(Darc::from(ndarc))
+    Darc::from_network_darc(ndarc, true).map_err(serde::de::Error::custom)
 }
 
 // impl<T> From<Darc<Arc<RwLock<T>>>> for __NetworkDarc {

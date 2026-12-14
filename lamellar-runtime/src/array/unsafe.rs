@@ -1254,10 +1254,49 @@ impl<T: Dist> AsyncFrom<NetworkAtomicArray<T>> for UnsafeArray<T> {
     }
 }
 
+impl UnsafeArrayInner {
+    /// H-5: the byte array → `UnsafeArray<T>` conversions are safe, so they check that `T` has the element size the
+    /// array was created with and that this PE's local data is aligned for it; otherwise the typed view would read
+    /// and write past or between elements. Panics on a mismatch. (Element validity is the element-type contract's
+    /// job, H-6.)
+    #[inline]
+    fn check_elem_type<T>(&self) {
+        let size = std::mem::size_of::<T>();
+        let aligned = self
+            .data
+            .mem_region
+            .as_casted_mut_ptr::<u8>()
+            .map_or(true, |p| p.cast::<T>().is_aligned());
+        if self.elem_size != size || !aligned {
+            elem_type_mismatch::<T>(self.elem_size, aligned);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn elem_type_mismatch<T>(elem_size: usize, aligned: bool) -> ! {
+    panic!(
+        "[LAMELLAR ERROR] a type-erased array was converted to an array of `{}` (size {}, align {}), but its elements \
+         are {elem_size} bytes{}; convert it back to the element type it was created with (H-5)",
+        std::any::type_name::<T>(),
+        std::mem::size_of::<T>(),
+        std::mem::align_of::<T>(),
+        if aligned {
+            ""
+        } else {
+            " and its local data is not aligned for that type"
+        },
+    )
+}
+
 impl<T: Dist + 'static> From<__UnsafeByteArray> for UnsafeArray<T> {
     fn from(array: __UnsafeByteArray) -> Self {
         let inner = array.inner;
-        // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
+        inner.check_elem_type::<T>();
+        // SAFETY: `check_elem_type` confirmed that `T` has the array's element size and that the local data is
+        // aligned for it, so `as_base` reinterprets the allocation as whole, aligned `T`s; `T: Remote` makes any byte
+        // pattern a valid element.
         let mem_region = unsafe { inner.data.mem_region.as_base::<T>() };
         let atomic_support =
             UnsafeArray::<T>::detect_atomic_support(inner.data.team.lamellae.comm());
@@ -1276,7 +1315,9 @@ impl<T: Dist + 'static> From<__UnsafeByteArray> for UnsafeArray<T> {
 
 impl<T: Dist + 'static> From<&__UnsafeByteArray> for UnsafeArray<T> {
     fn from(array: &__UnsafeByteArray) -> Self {
-        // SAFETY: `as_base` only reinterprets the same allocation as `T`, and `T: Remote` makes any byte pattern a valid element.
+        array.inner.check_elem_type::<T>();
+        // SAFETY: as in `From<__UnsafeByteArray>`: `check_elem_type` confirmed size and alignment, and `T: Remote`
+        // makes any byte pattern a valid element.
         let mem_region = unsafe { array.inner.data.mem_region.as_base::<T>() };
         let atomic_support =
             UnsafeArray::<T>::detect_atomic_support(array.inner.data.team.lamellae.comm());

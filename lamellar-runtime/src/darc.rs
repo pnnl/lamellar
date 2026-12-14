@@ -102,9 +102,96 @@ static DARC_UID_SEQ: std::sync::LazyLock<parking_lot::Mutex<std::collections::Ha
 // PE is resolved through this map instead of translating the sender's virtual address through the lamellae's allocation
 // table: that table can hold a stale entry for an older, already finished Darc that the sender had mapped at the same
 // address (Darc teardown is asynchronous and per PE), and an address lookup would return that dead Darc.
+//
+// Each entry also records the item types the Darc has had on this PE (H-2): a handle is decoded as `Darc<T>` for the
+// `T` the receiver asks for, and decoding one as another type (through the public serde impls or the doc-hidden
+// `From<__NetworkDarc>`) would reinterpret the item. Checked at decode; nothing extra goes on the wire.
 static LIVE_DARCS: std::sync::LazyLock<
-    parking_lot::RwLock<std::collections::HashMap<(u64, u64), usize>>,
+    parking_lot::RwLock<std::collections::HashMap<(u64, u64), LiveDarc>>,
 > = std::sync::LazyLock::new(|| parking_lot::RwLock::new(std::collections::HashMap::new()));
+
+struct LiveDarc {
+    addr: usize,
+    // the creation type, then any type an `into_*` conversion has started to produce (see `live_darc_allow_type`)
+    types: Vec<DarcItemType>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DarcItemType {
+    name: &'static str,
+    size: usize,
+    align: usize,
+}
+
+impl DarcItemType {
+    #[inline(always)]
+    fn of<T>() -> Self {
+        DarcItemType {
+            name: std::any::type_name::<T>(),
+            size: std::mem::size_of::<T>(),
+            align: std::mem::align_of::<T>(),
+        }
+    }
+    #[inline(always)]
+    fn same(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.align == other.align
+            && (std::ptr::eq(self.name, other.name) || self.name == other.name)
+    }
+}
+
+impl std::fmt::Display for DarcItemType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "`{}` (size {}, align {})",
+            self.name, self.size, self.align
+        )
+    }
+}
+
+/// H-2: also accept handles to the Darc `uid` decoded with item type `U`. Called when an `into_*` conversion of that
+/// Darc is created, before its collective part starts, because other PEs can finish the conversion and send the
+/// converted handle before this PE has finished it.
+pub(crate) fn live_darc_allow_type<U>(uid: (u64, u64)) {
+    let ty = DarcItemType::of::<U>();
+    if let Some(entry) = LIVE_DARCS.write().get_mut(&uid)
+        && !entry.types.iter().any(|t| t.same(&ty))
+    {
+        entry.types.push(ty);
+    }
+}
+
+/// A received Darc handle decoded as the wrong item type (H-2).
+pub(crate) struct DarcTypeMismatch {
+    requested: DarcItemType,
+    have: Vec<DarcItemType>,
+    from_pe: usize,
+}
+
+impl std::fmt::Display for DarcTypeMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let have = self
+            .have
+            .iter()
+            .map(|t| t.to_string())
+            .collect::<Vec<_>>()
+            .join(" / ");
+        write!(
+            f,
+            "[LAMELLAR ERROR] a Darc handle received from PE {} was decoded as a Darc of {}, but that Darc holds \
+             {have} on this PE. A serialized Darc (or LocalRwDarc/GlobalRwDarc) must be deserialized as the same type \
+             it was serialized from (H-2)",
+            self.from_pe, self.requested
+        )
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn darc_type_mismatch(e: DarcTypeMismatch) -> ! {
+    panic!("{e}");
+}
 
 #[repr(u64)]
 #[derive(PartialEq, Copy, Clone, Debug, Default)]
@@ -355,7 +442,7 @@ impl<'de, T: 'static> Deserialize<'de> for Darc<T> {
         D: Deserializer<'de>,
     {
         let ndarc: __NetworkDarc = Deserialize::deserialize(deserializer)?;
-        Ok(ndarc.into())
+        Darc::from_network_darc(ndarc, true).map_err(serde::de::Error::custom)
     }
 }
 
@@ -1518,10 +1605,15 @@ impl<T: Send + Sync> Darc<T> {
                 .alloc(size, alloc, std::mem::align_of::<DarcInner<T>>())
                 .expect("out of memory");
             let uid = (team_rt.team_hash, seq);
-            LIVE_DARCS
-                .write()
-                // SAFETY: the allocation is locally owned; only its address is recorded.
-                .insert(uid, unsafe { a.as_mut_ptr::<u8>() } as usize);
+            // SAFETY: the allocation is locally owned; only its address is recorded.
+            let addr = unsafe { a.as_mut_ptr::<u8>() } as usize;
+            LIVE_DARCS.write().insert(
+                uid,
+                LiveDarc {
+                    addr,
+                    types: vec![DarcItemType::of::<T>()],
+                },
+            );
             (a, uid)
         };
         trace!("Darc::new after alloc time: {:?}", timer.elapsed());
@@ -1692,6 +1784,7 @@ impl<T: Send + Sync> Darc<T> {
     /// });
     /// ```
     pub fn into_localrw(self) -> IntoLocalRwDarcHandle<T> {
+        live_darc_allow_type::<Arc<async_lock::RwLock<T>>>(self.inner().uid);
         let inner = self.inner.clone();
         let team = self.inner().darc_rt_team();
         IntoLocalRwDarcHandle {
@@ -1726,6 +1819,7 @@ impl<T: Send + Sync> Darc<T> {
     /// let five_as_globaldarc = five.into_globalrw().block();
     /// ```
     pub fn into_globalrw(self) -> IntoGlobalRwDarcHandle<T> {
+        live_darc_allow_type::<crate::darc::global_rw_darc::DistRwLock<T>>(self.inner().uid);
         let inner = self.inner.clone();
         let team = self.inner().darc_rt_team();
         IntoGlobalRwDarcHandle {
@@ -2343,12 +2437,52 @@ impl<T> From<&Darc<T>> for __NetworkDarc {
 
 #[lamellar_prof::prof]
 impl<T> From<__NetworkDarc> for Darc<T> {
+    /// # Panics
+    /// If the handle refers to a Darc whose item type on this PE is not `T` (H-2).
     fn from(ndarc: __NetworkDarc) -> Self {
+        Darc::from_network_darc(ndarc, true).unwrap_or_else(|e| darc_type_mismatch(e))
+    }
+}
+
+impl Darc<()> {
+    /// Resolves a received handle only to update the Darc's reference counts, without the item-type check: the
+    /// runtime's result paths do this for every Darc in a returned value, whatever its item type.
+    pub(crate) fn from_network_darc_untyped(ndarc: __NetworkDarc) -> Self {
+        Darc::from_network_darc(ndarc, false).unwrap_or_else(|e| darc_type_mismatch(e))
+    }
+}
+
+#[lamellar_prof::prof]
+impl<T> Darc<T> {
+    /// Resolves a received handle. With `check_type` it fails, before touching any count, when the Darc's item
+    /// type on this PE is not `T`; the serde impls report that as a deserialization error, `From` panics.
+    pub(crate) fn from_network_darc(
+        ndarc: __NetworkDarc,
+        check_type: bool,
+    ) -> Result<Self, DarcTypeMismatch> {
         if let Some(lamellae) = LAMELLAES.read().get(&ndarc.backend) {
             trace!(target: "lamellae_debug", "creating darc from network darc lamellae cnt: {:?} ", Arc::strong_count(lamellae));
             // resolve by identity: the sender's address alone can match a stale table entry (see `LIVE_DARCS`);
             // fall back to the address translation for a Darc that is not registered here
-            let live = LIVE_DARCS.read().get(&ndarc.uid).copied();
+            let live = {
+                let live_darcs = LIVE_DARCS.read();
+                match live_darcs.get(&ndarc.uid) {
+                    Some(entry) => {
+                        if check_type {
+                            let requested = DarcItemType::of::<T>();
+                            if !entry.types.iter().any(|t| t.same(&requested)) {
+                                return Err(DarcTypeMismatch {
+                                    requested,
+                                    have: entry.types.clone(),
+                                    from_pe: ndarc.orig_world_pe,
+                                });
+                            }
+                        }
+                        Some(entry.addr)
+                    }
+                    None => None,
+                }
+            };
             let local_addr = match live {
                 Some(addr) => CommAllocAddr(addr),
                 None => lamellae
@@ -2371,11 +2505,11 @@ impl<T> From<__NetworkDarc> for Darc<T> {
             let id = inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
             trace!(target:"darc_clone","darc from network darc id: {} {:?}", id, inner.as_ref());
 
-            Darc {
+            Ok(Darc {
                 inner,
                 src_pe: ndarc.orig_team_pe,
                 id,
-            }
+            })
         } else {
             println!(
                 "ndarc: 0x{:x} {:?} {:?} {:?} ",

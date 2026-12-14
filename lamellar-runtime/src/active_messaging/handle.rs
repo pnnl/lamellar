@@ -154,7 +154,7 @@ impl<T: AmDist> AmHandle<T> {
                     for darc in darcs {
                         match darc {
                             RemotePtr::NetworkDarc(darc) => {
-                                let temp: Darc<()> = darc.into();
+                                let temp = Darc::<()>::from_network_darc_untyped(darc);
                                 temp.inc_local_cnt(1);
                             }
                             RemotePtr::NetMemRegionHandle(_mr) => {
@@ -606,7 +606,7 @@ impl<T: AmDist> MultiAmHandle<T> {
                     for darc in darcs {
                         match darc {
                             RemotePtr::NetworkDarc(darc) => {
-                                let temp: Darc<()> = darc.into();
+                                let temp = Darc::<()>::from_network_darc_untyped(darc);
                                 temp.inc_local_cnt(1);
                             }
                             RemotePtr::NetMemRegionHandle(_mr) => {
