@@ -354,16 +354,18 @@ pub struct OneSidedIter<T: Dist + 'static, A: LamellarArray<T>> {
     index: usize,
     buf_index: usize,
     // ptr: SendNonNull<T>,
-    #[pin]
     state: State<T>,
     // _marker: PhantomData<&'a T>,
 }
 
-#[pin_project(project = StateProj)]
 pub(crate) enum State<T> {
-    // Ready,
-    SinglePending(#[pin] LamellarTask<T>),
-    BufferedPending(#[pin] LamellarTask<Vec<T>>),
+    /// Created, no request issued yet (`init` issues the first one).
+    Init,
+    /// A single-element get for `index`.
+    SinglePending(LamellarTask<T>),
+    /// A buffered get of the given number of elements, starting at `index - buf_index`.
+    BufferedPending(LamellarTask<Vec<T>>, usize),
+    /// A received buffer starting at `index - buf_index`.
     Buffered(Vec<T>),
     Finished,
 }
@@ -389,7 +391,7 @@ impl<T: Dist + 'static, A: LamellarArray<T>> OneSidedIter<T, A> {
             index: 0,
             buf_index: 0,
             // ptr: ptr,
-            state: State::Finished,
+            state: State::Init,
         }
     }
 }
@@ -397,6 +399,47 @@ impl<T: Dist + 'static, A: LamellarArray<T>> OneSidedIter<T, A> {
 impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> OneSidedIterator
     for OneSidedIter<T, A>
 {
+}
+
+impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> OneSidedIter<T, A> {
+    /// Issues the request for the elements starting at `index` and resets `buf_index` to the start of that buffer:
+    /// one element when unbuffered, otherwise at most `buf_size`, never past the end of the array. At or past the
+    /// end there is nothing to fetch and the iterator is finished; this is also what makes an iterator over an empty
+    /// array (or an empty sub-array) yield nothing (review finding ARR-12b).
+    fn refill(&mut self) {
+        self.buf_index = 0;
+        let len = self.array.len();
+        self.state = if self.index >= len {
+            trace!("one sided iter finished");
+            State::Finished
+        } else if self.buf_size <= 1 {
+            // SAFETY: `index < array.len()` (checked above). `LamellarRdmaGet` leaves the access contract to the
+            // array type (the safe array types meet it internally; `UnsafeArray` passes it to the user through
+            // `unsafe fn onesided_iter`).
+            let req = unsafe { self.array.get(self.index, Sealed) };
+            State::SinglePending(req.spawn())
+        } else {
+            let num = std::cmp::min(self.buf_size, len - self.index);
+            // SAFETY: `index + num <= array.len()` (`num` is clamped above), so the range is in bounds. The access
+            // contract is the array type's, as for the single get above.
+            let req = unsafe { self.array.get_buffer(self.index, num, Sealed) };
+            State::BufferedPending(req.spawn(), num)
+        };
+    }
+
+    /// Takes the next element out of a received buffer, prefetching the following buffer once this one is used up.
+    /// `None` means the buffer holds no element at `buf_index` (only after an `advance_index`); the caller refills.
+    fn take_buffered(&mut self, data: Vec<T>) -> Option<T> {
+        let val = *data.get(self.buf_index)?;
+        self.index += 1;
+        self.buf_index += 1;
+        if self.buf_index < data.len() {
+            self.state = State::Buffered(data);
+        } else {
+            self.refill();
+        }
+        Some(val)
+    }
 }
 
 impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneSidedIteratorInner
@@ -407,222 +450,70 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
     type Array = A;
 
     fn init(&mut self) {
-        // trace!(
-        //     "Iter init: index: {:?} buf_len {:?} array_len {:?}",
-        //     self.index,
-        //     self.buf_0.len(),
-        //     self.array.len()
-        // );
-        // let temp_buf = self.buf_0.split(0);
-        // An empty array (or an empty sub-array) has nothing to fetch: the first get used to run before this was
-        // checked and panicked, and a buffered iterator, whose buffer size is clamped to the length (0), read
-        // `data[0]` of an empty buffer (review finding ARR-12b).
-        if self.index >= self.array.len() {
-            self.state = State::Finished;
-            return;
-        }
-        if self.buf_size == 1 {
-            // SAFETY: `get` bounds-checks `index` (it panics past the end). `LamellarRdmaGet` leaves the access
-            // contract to the array type (the safe array types meet it internally; `UnsafeArray` passes it to the user
-            // through `unsafe fn onesided_iter`).
-            let req = unsafe { self.array.get(self.index, Sealed) };
-            trace!("one sided iter init single get launched");
-            self.state = State::SinglePending(req.spawn());
-        } else {
-            trace!("one sided iter init buffered get launched");
-            let num = std::cmp::min(self.buf_size, self.array.len() - self.index);
-            // SAFETY: `index + num <= array.len()` (`num` is clamped above); `index` is not always 0 here, because
-            // `Skip::new` advances the iterator before `init` (see backlog ARR-OS1).
-            // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types meet it
-            // internally; `UnsafeArray` passes it to the user through `unsafe fn onesided_iter`).
-            let req = unsafe { self.array.get_buffer(self.index, num, Sealed) };
-            // req.launch();
-            self.state = State::BufferedPending(req.spawn());
-        }
-        // req.launch();
+        // `index` is not always 0 here: `Skip::new` advances the iterator before `init` (review finding ARR-OS1), so
+        // the first request starts at the current index, sized to what is left of the array.
+        trace!(
+            "one sided iter init: index {} buf_size {} array len {}",
+            self.index,
+            self.buf_size,
+            self.array.len()
+        );
+        self.refill();
     }
 
     fn next(&mut self) -> Option<Self::Item> {
-        let mut cur_state = State::Finished;
-        std::mem::swap(&mut self.state, &mut cur_state);
-        match cur_state {
-            State::SinglePending(req) => {
-                // req.blocking_wait();
-                let data = req.block();
-                self.index += 1;
-                if self.index < self.array.len() {
-                    trace!("one sided iter next single get launched");
-                    // SAFETY: `index < array.len()` (checked above). `LamellarRdmaGet` leaves the access contract to
-                    // the array type (the safe array types meet it internally; `UnsafeArray` passes it to the user
-                    // through `unsafe fn onesided_iter`).
-                    let req = unsafe { self.array.get(self.index, Sealed) };
-                    self.state = State::SinglePending(req.spawn());
-                } else {
-                    trace!("one sided iter next finished");
-                    self.state = State::Finished;
+        loop {
+            match std::mem::replace(&mut self.state, State::Finished) {
+                State::Init => self.refill(),
+                State::SinglePending(req) => {
+                    let val = req.block();
+                    self.index += 1;
+                    self.refill();
+                    return Some(val);
                 }
-                Some(data)
-            }
-            State::BufferedPending(req) => {
-                trace!("one sided iter buffered pending blocking");
-                // req.blocking_wait();
-                let data = req.block();
-                // if self.buf_0.try_reset() != true {
-                //     panic!("Cannot reset buffer as it is shared");
-                // }
-                trace!(
-                    "one sided iter buffered pending got {} elements",
-                    data.len()
-                );
-                let val = data[0];
-                self.state = State::Buffered(data);
-
-                self.index += 1;
-                self.buf_index += 1;
-                Some(val)
-            }
-            State::Buffered(data) => {
-                trace!(
-                    "one sided iter buffered next: index: {} buf_index: {} buffered elements: {}",
-                    self.index,
-                    self.buf_index,
-                    data.len()
-                );
-                let val = data[self.buf_index];
-                self.index += 1;
-                self.buf_index += 1;
-                if self.index < self.array.len() {
-                    if self.buf_index == self.buf_size {
-                        //need to get new data
-                        self.buf_index = 0;
-
-                        if self.index + self.buf_size < self.array.len() {
-                            // potentially unsafe depending on the array type (i.e. UnsafeArray - which requries unsafe to construct an iterator),
-                            // but safe with respect to the buf_0 as we have consumed all its content and this is the only reference
-                            // let temp_buf = self.buf_0.split(0);
-
-                            // SAFETY: `index + buf_size < array.len()` (checked above), so the range is in bounds.
-                            // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types
-                            // meet it internally; `UnsafeArray` passes it to the user through `unsafe fn
-                            // onesided_iter`).
-                            let req = unsafe {
-                                self.array
-                                    .get_buffer(self.index, self.buf_size, Sealed)
-                                    .spawn()
-                            };
-                            self.state = State::BufferedPending(req);
-                            // if self.buf_0.try_reset() != true {
-                            //     panic!("Cannot reset buffer as it is shared");
-                            // }
-                        } else {
-                            // potentially unsafe depending on the array type (i.e. UnsafeArray - which requries unsafe to construct an iterator),
-                            // but safe with respect to the buf_0 as we have consumed all its content and this is the only reference
-                            // sub_region is set to the remaining size of the array so we will not have an out of bounds issue
-
-                            // SAFETY: the request covers exactly the remaining `array.len() - index` elements.
-                            // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types
-                            // meet it internally; `UnsafeArray` passes it to the user through `unsafe fn
-                            // onesided_iter`).
-                            let req = unsafe {
-                                self.array
-                                    .get_buffer(self.index, self.array.len() - self.index, Sealed)
-                                    .spawn()
-                            };
-                            self.state = State::BufferedPending(req);
-                        };
-                    } else {
-                        self.state = State::Buffered(data);
-                    }
-                } else {
-                    trace!("one sided iter buffered set finished");
-                    self.state = State::Finished;
+                State::BufferedPending(req, _) => {
+                    trace!("one sided iter buffered pending blocking");
+                    self.state = State::Buffered(req.block());
                 }
-                Some(val)
+                State::Buffered(data) => match self.take_buffered(data) {
+                    Some(val) => return Some(val),
+                    None => self.refill(),
+                },
+                State::Finished => return None,
             }
-            State::Finished => None,
         }
     }
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let mut this = self.project();
-
-        let res = match this.state.as_mut().project() {
-            StateProj::SinglePending(req) => match req.poll(cx) {
-                Poll::Ready(data) => {
-                    let val = data;
-                    *this.index += 1;
-                    // *this.buf_index += 1;
-                    if *this.index < this.array.len() {
-                        // SAFETY: `index < array.len()` (checked above). `LamellarRdmaGet` leaves the access contract
-                        // to the array type (the safe array types meet it internally; `UnsafeArray` passes it to the
-                        // user through `unsafe fn onesided_iter`).
-                        let req = unsafe { this.array.get(*this.index, Sealed).spawn() };
-                        *this.state = State::SinglePending(req);
-                    } else {
-                        *this.state = State::Finished;
+        let this = self.get_mut();
+        loop {
+            match std::mem::replace(&mut this.state, State::Finished) {
+                State::Init => this.refill(),
+                State::SinglePending(mut req) => match Pin::new(&mut req).poll(cx) {
+                    Poll::Ready(val) => {
+                        this.index += 1;
+                        this.refill();
+                        return Poll::Ready(Some(val));
                     }
-                    Some(val)
-                }
-                Poll::Pending => {
-                    return Poll::Pending;
-                }
-            },
-            StateProj::BufferedPending(req) => match req.poll(cx) {
-                Poll::Ready(data) => {
-                    let val = data[0];
-                    *this.state = State::Buffered(data);
-                    *this.index += 1;
-                    *this.buf_index += 1;
-                    Some(val)
-                }
-                Poll::Pending => {
-                    return Poll::Pending;
-                }
-            },
-            StateProj::Buffered(data) => {
-                if *this.index < this.array.len() {
-                    // *this.state = State::Buffered;
-                    if *this.buf_index == *this.buf_size {
-                        //need to get new data
-                        *this.buf_index = 0;
-                        let req = if *this.index + *this.buf_size < this.array.len() {
-                            // SAFETY: `index + buf_size < array.len()` (checked above), so the range is in bounds.
-                            // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types
-                            // meet it internally; `UnsafeArray` passes it to the user through `unsafe fn
-                            // onesided_iter`).
-                            unsafe {
-                                this.array
-                                    .get_buffer(*this.index, *this.buf_size, Sealed)
-                                    .spawn()
-                            }
-                        } else {
-                            // SAFETY: the request covers exactly the remaining `array.len() - index` elements.
-                            // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types
-                            // meet it internally; `UnsafeArray` passes it to the user through `unsafe fn
-                            // onesided_iter`).
-                            unsafe {
-                                this.array
-                                    .get_buffer(*this.index, this.array.len() - *this.index, Sealed)
-                                    .spawn()
-                            }
-                        };
-                        // req.ready_or_set_waker(cx.waker());
-                        *this.state = State::BufferedPending(req);
-
+                    Poll::Pending => {
+                        this.state = State::SinglePending(req);
                         return Poll::Pending;
                     }
-                    let val = data[*this.buf_index];
-                    *this.index += 1;
-                    *this.buf_index += 1;
-                    Some(val)
-                } else {
-                    *this.state = State::Finished;
-                    None
-                }
+                },
+                State::BufferedPending(mut req, num) => match Pin::new(&mut req).poll(cx) {
+                    Poll::Ready(data) => this.state = State::Buffered(data),
+                    Poll::Pending => {
+                        this.state = State::BufferedPending(req, num);
+                        return Poll::Pending;
+                    }
+                },
+                State::Buffered(data) => match this.take_buffered(data) {
+                    Some(val) => return Poll::Ready(Some(val)),
+                    None => this.refill(),
+                },
+                State::Finished => return Poll::Ready(None),
             }
-            StateProj::Finished => None,
-        };
-        Poll::Ready(res)
+        }
     }
 
     fn advance_index(&mut self, count: usize) {
@@ -630,59 +521,32 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
         this.advance_index_pin(count);
     }
 
-    fn advance_index_pin(mut self: Pin<&mut Self>, count: usize) {
-        // let this = self.as_mut().project();
-        self.index += count;
-        if self.buf_size == 1 {
-            if self.index < self.array.len() {
-                // SAFETY: `index < array.len()` (checked above). `LamellarRdmaGet` leaves the access contract to the
-                // array type (the safe array types meet it internally; `UnsafeArray` passes it to the user through
-                // `unsafe fn onesided_iter`).
-                let req = unsafe { self.array.get(self.index, Sealed).spawn() };
-                self.state = State::SinglePending(req);
-            } else {
-                self.state = State::Finished;
-            }
-        } else {
-            self.buf_index += count;
-            if self.index >= self.array.len() {
-                self.buf_index = 0;
-                self.state = State::Finished;
-            } else if self.buf_index == self.buf_size {
-                self.buf_index = 0;
-                // self.fill_buffer(0);
-                if self.index + self.buf_size < self.array.len() {
-                    // potentially unsafe depending on the array type (i.e. UnsafeArray - which requries unsafe to construct an iterator),
-                    // but safe with respect to the buf_0 as we have consumed all its content and self is the only reference
-                    // let temp_buf = self.buf_0.split(0);
-
-                    // SAFETY: `index + buf_size < array.len()` (checked above), so the range is in bounds.
-                    // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types meet it
-                    // internally; `UnsafeArray` passes it to the user through `unsafe fn onesided_iter`).
-                    let req = unsafe {
-                        self.array
-                            .get_buffer(self.index, self.buf_size, Sealed)
-                            .spawn()
-                    };
-                    // req.launch();
-                    self.state = State::BufferedPending(req);
+    fn advance_index_pin(self: Pin<&mut Self>, count: usize) {
+        let this = self.get_mut();
+        this.index = this.index.saturating_add(count);
+        match std::mem::replace(&mut this.state, State::Finished) {
+            // Not started yet (`skip` before `init`): only move the index; `init` fetches from there. This used to
+            // issue a request here that `init` then replaced, and `init` asked for a full buffer from the moved index,
+            // past the end of the array for a large skip, while `buf_index` kept the skipped count (ARR-OS1).
+            State::Init => this.state = State::Init,
+            State::Finished => {}
+            // the pending single get is for the old index
+            State::SinglePending(_) => this.refill(),
+            // keep the current (or pending) buffer if it still holds the new index
+            State::BufferedPending(req, num) => {
+                this.buf_index = this.buf_index.saturating_add(count);
+                if this.buf_index < num {
+                    this.state = State::BufferedPending(req, num);
                 } else {
-                    // potentially unsafe depending on the array type (i.e. UnsafeArray - which requries unsafe to construct an iterator),
-                    // but safe with respect to the buf_0 as we have consumed all its content and self is the only reference
-                    // sub_region is set to the remaining size of the array so we will not have an out of bounds issue
-                    // let temp_buf = self.buf_0.split(0);
-                    // let _ = temp_buf.split(self.array.len() - self.index);
-
-                    // SAFETY: the request covers exactly the remaining `array.len() - index` elements.
-                    // `LamellarRdmaGet` leaves the access contract to the array type (the safe array types meet it
-                    // internally; `UnsafeArray` passes it to the user through `unsafe fn onesided_iter`).
-                    let req = unsafe {
-                        self.array
-                            .get_buffer(self.index, self.array.len() - self.index, Sealed)
-                            .spawn()
-                    };
-                    // req.launch();
-                    self.state = State::BufferedPending(req);
+                    this.refill();
+                }
+            }
+            State::Buffered(data) => {
+                this.buf_index = this.buf_index.saturating_add(count);
+                if this.buf_index < data.len() {
+                    this.state = State::Buffered(data);
+                } else {
+                    this.refill();
                 }
             }
         }
