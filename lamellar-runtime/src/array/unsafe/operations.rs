@@ -414,7 +414,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
-    pub(crate) fn initiate_op<'a>(
+    pub(crate) fn initiate_op(
         &self,
         val: T,
         index: usize,
