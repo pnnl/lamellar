@@ -434,6 +434,82 @@ impl Clone for LamellarWorld {
     }
 }
 
+/// The PE and the world team (`DarcInner<LamellarTeamRT>` address, 0 for none yet) the panic hook acts on.
+static PANIC_HOOK_PE: AtomicUsize = AtomicUsize::new(0);
+static PANIC_HOOK_TEAM_RT: AtomicUsize = AtomicUsize::new(0);
+
+/// Install the runtime's panic hook, once per process (H-17). It chains: the hook that was installed before it (the
+/// standard one, or the program's own) still runs, first, and then the runtime shuts itself down.
+fn install_panic_hook() {
+    static INSTALLED: std::sync::Once = std::sync::Once::new();
+    INSTALLED.call_once(|| {
+        let orig_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |panic_info| {
+            // invoke the previous handler, then the runtime's own
+            orig_hook(panic_info);
+            runtime_panic_hook(panic_info);
+        }));
+    });
+}
+
+/// The runtime's part of the panic hook: report the panic with the PE, shut the runtime down, and end the process when
+/// the panic is on a runtime thread (see `LAMELLAR_PANIC_ABORT`).
+fn runtime_panic_hook(panic_info: &std::panic::PanicHookInfo<'_>) {
+    let my_pe = PANIC_HOOK_PE.load(Ordering::SeqCst);
+    let team_rt_ptr_addr = PANIC_HOOK_TEAM_RT.load(Ordering::SeqCst);
+    println!(
+        "!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-! Lamellar Runtime Panic !-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!"
+    );
+    error!(
+        "!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-! Lamellar Runtime Panic !-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!"
+    );
+    let backtrace = std::backtrace::Backtrace::capture();
+    // panics.lock().push(format!("{panic_info}"));
+    // for p in panics.lock().iter(){
+    //     println!("{p}");
+    // }
+    println!("[PE {my_pe}] {panic_info}");
+    println!("{backtrace:#?}");
+
+    let mut shutdown = false;
+    for lamellae in LAMELLAES.read().values().filter(|_| team_rt_ptr_addr != 0) {
+        // Hold the allocation lookup while the reconstructed team Darc is in use.
+        let lookup = lamellae
+            .comm()
+            .local_rt_alloc_from_local_addr(team_rt_ptr_addr);
+        if let Ok(_) = lookup {
+            // `team_from_raw` hands back a reference count, but this hook owns none: dropping `rt` would release
+            // the world's own count (and run Darc::drop after force_shutdown). So it is never dropped; its handle on the
+            // allocation leaks, which matters only if the program goes on after the panic (LAMELLAR_PANIC_ABORT=0).
+            // SAFETY: `team_rt_ptr_addr` is the world team's DarcInner on this PE, allocated by this lamellae, and
+            // the successful lookup (held until the end of this block) shows the allocation is still registered,
+            // so the DarcInner is live. `rt` is ManuallyDrop, so the count it represents is never released.
+            let rt = std::mem::ManuallyDrop::new(unsafe {
+                Darc::team_from_raw(team_rt_ptr_addr as *const DarcInner<LamellarTeamRT>)
+            });
+            println!("trying to shutdown Lamellar Runtime");
+            rt.force_shutdown();
+            shutdown = true;
+        }
+    }
+    if !shutdown {
+        println!("unable to shutdown Lamellar Runtime gracefully");
+    }
+    // a panic on a thread the runtime owns (an executor worker, where active messages run) cannot be caught by
+    // anything, and the PE cannot finish its part of the job: end the process so the launcher ends the job
+    if crate::env_var::panic_abort() && on_runtime_thread() {
+        exit_after_panic(my_pe, "a Lamellar runtime thread panicked");
+    }
+
+    // if let Some(rt) = weak_rt.upgrade() {
+    //     println!("trying to shutdown Lamellar Runtime");
+    //     rt.force_shutdown();
+    // } else {
+    //     println!("unable to shutdown Lamellar Runtime gracefully");
+    // }
+    // std::process::exit(1);
+}
+
 /// Ends the process after a panic that left the world unusable (see `LAMELLAR_PANIC_ABORT`): status 101, the code a Rust
 /// program that panics in `main` exits with, after flushing what this PE printed. The launcher ends the other PEs.
 fn exit_after_panic(my_pe: usize, why: &str) -> ! {
@@ -838,6 +914,9 @@ impl LamellarWorldBuilder {
 
         // we delay building the scheduler until we know the number of PEs (which is used for message aggregation)
         // this could be lazyily provided but this is easy enough to do here
+        // before the executor starts its threads, so a panic on one of them already reaches the hook
+        PANIC_HOOK_PE.store(my_pe, Ordering::SeqCst);
+        install_panic_hook();
         let panic = Arc::new(AtomicU8::new(0));
         let sched_new = Arc::new(Scheduler::create_scheduler(
             executor,
@@ -910,59 +989,9 @@ impl LamellarWorldBuilder {
         // println!("{:?}: weak_rt", timer.elapsed());
 
         // timer = std::time::Instant::now();
-        std::panic::set_hook(Box::new(move |panic_info| {
-            println!(
-                "!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-! Lamellar Runtime Panic !-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!"
-            );
-            error!(
-                "!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-! Lamellar Runtime Panic !-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!-!"
-            );
-            let backtrace = std::backtrace::Backtrace::capture();
-            // panics.lock().push(format!("{panic_info}"));
-            // for p in panics.lock().iter(){
-            //     println!("{p}");
-            // }
-            println!("[PE {my_pe}] {panic_info}");
-            println!("{backtrace:#?}");
-
-            let mut shutdown = false;
-            for lamellae in LAMELLAES.read().values() {
-                // Hold the allocation lookup while the reconstructed team Darc is in use.
-                let lookup = lamellae
-                    .comm()
-                    .local_rt_alloc_from_local_addr(team_rt_ptr_addr);
-                if let Ok(_) = lookup {
-                    // `team_from_raw` hands back a reference count, but this hook owns none: dropping `rt` would release
-                    // the world's own count (and run Darc::drop after force_shutdown). So it is never dropped; its handle on the
-                    // allocation leaks, which matters only if the program goes on after the panic (LAMELLAR_PANIC_ABORT=0).
-                    // SAFETY: `team_rt_ptr_addr` is the world team's DarcInner on this PE, allocated by this lamellae, and
-                    // the successful lookup (held until the end of this block) shows the allocation is still registered,
-                    // so the DarcInner is live. `rt` is ManuallyDrop, so the count it represents is never released.
-                    let rt = std::mem::ManuallyDrop::new(unsafe {
-                        Darc::team_from_raw(team_rt_ptr_addr as *const DarcInner<LamellarTeamRT>)
-                    });
-                    println!("trying to shutdown Lamellar Runtime");
-                    rt.force_shutdown();
-                    shutdown = true;
-                }
-            }
-            if !shutdown {
-                println!("unable to shutdown Lamellar Runtime gracefully");
-            }
-            // a panic on a thread the runtime owns (an executor worker, where active messages run) cannot be caught by
-            // anything, and the PE cannot finish its part of the job: end the process so the launcher ends the job
-            if crate::env_var::panic_abort() && on_runtime_thread() {
-                exit_after_panic(my_pe, "a Lamellar runtime thread panicked");
-            }
-
-            // if let Some(rt) = weak_rt.upgrade() {
-            //     println!("trying to shutdown Lamellar Runtime");
-            //     rt.force_shutdown();
-            // } else {
-            //     println!("unable to shutdown Lamellar Runtime gracefully");
-            // }
-            // std::process::exit(1);
-        }));
+        // the hook finds the world team through these, so it is installed once per process and still sees this world
+        PANIC_HOOK_PE.store(my_pe, Ordering::SeqCst);
+        PANIC_HOOK_TEAM_RT.store(team_rt_ptr_addr, Ordering::SeqCst);
         // println!("{:?}: set_hook", timer.elapsed());
 
         // timer = std::time::Instant::now();
