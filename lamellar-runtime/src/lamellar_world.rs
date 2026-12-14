@@ -438,6 +438,24 @@ impl Clone for LamellarWorld {
 static PANIC_HOOK_PE: AtomicUsize = AtomicUsize::new(0);
 static PANIC_HOOK_TEAM_RT: AtomicUsize = AtomicUsize::new(0);
 
+thread_local! {
+    static PANIC_HOOK_SILENCED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with the runtime's panic hook (and the hooks it chains to) silent on this thread, for a panic the runtime
+/// raises on purpose and catches itself. A hook the program installed after the world was built is not affected.
+#[cfg_attr(not(feature = "tokio-executor"), allow(dead_code))]
+pub(crate) fn silence_panic_hook<R>(f: impl FnOnce() -> R) -> R {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            PANIC_HOOK_SILENCED.with(|s| s.set(self.0));
+        }
+    }
+    let _reset = Reset(PANIC_HOOK_SILENCED.with(|s| s.replace(true)));
+    f()
+}
+
 /// Install the runtime's panic hook, once per process (H-17). It chains: the hook that was installed before it (the
 /// standard one, or the program's own) still runs, first, and then the runtime shuts itself down.
 fn install_panic_hook() {
@@ -445,6 +463,10 @@ fn install_panic_hook() {
     INSTALLED.call_once(|| {
         let orig_hook = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |panic_info| {
+            // a panic the runtime raises on purpose and catches itself (see `silence_panic_hook`) is not reported
+            if PANIC_HOOK_SILENCED.with(std::cell::Cell::get) {
+                return;
+            }
             // invoke the previous handler, then the runtime's own
             orig_hook(panic_info);
             runtime_panic_hook(panic_info);

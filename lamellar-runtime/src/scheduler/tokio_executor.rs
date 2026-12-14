@@ -59,6 +59,14 @@ impl LamellarExecutor for TokioRt {
     }
 
     fn block_on<F: Future>(&self, task: F) -> F::Output {
+        if !self.can_block_on_here() {
+            panic!(
+                "[LAMELLAR ERROR] block_on (or a blocking call such as `.block()`) was called from inside a tokio runtime, \
+                 for example inside an active message or a spawned task on the tokio executor, or under `#[tokio::main]`. \
+                 Tokio does not allow a thread that is driving async tasks to block. Use `.await` on the future (or on the \
+                 handle) instead, or `spawn()` it and await the returned task."
+            );
+        }
         // trace_span!("block_on").in_scope(||
         self.rt.block_on(task)
         // )
@@ -113,6 +121,21 @@ impl LamellarExecutor for TokioRt {
 }
 
 impl TokioRt {
+    /// Whether tokio lets this thread block on a future: not while it is driving async tasks (a tokio worker, or a
+    /// thread inside any runtime's `block_on`), unless it is inside `block_in_place`. Tokio has no public query for
+    /// that, and a handle (`Handle::try_current`) is also present inside `block_in_place`, where blocking is fine. So a
+    /// thread with a handle asks tokio itself: it blocks on an empty future, with the runtime's panic hook silent, and
+    /// sees whether tokio refused. With `panic = "abort"` the probe cannot be caught, and tokio's own panic is left.
+    fn can_block_on_here(&self) -> bool {
+        if tokio::runtime::Handle::try_current().is_err() || cfg!(panic = "abort") {
+            return true;
+        }
+        crate::lamellar_world::silence_panic_hook(|| {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.rt.block_on(async {})))
+        })
+        .is_ok()
+    }
+
     /// `num_threads` is the requested thread count for the PE and includes the main thread
     /// (as with the work stealing executor). `block_on` does not run pool tasks on the main
     /// thread, so the pool gets one thread fewer, and at least one.
