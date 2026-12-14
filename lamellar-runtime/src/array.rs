@@ -2357,6 +2357,10 @@ pub trait ArrayPrint<T: Dist + std::fmt::Debug>: LamellarArray<T> {
 ///     println!{"sum {sum:?}"};
 /// }
 ///```
+#[deprecated(
+    since = "0.9.2",
+    note = "LamellarArrayReduce has no implementors (the reductions are inherent methods on each array type); it will be removed in 0.10"
+)]
 pub trait LamellarArrayReduce<T>
 where
     T: Dist + AmDist + 'static,
