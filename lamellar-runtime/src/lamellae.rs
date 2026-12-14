@@ -6,6 +6,7 @@ pub(crate) mod command_queues_get_slots;
 pub(crate) mod command_queues_put;
 pub(crate) mod command_queues_put_eager;
 pub(crate) mod command_queues_put_slots;
+pub(crate) mod fi_provider;
 pub(crate) mod local_lamellae;
 pub(crate) mod shmem_dist_emu_lamellae;
 pub(crate) mod shmem_lamellae;
@@ -574,24 +575,28 @@ pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> Lamellae
     match backend {
         #[cfg(feature = "enable-rofi-c")]
         Backend::RofiC => {
+            fi_provider::warn_if_off_coll_filtered();
             let provider = config().rofi_provider.clone();
             let domain = config().rofi_domain.clone();
             return LamellaeBuilder::RofiCBuilder(RofiCBuilder::new(&provider, &domain));
         }
         #[cfg(feature = "enable-libfabric-basic")]
         Backend::LibfabricBasic => {
+            fi_provider::warn_if_off_coll_filtered();
             let provider = config().rofi_provider.clone();
             let domain = config().rofi_domain.clone();
             LamellaeBuilder::LibfabricBasicBuilder(LibfabricBasicBuilder::new(&provider, &domain))
         }
         #[cfg(feature = "enable-libfabric")]
         Backend::Libfabric => {
+            fi_provider::warn_if_off_coll_filtered();
             let provider = config().rofi_provider.clone();
             let domain = config().rofi_domain.clone();
             LamellaeBuilder::LibfabricBuilder(LibfabricBuilder::new(&provider, &domain))
         }
         #[cfg(feature = "enable-libfabric-safe-basic")]
         Backend::LibfabricSafeBasic => {
+            fi_provider::warn_if_off_coll_filtered();
             let provider = config().rofi_provider.clone();
             let domain = config().rofi_domain.clone();
             LamellaeBuilder::LibfabricSafeBasicBuilder(LibfabricSafeBasicBuilder::new(

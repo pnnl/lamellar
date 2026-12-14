@@ -605,6 +605,7 @@ Commonly used variables include:
          - `lamellar` -- default, work stealing backend
          - `smol` -- alternative backend built on the smol `async-executor` (the deprecated name `async_std` is still accepted)
          - `tokio` -- only available with the `tokio-executor` feature in which case it is the default executor
+ - `FI_PROVIDER` (libfabric's own variable) - the `libfabric*` and `rofi_c` backends need libfabric's `off_coll` provider, which `ofi_rxm` opens for collectives. An include list without it (e.g. `FI_PROVIDER=verbs`) makes start-up fail (`fi_cq_open` returns -38); use `FI_PROVIDER="verbs,off_coll"` or an exclude list such as `FI_PROVIDER="^psm3"`. Lamellar prints a warning at start-up when the value filters `off_coll` out.
 
 Repository Organization 
 -----------------------

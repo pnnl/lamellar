@@ -13,6 +13,8 @@ pub(crate) enum RuntimeWarning<'a> {
     BarrierTimeout(f64),
     /// (threads this PE will run, cores available to it)
     Oversubscribed(usize, usize),
+    /// the `FI_PROVIDER` value, which filters out libfabric's `off_coll` provider
+    FiProviderWithoutOffColl(&'a str),
 }
 
 impl<'a> RuntimeWarning<'a> {
@@ -54,7 +56,8 @@ impl<'a> RuntimeWarning<'a> {
                 RuntimeWarning::BarrierTimeout(elapsed) => {
                     elapsed > &config().deadlock_warning_timeout
                 }
-                RuntimeWarning::Oversubscribed(_, _) => true,
+                RuntimeWarning::Oversubscribed(_, _)
+                | RuntimeWarning::FiProviderWithoutOffColl(_) => true,
             }
         } else {
             false
@@ -64,7 +67,9 @@ impl<'a> RuntimeWarning<'a> {
     #[cfg(feature = "runtime-warnings-panic")]
     fn panic(&self, msg: &str) {
         match self {
-            RuntimeWarning::BarrierTimeout(_) | RuntimeWarning::Oversubscribed(_, _) => {}
+            RuntimeWarning::BarrierTimeout(_)
+            | RuntimeWarning::Oversubscribed(_, _)
+            | RuntimeWarning::FiProviderWithoutOffColl(_) => {}
             _ => panic!("{msg}
                 Note this warning causes a panic because you have compiled lamellar with the `runtime-warnings-panic` feature.
                 Recompile without this feature to only print warnings, rather than panic.
@@ -100,6 +105,10 @@ impl<'a> RuntimeWarning<'a> {
                 RuntimeWarning::Oversubscribed(threads, cores) => {
                     format!("[LAMELLAR WARNING] This PE will run {threads} threads but only {cores} cores are available to it, so threads will compete for cores. 
                     Worker threads poll for work, so this can badly hurt performance. Reduce the thread count (LAMELLAR_THREADS or --threads-per-pe) or give each PE more cores.")
+                }
+                RuntimeWarning::FiProviderWithoutOffColl(value) => {
+                    format!("[LAMELLAR WARNING] FI_PROVIDER={value:?} filters out libfabric's `off_coll` provider, which `ofi_rxm` opens for Lamellar's collectives; start-up will likely fail (`fi_cq_open` returns -38, InitError(38), or a crash).
+                    Add off_coll to the list, e.g. FI_PROVIDER=\"verbs,off_coll\", or use an exclude list that leaves it in, e.g. FI_PROVIDER=\"^psm3\".")
                 }
                 RuntimeWarning::BarrierTimeout(_) => {
                     format!("[LAMELLAR WARNING][{:?}] You have encountered a barrier timeout. Potential deadlock detected.
