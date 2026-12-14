@@ -185,6 +185,16 @@ pub(crate) enum ArrayRdmaGetBufferState<T: Dist> {
 }
 
 impl<T: Dist> ArrayRdmaGetBufferHandle<T> {
+    /// A handle for an empty get (zero elements): it moves nothing and resolves to an empty `Vec` at once, as the
+    /// UnsafeArray block path does for an empty range (review finding ARR-12c).
+    pub(crate) fn empty(array: LamellarByteArray) -> Self {
+        ArrayRdmaGetBufferHandle {
+            array,
+            state: ArrayRdmaGetBufferState::MultiRdmaBlockGet(FuturesOrdered::new().collect()),
+            spawned: false,
+        }
+    }
+
     /// Enqueues the get operation on the runtime work queue and returns a
     /// [`LamellarTask<Vec<T>>`] that resolves to the retrieved elements when the transfer is
     /// complete.
@@ -371,6 +381,17 @@ pub(crate) enum ArrayRdmaGetIntoBufferState<T: Dist, B: AsLamellarBuffer<T>> {
         LamellarBuffer<T, B>,
         #[pin] Collect<FuturesOrdered<RdmaGetBufferHandle<T>>, Vec<Vec<T>>>,
     ),
+}
+
+impl<T: Dist, B: AsLamellarBuffer<T>> ArrayRdmaGetIntoBufferHandle<T, B> {
+    /// A handle for a get into an empty buffer: it moves nothing and completes at once (review finding ARR-12c).
+    pub(crate) fn empty(array: LamellarByteArray) -> Self {
+        ArrayRdmaGetIntoBufferHandle {
+            array,
+            state: ArrayRdmaGetIntoBufferState::MultiRdmaBlockGet(FuturesOrdered::new().collect()),
+            spawned: false,
+        }
+    }
 }
 
 impl<T: Dist, B: AsLamellarBuffer<T> + 'static> ArrayRdmaGetIntoBufferHandle<T, B> {

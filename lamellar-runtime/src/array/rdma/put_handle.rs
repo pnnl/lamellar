@@ -35,6 +35,16 @@ pub(crate) enum ArrayRdmaPutState<T: Dist> {
 }
 
 impl<T: Dist> ArrayRdmaPutHandle<T> {
+    /// A handle for an empty put (zero elements): it moves nothing and completes at once, as the UnsafeArray put
+    /// paths do for an empty range (review finding ARR-12c).
+    pub(crate) fn empty(array: LamellarByteArray) -> Self {
+        ArrayRdmaPutHandle {
+            array,
+            state: ArrayRdmaPutState::MultiRdmaPut(Vec::new()),
+            spawned: false,
+        }
+    }
+
     /// Enqueues the put operation on the runtime work queue and returns a [`LamellarTask`]
     /// that resolves to `()` when the transfer is complete.
     ///

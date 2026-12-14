@@ -2293,7 +2293,7 @@ impl UnsafeArrayInner {
         // ARR-6b: a range past the end used to be clamped silently (Block returned no PE at all, so a put was
         // dropped and a get returned unwritten elements).
         let range = crate::utils::checked_transfer_range(index, len, self.size, "array transfer");
-        // an empty range has no PE (and the lookups below need a last element)
+        // ARR-12c: an empty range has no PE (the lookups below need a last element; `index + len - 1` underflowed)
         if range.is_empty() {
             return Box::new(std::iter::empty());
         }
@@ -2346,6 +2346,11 @@ impl UnsafeArrayInner {
         len: usize,
     ) -> Option<(&mut [u8], Box<dyn Iterator<Item = usize>>)> {
         let my_pe = self.data.my_pe;
+        // ARR-12c: an empty range has no local elements; the end lookup below underflowed for it.
+        if crate::utils::checked_transfer_range(index, len, self.size, "array transfer").is_empty()
+        {
+            return None;
+        }
         let Some(start_pe) = self.pe_for_dist_index(index) else {
             panic!(
                 "Index: {index} out of bounds for array of len {:?}",
@@ -2449,6 +2454,11 @@ impl UnsafeArrayInner {
         index: usize,
         len: usize,
     ) -> Option<usize> {
+        // ARR-12c: an empty range has no elements on any PE; the end lookup below underflowed for it.
+        if crate::utils::checked_transfer_range(index, len, self.size, "array transfer").is_empty()
+        {
+            return None;
+        }
         let Some(start_pe) = self.pe_for_dist_index(index) else {
             panic!(
                 "Index: {index} out of bounds for array of len {:?}",

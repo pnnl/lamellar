@@ -1212,9 +1212,13 @@ impl<T: Dist> LamellarRdmaPut<T> for NativeAtomicArray<T> {
         _: Sealed,
     ) -> ArrayRdmaPutHandle<T> {
         let buf = buf.into();
-        // ARR-6b: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray helpers do;
-        // the handler AMs never compared it with the length, so a Block transfer past the end was clamped silently.
-        crate::utils::checked_transfer_range(index, buf.len(), self.len(), "array put");
+        // ARR-6b / ARR-12c: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray
+        // helpers do; the handler AMs never compared it with the length. An empty transfer completes at once.
+        if crate::utils::checked_transfer_range(index, buf.len(), self.len(), "array put")
+            .is_empty()
+        {
+            return ArrayRdmaPutHandle::empty(self.as_lamellar_byte_array());
+        }
         let req = self.exec_am_local(NativeAtomicInitPutBufferAm {
             array: self.clone(),
             index,
@@ -1233,9 +1237,13 @@ impl<T: Dist> LamellarRdmaPut<T> for NativeAtomicArray<T> {
         _: Sealed,
     ) {
         let buf = buf.into();
-        // ARR-6b: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray helpers do;
-        // the handler AMs never compared it with the length, so a Block transfer past the end was clamped silently.
-        crate::utils::checked_transfer_range(index, buf.len(), self.len(), "array put");
+        // ARR-6b / ARR-12c: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray
+        // helpers do; the handler AMs never compared it with the length. An empty transfer completes at once.
+        if crate::utils::checked_transfer_range(index, buf.len(), self.len(), "array put")
+            .is_empty()
+        {
+            return;
+        }
         drop(self.spawn_am_local_tg(NativeAtomicInitPutBufferAm {
             array: self.clone(),
             index,
@@ -1426,9 +1434,13 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         num_elems: usize,
         _: Sealed,
     ) -> ArrayRdmaGetBufferHandle<T> {
-        // ARR-6b: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray helpers do;
-        // the handler AMs never compared it with the length, so a Block transfer past the end was clamped silently.
-        crate::utils::checked_transfer_range(index, num_elems, self.len(), "array get");
+        // ARR-6b / ARR-12c: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray
+        // helpers do; the handler AMs never compared it with the length. An empty transfer completes at once.
+        if crate::utils::checked_transfer_range(index, num_elems, self.len(), "array get")
+            .is_empty()
+        {
+            return ArrayRdmaGetBufferHandle::empty(self.as_lamellar_byte_array());
+        }
         let req = self.exec_am_local(NativeAtomicInitGetBufferAm {
             array: self.clone(),
             index,
@@ -1452,9 +1464,13 @@ impl<T: Dist> LamellarRdmaGet<T> for NativeAtomicArray<T> {
         data: LamellarBuffer<T, B>,
         _: Sealed,
     ) -> ArrayRdmaGetIntoBufferHandle<T, B> {
-        // ARR-6b: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray helpers do;
-        // the handler AMs never compared it with the length, so a Block transfer past the end was clamped silently.
-        crate::utils::checked_transfer_range(index, data.len(), self.len(), "array get");
+        // ARR-6b / ARR-12c: check the transfer against the (sub-)array's length when it is issued, as the UnsafeArray
+        // helpers do; the handler AMs never compared it with the length. An empty transfer completes at once.
+        if crate::utils::checked_transfer_range(index, data.len(), self.len(), "array get")
+            .is_empty()
+        {
+            return ArrayRdmaGetIntoBufferHandle::empty(self.as_lamellar_byte_array());
+        }
         let req = self.exec_am_local(NativeAtomicInitGetIntoBufferAm {
             array: self.clone(),
             index,
