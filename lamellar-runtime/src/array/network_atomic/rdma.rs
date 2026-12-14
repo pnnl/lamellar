@@ -1212,7 +1212,7 @@ impl<T: Dist> LamellarRdmaPut<T> for NetworkAtomicArray<T> {
         }
     }
     unsafe fn put_pe_unmanaged(&self, pe: usize, offset: usize, data: T, _: Sealed) {
-        let _ = self.array.mem_region.atomic_op_unmanaged(
+        self.array.mem_region.atomic_op_unmanaged(
             self.array.world_pe(pe),
             offset,
             AtomicOp::Write(Box::pin(data)),

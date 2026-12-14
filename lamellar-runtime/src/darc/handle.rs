@@ -415,7 +415,7 @@ impl<T: Sync + Send> GlobalRwDarcReadHandle<T> {
         )
         .print();
 
-        let _ = self.lock_am.blocking_wait();
+        self.lock_am.blocking_wait();
         GlobalRwDarcReadGuard {
             darc: self.darc.clone(),
             marker: PhantomData,
@@ -531,7 +531,7 @@ impl<T: Sync + Send> GlobalRwDarcWriteHandle<T> {
         )
         .print();
 
-        let _ = self.lock_am.blocking_wait();
+        self.lock_am.blocking_wait();
         GlobalRwDarcWriteGuard {
             darc: self.darc.clone(),
             marker: PhantomData,
@@ -626,7 +626,7 @@ impl<T: Sync + Send> GlobalRwDarcCollectiveWriteHandle<T> {
         )
         .print();
 
-        let _ = self.lock_am.blocking_wait();
+        self.lock_am.blocking_wait();
         GlobalRwDarcCollectiveWriteGuard {
             darc: self.darc.clone(),
             collective_cnt: self.collective_cnt,

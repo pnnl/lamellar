@@ -460,7 +460,7 @@ impl LamellarAM for MemRegionFinishedAm {
         trace!("in finished am {:?}", self);
         let parent_id: (usize, usize) = self.parent_id.into();
         let mrh_map = ONE_SIDED_MEM_REGIONS.lock();
-        let _mrh = match mrh_map.get(&parent_id) {
+        match mrh_map.get(&parent_id) {
             Some(mrh) => {
                 let sent = mrh.remote_sent.load(Ordering::SeqCst);
                 trace!(

@@ -1592,7 +1592,7 @@ impl LamellarTeamRT {
                     // only this PE writes that word on every PE, and the owners only read it atomically
                     // (`drop_barrier`).
                     unsafe {
-                        let _ = self.dropped.put_unmanaged(world_pe, my_index, 1usize);
+                        self.dropped.put_unmanaged(world_pe, my_index, 1usize);
                     }
                     // }
                 }
@@ -1608,7 +1608,7 @@ impl LamellarTeamRT {
                     // SAFETY: the world region has one word per world PE, so `self.world_pe` is in range; only this PE
                     // writes that word on every PE, and the owners only read it atomically (`drop_barrier`).
                     unsafe {
-                        let _ = self.dropped.put_unmanaged(world_pe, self.world_pe, 1usize);
+                        self.dropped.put_unmanaged(world_pe, self.world_pe, 1usize);
                     }
                     // }
                 }

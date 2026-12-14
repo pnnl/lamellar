@@ -559,7 +559,7 @@ impl InnerCQ {
                     // element 0 on `dst` is in range and aligned and `dst` is a PE of the queue. The queue protocol
                     // keeps writes to the slot from overlapping (the owner clears it only after consuming a command) and
                     // the owner polls it with a hash check; the command is put by value.
-                    let _ = unsafe { recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0) };
+                    unsafe { recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0) };
                     self.put_amt.fetch_add(num_bytes, Ordering::Relaxed);
                     break;
                 } else {
@@ -672,7 +672,7 @@ impl InnerCQ {
                     // element 0 on `dst` is in range and aligned and `dst` is a PE of the queue. The queue protocol
                     // keeps writes to the slot from overlapping (the owner clears it only after consuming a command) and
                     // the owner polls it with a hash check; the command is put by value.
-                    let _ = unsafe { recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0) };
+                    unsafe { recv_buffer.put_unmanaged::<CmdMsg>(send_cmd, dst, 0) };
                     debug!(
                         "put cmd msg to dst({dst}) recv buffer, cmd msg size {:?} bytes",
                         num_bytes
@@ -821,8 +821,7 @@ impl InnerCQ {
                         // so element 0 on `pe` is in range and aligned and `pe` is a PE of the queue. The queue protocol
                         // keeps writes to the slot from overlapping (the owner clears it only after consuming a command)
                         // and the owner polls it with a hash check; the command is put by value.
-                        let _ =
-                            unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
+                        unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
                     }
                 }
             }
@@ -864,7 +863,7 @@ impl InnerCQ {
                     // element 0 on `pe` is in range and aligned and `pe` is a PE of the queue. The queue protocol keeps
                     // writes to the slot from overlapping (the owner clears it only after consuming a command) and the
                     // owner polls it with a hash check; the command is put by value.
-                    let _ = unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
+                    unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
                 }
             }
             info!("sent clear cmds");
@@ -905,7 +904,7 @@ impl InnerCQ {
                     // SAFETY: `panic_buf` is the queue's whole `num_pes`-slot `CmdMsg` panic buffer (`rt_alloc`'d with
                     // `CmdMsg`'s size and alignment on every PE), so slot `my_pe` on `pe` is in range and aligned. Only
                     // this PE sends to that slot and the owner polls it with a hash check; put by value.
-                    let _ = unsafe {
+                    unsafe {
                         panic_buf.put_unmanaged::<CmdMsg>(panic_buf[self.my_pe], pe, self.my_pe)
                     };
                 }
@@ -931,7 +930,7 @@ impl InnerCQ {
         // aligned and `src` is a PE of the queue. The queue protocol keeps writes to the slot from overlapping (the
         // owner clears it only after consuming a command) and the owner polls it with a hash check; the command is put
         // by value.
-        let _ = unsafe { send_buf.put_unmanaged::<CmdMsg>(ready, src, 0) };
+        unsafe { send_buf.put_unmanaged::<CmdMsg>(ready, src, 0) };
     }
 }
 

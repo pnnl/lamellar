@@ -675,7 +675,7 @@ impl InnerCQ {
                     // element 0 on `dst` is in range and aligned and `dst` is a PE of the queue. The queue protocol
                     // keeps writes to the slot from overlapping (the owner clears it only after consuming a command) and
                     // the owner polls it with a hash check; the command is put by value.
-                    let _ = unsafe {
+                    unsafe {
                         recv_buffer.put_unmanaged::<CmdMsg>(
                             // &self.scheduler,
                             // vec![],
@@ -900,8 +900,7 @@ impl InnerCQ {
                         // so element 0 on `pe` is in range and aligned and `pe` is a PE of the queue. The queue protocol
                         // keeps writes to the slot from overlapping (the owner clears it only after consuming a command)
                         // and the owner polls it with a hash check; the command is put by value.
-                        let _ =
-                            unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
+                        unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
                         // .spawn();
                     }
                 }
@@ -947,7 +946,7 @@ impl InnerCQ {
                     // element 0 on `pe` is in range and aligned and `pe` is a PE of the queue. The queue protocol keeps
                     // writes to the slot from overlapping (the owner clears it only after consuming a command) and the
                     // owner polls it with a hash check; the command is put by value.
-                    let _ = unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
+                    unsafe { my_alloc_buf.put_unmanaged::<CmdMsg>(my_alloc_buf[0], pe, 0) };
                     // .spawn();
                 }
             }
@@ -991,7 +990,7 @@ impl InnerCQ {
                     // SAFETY: `panic_buf` is the queue's whole `num_pes`-slot `CmdMsg` panic buffer (`rt_alloc`'d with
                     // `CmdMsg`'s size and alignment on every PE), so slot `my_pe` on `pe` is in range and aligned. Only
                     // this PE sends to that slot and the owner polls it with a hash check; put by value.
-                    let _ = unsafe {
+                    unsafe {
                         panic_buf.put_unmanaged::<CmdMsg>(
                             // &self.scheduler,
                             // vec![],
@@ -1055,7 +1054,7 @@ impl InnerCQ {
         // SAFETY: the `cmd` field of the `CmdMsg` at the address `dst` sent in its command (its ack slot or batch);
         // `local_alloc_and_offset_from_remote_pe_and_addr` maps it to the queue allocation holding it (range asserted by
         // `comm_slice_at_byte_offset`), so the `Cmd` is in range; the by-value put needs no alignment. `dst` polls it.
-        let _ = unsafe { local_daddr_slice.put_unmanaged::<Cmd>(self.free_cmd.cmd, dst, 0) };
+        unsafe { local_daddr_slice.put_unmanaged::<Cmd>(self.free_cmd.cmd, dst, 0) };
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
