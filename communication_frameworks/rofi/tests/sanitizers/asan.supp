@@ -1,0 +1,8 @@
+# AddressSanitizer suppressions for the ROFI dynamic checks (see rofi/ROFI.md, "Dynamic checks").
+# Only reports from code outside ROFI belong here; a report in rofi/src is a finding, never a suppression.
+# libfabric, rdma-core and the provider libraries are not instrumented; reports raised inside them come from
+# interceptors seeing their memory (for example buffers the verbs provider maps for the NIC).
+interceptor_via_lib:libfabric.so
+interceptor_via_lib:libibverbs.so
+interceptor_via_lib:libmlx5.so
+interceptor_via_lib:librdmacm.so
