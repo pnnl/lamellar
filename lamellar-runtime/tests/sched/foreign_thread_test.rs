@@ -1,6 +1,9 @@
-//! SCHED-ST1: work submitted from a program's own `std::thread`, which then blocks on it, runs on every executor.
+//! SCHED-ST1 / SCHED-WARN1: work submitted from a program's own `std::thread` runs on every executor, and `block_on`
+//! from that thread does not print the "block_on from within an async context" warning.
 //! Driven by `tests/foreign_thread.rs`; runs as a launched job (`-- --pes N`), with the executor from LAMELLAR_EXECUTOR.
 //!   foreign_thread_test foreign   a user thread spawns tasks, sends AMs to every PE, and blocks on the results
+//!   foreign_thread_test nested    `block_on` on the main and a user thread (no warning), and inside a task run by
+//!                                 a user thread's wait or by a worker thread (one warning each)
 use lamellar::active_messaging::prelude::*;
 
 #[lamellar::AmData(Debug, Clone)]
@@ -71,12 +74,53 @@ fn foreign(world: &LamellarWorld) {
     println!("FOREIGN_THREAD ok pe {my_pe}");
 }
 
+/// The deprecated lamellar2 executor panics on a thread it did not create, so it skips the user-thread steps; the
+/// single thread executor has no worker thread, so it skips the worker step.
+fn nested(world: &LamellarWorld) {
+    let my_pe = world.my_pe();
+    let executor = std::env::var("LAMELLAR_EXECUTOR").unwrap_or_default();
+    // no warning: block_on on the main thread
+    assert_eq!(world.block_on(async { 1 }), 1);
+    println!("PLAIN_BLOCK_ON main ok pe {my_pe}");
+    if executor != "lamellar2" {
+        let w = world.clone();
+        let v = std::thread::spawn(move || {
+            // no warning: block_on on a user thread
+            assert_eq!(w.block_on(async { 2 }), 2);
+            println!("PLAIN_BLOCK_ON user ok pe {my_pe}");
+            // one warning: block_on inside a task (run by a worker thread, or by this thread's own wait)
+            let inner = w.clone();
+            w.spawn(async move { inner.block_on(async { 5 }) }).block()
+        })
+        .join()
+        .expect("user thread panicked");
+        assert_eq!(v, 5);
+    }
+    if executor != "single_thread" {
+        // one warning: block_on inside a task on a worker thread (the main thread does not run tasks meanwhile)
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (inner, d) = (world.clone(), done.clone());
+        let task = world.spawn(async move {
+            let v = inner.block_on(async { 6 });
+            d.store(true, std::sync::atomic::Ordering::SeqCst);
+            v
+        });
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(task.block(), 6);
+    }
+    world.barrier();
+    println!("NESTED_BLOCK_ON ok pe {my_pe}");
+}
+
 #[lamellar::main]
 fn main() {
     let world = LamellarWorldBuilder::new().build();
     let mode = std::env::args().nth(1).unwrap_or_else(|| "foreign".into());
     match mode.as_str() {
         "foreign" => foreign(&world),
+        "nested" => nested(&world),
         m => panic!("unknown mode {m}"),
     }
 }

@@ -161,6 +161,7 @@ impl WorkStealingThread {
         let builder = thread::Builder::new().name("worker_thread".into());
         builder
             .spawn(move || {
+                crate::warnings::mark_executor_worker_thread();
                 let tid = LAMELLAR_THREAD_ID.with(|tid| *tid);
                 // let log_name= format!("lamellar_log-pe-{}-thread-{}-", my_pe, tid);
                 // file_per_thread_logger::initialize(&log_name);

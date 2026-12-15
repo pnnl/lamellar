@@ -172,6 +172,7 @@ impl<T> LamellarTask<T> {
     pub fn block(self) -> T {
         RuntimeWarning::BlockingCall("LamellarTask::block", "<task>.await").print();
         debug!(target: "collective", "LamellarTask::block called task_id: {:?} ", self.task_id);
+        let _running = crate::warnings::RunningTasks::enter();
         self.executor.clone().block_on(self)
     }
 }
@@ -719,7 +720,10 @@ impl Scheduler {
                 .unwrap()
                 .fetch_add(1, Ordering::Relaxed)
         );
-        self.executor.exec_task();
+        {
+            let _running = crate::warnings::RunningTasks::enter();
+            self.executor.exec_task();
+        }
         stats!(
             TASKS_FINISHED
                 .get(&TaskType::TaskExec)
@@ -749,7 +753,10 @@ impl Scheduler {
         let task_id = self.max_tasks.fetch_add(1, Ordering::Relaxed);
         trace!(target: "tasks", "[TASK_ID {task_id}] launched block_on");
         trace!(target: "tasks", "[TASK_ID {task_id}] execing block_on");
-        let res = self.executor.block_on(task);
+        let res = {
+            let _running = crate::warnings::RunningTasks::enter();
+            self.executor.block_on(task)
+        };
         trace!(target: "tasks", "[TASK_ID {task_id}] finished block_on");
         stats!(
             TASKS_FINISHED

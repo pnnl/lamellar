@@ -47,6 +47,7 @@ impl WorkStealingThread {
         let builder = thread::Builder::new().name("worker_thread".into());
         builder
             .spawn(move || {
+                crate::warnings::mark_executor_worker_thread();
                 // println!("TestSchdulerWorker thread running {:?} core: {:?}", std::thread::current().id(), id);
                 // let _span = trace_span!("WorkStealingThread::run");
                 if let Some(id) = id {

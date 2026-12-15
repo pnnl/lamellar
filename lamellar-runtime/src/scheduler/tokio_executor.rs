@@ -183,6 +183,8 @@ impl TokioRt {
             max_num_threads: num_threads,
             rt: tokio::runtime::Builder::new_multi_thread()
                 .worker_threads(num_threads.saturating_sub(1).max(1))
+                // worker and blocking-pool threads, as the blocking-call warnings treated every non-main thread before
+                .on_thread_start(crate::warnings::mark_executor_worker_thread)
                 .enable_all()
                 .build()
                 .unwrap(),

@@ -115,6 +115,7 @@ impl SmolRt {
             std::thread::Builder::new()
                 .name("lamellar_worker".to_string())
                 .spawn(move || {
+                    crate::warnings::mark_executor_worker_thread();
                     let _ = async_io::block_on(ex.run(rx.recv()));
                 })
                 .expect("failed to spawn lamellar_worker thread");
