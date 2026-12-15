@@ -60,6 +60,21 @@
        __typeof__ (b) _b = (b); \
      _a > _b ? _a : _b; })
 
+/* ROFI-R5 / ROFI-R6: the target address of an RMA or atomic operation on local address `addr` of a region that starts at
+ * `local_start` here and at `remote_start` on the target PE. CXI registers memory without FI_MR_VIRT_ADDR (none of the
+ * cxi provider's mr_modes has it), so the target is the offset into the region, which is the same on every PE. The old CXI
+ * formula, `addr - local_start + remote_start - local_start`, is that offset only when the region has the same virtual
+ * address on both PEs (not so for rofi_register_external, or when mmap ignores the address hint), and the atomics did
+ * not convert to an offset at all. verbs (FI_MR_BASIC, which implies FI_MR_VIRT_ADDR) takes the remote virtual address. */
+static inline uint64_t rofi_transport_rma_addr(const void *addr, const void *local_start, uint64_t remote_start) {
+#ifdef __OFI_PROV_CXI__
+    (void)remote_start;
+    return (uint64_t)((uintptr_t)addr - (uintptr_t)local_start);
+#else
+    return (uint64_t)((uintptr_t)addr - (uintptr_t)local_start) + remote_start;
+#endif
+}
+
 int rofi_transport_fini(rofi_transport_t *rofi);
 int rofi_transport_init(struct fi_info *hints, rofi_transport_t *rofi, rofi_names_t *prov_names, rofi_names_t *domain_names);
 int rofi_transport_init_fabric_resources(rofi_transport_t *rofi);
@@ -93,6 +108,7 @@ int rofi_transport_recv(rofi_transport_t *rofi, void *buf, size_t len);
 int rofi_transport_exchange_init_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr);
 int rofi_transport_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr);
 int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes);
+size_t rofi_transport_datatype_size(enum fi_datatype datatype); // ROFI-L2
 int rofi_transport_query_collective(rofi_transport_t *rofi, rofi_collective_op_t op, enum fi_datatype datatype, enum fi_op reduce_op);
 int rofi_transport_collective_post(rofi_transport_t *rofi, rofi_collective_op_t op, const uint64_t *pes, uint64_t num_pes, uint64_t root, const void *src, void *dst, size_t count, enum fi_datatype datatype, enum fi_op reduce_op, void **req_out);
 int rofi_transport_collective_join(rofi_transport_t *rofi, const uint64_t *pes, uint64_t num_pes);

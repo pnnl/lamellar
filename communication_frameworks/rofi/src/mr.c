@@ -102,12 +102,12 @@ rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t size, unsigned long mode) {
     err = fi_mr_bind(el->fid, &(rofi->ep->fid), 0);
     if (err != FI_SUCCESS) {
         ERR_MSG("Error binding OFI MR (%d). Aborting.", err);
-        goto err_mmap;
+        goto err_mr; // ROFI-R11: was err_mmap, which unmapped the memory but never closed the registered MR
     }
     err = fi_mr_enable(el->fid);
     if (err != FI_SUCCESS) {
         ERR_MSG("Error enabling OFI MR (%d). Aborting.", err);
-        goto err_mmap;
+        goto err_mr; // ROFI-R11
     }
     DEBUG_MSG("Performed fi_mr_bind and fi_mr_enable for CXI provider");
 #endif
@@ -129,6 +129,10 @@ rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t size, unsigned long mode) {
     pthread_rwlock_unlock(&rofi->mr_lock);
     return el;
 
+#ifdef __OFI_PROV_CXI__
+err_mr:
+    fi_close((struct fid *)el->fid); // ROFI-R11: as mr_add_external does
+#endif
 err_mmap:
     munmap(addr, size);
 err_lock:
@@ -244,6 +248,10 @@ rofi_mr_desc *mr_get_from_remote(rofi_transport_t *rofi, const void *remote_addr
     rofi_mr_desc *el = NULL;
     rofi_mr_desc *tmp = NULL;
 
+    if (remote_id >= rofi->desc.nodes) { // ROFI-L2: el->iov has one entry per PE; a larger id read past its end
+        ERR_MSG("PE %lu is out of range (%u PEs)", remote_id, rofi->desc.nodes);
+        return NULL;
+    }
     pthread_rwlock_rdlock(&rofi->mr_lock);
     HASH_ITER(hh, mr_tab, el, tmp) {
 
@@ -256,11 +264,64 @@ rofi_mr_desc *mr_get_from_remote(rofi_transport_t *rofi, const void *remote_addr
             goto out;
         }
     }
-    el == NULL;
+    el = NULL; // ROFI-L2: was the no-op statement `el == NULL;`
 
 out:
     pthread_rwlock_unlock(&rofi->mr_lock);
     return el;
+}
+
+static void mr_fill_info(const rofi_mr_desc *el, unsigned long pe, rofi_mr_info *out) {
+    out->start = el->start;
+    out->size = el->size;
+    out->mr_desc = el->mr_desc;
+    out->mr_key = el->mr_key;
+    out->remote = el->iov[pe];
+}
+
+/* ROFI-L1: copies what an operation on `pe` needs from the region holding `addr` while mr_lock is held. Returns 0, or -1
+ * when no region holds `addr` or `pe` is out of range (ROFI-L2). */
+int mr_lookup(rofi_transport_t *rofi, const void *addr, unsigned long pe, rofi_mr_info *out) {
+    rofi_mr_desc *el, *tmp;
+    int ret = -1;
+
+    if (pe >= rofi->desc.nodes) { // ROFI-L2
+        ERR_MSG("PE %lu is out of range (%u PEs)", pe, rofi->desc.nodes);
+        return -1;
+    }
+    pthread_rwlock_rdlock(&rofi->mr_lock);
+    HASH_ITER(hh, mr_tab, el, tmp) {
+        if (el->start <= addr && addr < (el->start + el->size)) {
+            mr_fill_info(el, pe, out);
+            ret = 0;
+            break;
+        }
+    }
+    pthread_rwlock_unlock(&rofi->mr_lock);
+    return ret;
+}
+
+/* ROFI-L1: as mr_lookup, for an address in PE `remote_id`'s copy of a region. */
+int mr_lookup_from_remote(rofi_transport_t *rofi, const void *remote_addr, unsigned long remote_id, rofi_mr_info *out) {
+    rofi_mr_desc *el, *tmp;
+    int ret = -1;
+
+    if (remote_id >= rofi->desc.nodes) { // ROFI-L2
+        ERR_MSG("PE %lu is out of range (%u PEs)", remote_id, rofi->desc.nodes);
+        return -1;
+    }
+    pthread_rwlock_rdlock(&rofi->mr_lock);
+    HASH_ITER(hh, mr_tab, el, tmp) {
+        void *start = (void *)el->iov[remote_id].addr;
+        void *end = start + el->size;
+        if (start <= remote_addr && remote_addr < end) {
+            mr_fill_info(el, remote_id, out);
+            ret = 0;
+            break;
+        }
+    }
+    pthread_rwlock_unlock(&rofi->mr_lock);
+    return ret;
 }
 
 int mr_rm(rofi_transport_t *rofi, void *addr) {

@@ -246,7 +246,12 @@ int rt_get(int pe, char *key, void *value, size_t valuelen) {
         HASH_FIND_STR(singleton_kvs, kvs_key, e);
         if (e == NULL)
             return 3;
-        kvs_value = e->val;
+        /* ROFI-R14: decode straight from the entry. `kvs_value = e->val` repointed the shared value buffer at the entry
+         * (leaking the buffer), so the next rt_put encoded its value over that entry's. */
+        if (0 != rt_util_decode(e->val, value, valuelen)) {
+            return 2;
+        }
+        return 0;
     }
     else {
         if (PMI_SUCCESS != PMI_KVS_Get(kvs_name, kvs_key, kvs_value, max_val_len)) {

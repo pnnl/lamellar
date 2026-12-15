@@ -56,7 +56,7 @@ typedef struct rofi_transport_t rofi_transport_t;
 #define ROFI_SYNC 0x2
 
 typedef struct {
-    unsigned long status;
+    _Atomic unsigned long status; // ROFI-R10: read by every entry point while rofi_init/rofi_finit may change it
     unsigned int nodes;
     unsigned int nid;
     int addrlen;
@@ -118,7 +118,11 @@ struct rofi_transport_t {
     _Atomic uint64_t pending_get_cntr;
     _Atomic uint64_t pending_send_cntr;
     _Atomic uint64_t pending_recv_cntr;
-    uint64_t error_cnt;
+    /* ROFI-R3: per counter, the error count already reported by a wait (replaces the single error_cnt shared by all counters) */
+    uint64_t put_err_seen;
+    uint64_t get_err_seen;
+    uint64_t send_err_seen;
+    uint64_t recv_err_seen;
     rofi_desc_t desc;
     rofi_mr_desc *mr;
     uint64_t global_barrier_id;
@@ -127,6 +131,11 @@ struct rofi_transport_t {
     uint64_t *sub_alloc_barrier_buf;
     struct fi_rma_iov *sub_alloc_buf;
     pthread_mutex_t lock;
+    /* ROFI-R7: per peer, the barrier tokens this PE has sent to it and consumed from it in the MR-exchange barrier
+     * (rofi_transport_sub_exchange_mr_info_manual); nodes entries each, protected by sub_alloc_lock */
+    uint64_t *sub_alloc_seq_sent;
+    uint64_t *sub_alloc_seq_recvd;
+    pthread_mutex_t barrier_lock; // ROFI-L6: serializes rofi_transport_barrier (global_barrier_id is not otherwise protected)
     pthread_mutex_t sub_alloc_lock; // serializes rofi_transport_sub_exchange_mr_info_manual against the shared sub_alloc_buf/sub_alloc_barrier_* scratch fields above
     pthread_rwlock_t mr_lock;
     uint64_t fi_collective;
