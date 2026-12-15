@@ -773,6 +773,15 @@ impl ShmemDistEmuAllocator {
         self.job_id
     }
 
+    /// Remove the name of the shared `alloc` control segment. Call once every PE of the job has mapped it, i.e. after the
+    /// first world-wide `alloc` (whose id agreement needs every PE's word in it); PEs never attach it later, sub-team
+    /// allocations included, so a job killed afterwards leaves nothing behind.
+    pub(crate) fn unlink_ctl_name(&self) {
+        if let Some(segment) = self._shmem.shmem.as_ref() {
+            segment.unlink_name();
+        }
+    }
+
     pub(crate) fn new(num_pes: usize, pe: usize, job_id: usize) -> Self {
         let size = std::mem::size_of::<AtomicUsize>()
             + std::mem::size_of::<usize>()
@@ -1094,6 +1103,12 @@ impl ShmemDistEmuAllocator {
             }
             cnt.fetch_sub(1, Ordering::SeqCst);
             while cnt.load(Ordering::SeqCst) != 0 {}
+            // every PE of the allocation has mapped the segment (the counter above): its name is no longer needed
+            if sub_alloc_pe_id == 0
+                && let Some(segment) = shmem.shmem.as_ref()
+            {
+                segment.unlink_name();
+            }
             (shmem, my_base_ptr, coll_meta_offset, size * n)
         };
         let addrs = barrier2
@@ -1296,6 +1311,10 @@ impl ShmemDistEmuAllocator {
         }
         status[self.my_pe].store(if ok { 1 } else { 2 }, Ordering::SeqCst);
         sync(1); // every PE has attached (or failed)
+        // nobody opens this PE's segment by name any more: drop its side file now rather than when the allocation is freed
+        if let Some(o) = owner.as_ref() {
+            o.unlink_name();
+        }
         let all_ok = pes.iter().all(|pe| status[*pe].load(Ordering::SeqCst) == 1);
         if !all_ok {
             if self.my_pe == pes[0] {

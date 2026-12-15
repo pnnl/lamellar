@@ -7,13 +7,17 @@ use std::path::PathBuf;
 /// * `memfd` (the fallback): every PE creates an anonymous `memfd` for each segment and publishes `<pid> <fd>` in a tiny side
 ///   file; the other PEs of the node open `/proc/<pid>/fd/<fd>` and map it.  The data pages are ordinary shared memory
 ///   charged to RAM, NOT to the size-limited `/dev/shm` tmpfs (64 PEs x 2 GiB does not fit in a 126 GB tmpfs), and they
-///   disappear with the last mapping, so an aborted job leaves nothing behind but the 20-byte side files.
+///   disappear with the last mapping. The side files are removed as soon as every PE has attached (`unlink_name`), so a
+///   job killed after that leaves nothing behind.
 /// * `xpmem` (`LAMELLAR_ON_NODE_SHM_BACKING=xpmem`, the default when the `enable-xpmem` feature is on and `/dev/xpmem` works):
 ///   the owner allocates the segment itself as ordinary anonymous memory (2 MiB aligned, `MADV_HUGEPAGE`, so it keeps
 ///   THP-sized pages -- tmpfs/shmem pages are 4 KiB here), exports it with `xpmem_make` and hands the segid to the node's
 ///   PEs as a token in the per-allocation key exchange (no side file); peers `xpmem_get` + `xpmem_attach` it after the
 ///   exchange.  A peer whose get/attach fails gets `None` and reaches that PE through UCX.
-/// * `posix` (`LAMELLAR_ON_NODE_SHM_BACKING=posix`): the original `shm_open` segments under `/dev/shm`.
+/// * `posix` (`LAMELLAR_ON_NODE_SHM_BACKING=posix`): the original `shm_open` segments under `/dev/shm`, whose names are
+///   likewise removed as soon as every PE has mapped them.
+///
+/// Names that a job dying during set-up still leaves are removed by the start-up sweep (`shm_sweep`).
 ///
 /// Default order: xpmem when usable; otherwise posix for every segment that fits (see `posix_fits`: the segment size times
 /// the PEs of the node must stay within three quarters of the `/dev/shm` capacity), memfd for the rest.  The choice is a
@@ -98,15 +102,26 @@ impl ShmemSegment {
         self.len
     }
 
-    /// Remove the name of a posix segment once every PE that needs it has mapped it: the mapping stays valid and the memory
-    /// goes with the last unmap, so nothing is left in `/dev/shm` however the processes end.  A no-op for every other kind of
-    /// segment, and when the name is already gone.
+    /// Remove the name of a segment once every PE that needs it has mapped it: the mapping stays valid and the memory
+    /// goes with the last unmap, so nothing is left in `/dev/shm` however the processes end.  For a posix segment the name
+    /// is the `/dev/shm` object itself (any PE may remove it); for a memfd segment it is the owner's side file (removed
+    /// only by the owner: an attacher has none).  A no-op for xpmem segments, and when the name is already gone.  The
+    /// owner's drop removes the name again, which then finds nothing: segment names are never reused within a job.
     pub(crate) fn unlink_name(&self) {
-        if let Backing::Posix(shm) = &self.backing {
-            if let Ok(name) = std::ffi::CString::new(shm.get_os_id()) {
-                // SAFETY: `name` is a live NUL-terminated string; a missing name only yields an ignored error.
-                unsafe { libc::shm_unlink(name.as_ptr()) };
+        match &self.backing {
+            Backing::Posix(shm) => {
+                if let Ok(name) = std::ffi::CString::new(shm.get_os_id()) {
+                    // SAFETY: `name` is a live NUL-terminated string; a missing name only yields an ignored error.
+                    unsafe { libc::shm_unlink(name.as_ptr()) };
+                }
             }
+            Backing::Memfd {
+                side: Some(side), ..
+            } => {
+                OWNED_SIDE_FILES.lock().retain(|f| f != side);
+                let _ = std::fs::remove_file(side);
+            }
+            _ => {}
         }
     }
 

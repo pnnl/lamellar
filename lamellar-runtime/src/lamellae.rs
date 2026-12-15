@@ -8,6 +8,7 @@ pub(crate) mod command_queues_put_eager;
 pub(crate) mod command_queues_put_slots;
 pub(crate) mod fi_provider;
 pub(crate) mod local_lamellae;
+pub(crate) mod shm_sweep;
 pub(crate) mod shmem_dist_emu_lamellae;
 pub(crate) mod shmem_lamellae;
 
@@ -572,6 +573,10 @@ pub(crate) fn next_msg_hash() -> usize {
 
 //#[tracing::instrument(skip_all, level = "debug")]
 pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> LamellaeBuilder {
+    // before this process creates any name in /dev/shm: remove the provably dead ones of earlier jobs (LAMELLAR_SHM_SWEEP)
+    if !matches!(backend, Backend::Local) {
+        shm_sweep::sweep_stale_segments();
+    }
     match backend {
         #[cfg(feature = "enable-rofi-c")]
         Backend::RofiC => {
