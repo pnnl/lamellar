@@ -288,7 +288,7 @@ int mr_lookup(rofi_transport_t *rofi, const void *addr, unsigned long pe, rofi_m
     }
     pthread_rwlock_rdlock(&rofi->mr_lock);
     HASH_ITER(hh, mr_tab, el, tmp) {
-        if (el->start <= addr && addr < (el->start + el->size)) {
+        if (el->start <= addr && (const char *)addr < ((const char *)el->start + el->size)) {
             mr_fill_info(el, pe, out);
             ret = 0;
             break;
@@ -309,9 +309,9 @@ int mr_lookup_from_remote(rofi_transport_t *rofi, const void *remote_addr, unsig
     }
     pthread_rwlock_rdlock(&rofi->mr_lock);
     HASH_ITER(hh, mr_tab, el, tmp) {
-        void *start = (void *)el->iov[remote_id].addr;
-        void *end = start + el->size;
-        if (start <= remote_addr && remote_addr < end) {
+        const char *start = (const char *)(uintptr_t)el->iov[remote_id].addr;
+        const char *end = start + el->size;
+        if (start <= (const char *)remote_addr && (const char *)remote_addr < end) {
             mr_fill_info(el, remote_id, out);
             ret = 0;
             break;

@@ -263,7 +263,8 @@ void *rofi_get_local_addr_from_remote_addr_internal(void *addr, unsigned int id)
 static int rofi_check_window(const rofi_mr_info *el, const void *addr, size_t size) {
     uintptr_t off = (uintptr_t)addr - (uintptr_t)el->start;
     if (size > el->size || off > el->size - size) {
-        ERR_MSG("\t %zu bytes at %p run past the end of the memory region [%p - %p]", size, addr, el->start, el->start + el->size);
+        ERR_MSG("\t %zu bytes at %p run past the end of the memory region [%p - %p]", size, addr, el->start,
+                (const void *)((const char *)el->start + el->size));
         return -1;
     }
     return 0;

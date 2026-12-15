@@ -1401,17 +1401,20 @@ int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr
         ERR_MSG("Cannot exchange MR info with an empty PE set");
         return -EINVAL;
     }
-    if (pes == NULL) {
-        uint64_t *world = (uint64_t *)malloc(num_pes * sizeof(uint64_t));
+    uint64_t *world = NULL;
+    if (pes == NULL) { // all PEs: an explicit 0..num_pes-1 set, checked like any other
+        world = (uint64_t *)calloc(num_pes, sizeof(uint64_t));
         if (world == NULL) {
             return -ENOMEM;
         }
         for (uint64_t i = 0; i < num_pes; i++) {
             world[i] = i;
         }
-        int ret = rofi_transport_sub_exchange_mr_info(rofi, mr, world, num_pes); // checks the set as for an explicit one
-        free(world);
-        return ret;
+        if (rofi_transport_check_pes(rofi, world, num_pes)) {
+            free(world);
+            return -FI_EINVAL;
+        }
+        pes = world;
     }
     int found_me = 0;
     for (uint64_t i = 0; i < num_pes; i++) {
@@ -1422,9 +1425,12 @@ int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr
     }
     if (!found_me) {
         ERR_MSG("PE %u is not part of the MR-info exchange", rofi->desc.nid);
+        free(world);
         return -EINVAL;
     }
-    return rofi_transport_sub_exchange_mr_info_coll(rofi, mr, pes, num_pes);
+    int ret = rofi_transport_sub_exchange_mr_info_coll(rofi, mr, pes, num_pes);
+    free(world);
+    return ret;
 }
 
 static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) {
@@ -1580,7 +1586,7 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
         struct fi_eq_entry entry;
         pthread_mutex_lock(&rofi->lock);
         if (rofi_transport_take_join(rofi, done_flag)) { // a memory-region exchange read our completion
-            joined = 1;
+            // joined: leave the loop (the flag was set here but never read again; clang deadcode.DeadStores)
             pthread_mutex_unlock(&rofi->lock);
             break;
         }
@@ -1949,6 +1955,9 @@ static int rofi_transport_dissemination_barrier(rofi_transport_t *rofi, uint64_t
     pthread_mutex_lock(&rofi->lock);
     ret = rofi_transport_progress(rofi);
     pthread_mutex_unlock(&rofi->lock);
+    if (ret) { // ROFI-R2: this progress result was discarded (clang deadcode.DeadStores); the wait loop below returns it
+        return ret;
+    }
     /* ROFI-L6: partners are computed in 64-bit integers; `(int)(me + i * pow(3, round))` overflowed int (undefined
      * behaviour) for very large PE counts. stride == (n + 1)^round. */
     uint64_t stride = 1;
