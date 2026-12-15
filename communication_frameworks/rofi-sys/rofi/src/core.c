@@ -347,9 +347,9 @@ unsigned int rofi_get_id_internal(void) {
 // as recipients of RDMA Put still need to proress their completion queues for others to continue
 int rofi_flush_internal(void) {
     // DEBUG_MSG("\t Flushing...");
-    pthread_mutex_lock(&rofi.lock);
+    rofi_mutex_lock(&rofi.lock);
     int ret = rofi.cq != NULL ? rofi_transport_progress(&rofi) : 0; // ROFI-R10: the transport may have been closed meanwhile
-    pthread_mutex_unlock(&rofi.lock);
+    rofi_mutex_unlock(&rofi.lock);
     // ROFI-R9: report what progress found (a CQ error is a positive errno-style code), as a negative error
     return ret > 0 ? -ret : ret;
 }
@@ -897,7 +897,11 @@ err_transport:
     // ROFI-R8: release what the transport set up; rofi_transport_fini copes with a partial init (ROFI-R16)
     mr_free(&rofi);
     rofi.mr = NULL;
+    /* ROFI-TSA: fini requires rofi.lock (rofi_finit holds it so that rofi_wait/rofi_flush see the transport close
+     * atomically). Nothing else can hold it during rofi_init; taking it keeps the two callers alike. */
+    rofi_mutex_lock(&rofi.lock);
     rofi_transport_fini(&rofi);
+    rofi_mutex_unlock(&rofi.lock);
 err:
     rofi_free_names(prov_names);
     rofi_free_names(domain_names);
@@ -916,20 +920,20 @@ int rofi_finit_internal(void) {
     DEBUG_MSG("rofi_finit_internal");
     rofi.desc.status = ROFI_STATUS_TERM;
     rofi_wait_internal();
-    pthread_mutex_lock(&rofi.lock);
+    rofi_mutex_lock(&rofi.lock);
     rofi_transport_progress(&rofi);
-    pthread_mutex_unlock(&rofi.lock);
+    rofi_mutex_unlock(&rofi.lock);
 
     if (rofi.desc.nodes > 1) {
         rt_barrier();
     }
     mr_free(&rofi);
 
-    pthread_mutex_lock(&rofi.lock);
+    rofi_mutex_lock(&rofi.lock);
     rofi_transport_fini(&rofi);
     // ROFI-R10: the transport is gone; rofi_wait and rofi_flush test for this state (and for a NULL cq under the lock)
     rofi.desc.status = ROFI_STATUS_END;
-    pthread_mutex_unlock(&rofi.lock);
+    rofi_mutex_unlock(&rofi.lock);
     if (rofi.desc.nodes > 1) {
         rt_barrier();
     }
