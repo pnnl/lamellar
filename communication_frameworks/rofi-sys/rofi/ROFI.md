@@ -128,6 +128,7 @@ are those of the analysed tree, before the fixes.
 | H23 | hygiene | all | rofi.h | the public header uses `ssize_t` without including `<sys/types.h>`, so it does not compile on its own (the bindgen wrapper includes that header first) | Goblint (a minimal driver failed to parse) |
 | H24 | hygiene | all | transport.c MR exchange (`sub_exchange_mr_info_coll`, `_manual`); mr.c `mr_lookup_from_remote` | a new region is in `mr_tab` before its `iov[]` is filled. The exchange writes `iov[]` holding `rofi->lock` or `sub_alloc_lock` but not `mr_lock`, while `mr_lookup_from_remote` (`rofi_get_local_addr_from_remote_addr`) reads every region's `iov[pe].addr` under the read lock: a C data race. No wrong result is known: aligned 8-byte stores are not torn on x86-64, and a zero entry matches no real address | Goblint (driver) |
 | H25 | hygiene | all | transport.c `rofi_transport_exchange_mr_info` | `malloc` result written unchecked (NULL dereference when the allocation fails) | Infer Pulse |
+| H26 | hygiene | all | tests/index_gather.c, tests/sub_alloc.c | test programs never free their index, result and PE-list buffers | LeakSanitizer (multi-PE ASan run) |
 | FP1 | FP | all | mr.c, rt.c `HASH_ADD` | `core.DivideZero` in uthash bucket arithmetic; the bucket count is a nonzero constant | clang |
 | FP2 | FP | all | mr.c `HASH_DEL` | `alpha.core.CastToStruct` on uthash's internal casts | clang |
 | FP3 | FP | all | mr.c `mr_init` | `&_end - &__data_start` pointer subtraction is intended (linker symbols; configure checks it) | clang `alpha.core.PointerSub`, cppcheck `comparePointers` |
@@ -224,6 +225,7 @@ still to run".
 | H23 | rofi.h includes `<sys/types.h>`. | None. |
 | H24 | **Not changed.** The fix is to take `mr_lock` for writing around the `iov[]` copy in the exchanges, or to fill `iov[]` before the region goes into `mr_tab`. The first adds a lock-order edge (`mr_lock` inside `rofi->lock`/`sub_alloc_lock`), the second reorders registration and the exchange, and the lock design is under review (ROFI-LOCK1). Reported for that review. | A `rofi_get_local_addr_from_remote_addr` running during an allocation on another thread reads a racing value (no wrong result known on x86-64). |
 | H25 | transport.c: `rofi_transport_exchange_mr_info` returns `-ENOMEM` when the allocation fails. | None. |
+| H26 | tests: `index_gather` frees `indices` and `gathered`, `sub_alloc` frees `first_half_pes` before exit. | None (test programs only). |
 
 ### Not classed as findings, left unchanged
 
