@@ -39,7 +39,7 @@ int main(void)
 	if(!me){
 		printf("Address Mappig on all nodes:\n");
 		for(i=0; i<np; i++)
-			printf("\t Node %u: %d\n", i, rofi_get_remote_addr((void*) addr1, i));
+			printf("\t Node %u: %p\n", i, rofi_get_remote_addr((void*) addr1, i)); // ROFI-H22: an address, was %d
 	}
 
 	ret = rofi_alloc(2 * SIZE, 0x0, (void**) &addr2);

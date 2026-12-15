@@ -40,9 +40,9 @@ authored_files() {
     (
         cd "$SRC"
         find src tests -type f \( -name '*.c' -o -name '*.h' -o -name 'Makefile.am' \)
-        printf '%s\n' configure.ac Makefile.am README.md docs/Makefile.am \
+        printf '%s\n' configure.ac Makefile.am README.md ROFI.md docs/Makefile.am \
             docs/Doxyfile.in uthash/LICENSE uthash/src/uthash.h
-    ) | grep -vE '^src/(context\.c|include/ft_osd\.h|include/unix/)' | sort
+    ) | grep -vE '^src/context\.c$' | sort
 }
 
 # "<destination><TAB><source>" pairs. make dist replaced the uthash/include

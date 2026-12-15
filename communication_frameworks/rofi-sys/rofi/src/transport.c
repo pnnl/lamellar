@@ -50,6 +50,7 @@
 #include <rdma/fi_errno.h>
 #include <rdma/fi_rma.h>
 
+#define ROFI_TRANSPORT_NO_GLOBAL // ROFI-H4: see rofi_internal.h
 #include "rofi_debug.h"
 #include "rofi_internal.h"
 #include "transport.h"
@@ -65,16 +66,21 @@ static inline void atomic_max_u64(_Atomic uint64_t *p, uint64_t v) {
 }
 
 
+static int rofi_transport_dissemination_barrier(rofi_transport_t *rofi, uint64_t *barrier_id, uint64_t *barrier_buf, uint64_t *pes,
+                                                uint64_t me, uint64_t num_pes, uint64_t *seq_sent, uint64_t *seq_recvd);
+
 static void rofi_transport_close_coll_groups(rofi_transport_t *rofi) {
     struct rofi_coll_group *grp = rofi->coll_groups;
     rofi->coll_groups = NULL;
     while (grp != NULL) {
         struct rofi_coll_group *next = grp->next;
-        if (fi_close(&grp->mc->fid)) {
-            ROFI_TRANSPORT_ERR_MSG("fi_close", -1);
+        int ret = fi_close(&grp->mc->fid);
+        if (ret) {
+            ROFI_TRANSPORT_ERR_MSG("fi_close", ret); // ROFI-R16: report the real error, not -1
         }
-        if (fi_close(&grp->av_set->fid)) {
-            ROFI_TRANSPORT_ERR_MSG("fi_close", -1);
+        ret = fi_close(&grp->av_set->fid);
+        if (ret) {
+            ROFI_TRANSPORT_ERR_MSG("fi_close", ret); // ROFI-R16
         }
         free(grp->pes);
         free(grp);
@@ -82,82 +88,39 @@ static void rofi_transport_close_coll_groups(rofi_transport_t *rofi) {
     }
 }
 
+/* ROFI-R16: closes `*fidp` if it is set and clears it. fini used to close every fid unconditionally (fi_close on a NULL
+ * fid after a partial init), and on a close failure cleared the wrong field (send_cntr cleared put_cntr, recv_cntr
+ * cleared get_cntr) while leaving every successfully closed one dangling. */
+#define ROFI_TRANSPORT_CLOSE(fidp, name)                   \
+    do {                                                   \
+        if ((fidp) != NULL) {                              \
+            int close_ret = fi_close(&(fidp)->fid);        \
+            if (close_ret) {                               \
+                ROFI_TRANSPORT_ERR_MSG("fi_close " name, close_ret); \
+            }                                              \
+            (fidp) = NULL;                                 \
+        }                                                  \
+        DEBUG_MSG(name " closed");                         \
+    } while (0)
+
 int rofi_transport_fini(rofi_transport_t *rofi) {
     DEBUG_MSG("Fini");
 
     // the groups hold the endpoint's collective state, so they go first
     rofi_transport_close_coll_groups(rofi);
 
-    int ret = fi_close(&rofi->ep->fid);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fi_close", ret);
-        rofi->ep = NULL;
-    }
-    DEBUG_MSG("ep closed");
-
-    ret = fi_close(&rofi->cq->fid);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fl_close", ret);
-        rofi->cq = NULL;
-    }
-    DEBUG_MSG("cq closed");
-
-    ret = fi_close(&rofi->put_cntr->fid);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fi_close", ret);
-        rofi->put_cntr = NULL;
-    }
-    DEBUG_MSG("put_cntr closed");
-
-    ret = fi_close(&rofi->get_cntr->fid);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fi_close", ret);
-        rofi->get_cntr = NULL;
-    }
-    DEBUG_MSG("get_cntr closed");
-
-    ret = fi_close(&rofi->send_cntr->fid);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fi_close", ret);
-        rofi->put_cntr = NULL;
-    }
-    DEBUG_MSG("send_cntr closed");
-
-    ret = fi_close(&rofi->recv_cntr->fid);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fi_close", ret);
-        rofi->get_cntr = NULL;
-    }
-    DEBUG_MSG("recv_cntr closed");
-
-    ret = fi_close(&rofi->av->fid);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fi_close", ret);
-        rofi->av = NULL;
-    }
-    DEBUG_MSG("av closed");
-
-    ret = fi_close(&rofi->eq->fid);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fi_close", ret);
-        rofi->eq = NULL;
-    }
-    DEBUG_MSG("eq closed");
-
-    ret = fi_close(&rofi->domain->fid);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fi_close", ret);
-        rofi->domain = NULL;
-    }
-    DEBUG_MSG("domain closed");
-
-    ret = fi_close(&rofi->fabric->fid);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fi_close", ret);
-        rofi->fabric = NULL;
-    }
-    DEBUG_MSG("fabric closed");
-    fi_freeinfo(rofi->info);
+    ROFI_TRANSPORT_CLOSE(rofi->ep, "ep");
+    ROFI_TRANSPORT_CLOSE(rofi->cq, "cq");
+    ROFI_TRANSPORT_CLOSE(rofi->put_cntr, "put_cntr");
+    ROFI_TRANSPORT_CLOSE(rofi->get_cntr, "get_cntr");
+    ROFI_TRANSPORT_CLOSE(rofi->send_cntr, "send_cntr");
+    ROFI_TRANSPORT_CLOSE(rofi->recv_cntr, "recv_cntr");
+    ROFI_TRANSPORT_CLOSE(rofi->av, "av");
+    ROFI_TRANSPORT_CLOSE(rofi->eq, "eq");
+    ROFI_TRANSPORT_CLOSE(rofi->domain, "domain");
+    ROFI_TRANSPORT_CLOSE(rofi->fabric, "fabric");
+    fi_freeinfo(rofi->info); // fi_freeinfo(NULL) is a no-op
+    rofi->info = NULL;       // ROFI-R16: do not leave it dangling (rofi_has_atomics_internal tests it)
     DEBUG_MSG("info freed");
     return 0;
 }
@@ -166,6 +129,9 @@ void rofi_transport_select_provider(struct fi_info *prov, rofi_transport_t *rofi
     DEBUG_MSG("Selecting Provider: %p %p", prov_names, domain_names);
     struct fi_info *prov_cur = prov;
     struct fi_info *prov_found = NULL;
+    if (prov == NULL) { // ROFI-R8: fi_getinfo failed; fi_dupinfo(NULL) and prov_cur->fabric_attr below would crash
+        return;
+    }
     if (prov_names == NULL && domain_names == NULL) {
         rofi->info = fi_dupinfo(prov_cur);
         WARN_MSG("No matches for the specified provider and/or domain: NULL NULL");
@@ -222,8 +188,8 @@ void rofi_transport_select_provider(struct fi_info *prov, rofi_transport_t *rofi
 }
 
 int rofi_transport_init(struct fi_info *hints, rofi_transport_t *rofi, rofi_names_t *prov_names, rofi_names_t *domain_names) {
-    int ofi_version_major = 0;
-    int ofi_version_minor = 0;
+    unsigned int ofi_version_major = 0; // ROFI-H5: FI_VERSION takes unsigned parts
+    unsigned int ofi_version_minor = 0;
 
     // The libfabric version should be set during configure time and exported to 
     // the compiler via __OFI_VERSION__. To allow for preprocessor boolean 
@@ -236,16 +202,21 @@ int rofi_transport_init(struct fi_info *hints, rofi_transport_t *rofi, rofi_name
 #else
     ofi_version_major = __OFI_VERSION__ / 100;
     ofi_version_minor = __OFI_VERSION__ - (ofi_version_major * 100);
-    DEBUG_MSG("ROFI compiled for use with libfabric %d.%d\n", ofi_version_major, ofi_version_minor);
+    DEBUG_MSG("ROFI compiled for use with libfabric %u.%u\n", ofi_version_major, ofi_version_minor);
     
 #endif
 
     DEBUG_MSG("fi_getinfo");
-    struct fi_info *prov = fi_allocinfo();
+    // ROFI-R8: no fi_allocinfo() here; fi_getinfo overwrote (leaked) it, and sets it to NULL on failure
+    struct fi_info *prov = NULL;
     //int ret = fi_getinfo(ROFI_FI_VERSION, NULL, NULL, 0, hints, &prov);
     int ret = fi_getinfo(FI_VERSION(ofi_version_major, ofi_version_minor), NULL, NULL, 0, hints, &prov);
-    if (ret) {
-        ROFI_TRANSPORT_ERR_MSG("fi_getinfo", ret);
+    if (ret || prov == NULL) {
+        // ROFI-R8: this used to carry on into rofi_transport_select_provider with a NULL list and crash
+        ROFI_TRANSPORT_ERR_MSG("fi_getinfo", ret ? ret : -FI_ENODATA);
+        ERR_MSG("Error initializing ROFI. No provider matches the requested capabilities. Aborting.");
+        fi_freeinfo(prov);
+        return ret ? ret : -FI_ENODATA;
     }    
 
 #ifdef _DEBUG
@@ -283,6 +254,11 @@ int rofi_transport_init(struct fi_info *hints, rofi_transport_t *rofi, rofi_name
     }
     fi_freeinfo(prov);
 
+    if (rofi->info == NULL) { // ROFI-R8: checked before the debug message below dereferences rofi->info
+        ERR_MSG("Error initializing ROFI. No matching provider found. Aborting.");
+        return -1;
+    }
+
     DEBUG_MSG("Selected Provider: %s  Version: (%u.%u) Fabric: %s Domain: %s max_inject: %zu, max_msg: %zu, stx: %s, MR_RMA_EVENT: %s, msg: %s, rma: %s, read: %s, write: %s, remote_read: %s, remote_write: %s, rma_event: %s, atomic: %s, collective: %s",
               rofi->info->fabric_attr->prov_name,
               FI_MAJOR(rofi->info->fabric_attr->prov_version),
@@ -303,23 +279,14 @@ int rofi_transport_init(struct fi_info *hints, rofi_transport_t *rofi, rofi_name
               rofi->info->caps & FI_ATOMIC ? "yes" : "no",
               rofi->info->caps & FI_COLLECTIVE ? "yes" : "no");
 
-    if (rofi->info == NULL) {
-        ERR_MSG("Error initializing ROFI. No matching provider found. Aborting.");
-        return -1;
-    }
-
     DEBUG_MSG("rofi->info: %p, provider: %s, caps: 0x%lx\n",
        rofi->info, rofi->info->fabric_attr->prov_name, rofi->info->caps);
 
     DEBUG_MSG("Selected provider: %s\n", rofi->info->fabric_attr->prov_name);
     DEBUG_MSG("Selected caps: 0x%lx\n", rofi->info->caps);
 
-    if(rofi->info->caps & FI_ATOMIC) {
-        DEBUG_MSG("Selected atomic: yes");
-    }
-    else {
-        DEBUG_MSG("Selected atomic: no");
-    } 
+    // ROFI-H14: one message instead of an if/else whose branches were identical (both empty) without _DEBUG
+    DEBUG_MSG("Selected atomic: %s", (rofi->info->caps & FI_ATOMIC) ? "yes" : "no");
 
 #ifdef __OFI_PROV_CXI__
     // The CXI tests in libfabric 2.1 follow up the selection of the 
@@ -366,7 +333,7 @@ int rofi_transport_init(struct fi_info *hints, rofi_transport_t *rofi, rofi_name
     }
 
     char epname[512];
-    size_t len = 64;
+    size_t len = sizeof(epname); // ROFI-H10: was 64, so names over 64 bytes failed with -FI_ETOOSMALL despite the 512-byte buffer
     ret = fi_getname(&rofi->ep->fid, &epname, &len);
     if (ret) {
         ROFI_TRANSPORT_ERR_MSG("fi_getname", ret);
@@ -375,10 +342,22 @@ int rofi_transport_init(struct fi_info *hints, rofi_transport_t *rofi, rofi_name
     char buf[256];
     size_t buflen = 256;
     DEBUG_MSG("epname: %s", fi_av_straddr(rofi->av, epname, buf, &buflen));
-    rt_put("epname_len", &len, sizeof(size_t));
-    rt_put("epname", epname, len);
-    rofi->desc.addrlen = len;
-    rt_exchange();
+    /* ROFI-R15: the PMI put/exchange results were ignored, so a failure showed up later as a confusing rt_get failure on
+     * the peers (and init carried on). */
+    ret = rt_put("epname_len", &len, sizeof(size_t));
+    if (ret == 0) {
+        ret = rt_put("epname", epname, len);
+    }
+    if (ret) {
+        ERR_MSG("Error publishing the endpoint address to PMI (%d)", ret);
+        return -1;
+    }
+    rofi->desc.addrlen = (int)len; // ROFI-H5: len <= sizeof(epname)
+    ret = rt_exchange();
+    if (ret) {
+        ERR_MSG("Error exchanging endpoint addresses through PMI (%d)", ret);
+        return -1;
+    }
 
     ret = rofi_transport_init_av(rofi);
     if (ret) {
@@ -574,17 +553,23 @@ int rofi_transport_init_endpoint_resources(rofi_transport_t *rofi) {
 }
 
 int rofi_transport_init_av(rofi_transport_t *rofi) {
-    char *all_addrs = (char *)malloc(rofi->desc.nodes * rofi->desc.addrlen);
-    assert(all_addrs);
+    size_t addrlen = (size_t)rofi->desc.addrlen; // ROFI-H5
+    char *all_addrs = (char *)malloc(rofi->desc.nodes * addrlen);
+    if (all_addrs == NULL) { // ROFI-H21: was assert(all_addrs)
+        ERR_MSG("Error allocating memory for %u endpoint addresses", rofi->desc.nodes);
+        return -ENOMEM;
+    }
 
-    for (int i = 0; i < rofi->desc.nodes; i++) {
-        char *addr_ptr = all_addrs + i * rofi->desc.addrlen;
+    for (unsigned int i = 0; i < rofi->desc.nodes; i++) { // ROFI-H5
+        char *addr_ptr = all_addrs + i * addrlen;
         char buf[256];
         size_t buflen = 256;
-        int ret = rt_get(i, "epname", addr_ptr, rofi->desc.addrlen);
-        DEBUG_MSG("Got EP address name from %i (%s).", i, fi_av_straddr(rofi->av, addr_ptr, buf, &buflen));
+        int ret = rt_get((int)i, "epname", addr_ptr, addrlen);
+        DEBUG_MSG("Got EP address name from %u (%s).", i, fi_av_straddr(rofi->av, addr_ptr, buf, &buflen));
         if (ret) {
-            ERR_MSG("Error getting EP address name from %i (%d).", i, ret);
+            /* ROFI-H10: every PE's name is read with this PE's length, so a peer with a different address length fails
+             * here (the decode checks the length) */
+            ERR_MSG("Error getting EP address name from %u (%d); endpoint address lengths may differ between PEs.", i, ret);
             free(all_addrs);
             return ret;
         }
@@ -597,10 +582,10 @@ int rofi_transport_init_av(rofi_transport_t *rofi) {
         free(all_addrs);
         return ret;
     }
-    else if (ret != rofi->desc.nodes) {
+    else if ((unsigned int)ret != rofi->desc.nodes) { // ROFI-H5: ret >= 0 here
         ERR_MSG("fi_av_insert: number of addresses inserted = %d;"
-                " number of addresses given = %d\n",
-                ret, rofi->desc.nodes);
+                " number of addresses given = %u\n",
+                ret, rofi->desc.nodes); // ROFI-H1: format matches the argument type
         free(all_addrs);
         return ret;
     }
@@ -621,6 +606,22 @@ static int rofi_transport_coll_complete(rofi_transport_t *rofi, void *context, i
     return 0;
 }
 
+/* ROFI-R4: one place that prints a CQ error entry. `err` is a positive errno-style code and is described with
+ * fi_strerror(); fi_cq_strerror() takes the provider's `prov_errno`. The old copies passed `err` to fi_cq_strerror too. */
+static void rofi_transport_print_cq_err(rofi_transport_t *rofi, const struct fi_cq_err_entry *ebuf) {
+    const char *prov_msg = fi_cq_strerror(rofi->cq, ebuf->prov_errno, ebuf->err_data, NULL, 0);
+#if __OFI_VERSION__ >= 120
+    ERR_MSG("CQ error entry: context: %p flags 0x%" PRIx64 " len: %zu buf: %p data: %" PRIu64 " tag %" PRIu64 " olen %zu err %d (%s) prov_err %d (%s) err_data %p err_data_size %zu src_addr %" PRIu64,
+            ebuf->op_context, (uint64_t)ebuf->flags, ebuf->len, ebuf->buf, (uint64_t)ebuf->data, (uint64_t)ebuf->tag, ebuf->olen,
+            ebuf->err, fi_strerror(ebuf->err), ebuf->prov_errno, prov_msg ? prov_msg : "", ebuf->err_data, ebuf->err_data_size,
+            (uint64_t)ebuf->src_addr);
+#else
+    ERR_MSG("CQ error entry: context: %p flags 0x%" PRIx64 " len: %zu buf: %p data: %" PRIu64 " tag %" PRIu64 " olen %zu err %d (%s) prov_err %d (%s) err_data %p err_data_size %zu",
+            ebuf->op_context, (uint64_t)ebuf->flags, ebuf->len, ebuf->buf, (uint64_t)ebuf->data, (uint64_t)ebuf->tag, ebuf->olen,
+            ebuf->err, fi_strerror(ebuf->err), ebuf->prov_errno, prov_msg ? prov_msg : "", ebuf->err_data, ebuf->err_data_size);
+#endif
+}
+
 // only need this if we use MANUAL_PROGRESS
 // because we are using FI_SELECTIVE_COMPLETION
 // successfull completions should increment the respective cntrs
@@ -628,7 +629,7 @@ static int rofi_transport_coll_complete(rofi_transport_t *rofi, void *context, i
 // only handle error events now
 int rofi_transport_progress(rofi_transport_t *rofi) {
     struct fi_cq_entry buf = {0};
-    int ret = fi_cq_read(rofi->cq, &buf, 1);
+    int ret = (int)fi_cq_read(rofi->cq, &buf, 1); // ROFI-H5: ssize_t, an errno or a count
     int err =ret;
     if (ret == 1) {
         // the only completions that reach the cq are those of collectives (everything else is selective), see rofi_collective_post
@@ -638,90 +639,31 @@ int rofi_transport_progress(rofi_transport_t *rofi) {
     }
     else if (ret < 0 && ret != -FI_EAGAIN) {
         ROFI_TRANSPORT_ERR_MSG("rofi_transport_progress", ret);
-        do {
+        /* ROFI-R12: drain every pending error entry. The loop used to declare its own `ret`, so the `while` tested the outer
+         * (negative) one and the loop ran once; errors piled up and each later call reported an older one. */
+        if (ret == -FI_EAVAIL) {
+            err = 0;
+        }
+        for (;;) {
             struct fi_cq_err_entry ebuf = {0};
-            int ret = fi_cq_readerr(rofi->cq, (void *)&ebuf, 0);
+            ret = (int)fi_cq_readerr(rofi->cq, (void *)&ebuf, 0); // ROFI-H5: ssize_t, an errno or a count
             if (ret > 0 && rofi_transport_coll_complete(rofi, ebuf.op_context, ebuf.err ? ebuf.err : EIO)) {
                 // a failed collective: reported to the caller of rofi_collective_progress, not to whoever happened to make progress
-                err = 0;
+                continue;
             }
             else if (ret > 0) {
-                const char *errmsg = fi_cq_strerror(rofi->cq, ebuf.prov_errno, ebuf.err_data, NULL, 0);
-                const char *errmsg1 = fi_cq_strerror(rofi->cq, ebuf.err, ebuf.err_data, NULL, 0);
-#if __OFI_VERSION__ >= 120
-                ERR_MSG("ret: %d context: %p flags %llu len: %d buf: %p data: %llu tag %llu olen %llu err %d prov_err %d err_data %p err_data_size %llu src_addr %d %s %s", ret,
-                            ebuf.op_context,ebuf.flags,ebuf.len,ebuf.buf,ebuf.data, ebuf.tag,ebuf.olen,ebuf.err,ebuf.prov_errno,ebuf.err_data,ebuf.err_data_size,ebuf.src_addr,errmsg, errmsg1);
-#else
-                ERR_MSG("ret: %d context: %p flags %llu len: %d buf: %p data: %llu tag %llu olen %llu err %d prov_err %d err_data %p err_data_size %llu %s %s", ret,
-                            ebuf.op_context,ebuf.flags,ebuf.len,ebuf.buf,ebuf.data, ebuf.tag,ebuf.olen,ebuf.err,ebuf.prov_errno,ebuf.err_data,ebuf.err_data_size,errmsg, errmsg1);
-#endif
-                err = ebuf.err;
+                rofi_transport_print_cq_err(rofi, &ebuf);
+                err = ebuf.err ? ebuf.err : EIO;
             }
-            else if (ret < 0) {
+            else if (ret < 0 && ret != -FI_EAGAIN) {
                 ROFI_TRANSPORT_ERR_MSG("fi_cq_readerr", ret);
                 return ret;
             }
-        } while (ret == 1);
+            else {
+                break; // ROFI-R12: no more error entries (-FI_EAGAIN)
+            }
+        }
         return (err);
-    }
-    return 0;
-}
-
-// checks the rma return status, and aborts if not -FI_EAGAIN
-// note this does not try to make progress
-int rofi_transport_locked_ctx_check_err(rofi_transport_t *rofi, int err, struct fid_cntr *cntr) {
-    int err_cnt = fi_cntr_readerr(cntr);
-
-    if (err_cnt > rofi->error_cnt){
-        DEBUG_MSG(" found  %lu  errors cnts... ", err_cnt);
-        rofi->error_cnt = err_cnt;
-        if (err == -FI_EAGAIN) {
-            for (int j=0;j<err_cnt;j++){
-                struct fi_cq_err_entry ebuf = {0};
-                int ret = fi_cq_readerr(rofi->cq, (void *)&ebuf, 0);
-                const char *errmsg = fi_cq_strerror(rofi->cq, ebuf.prov_errno, ebuf.err_data, NULL, 0);
-                const char *errmsg1 = fi_cq_strerror(rofi->cq, ebuf.err, ebuf.err_data, NULL, 0);
-// the src_addr field was added sometime around libfabric 1.20
-#if __OFI_VERSION__ >= 120
-                ERR_MSG("ret: %d context: %p flags %llu len: %d buf: %p data: %llu tag %llu olen %llu err %d prov_err %d err_data %p err_data_size %llu src_addr %d %s %s", ret,
-                            ebuf.op_context,ebuf.flags,ebuf.len,ebuf.buf,ebuf.data, ebuf.tag,ebuf.olen,ebuf.err,ebuf.prov_errno,ebuf.err_data,ebuf.err_data_size,ebuf.src_addr,errmsg, errmsg1);
-#else
-                ERR_MSG("ret: %d context: %p flags %llu len: %d buf: %p data: %llu tag %llu olen %llu err %d prov_err %d err_data %p err_data_size %llu %s %s", ret,
-                            ebuf.op_context,ebuf.flags,ebuf.len,ebuf.buf,ebuf.data, ebuf.tag,ebuf.olen,ebuf.err,ebuf.prov_errno,ebuf.err_data,ebuf.err_data_size,errmsg, errmsg1);
-#endif
-
-                // struct fi_cq_err_entry ebuf = {0};
-                // int ret = fi_cq_readerr(rofi->cq, (void *)&ebuf, 0);
-                // if (ret > 0 && ebuf.err == -FI_EACCES) {
-                //     const char *errmsg = fi_cq_strerror(rofi->cq, ebuf.prov_errno, ebuf.err_data, NULL, 0);
-                //     const char *errmsg1 = fi_cq_strerror(rofi->cq, ebuf.err, ebuf.err_data, NULL, 0);
-                //     ERR_MSG("Error: %s %s %d %d \n", errmsg, ebuf.prov_errno, ebuf.err);
-                    
-                //     return ret;
-                // }
-                // else if (ret < 0 && ret != -FI_EAGAIN) {
-                //     ROFI_TRANSPORT_ERR_MSG("fi_cq_readerr", ret);
-                //     return ret;
-                // }
-            }
-            return err;
-        }
-        else if (err) {
-            for (int j=0;j<err_cnt;j++){
-                struct fi_cq_err_entry ebuf = {0};
-                int ret = fi_cq_readerr(rofi->cq, (void *)&ebuf, 0);
-                const char *errmsg = fi_cq_strerror(rofi->cq, ebuf.prov_errno, ebuf.err_data, NULL, 0);
-                const char *errmsg1 = fi_cq_strerror(rofi->cq, ebuf.err, ebuf.err_data, NULL, 0);
-#if __OFI_VERSION__ >= 120
-                ERR_MSG("ret: %d context: %p flags %llu len: %d buf: %p data: %llu tag %llu olen %llu err %d prov_err %d err_data %p err_data_size %llu src_addr %d %s %s", ret,
-                            ebuf.op_context,ebuf.flags,ebuf.len,ebuf.buf,ebuf.data, ebuf.tag,ebuf.olen,ebuf.err,ebuf.prov_errno,ebuf.err_data,ebuf.err_data_size,ebuf.src_addr,errmsg,errmsg1);
-#else
-                ERR_MSG("ret: %d context: %p flags %llu len: %d buf: %p data: %llu tag %llu olen %llu err %d prov_err %d err_data %p err_data_size %llu %s %s", ret,
-                            ebuf.op_context,ebuf.flags,ebuf.len,ebuf.buf,ebuf.data, ebuf.tag,ebuf.olen,ebuf.err,ebuf.prov_errno,ebuf.err_data,ebuf.err_data_size,errmsg, errmsg1);
-#endif
-            }
-            return err;
-        }
     }
     return 0;
 }
@@ -733,15 +675,16 @@ int rofi_transport_ctx_check_err(rofi_transport_t *rofi, int err) {
     if (err == -FI_EAGAIN || err == -FI_EAVAIL) {
         struct fi_cq_err_entry ebuf = {0};
         pthread_mutex_lock(&rofi->lock);
-        int ret = fi_cq_readerr(rofi->cq, (void *)&ebuf, 0);
-        pthread_mutex_unlock(&rofi->lock);
-        if (ret > 0 && ebuf.err == -FI_EACCES) {
-            const char *errmsg = fi_cq_strerror(rofi->cq, ebuf.prov_errno, ebuf.err_data, NULL, 0);
-            ERR_MSG("Error: %s %d %d \n", errmsg, ebuf.prov_errno, ebuf.err);
-            
-            return ret;
+        int ret = (int)fi_cq_readerr(rofi->cq, (void *)&ebuf, 0); // ROFI-H5: ssize_t, an errno or a count
+        /* ROFI-R4: `ebuf.err` is a positive errno-style code, so the old `ebuf.err == -FI_EACCES` test never matched and
+         * every entry read here was dropped unreported. Report any entry and return it as a negative error. */
+        if (ret > 0) {
+            rofi_transport_print_cq_err(rofi, &ebuf);
+            pthread_mutex_unlock(&rofi->lock);
+            return -(ebuf.err ? ebuf.err : FI_EIO);
         }
-        else if (ret < 0 && ret != -FI_EAGAIN) {
+        pthread_mutex_unlock(&rofi->lock);
+        if (ret < 0 && ret != -FI_EAGAIN) {
             ROFI_TRANSPORT_ERR_MSG("fi_cq_readerr", ret);
             return ret;
         }
@@ -758,19 +701,9 @@ int rofi_transport_ctx_check_err(rofi_transport_t *rofi, int err) {
 // otherwise tries to make progress
 int rofi_transport_check_rma_err(rofi_transport_t *rofi, int err) {
     if (err == -FI_EAGAIN) {
-        struct fi_cq_err_entry ebuf = {0};
-        int ret = fi_cq_readerr(rofi->cq, (void *)&ebuf, 0);
-        if (ret > 0 && ebuf.err == -FI_EACCES) {
-            const char *errmsg = fi_cq_strerror(rofi->cq, ebuf.prov_errno, ebuf.err_data, NULL, 0);
-            ERR_MSG("Error: %s %d %d \n", errmsg, ebuf.prov_errno, ebuf.err);
-            
-            return ret;
-        }
-        else if (ret < 0 && ret != -FI_EAGAIN) {
-            ROFI_TRANSPORT_ERR_MSG("fi_cq_readerr", ret);
-            return ret;
-        }
-        ret = rofi_transport_progress(rofi);
+        /* ROFI-R4: no fi_cq_readerr here any more. It consumed one pending error entry and, because `ebuf.err` (positive)
+         * was compared with -FI_EACCES, dropped it unreported. Progress now reads, prints and returns every entry. */
+        int ret = rofi_transport_progress(rofi);
         if (ret) {
             return ret;
         }
@@ -782,80 +715,72 @@ int rofi_transport_check_rma_err(rofi_transport_t *rofi, int err) {
     return 0;
 }
 
-int rofi_transport_locked_wait_on_cntr(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) {
-     uint64_t prev_expected_cnt = atomic_load_explicit(pending_cntr, memory_order_relaxed);
-    uint64_t old_cnt = fi_cntr_read(cntr);
-    uint64_t expected_cnt = atomic_load_explicit(pending_cntr, memory_order_relaxed);
-    uint64_t err_cnt = fi_cntr_readerr(cntr);
-    uint64_t cur_cnt = old_cnt;
+/* ROFI-R3: how long one fi_cntr_wait may block before the waiter re-reads the counts and drains the CQ. */
+#define ROFI_CNTR_WAIT_MS 10
 
-    DEBUG_MSG("Before Waiting for  %lu  cnts... cur_cnt: %lu err_cnt: %lu expected_cnt: %lu prev_expected_cnt: %lu", expected_cnt, cur_cnt, err_cnt, expected_cnt, prev_expected_cnt);
+/* ROFI-R3: the error count of `cntr` that the last wait on it has already reported. */
+static uint64_t *rofi_transport_cntr_err_seen(rofi_transport_t *rofi, struct fid_cntr *cntr) {
+    if (cntr == rofi->put_cntr) {
+        return &rofi->put_err_seen;
+    }
+    if (cntr == rofi->get_cntr) {
+        return &rofi->get_err_seen;
+    }
+    if (cntr == rofi->send_cntr) {
+        return &rofi->send_err_seen;
+    }
+    return &rofi->recv_err_seen;
+}
 
-    
-    while (cur_cnt < expected_cnt || prev_expected_cnt < expected_cnt || cur_cnt != old_cnt) {
-        DEBUG_MSG("Waiting for  %lu  cnts... cur_cnt: %lu err_cnt: %lu expected_cnt: %lu prev_expected_cnt: %lu", expected_cnt, cur_cnt, err_cnt, expected_cnt, prev_expected_cnt);
+/* ROFI-R3: waits, with rofi->lock held, until every operation counted in `pending_cntr` when the wait starts has
+ * completed, successfully or in error, and returns -FI_EIO if `cntr`'s error count has grown since the last wait on it
+ * reported errors (0 otherwise).
+ * The old loop waited for the *success* count to reach the number of posted operations, so once any operation failed it
+ * never finished: fi_cntr_wait(..., -1) blocked for good (the util counter returns -FI_EAVAIL only when the error count
+ * moves during the call), the error count was read once and never used, and a shadowing `ret` discarded the results.
+ * Failed operations now count as completed, the wait is bounded so the counts are re-read, and errors are returned.
+ * This replaces rofi_transport_locked_ctx_check_err, whose only callers were the two old wait loops. */
+static int rofi_transport_cntr_wait_locked(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) {
+    uint64_t *err_seen = rofi_transport_cntr_err_seen(rofi, cntr);
+    uint64_t target = atomic_load_explicit(pending_cntr, memory_order_relaxed);
+    uint64_t errs;
 
-        prev_expected_cnt = expected_cnt;
-        old_cnt = cur_cnt;
-        int ret = rofi_transport_progress(rofi);
-        ret = fi_cntr_wait(cntr, prev_expected_cnt, -1);
-        
-        
-        if (ret != -FI_ETIMEDOUT){
-            int ret = rofi_transport_progress(rofi);
-            if (ret) {
-                DEBUG_MSG("rofi_transport_progress error!!!");
-                return ret;
-            }
-            ret = rofi_transport_locked_ctx_check_err(rofi, ret, cntr);
-            DEBUG_MSG("Checking expected_cnt: %lu prev_expected_cnt: %lu old_cnt: %lu cur_cnt: %lu expected_cnt: %lu err_cnt: %lu ",expected_cnt, prev_expected_cnt, old_cnt, cur_cnt, expected_cnt, rofi->error_cnt);
+    DEBUG_MSG("Waiting on cntr %p for %" PRIu64 " completions", (void *)cntr, target);
+    for (;;) {
+        uint64_t succ = fi_cntr_read(cntr);
+        errs = fi_cntr_readerr(cntr);
+        if (succ + errs >= target) {
+            break;
         }
-        cur_cnt = fi_cntr_read(cntr);
-        expected_cnt = atomic_load_explicit(pending_cntr, memory_order_relaxed); // this could be updated by another thread
-    } 
-    assert(prev_expected_cnt <= expected_cnt);
+        // the threshold counts successes only; operations that failed are made up for by the error count
+        int ret = fi_cntr_wait(cntr, target - errs, ROFI_CNTR_WAIT_MS);
+        if (ret && ret != -FI_ETIMEDOUT && ret != -FI_EAVAIL && ret != -FI_EAGAIN) {
+            DEBUG_MSG("fi_cntr_wait: %d, polling instead", ret);
+        }
+        // completes collectives and prints the CQ error entries of failed operations; the counts above decide the result
+        (void)rofi_transport_progress(rofi);
+    }
+
+    if (errs > *err_seen) {
+        ERR_MSG("%" PRIu64 " operation(s) completed in error since the last wait on this counter", errs - *err_seen);
+        *err_seen = errs;
+        return -FI_EIO;
+    }
     return 0;
 }
 
+int rofi_transport_locked_wait_on_cntr(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) {
+    return rofi_transport_cntr_wait_locked(rofi, pending_cntr, cntr); // ROFI-R3
+}
+
 int rofi_transport_wait_on_cntr(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) {
-    uint64_t prev_expected_cnt = atomic_load_explicit(pending_cntr, memory_order_relaxed);
+    /* ROFI-R3: the lock is still held for the whole wait, as before (dropping it between bounded waits is a concurrency
+     * change left to the maintainers); the wait itself now ends when an operation fails. */
     pthread_mutex_lock(&rofi->lock);
-    uint64_t old_cnt = fi_cntr_read(cntr);
-    uint64_t expected_cnt = atomic_load_explicit(pending_cntr, memory_order_relaxed);
-    uint64_t err_cnt = fi_cntr_readerr(cntr);
-    // pthread_mutex_unlock(&rofi->lock);
-    uint64_t cur_cnt = old_cnt;
-
-    DEBUG_MSG("Before Waiting on cntr_addr: [%p, %p] for  %lu  cnts... cur_cnt: %lu err_cnt: %lu expected_cnt: %lu prev_expected_cnt: %lu", cntr, pending_cntr, expected_cnt, cur_cnt, err_cnt, expected_cnt, prev_expected_cnt);
-
-    
-    while (cur_cnt < expected_cnt || prev_expected_cnt < expected_cnt || cur_cnt != old_cnt) {
-        DEBUG_MSG("Waiting for  %lu  cnts... cur_cnt: %lu err_cnt: %lu expected_cnt: %lu prev_expected_cnt: %lu", expected_cnt, cur_cnt, err_cnt, expected_cnt, prev_expected_cnt);
-
-        prev_expected_cnt = expected_cnt;
-        old_cnt = cur_cnt;
-        // pthread_mutex_lock(&rofi->lock);
-        int ret = rofi_transport_progress(rofi);
-        ret = fi_cntr_wait(cntr, prev_expected_cnt, -1);
-        
-        
-        if (ret != -FI_ETIMEDOUT){
-            int ret = rofi_transport_progress(rofi);
-            if (ret) {
-                DEBUG_MSG("rofi_transport_progress error!!!");
-                pthread_mutex_unlock(&rofi->lock);
-                return ret;
-            }
-            ret = rofi_transport_locked_ctx_check_err(rofi, ret, cntr);
-            DEBUG_MSG("Checking expected_cnt: %lu prev_expected_cnt: %lu old_cnt: %lu cur_cnt: %lu expected_cnt: %lu err_cnt: %lu ",expected_cnt, prev_expected_cnt, old_cnt, cur_cnt, expected_cnt, rofi->error_cnt);
-        }
-        cur_cnt = fi_cntr_read(cntr);
-        // pthread_mutex_unlock(&rofi->lock);
-        expected_cnt = atomic_load_explicit(pending_cntr, memory_order_relaxed); // this could be updated by another thread
-    } 
+    // ROFI-R10: rofi_finit may have closed the transport (under this lock) since the caller read `cntr`
+    int ret = rofi->cq != NULL ? rofi_transport_cntr_wait_locked(rofi, pending_cntr, cntr) : 0;
     pthread_mutex_unlock(&rofi->lock);
-    assert(prev_expected_cnt <= expected_cnt);
-    return 0;
+    return ret;
 }
 
 // Collective joins complete through the endpoint's single event queue, and two joins can be in flight at once (the
@@ -890,7 +815,7 @@ int rofi_transport_wait_on_event(rofi_transport_t *rofi, uint32_t event, void *c
         if (event == FI_JOIN_COMPLETE && context && rofi_transport_take_join(rofi, context)) {
             return 0;
         }
-        int ret = fi_eq_read(rofi->eq, &ev, &entry, sizeof(entry), 0);
+        int ret = (int)fi_eq_read(rofi->eq, &ev, &entry, sizeof(entry), 0); // ROFI-H5: ssize_t, an errno or a count
         if (ret >= 0) { // we got an event
             if (ev == event) {
                 if (!context || (context == entry.context)) {
@@ -916,22 +841,33 @@ int rofi_transport_wait_on_event(rofi_transport_t *rofi, uint32_t event, void *c
 }
 
 int rofi_transport_wait_on_context_comp(rofi_transport_t *rofi, void *context) {
-    struct fi_cq_entry buf = {0};
-    struct fi_cq_err_entry err_entry = {0};
-
     DEBUG_MSG("Waiting on context comp %p", context);
 
     while (true) {
-        int ret = fi_cq_read(rofi->cq, &buf, 1);
+        struct fi_cq_entry buf = {0}; // ROFI-L5: cleared before every read; a stale op_context used to be handled again
+        int ret = (int)fi_cq_read(rofi->cq, &buf, 1); // ROFI-H5: ssize_t, an errno or a count
         if (ret < 0 && ret != -FI_EAGAIN) {
             if (ret == -FI_EAVAIL) {
-                ret = fi_cq_readerr(rofi->cq, &err_entry, 0);
-                if (ret > 0 && err_entry.err == -FI_EACCES) {
-                    const char *errmsg = fi_cq_strerror(rofi->cq, err_entry.prov_errno, err_entry.err_data, NULL, 0);
-                    ERR_MSG("Error: %s %d %d\n", errmsg, err_entry.prov_errno, err_entry.err);
-                    
+                struct fi_cq_err_entry err_entry = {0};
+                ret = (int)fi_cq_readerr(rofi->cq, &err_entry, 0); // ROFI-H5: ssize_t, an errno or a count
+                /* ROFI-R4 / ROFI-L5: `err_entry.err` is positive, so the old `== -FI_EACCES` test never matched: the entry was
+                 * dropped and, when it was this wait's own operation, the wait spun forever. Now our own failure is returned,
+                 * a failed rofi_collective_post is handed to its request, and any other entry is printed. */
+                if (ret > 0) {
+                    int err = err_entry.err ? err_entry.err : FI_EIO;
+                    if (err_entry.op_context == context) {
+                        rofi_transport_print_cq_err(rofi, &err_entry);
+                        return -err;
+                    }
+                    if (!rofi_transport_coll_complete(rofi, err_entry.op_context, err)) {
+                        rofi_transport_print_cq_err(rofi, &err_entry);
+                    }
+                }
+                else if (ret < 0 && ret != -FI_EAGAIN) {
+                    ROFI_TRANSPORT_ERR_MSG("fi_cq_readerr", ret);
                     return ret;
                 }
+                continue;
             }
             else{
                 ROFI_TRANSPORT_ERR_MSG("fi_cq_read", ret);
@@ -954,19 +890,19 @@ int rofi_transport_put_inject(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov
     pthread_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_put_cntr, fi_cntr_read(rofi->put_cntr));
 
-    DEBUG_MSG("fi_inject_write %p %p %d %d %p 0x%lx pending_put_cntr=%lu", rofi->ep, src_addr, len, pe, rma_iov->addr, rma_iov->key, rofi->pending_put_cntr);
-    int ret = fi_inject_write(rofi->ep, src_addr, len, pe, rma_iov->addr, rma_iov->key);
+    DEBUG_MSG("fi_inject_write %p %p %zu %" PRIu64 " 0x%" PRIx64 " 0x%" PRIx64 " pending_put_cntr=%" PRIu64, (void *)rofi->ep, src_addr, len, (uint64_t)pe, (uint64_t)rma_iov->addr, (uint64_t)rma_iov->key, (uint64_t)rofi->pending_put_cntr); // ROFI-H1: format matches the argument type
+    int ret = (int)fi_inject_write(rofi->ep, src_addr, len, pe, rma_iov->addr, rma_iov->key); // ROFI-H5: ssize_t, an errno or a count
     while (ret) { // retry while FI_EAGAIN
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
             pthread_mutex_unlock(&rofi->lock);
             return ret;
         }
-        ret = fi_inject_write(rofi->ep, src_addr, len, pe, rma_iov->addr, rma_iov->key);
+        ret = (int)fi_inject_write(rofi->ep, src_addr, len, pe, rma_iov->addr, rma_iov->key); // ROFI-H5: ssize_t, an errno or a count
     }
     atomic_fetch_add_explicit(&rofi->pending_put_cntr, 1, memory_order_relaxed); // ensure visibility
     pthread_mutex_unlock(&rofi->lock);
-    DEBUG_MSG("fi_inject_write done %p %p %d %d %p 0x%lx pending_put_cntr=%lu", rofi->ep, src_addr, len, pe, rma_iov->addr, rma_iov->key, rofi->pending_put_cntr);
+    DEBUG_MSG("fi_inject_write done %p %p %zu %" PRIu64 " 0x%" PRIx64 " 0x%" PRIx64 " pending_put_cntr=%" PRIu64, (void *)rofi->ep, src_addr, len, (uint64_t)pe, (uint64_t)rma_iov->addr, (uint64_t)rma_iov->key, (uint64_t)rofi->pending_put_cntr); // ROFI-H1: format matches the argument type
     return 0;
 }
 
@@ -978,12 +914,12 @@ int rofi_transport_put_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
     pthread_mutex_lock(&rofi->lock);
     
     atomic_max_u64(&rofi->pending_put_cntr, fi_cntr_read(rofi->put_cntr));
-    DEBUG_MSG("fi_write %p %p %lu %d %p 0x%lx pending_put_cntr=%lu", rofi->ep, src_cur_addr, (unsigned long)len, pe, rma_iov->addr, rma_iov->key, rofi->pending_put_cntr);
+    DEBUG_MSG("fi_write %p %p %lu %" PRIu64 " 0x%" PRIx64 " 0x%" PRIx64 " pending_put_cntr=%" PRIu64, (void *)rofi->ep, (void *)src_cur_addr, (unsigned long)len, (uint64_t)pe, (uint64_t)rma_iov->addr, (uint64_t)rma_iov->key, (uint64_t)rofi->pending_put_cntr); // ROFI-H1: format matches the argument type
     while (src_cur_addr < src_end_addr) {
-        uint64_t cur_len = MIN(src_end_addr - src_cur_addr, rofi->desc.max_message_size);
+        uint64_t cur_len = MIN((uint64_t)(src_end_addr - src_cur_addr), rofi->desc.max_message_size); // ROFI-H5: end >= cur in the loop
         
 
-        int ret = fi_write(rofi->ep, src_cur_addr, cur_len, desc, pe, dst_cur_addr, rma_iov->key, context);
+        int ret = (int)fi_write(rofi->ep, src_cur_addr, cur_len, desc, pe, dst_cur_addr, rma_iov->key, context); // ROFI-H5
 
         while (ret) { // retry while FI_EAGAIN
             ret = rofi_transport_check_rma_err(rofi, ret);
@@ -991,14 +927,14 @@ int rofi_transport_put_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
                 pthread_mutex_unlock(&rofi->lock);
                 return ret;
             }
-            ret = fi_write(rofi->ep, src_cur_addr, cur_len, desc, pe, dst_cur_addr, rma_iov->key, context);
+            ret = (int)fi_write(rofi->ep, src_cur_addr, cur_len, desc, pe, dst_cur_addr, rma_iov->key, context); // ROFI-H5
         }
         atomic_fetch_add_explicit(&rofi->pending_put_cntr, 1, memory_order_relaxed);
         src_cur_addr += cur_len;
         dst_cur_addr += cur_len;
     }
     pthread_mutex_unlock(&rofi->lock);
-    DEBUG_MSG("fi_write %p %p %lu %d %p 0x%lx pending_put_cntr=%lu", rofi->ep, src_addr, (unsigned long)len, pe, rma_iov->addr, rma_iov->key, rofi->pending_put_cntr);
+    DEBUG_MSG("fi_write %p %p %lu %" PRIu64 " 0x%" PRIx64 " 0x%" PRIx64 " pending_put_cntr=%" PRIu64, (void *)rofi->ep, src_addr, (unsigned long)len, (uint64_t)pe, (uint64_t)rma_iov->addr, (uint64_t)rma_iov->key, (uint64_t)rofi->pending_put_cntr); // ROFI-H1: format matches the argument type
     return 0;
 }
 
@@ -1020,13 +956,14 @@ int rofi_transport_get_small(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
 
     pthread_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_get_cntr, fi_cntr_read(rofi->get_cntr));
-    int ret = fi_read(rofi->ep, dst_addr, len, desc, pe, rma_iov->addr, rma_iov->key, context);
+    int ret = (int)fi_read(rofi->ep, dst_addr, len, desc, pe, rma_iov->addr, rma_iov->key, context); // ROFI-H5
     while (ret) { // retry while FI_EAGAIN
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
+            pthread_mutex_unlock(&rofi->lock); // ROFI-R1: this error return used to leave rofi->lock held, deadlocking every later ROFI call on the PE
             return ret;
         }
-        ret = fi_read(rofi->ep, dst_addr, len, desc, pe, rma_iov->addr, rma_iov->key, context);
+        ret = (int)fi_read(rofi->ep, dst_addr, len, desc, pe, rma_iov->addr, rma_iov->key, context); // ROFI-H5
     }
     atomic_fetch_add_explicit(&rofi->pending_get_cntr, 1, memory_order_relaxed);
     pthread_mutex_unlock(&rofi->lock);
@@ -1041,14 +978,15 @@ int rofi_transport_get_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
     pthread_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_get_cntr, fi_cntr_read(rofi->get_cntr));
     while (dst_cur_addr < dst_end_addr) {
-        uint64_t cur_len = MIN(dst_end_addr - dst_cur_addr, rofi->desc.max_message_size);
-        int ret = fi_read(rofi->ep, dst_cur_addr, cur_len, desc, pe, src_cur_addr, rma_iov->key, context);
+        uint64_t cur_len = MIN((uint64_t)(dst_end_addr - dst_cur_addr), rofi->desc.max_message_size); // ROFI-H5
+        int ret = (int)fi_read(rofi->ep, dst_cur_addr, cur_len, desc, pe, src_cur_addr, rma_iov->key, context); // ROFI-H5
         while (ret) { // retry while FI_EAGAIN
             ret = rofi_transport_check_rma_err(rofi, ret);
             if (ret) {
+                pthread_mutex_unlock(&rofi->lock); // ROFI-R1: this error return used to leave rofi->lock held, deadlocking every later ROFI call on the PE
                 return ret;
             }
-            ret = fi_read(rofi->ep, dst_cur_addr, cur_len, desc, pe, src_cur_addr, rma_iov->key, context);
+            ret = (int)fi_read(rofi->ep, dst_cur_addr, cur_len, desc, pe, src_cur_addr, rma_iov->key, context); // ROFI-H5
             
         }
         atomic_fetch_add_explicit(&rofi->pending_get_cntr, 1, memory_order_relaxed);
@@ -1077,7 +1015,7 @@ int rofi_transport_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov, ui
     pthread_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_put_cntr, fi_cntr_read(rofi->put_cntr));
 
-    int ret = fi_atomic(rofi->ep, value, count, value_desc, rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key,
+    int ret = (int)fi_atomic(rofi->ep, value, count, value_desc, rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key, // ROFI-H5
                         datatype, op, context);
     while (ret) {
         ret = rofi_transport_check_rma_err(rofi, ret);
@@ -1085,7 +1023,7 @@ int rofi_transport_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov, ui
             pthread_mutex_unlock(&rofi->lock);
             return ret;
         }
-        ret = fi_atomic(rofi->ep, value, count, value_desc, rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key,
+        ret = (int)fi_atomic(rofi->ep, value, count, value_desc, rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key, // ROFI-H5
                         datatype, op, context);
     }
     atomic_fetch_add_explicit(&rofi->pending_put_cntr, 1, memory_order_relaxed);
@@ -1099,7 +1037,7 @@ int rofi_transport_atomic_fetch(rofi_transport_t *rofi, struct fi_rma_iov *rma_i
     pthread_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_get_cntr, fi_cntr_read(rofi->get_cntr));
 
-    int ret = fi_fetch_atomic(rofi->ep, value, count, value_desc, result, result_desc, rofi->remote_addrs[pe],
+    int ret = (int)fi_fetch_atomic(rofi->ep, value, count, value_desc, result, result_desc, rofi->remote_addrs[pe], // ROFI-H5
                               rma_iov->addr, rma_iov->key, datatype, op, context);
     while (ret) {
         ret = rofi_transport_check_rma_err(rofi, ret);
@@ -1107,7 +1045,7 @@ int rofi_transport_atomic_fetch(rofi_transport_t *rofi, struct fi_rma_iov *rma_i
             pthread_mutex_unlock(&rofi->lock);
             return ret;
         }
-        ret = fi_fetch_atomic(rofi->ep, value, count, value_desc, result, result_desc, rofi->remote_addrs[pe],
+        ret = (int)fi_fetch_atomic(rofi->ep, value, count, value_desc, result, result_desc, rofi->remote_addrs[pe], // ROFI-H5
                               rma_iov->addr, rma_iov->key, datatype, op, context);
     }
     atomic_fetch_add_explicit(&rofi->pending_get_cntr, 1, memory_order_relaxed);
@@ -1121,7 +1059,7 @@ int rofi_transport_compare_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma
     pthread_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_get_cntr, fi_cntr_read(rofi->get_cntr) );
 
-    int ret = fi_compare_atomic(rofi->ep, value, count, value_desc, compare, compare_desc, result, result_desc,
+    int ret = (int)fi_compare_atomic(rofi->ep, value, count, value_desc, compare, compare_desc, result, result_desc, // ROFI-H5
                                 rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key, datatype, op, context);
     while (ret) {
         ret = rofi_transport_check_rma_err(rofi, ret);
@@ -1129,7 +1067,7 @@ int rofi_transport_compare_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma
             pthread_mutex_unlock(&rofi->lock);
             return ret;
         }
-        ret = fi_compare_atomic(rofi->ep, value, count, value_desc, compare, compare_desc, result, result_desc,
+        ret = (int)fi_compare_atomic(rofi->ep, value, count, value_desc, compare, compare_desc, result, result_desc, // ROFI-H5
                                 rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key, datatype, op, context);
     }
     atomic_fetch_add_explicit(&rofi->pending_get_cntr, 1, memory_order_relaxed);
@@ -1140,40 +1078,43 @@ int rofi_transport_compare_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma
 int rofi_transport_send(rofi_transport_t *rofi, void *buf, size_t len, uint64_t pe) {
     pthread_mutex_lock(&rofi->lock);
     uint64_t finish_flag = 0;
-    atomic_fetch_add_explicit(&rofi->pending_send_cntr, 1, memory_order_relaxed);
-    int ret = fi_send(rofi->ep, buf, len, NULL, rofi->remote_addrs[pe], &finish_flag);
+    int ret = (int)fi_send(rofi->ep, buf, len, NULL, rofi->remote_addrs[pe], &finish_flag); // ROFI-H5: ssize_t, an errno or a count
     while (ret) { // retry while FI_EAGAIN
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
             pthread_mutex_unlock(&rofi->lock);
             return ret;
         }
-        ret = fi_send(rofi->ep, buf, len, NULL, rofi->remote_addrs[pe], &finish_flag);
+        ret = (int)fi_send(rofi->ep, buf, len, NULL, rofi->remote_addrs[pe], &finish_flag); // ROFI-H5: ssize_t, an errno or a count
     }
-    rofi_transport_locked_wait_on_cntr(rofi, &rofi->pending_send_cntr, rofi->send_cntr);
+    /* ROFI-R3: count the send only once it is posted (a failed post used to leave a phantom count that later waits never
+     * reached) and return the wait's result (it was ignored). */
+    atomic_fetch_add_explicit(&rofi->pending_send_cntr, 1, memory_order_relaxed);
+    ret = rofi_transport_locked_wait_on_cntr(rofi, &rofi->pending_send_cntr, rofi->send_cntr);
     pthread_mutex_unlock(&rofi->lock);
 
-    return 0;
+    return ret;
 }
 
 // we actually need to make this async, so store the finish flag in a hashmap, that we can use to check on subsequent calls
 int rofi_transport_recv(rofi_transport_t *rofi, void *buf, size_t len) {
     pthread_mutex_lock(&rofi->lock);
     uint64_t finish_flag = 0;
-    atomic_fetch_add_explicit(&rofi->pending_recv_cntr, 1, memory_order_relaxed);
-    int ret = fi_recv(rofi->ep, buf, len, NULL, 0, &finish_flag);
+    int ret = (int)fi_recv(rofi->ep, buf, len, NULL, 0, &finish_flag); // ROFI-H5: ssize_t, an errno or a count
     while (ret) { // retry while FI_EAGAIN
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
             pthread_mutex_unlock(&rofi->lock);
             return ret;
         }
-        ret = fi_recv(rofi->ep, buf, len, NULL, 0, &finish_flag);
+        ret = (int)fi_recv(rofi->ep, buf, len, NULL, 0, &finish_flag); // ROFI-H5: ssize_t, an errno or a count
     }
-    rofi_transport_locked_wait_on_cntr(rofi, &rofi->pending_recv_cntr, rofi->recv_cntr);
+    /* ROFI-R3: count the receive only once it is posted and return the wait's result (see rofi_transport_send). */
+    atomic_fetch_add_explicit(&rofi->pending_recv_cntr, 1, memory_order_relaxed);
+    ret = rofi_transport_locked_wait_on_cntr(rofi, &rofi->pending_recv_cntr, rofi->recv_cntr);
     pthread_mutex_unlock(&rofi->lock);
 
-    return 0;
+    return ret;
 }
 
 // New function to be used only during rofi_init_internal to exchange addressing information 
@@ -1192,8 +1133,8 @@ int rofi_transport_exchange_init_mr_info(rofi_transport_t *rofi, rofi_mr_desc *m
     }
 
 #ifdef _DEBUG
-    for (int i = 0; i < rofi->desc.nodes; i++) {
-        DEBUG_MSG("\t Results of exchanging inital MR info: Node: %d Key: 0x%lx Addr: 0x%lx", i, mr->iov[i].key, mr->iov[i].addr);
+    for (unsigned int i = 0; i < rofi->desc.nodes; i++) { // ROFI-H5
+        DEBUG_MSG("\t Results of exchanging inital MR info: Node: %u Key: 0x%lx Addr: 0x%lx", i, mr->iov[i].key, mr->iov[i].addr);
     }
 #endif
     return 0;
@@ -1241,8 +1182,8 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
         return -EINVAL;
     }
 
-    int global_me = rofi->desc.nid;
-    int team_me = global_me;
+    uint64_t global_me = rofi->desc.nid; // ROFI-H5: PE ids are compared with and stored as uint64_t
+    uint64_t team_me = global_me;
     int found_me = pes == NULL;
     if (pes != NULL) { // doing sub barrier, figure out team pe id
         for (uint64_t i = 0; i < num_pes; i++) {
@@ -1254,7 +1195,7 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
         }
     }
     if (!found_me) {
-        ERR_MSG("PE %d is not part of the MR-info exchange", global_me);
+        ERR_MSG("PE %" PRIu64 " is not part of the MR-info exchange", global_me);
         return -EINVAL;
     }
 
@@ -1265,15 +1206,19 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
     // can be clobbered by another's before the corresponding rofi_get_internal reads land,
     // silently producing a zero-valued iov entry instead of an error. Serialize the whole
     // exchange on a dedicated lock to prevent that.
+    if (rofi->sub_alloc_seq_sent == NULL || rofi->sub_alloc_seq_recvd == NULL) { // ROFI-R7: set up by rofi_init_internal
+        ERR_MSG("MR-info exchange used before its barrier state was set up");
+        return -EINVAL;
+    }
     pthread_mutex_lock(&rofi->sub_alloc_lock);
 
     struct fi_rma_iov *sub_alloc_buf = rofi->sub_alloc_buf;
     sub_alloc_buf[global_me].addr = (uint64_t)mr->start;
     sub_alloc_buf[global_me].key = fi_mr_key(mr->fid);
     DEBUG_MSG("Placing mr info (key: 0x%lx, addr: 0x%lx)... at local address: %p", sub_alloc_buf[global_me].key, sub_alloc_buf[global_me].addr, &sub_alloc_buf[global_me]);
-    int ret = rofi_transport_inner_barrier(rofi, &rofi->sub_alloc_barrier_id,
-                                            rofi->sub_alloc_barrier_buf, pes,
-                                            team_me, num_pes);
+    // ROFI-R7: per-peer barrier tokens (see rofi_transport_dissemination_barrier); sub_alloc_barrier_id is no longer used
+    int ret = rofi_transport_dissemination_barrier(rofi, NULL, rofi->sub_alloc_barrier_buf, pes, team_me, num_pes,
+                                                   rofi->sub_alloc_seq_sent, rofi->sub_alloc_seq_recvd);
     if (ret) {
         pthread_mutex_unlock(&rofi->sub_alloc_lock);
         return ret;
@@ -1284,7 +1229,7 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
         void *src = (void *)&sub_alloc_buf[global_pe]; // this will be translated to the remote PE
         void *dst = src;                               // this will be our local data
 
-        ret = rofi_get_internal(dst, src, sizeof(struct fi_rma_iov), global_pe, 0);
+        ret = rofi_get_internal(dst, src, sizeof(struct fi_rma_iov), (unsigned int)global_pe, 0); // ROFI-H5: global_pe < nodes
         if (ret) {
             pthread_mutex_unlock(&rofi->sub_alloc_lock);
             return ret;
@@ -1295,7 +1240,7 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
         void *src = (void *)&sub_alloc_buf[global_pe]; // this will be translated to the remote PE
         void *dst = src;                               // this will be our local data
 
-        ret = rofi_get_internal(dst, src, sizeof(struct fi_rma_iov), global_pe, 0);
+        ret = rofi_get_internal(dst, src, sizeof(struct fi_rma_iov), (unsigned int)global_pe, 0); // ROFI-H5: global_pe < nodes
         if (ret) {
             pthread_mutex_unlock(&rofi->sub_alloc_lock);
             return ret;
@@ -1310,11 +1255,10 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
     for (uint64_t pe = 0; pe < num_pes; pe++) {
         uint64_t global_pe = pes == NULL ? pe : pes[pe];
         mr->iov[global_pe] = sub_alloc_buf[global_pe];
-        DEBUG_MSG("i: %d(pe: %d), addr: 0x%lx, key: 0x%lx  ", pe, global_pe, sub_alloc_buf[global_pe].addr, sub_alloc_buf[global_pe].key);
+        DEBUG_MSG("i: %" PRIu64 "(pe: %" PRIu64 "), addr: 0x%" PRIx64 ", key: 0x%" PRIx64, pe, global_pe, (uint64_t)sub_alloc_buf[global_pe].addr, (uint64_t)sub_alloc_buf[global_pe].key); // ROFI-H1: format matches the argument type
     }
-    ret = rofi_transport_inner_barrier(rofi, &rofi->sub_alloc_barrier_id,
-                                        rofi->sub_alloc_barrier_buf, pes,
-                                        team_me, num_pes);
+    ret = rofi_transport_dissemination_barrier(rofi, NULL, rofi->sub_alloc_barrier_buf, pes, team_me, num_pes,
+                                               rofi->sub_alloc_seq_sent, rofi->sub_alloc_seq_recvd); // ROFI-R7
     pthread_mutex_unlock(&rofi->sub_alloc_lock);
     return ret;
 }
@@ -1370,7 +1314,7 @@ static int rofi_transport_get_coll_group(rofi_transport_t *rofi, uint64_t *pes, 
             fi_close(&av_set->fid);
             return ret;
         }
-        DEBUG_MSG("Inserted PE %d into AV_SET: 0x%p", pes[i], av_set);
+        DEBUG_MSG("Inserted PE %" PRIu64 " into AV_SET: %p", pes[i], (void *)av_set); // ROFI-H1: format matches the argument type
     }
     fi_addr_t coll_addr = 0;
     ret = fi_av_set_addr(av_set, &coll_addr);
@@ -1379,22 +1323,32 @@ static int rofi_transport_get_coll_group(rofi_transport_t *rofi, uint64_t *pes, 
         fi_close(&av_set->fid);
         return ret;
     }
-    DEBUG_MSG("COLL_ADDR: 0x%p", coll_addr);
+    DEBUG_MSG("COLL_ADDR: 0x%" PRIx64, (uint64_t)coll_addr); // ROFI-H1: format matches the argument type
 
-    uint64_t done_flag;
+    /* ROFI-L4: the join context is on the heap. It used to be a stack slot, and on the error return below the join stays in
+     * flight: its completion would later park a dead stack address, which a later join reusing that slot would take for
+     * its own completion. On that error path the context, av_set and mc are deliberately leaked, since the join may still
+     * complete and closing the mc under an in-flight join is not safe. */
+    uint64_t *done_flag = (uint64_t *)malloc(sizeof(uint64_t));
+    if (done_flag == NULL) {
+        fi_close(&av_set->fid);
+        return -ENOMEM;
+    }
     struct fid_mc *mc;
-    ret = fi_join_collective(rofi->ep, coll_addr, av_set, 0, &mc, &done_flag);
+    ret = fi_join_collective(rofi->ep, coll_addr, av_set, 0, &mc, done_flag);
     if (ret) {
         ROFI_TRANSPORT_ERR_MSG("fi_join_collective", ret);
         fi_close(&av_set->fid);
+        free(done_flag);
         return ret;
     }
     DEBUG_MSG("Initiated collective join...");
-    ret = rofi_transport_wait_on_event(rofi, FI_JOIN_COMPLETE, &done_flag);
+    ret = rofi_transport_wait_on_event(rofi, FI_JOIN_COMPLETE, done_flag);
     if (ret) {
         ROFI_TRANSPORT_ERR_MSG("rofi_transport_wait_on_event", ret);
-        return ret;
+        return ret; // ROFI-L4: done_flag, av_set and mc leaked on purpose (see above)
     }
+    free(done_flag);
     DEBUG_MSG("Joined collective");
 
     struct rofi_coll_group *grp = malloc(sizeof(*grp));
@@ -1417,25 +1371,70 @@ static int rofi_transport_get_coll_group(rofi_transport_t *rofi, uint64_t *pes, 
     return 0;
 }
 
+/* ROFI-L3: every PE in `pes` must be a valid PE id; they index remote_addrs[] and mr->iov[] unchecked. */
+static int rofi_transport_check_pes(rofi_transport_t *rofi, const uint64_t *pes, uint64_t num_pes) {
+    for (uint64_t i = 0; i < num_pes; i++) {
+        if (pes[i] >= rofi->desc.nodes) {
+            ERR_MSG("PE %" PRIu64 " (entry %" PRIu64 " of the PE set) is out of range (%u PEs)", pes[i], i, rofi->desc.nodes);
+            return -FI_EINVAL;
+        }
+    }
+    return 0;
+}
+
+static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes);
+
 int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) {
     if (rofi->desc.nodes == 1) {
         return 0;
+    }
+    if (pes != NULL && rofi_transport_check_pes(rofi, pes, num_pes)) { // ROFI-L3
+        return -FI_EINVAL;
     }
     if (!rofi->fi_collective) {
         return rofi_transport_sub_exchange_mr_info_manual(rofi, mr, pes, num_pes);
     }
 
-    int me = rofi->desc.nid;
-    if (pes != NULL) { // doing sub barrier, figure out team pe id
-        for (int i = 0; i < num_pes; i++) {
-            if (pes[i] == me) {
-                me = i;
-                break;
-            }
+    /* ROFI-L3: the collective path dereferenced pes[0] even when `pes` is NULL (all PEs, which the manual path accepts),
+     * and did not notice when this PE is not in `pes` (its `me` lookup was dead code). */
+    if (num_pes == 0) {
+        ERR_MSG("Cannot exchange MR info with an empty PE set");
+        return -EINVAL;
+    }
+    uint64_t *world = NULL;
+    if (pes == NULL) { // all PEs: an explicit 0..num_pes-1 set, checked like any other
+        world = (uint64_t *)calloc(num_pes, sizeof(uint64_t));
+        if (world == NULL) {
+            return -ENOMEM;
+        }
+        for (uint64_t i = 0; i < num_pes; i++) {
+            world[i] = i;
+        }
+        if (rofi_transport_check_pes(rofi, world, num_pes)) {
+            free(world);
+            return -FI_EINVAL;
+        }
+        pes = world;
+    }
+    int found_me = 0;
+    for (uint64_t i = 0; i < num_pes; i++) {
+        if (pes[i] == rofi->desc.nid) {
+            found_me = 1;
+            break;
         }
     }
+    if (!found_me) {
+        ERR_MSG("PE %u is not part of the MR-info exchange", rofi->desc.nid);
+        free(world);
+        return -EINVAL;
+    }
+    int ret = rofi_transport_sub_exchange_mr_info_coll(rofi, mr, pes, num_pes);
+    free(world);
+    return ret;
+}
 
-    DEBUG_MSG("Broadcasting MR Info (key: 0x%lx, 0x%lx, addr: 0x%lx) to %d PEs....", mr->mr_key, fi_mr_key(mr->fid), mr->start, num_pes);
+static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) {
+    DEBUG_MSG("Broadcasting MR Info (key: 0x%" PRIx64 ", 0x%" PRIx64 ", addr: %p) to %" PRIu64 " PEs....", mr->mr_key, (uint64_t)fi_mr_key(mr->fid), mr->start, num_pes); // ROFI-H1: format matches the argument type
     pthread_mutex_lock(&rofi->lock);
     struct fid_mc *mc;
     int ret = rofi_transport_get_coll_group(rofi, pes, num_pes, &mc);
@@ -1460,7 +1459,7 @@ int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr
 
     uint64_t done_flag;
     fi_addr_t coll_addr2 = fi_mc_addr(mc);
-    ret = fi_allgather(rofi->ep, &rma_iov, sizeof(rma_iov), NULL, results, NULL, coll_addr2, FI_UINT8, 0, &done_flag);
+    ret = (int)fi_allgather(rofi->ep, &rma_iov, sizeof(rma_iov), NULL, results, NULL, coll_addr2, FI_UINT8, 0, &done_flag); // ROFI-H5
     if (ret) {
         ROFI_TRANSPORT_ERR_MSG("fi_allgather", ret);
         pthread_mutex_unlock(&rofi->lock);
@@ -1475,9 +1474,9 @@ int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr
         return ret;
     }
 
-    for (int i = 0; i < num_pes; i++) {
+    for (uint64_t i = 0; i < num_pes; i++) { // ROFI-H5
         mr->iov[pes[i]] = results[i];
-        DEBUG_MSG("i: %d(pe: %d), addr: 0x%lx, key: 0x%lx  ", i, pes[i], results[i].addr, results[i].key);
+        DEBUG_MSG("i: %" PRIu64 "(pe: %" PRIu64 "), addr: 0x%" PRIx64 ", key: 0x%" PRIx64, i, pes[i], (uint64_t)results[i].addr, (uint64_t)results[i].key); // ROFI-H1: format matches the argument type
     }
     free(results);
     // the group stays joined and is reused by every later exchange over the same PEs (see rofi_coll_group)
@@ -1502,6 +1501,9 @@ static struct fid_mc *rofi_transport_find_coll_group(rofi_transport_t *rofi, int
 // poll instead. The group is kept for later collectives over the same PEs, so group ids (see rofi_coll_group) are only used
 // once per distinct PE set.
 static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint64_t *pes, uint64_t num_pes, struct fid_mc **mc_out) {
+    if (rofi_transport_check_pes(rofi, pes, num_pes)) { // ROFI-L3
+        return -FI_EINVAL;
+    }
     pthread_mutex_lock(&rofi->lock);
     struct fid_mc *found = rofi_transport_find_coll_group(rofi, ROFI_COLL_GROUP_USER, pes, num_pes);
     pthread_mutex_unlock(&rofi->lock);
@@ -1528,6 +1530,13 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
     av_set_attr.flags = 0;
 
     struct fid_av_set *av_set;
+    // declared before the first goto (-Wjump-misses-init)
+    fi_addr_t coll_addr = 0;
+    uint64_t *done_flag;
+    struct fid_mc *mc;
+    int joined;
+    struct rofi_coll_group *grp;
+    uint64_t *pes_copy;
     int ret = rofi_transport_coll_group_room(rofi);
     if (ret) {
         goto fail_unlock;
@@ -1545,7 +1554,6 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
             goto fail_unlock;
         }
     }
-    fi_addr_t coll_addr = 0;
     ret = fi_av_set_addr(av_set, &coll_addr);
     if (ret) {
         ROFI_TRANSPORT_ERR_MSG("fi_av_set_addr", ret);
@@ -1553,30 +1561,39 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
         goto fail_unlock;
     }
 
-    uint64_t done_flag = 0;
-    struct fid_mc *mc;
-    ret = fi_join_collective(rofi->ep, coll_addr, av_set, 0, &mc, &done_flag);
+    // ROFI-L4: heap join context, leaked on the error return of the wait loop below (see rofi_transport_get_coll_group)
+    done_flag = (uint64_t *)calloc(1, sizeof(uint64_t));
+    if (done_flag == NULL) {
+        fi_close(&av_set->fid);
+        pthread_mutex_unlock(&rofi->lock);
+        pthread_mutex_unlock(&rofi->coll_join_lock);
+        return -ENOMEM;
+    }
+    ret = fi_join_collective(rofi->ep, coll_addr, av_set, 0, &mc, done_flag);
     if (ret) {
         ROFI_TRANSPORT_ERR_MSG("fi_join_collective", ret);
         fi_close(&av_set->fid);
-        goto fail_unlock;
+        free(done_flag);
+        pthread_mutex_unlock(&rofi->lock);
+        pthread_mutex_unlock(&rofi->coll_join_lock);
+        return ret;
     }
     pthread_mutex_unlock(&rofi->lock);
 
-    int joined = 0;
+    joined = 0;
     while (!joined) {
         uint32_t ev;
         struct fi_eq_entry entry;
         pthread_mutex_lock(&rofi->lock);
-        if (rofi_transport_take_join(rofi, &done_flag)) { // a memory-region exchange read our completion
-            joined = 1;
+        if (rofi_transport_take_join(rofi, done_flag)) { // a memory-region exchange read our completion
+            // joined: leave the loop (the flag was set here but never read again; clang deadcode.DeadStores)
             pthread_mutex_unlock(&rofi->lock);
             break;
         }
-        ret = fi_eq_read(rofi->eq, &ev, &entry, sizeof(entry), 0);
+        ret = (int)fi_eq_read(rofi->eq, &ev, &entry, sizeof(entry), 0); // ROFI-H5: ssize_t, an errno or a count
         if (ret >= 0) {
             if (ev == FI_JOIN_COMPLETE) {
-                if (entry.context == &done_flag) {
+                if (entry.context == done_flag) {
                     joined = 1;
                 }
                 else {
@@ -1597,15 +1614,16 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
         pthread_mutex_unlock(&rofi->lock);
         if (ret) {
             pthread_mutex_unlock(&rofi->coll_join_lock);
-            return ret;
+            return ret; // ROFI-L4: done_flag, av_set and mc leaked on purpose: the join may still complete
         }
         if (!joined) {
             sched_yield();
         }
     }
+    free(done_flag);
 
-    struct rofi_coll_group *grp = malloc(sizeof(*grp));
-    uint64_t *pes_copy = malloc(num_pes * sizeof(uint64_t));
+    grp = malloc(sizeof(*grp));
+    pes_copy = malloc(num_pes * sizeof(uint64_t));
     if (grp == NULL || pes_copy == NULL) {
         free(grp);
         free(pes_copy);
@@ -1691,7 +1709,7 @@ int rofi_transport_query_collective(rofi_transport_t *rofi, rofi_collective_op_t
     return ret;
 }
 
-static size_t rofi_transport_datatype_size(enum fi_datatype datatype) {
+size_t rofi_transport_datatype_size(enum fi_datatype datatype) { // ROFI-L2: no longer static, core.c sizes atomics with it
     switch (datatype) {
         case FI_INT8:
         case FI_UINT8:
@@ -1782,31 +1800,31 @@ int rofi_transport_collective_post(rofi_transport_t *rofi, rofi_collective_op_t 
     do {
         switch (op) {
             case ROFI_COLLECTIVE_BARRIER:
-                ret = fi_barrier(rofi->ep, coll_addr, req);
+                ret = (int)fi_barrier(rofi->ep, coll_addr, req); // ROFI-H5: ssize_t, an errno or a count
                 break;
             case ROFI_COLLECTIVE_BROADCAST:
-                ret = fi_broadcast(rofi->ep, dst, count, NULL, coll_addr, root, datatype, 0, req);
+                ret = (int)fi_broadcast(rofi->ep, dst, count, NULL, coll_addr, root, datatype, 0, req); // ROFI-H5
                 break;
             case ROFI_COLLECTIVE_ALLTOALL:
-                ret = fi_alltoall(rofi->ep, src, count, NULL, dst, NULL, coll_addr, datatype, 0, req);
+                ret = (int)fi_alltoall(rofi->ep, src, count, NULL, dst, NULL, coll_addr, datatype, 0, req); // ROFI-H5
                 break;
             case ROFI_COLLECTIVE_ALLREDUCE:
-                ret = fi_allreduce(rofi->ep, src, count, NULL, dst, NULL, coll_addr, datatype, reduce_op, 0, req);
+                ret = (int)fi_allreduce(rofi->ep, src, count, NULL, dst, NULL, coll_addr, datatype, reduce_op, 0, req); // ROFI-H5
                 break;
             case ROFI_COLLECTIVE_ALLGATHER:
-                ret = fi_allgather(rofi->ep, src, count, NULL, dst, NULL, coll_addr, datatype, 0, req);
+                ret = (int)fi_allgather(rofi->ep, src, count, NULL, dst, NULL, coll_addr, datatype, 0, req); // ROFI-H5
                 break;
             case ROFI_COLLECTIVE_REDUCE_SCATTER:
-                ret = fi_reduce_scatter(rofi->ep, src, count, NULL, dst, NULL, coll_addr, datatype, reduce_op, 0, req);
+                ret = (int)fi_reduce_scatter(rofi->ep, src, count, NULL, dst, NULL, coll_addr, datatype, reduce_op, 0, req); // ROFI-H5
                 break;
             case ROFI_COLLECTIVE_REDUCE:
-                ret = fi_reduce(rofi->ep, src, count, NULL, dst, NULL, coll_addr, root, datatype, reduce_op, 0, req);
+                ret = (int)fi_reduce(rofi->ep, src, count, NULL, dst, NULL, coll_addr, root, datatype, reduce_op, 0, req); // ROFI-H5
                 break;
             case ROFI_COLLECTIVE_SCATTER:
-                ret = fi_scatter(rofi->ep, src, count, NULL, dst, NULL, coll_addr, root, datatype, 0, req);
+                ret = (int)fi_scatter(rofi->ep, src, count, NULL, dst, NULL, coll_addr, root, datatype, 0, req); // ROFI-H5
                 break;
             case ROFI_COLLECTIVE_GATHER:
-                ret = fi_gather(rofi->ep, src, count, NULL, dst, NULL, coll_addr, root, datatype, 0, req);
+                ret = (int)fi_gather(rofi->ep, src, count, NULL, dst, NULL, coll_addr, root, datatype, 0, req); // ROFI-H5
                 break;
             default:
                 ret = -FI_EINVAL;
@@ -1911,91 +1929,174 @@ int euclid_rem(int a, int b) {
     return r >= 0 ? r : r + abs(b);
 }
 
-// This can support sub barriers
-int rofi_transport_inner_barrier(rofi_transport_t *rofi, uint64_t *barrier_id, uint64_t *barrier_buf, uint64_t *pes, uint64_t me, uint64_t num_pes) {
-    int n = 2;
+/* Dissemination barrier over `pes` (all PEs when NULL); `me` is this PE's index in `pes`. Each round a PE puts a token
+ * into slot barrier_buf[its global id] of n partners and waits for the tokens of n others.
+ *
+ * Two token schemes:
+ * - shared (`barrier_id` != NULL, the global barrier): the token is the PE's barrier count and a PE waits until each
+ *   partner's slot reaches its own count. Correct only when every PE takes part in every barrier on that counter.
+ * - per peer (`seq_sent`/`seq_recvd` != NULL, the MR exchange over sub-teams): ROFI-R7. The token sent to PE p is the
+ *   number of tokens this PE has sent to p, and a PE waits for one more token from p than it has consumed. Teams with
+ *   different membership used to share one process-wide count, so after a sub-team exchange the counts of the members
+ *   differed: one PE could wait for a value its partner never sends (hang), another could pass at once and read the
+ *   partner's exchange slot before it was written (stale MR key and address). Per-peer counts stay consistent for any
+ *   membership, because a pair of PEs exchanges exactly the same tokens in a barrier both take part in. */
+static int rofi_transport_dissemination_barrier(rofi_transport_t *rofi, uint64_t *barrier_id, uint64_t *barrier_buf, uint64_t *pes,
+                                                uint64_t me, uint64_t num_pes, uint64_t *seq_sent, uint64_t *seq_recvd) {
+    const uint64_t n = 2;
 
-    int num_rounds = ceil(log2((double)num_pes) / log2((double)n));
+    int num_rounds = (int)ceil(log2((double)num_pes) / log2((double)n));
 
     int ret = 0;
 
-    *barrier_id += 1;
-    void *src = (void *)barrier_id;
+    if (barrier_id != NULL) {
+        *barrier_id += 1;
+    }
     pthread_mutex_lock(&rofi->lock);
     ret = rofi_transport_progress(rofi);
     pthread_mutex_unlock(&rofi->lock);
-    for (int round = 0; round < num_rounds; round++) {
-        for (int i = 1; i <= n; i++) {
-            int send_pe = euclid_rem((int)(me + i * pow(n + 1, round)), num_pes);
+    if (ret) { // ROFI-R2: this progress result was discarded (clang deadcode.DeadStores); the wait loop below returns it
+        return ret;
+    }
+    /* ROFI-L6: partners are computed in 64-bit integers; `(int)(me + i * pow(3, round))` overflowed int (undefined
+     * behaviour) for very large PE counts. stride == (n + 1)^round. */
+    uint64_t stride = 1;
+    for (int round = 0; round < num_rounds; round++, stride *= n + 1) {
+        for (uint64_t i = 1; i <= n; i++) {
+            uint64_t send_pe = (me + (i * stride) % num_pes) % num_pes;
             send_pe = pes == NULL ? send_pe : pes[send_pe]; // if pes not null we are doing sub barrier
 
             // we need to store in the absolute pe location to prevent races.
             // allocations on multiple teams including the same PE can occur simultaneously,
             // the upper level runtime must ensure a given PE is only participating in one allocation at a time
             void *dst = (void *)(&barrier_buf[rofi->desc.nid]);
+            uint64_t *src = barrier_id;
+            if (seq_sent != NULL) {
+                seq_sent[send_pe] += 1; // ROFI-R7: the token for send_pe is the count of tokens sent to it
+                src = &seq_sent[send_pe];
+            }
 
-            DEBUG_MSG("%d Sending %d to %d %p - %p + %p", me, *barrier_id, send_pe, dst, rofi->mr->start, rofi->mr->iov[send_pe].addr);
+            DEBUG_MSG("%" PRIu64 " Sending %" PRIu64 " to %" PRIu64 " %p - %p + %p", me, *src, send_pe, dst, rofi->mr->start, (void *)(uintptr_t)rofi->mr->iov[send_pe].addr);
             struct fi_rma_iov rma_iov;
-#ifdef __OFI_PROV_CXI__
-            // CXI uses offsets, so turn addr into offset
-            rma_iov.addr = (uint64_t)(dst - rofi->mr->start + rofi->mr->iov[send_pe].addr) - (uint64_t)rofi->mr->start;
-#else
-            rma_iov.addr = (uint64_t)(dst - rofi->mr->start + rofi->mr->iov[send_pe].addr);
-#endif
+            rma_iov.addr = rofi_transport_rma_addr(dst, rofi->mr->start, rofi->mr->iov[send_pe].addr); // ROFI-R6
             rma_iov.key = rofi->mr->iov[send_pe].key;
-            DEBUG_MSG("%d Sending barrier_id %lu to PE %d at remote addr 0x%lx with key 0x%lx", me, *barrier_id, send_pe, rma_iov.addr, rma_iov.key);
-            ret = rofi_transport_put(rofi, &rma_iov, send_pe, src, sizeof(uint64_t), rofi->mr->mr_desc, NULL);
+            DEBUG_MSG("%" PRIu64 " Sending barrier token %" PRIu64 " to PE %" PRIu64 " at remote addr 0x%" PRIx64 " with key 0x%" PRIx64, me, *src, send_pe, (uint64_t)rma_iov.addr, (uint64_t)rma_iov.key);
+            // ROFI-H2: src (a counter outside any registered region) has no local descriptor; the MR's was passed
+            ret = rofi_transport_put(rofi, &rma_iov, send_pe, src, sizeof(uint64_t), NULL, NULL);
             if (ret) {
                 return ret;
             }
         }
-        for (int i = 1; i <= n; i++) {
-            int recv_pe = euclid_rem((int)(me - i * pow(n + 1, round)), num_pes);
+        for (uint64_t i = 1; i <= n; i++) {
+            uint64_t recv_pe = (me + num_pes - (i * stride) % num_pes) % num_pes;
             recv_pe = pes == NULL ? recv_pe : pes[recv_pe]; // if pes not null we are doing sub barrier
-            DEBUG_MSG("%d Receiving barrier_id %lu from PE %d at remote addr 0x%lx with key 0x%lx", me, *barrier_id, recv_pe, rofi->mr->iov[recv_pe].addr, rofi->mr->iov[recv_pe].key);
+            // ROFI-R7: per peer, wait for one token more than consumed from recv_pe; shared, for this PE's own count
+            uint64_t expected = seq_recvd != NULL ? seq_recvd[recv_pe] + 1 : *barrier_id;
+            DEBUG_MSG("%" PRIu64 " Receiving barrier token %" PRIu64 " from PE %" PRIu64 " at remote addr 0x%" PRIx64 " with key 0x%" PRIx64, me, expected, recv_pe, (uint64_t)rofi->mr->iov[recv_pe].addr, (uint64_t)rofi->mr->iov[recv_pe].key);
 
-            while (barrier_buf[recv_pe] < *barrier_id) {
+            while (barrier_buf[recv_pe] < expected) {
                 pthread_mutex_lock(&rofi->lock);
                 ret = rofi_transport_progress(rofi);
                 if (ret) {
+                    pthread_mutex_unlock(&rofi->lock); // ROFI-R2: this error return used to leave rofi->lock held
                     return ret;
                 }
                 pthread_mutex_unlock(&rofi->lock);
                 sched_yield();
+            }
+            if (seq_recvd != NULL) {
+                seq_recvd[recv_pe] = expected;
             }
         }
     }
     return 0;
 }
 
+// This can support sub barriers
+int rofi_transport_inner_barrier(rofi_transport_t *rofi, uint64_t *barrier_id, uint64_t *barrier_buf, uint64_t *pes, uint64_t me, uint64_t num_pes) {
+    return rofi_transport_dissemination_barrier(rofi, barrier_id, barrier_buf, pes, me, num_pes, NULL, NULL);
+}
+
 int rofi_transport_barrier(rofi_transport_t *rofi) {
-    return rofi_transport_inner_barrier(rofi, &rofi->global_barrier_id, rofi->global_barrier_buf, NULL, rofi->desc.nid, rofi->desc.nodes);
+    /* ROFI-L6: global_barrier_id is updated without rofi->lock, so two threads in rofi_barrier at once corrupted the
+     * barrier protocol; serialize them. */
+    pthread_mutex_lock(&rofi->barrier_lock);
+    int ret = rofi_transport_inner_barrier(rofi, &rofi->global_barrier_id, rofi->global_barrier_buf, NULL, rofi->desc.nid, rofi->desc.nodes);
+    pthread_mutex_unlock(&rofi->barrier_lock);
+    return ret;
 }
 
 #ifdef __OFI_PROV_CXI__
+/* ROFI-R13: reads one completion from `cq` if there is one and counts it in `*completed`. Returns 0, or a negative error
+ * when the read fails or yields an error entry (which is printed). */
+static int rofi_transport_barrier_msg_poll(struct fid_cq *cq, int *completed) {
+  struct fi_cq_entry cqe = {0};
+  int ret = (int)fi_cq_read(cq, &cqe, 1); // ROFI-H5: ssize_t, an errno or a count
+  if (ret == 1) {
+    (*completed)++;
+    return 0;
+  }
+  if (ret == -FI_EAGAIN) {
+    return 0;
+  }
+  ROFI_TRANSPORT_ERR_MSG("fi_cq_read", ret);
+  if (ret == -FI_EAVAIL) {
+    struct fi_cq_err_entry ebuf = {0};
+    int eret = (int)fi_cq_readerr(cq, (void *)&ebuf, 0); // ROFI-H5: ssize_t, an errno or a count
+    if (eret > 0) {
+      const char *errmsg = fi_cq_strerror(cq, ebuf.prov_errno, ebuf.err_data, NULL, 0);
+      ERR_MSG("Error: %s (%s)", fi_strerror(ebuf.err), errmsg ? errmsg : "");
+      return -(ebuf.err ? ebuf.err : FI_EIO);
+    }
+    return eret < 0 ? eret : -FI_EIO;
+  }
+  return ret;
+}
+
 // This and the following function are to avoid a race condition using RMA for the very first 
 // barrier at the end of initialization
 int rofi_transport_wait_on_cq(struct fid_cq *cq, struct fi_cq_entry *cqe, const int num_entries) {
-  int ret;
+  /* ROFI-R13: a failed read is no longer counted as a completion, and a CQ error is returned instead of calling abort(). */
   int count = 0;
+  (void)cqe;
 
   while (count < num_entries) {
-    do {
-      ret = fi_cq_read(cq, cqe, 1);
-    } while (ret == -FI_EAGAIN);
-
-    if (ret != 1) {
-      ROFI_TRANSPORT_ERR_MSG("fi_cq_read", ret);
-      struct fi_cq_err_entry ebuf = {0};
-      int ret = fi_cq_readerr(cq, (void *)&ebuf, 0);
-      if (ret > 0) {
-        const char *errmsg = fi_cq_strerror(cq, ebuf.prov_errno, ebuf.err_data, NULL, 0);
-        ERR_MSG("Error: %s\n", errmsg);
-        abort();
-        return ret;
-      }
+    int ret = rofi_transport_barrier_msg_poll(cq, &count);
+    if (ret) {
+      return ret;
     }
-    count++;
+  }
+  return 0;
+}
+
+/* ROFI-R13: posts a barrier send or receive, retrying while the provider returns -FI_EAGAIN (an -FI_EAGAIN send used to be
+ * dropped, hanging the job at init). Completions read while retrying are counted in `*completed`. */
+static int rofi_transport_barrier_msg_post(rofi_transport_t *rofi, struct fi_msg *msg, int is_send, uint64_t flags, int *completed) {
+  for (;;) {
+    int ret = is_send ? (int)fi_sendmsg(rofi->ep, msg, flags) : (int)fi_recvmsg(rofi->ep, msg, flags);
+    if (ret == 0) {
+      // ROFI-R13: count it, or later rofi_send/rofi_recv waits would take this operation's completion for their own
+      atomic_fetch_add_explicit(is_send ? &rofi->pending_send_cntr : &rofi->pending_recv_cntr, 1, memory_order_relaxed);
+      return 0;
+    }
+    if (ret != -FI_EAGAIN) {
+      ROFI_TRANSPORT_ERR_MSG("barrier fi_sendmsg/fi_recvmsg", ret);
+      return ret;
+    }
+    ret = rofi_transport_barrier_msg_poll(rofi->cq, completed);
+    if (ret) {
+      return ret;
+    }
+  }
+}
+
+/* ROFI-R13: waits until `*completed` reaches `target` receive completions. */
+static int rofi_transport_barrier_msg_wait(rofi_transport_t *rofi, int *completed, int target) {
+  while (*completed < target) {
+    int ret = rofi_transport_barrier_msg_poll(rofi->cq, completed);
+    if (ret) {
+      return ret;
+    }
   }
   return 0;
 }
@@ -2006,7 +2107,6 @@ int rofi_transport_barrier_msg(rofi_transport_t *rofi)
 
   unsigned int my_rank = rofi->desc.nid;
   unsigned int num_ranks = rofi->desc.nodes;
-  struct fi_cq_entry cqe = {};
   uint8_t barrier_send_buf[1]; // buffer used for sends in the barrier
   uint8_t barrier_recv_buf[1]; // ditto but for recvs
 
@@ -2020,43 +2120,73 @@ int rofi_transport_barrier_msg(rofi_transport_t *rofi)
   msg_recv.msg_iov = &iov_recv;
   msg_recv.iov_count = 1;
 
-  int parent = floor((my_rank-1)/2);
-  int left_child = (2 * my_rank) + 1;
-  int right_child = 2 * (my_rank + 1);
+  // ROFI-H15: unsigned tree arithmetic; the parent is only computed for rank > 0 (it wrapped for rank 0, where it is unused)
+  unsigned int parent = my_rank > 0 ? (my_rank - 1) / 2 : 0;
+  unsigned int left_child = (2 * my_rank) + 1;
+  unsigned int right_child = 2 * (my_rank + 1);
 
+  // ROFI-R13: every post and wait result is checked and the function returns a value (it used to fall off the end)
   int num_waits = 0;
+  int completed = 0; // receive completions read so far
 
   if (right_child < num_ranks) {
     num_waits++;
     msg_recv.addr = (rofi->remote_addrs)[right_child];
-    ret = fi_recvmsg(rofi->ep, &msg_recv, FI_COMPLETION);
+    ret = rofi_transport_barrier_msg_post(rofi, &msg_recv, 0, FI_COMPLETION, &completed);
+    if (ret) {
+      return ret;
+    }
   }
   if (left_child < num_ranks) {
     num_waits++;
     msg_recv.addr = (rofi->remote_addrs)[left_child];
-    ret = fi_recvmsg(rofi->ep, &msg_recv, FI_COMPLETION);
+    ret = rofi_transport_barrier_msg_post(rofi, &msg_recv, 0, FI_COMPLETION, &completed);
+    if (ret) {
+      return ret;
+    }
   }
-  if (num_waits > 0) {
-    ret = rofi_transport_wait_on_cq(rofi->cq, &cqe, num_waits);
+  ret = rofi_transport_barrier_msg_wait(rofi, &completed, num_waits);
+  if (ret) {
+    return ret;
   }
   if (my_rank > 0) {
     msg_send.addr = (rofi->remote_addrs)[parent];
-    ret = fi_sendmsg(rofi->ep, &msg_send, 0);
+    ret = rofi_transport_barrier_msg_post(rofi, &msg_send, 1, 0, &completed);
+    if (ret) {
+      return ret;
+    }
   }
 
   if (my_rank > 0) {
+    num_waits++;
     msg_recv.addr = rofi->remote_addrs[parent];
-    ret = fi_recvmsg(rofi->ep, &msg_recv, FI_COMPLETION);
-    ret = rofi_transport_wait_on_cq(rofi->cq, &cqe, 1);
+    ret = rofi_transport_barrier_msg_post(rofi, &msg_recv, 0, FI_COMPLETION, &completed);
+    if (ret) {
+      return ret;
+    }
+    ret = rofi_transport_barrier_msg_wait(rofi, &completed, num_waits);
+    if (ret) {
+      return ret;
+    }
   }
   if (left_child < num_ranks) {
     msg_send.addr = (rofi->remote_addrs)[left_child];
-    ret = fi_sendmsg(rofi->ep, &msg_send, 0);
+    ret = rofi_transport_barrier_msg_post(rofi, &msg_send, 1, 0, &completed);
+    if (ret) {
+      return ret;
+    }
   }
   if (right_child < num_ranks) {
     msg_send.addr = (rofi->remote_addrs)[right_child];
-    ret = fi_sendmsg(rofi->ep, &msg_send, 0);
+    ret = rofi_transport_barrier_msg_post(rofi, &msg_send, 1, 0, &completed);
+    if (ret) {
+      return ret;
+    }
   }
+  /* ROFI-R13 (and ROFI-H16): wait for the sends before returning. The send buffer is on this stack frame, and the sends
+   * are counted on send_cntr, so returning earlier left them reading a dead frame. */
+  return rofi_transport_wait_on_cntr(rofi, &rofi->pending_send_cntr, rofi->send_cntr);
 }
 
 #endif // __OFI_PROV_CXI__
+

@@ -14,6 +14,25 @@
 #include <rofi_debug.h>
 #include <rofi_internal.h>
 
+/* ROFI-R10: the entry points asserted `rofi.desc.status == ROFI_STATUS_ACTIVE`. NDEBUG is never defined, so the asserts
+ * are live in every build, and any call made while rofi_finit runs (or after it, or after a failed rofi_init, or a second
+ * rofi_finit) aborted the process. They now return an error instead. */
+#define ROFI_REQUIRE_ACTIVE(retval)                                                                            \
+    do {                                                                                                       \
+        unsigned long rofi_status = rofi.desc.status;                                                          \
+        if (rofi_status != ROFI_STATUS_ACTIVE) {                                                               \
+            ERR_MSG("ROFI is not active (status %lu): call refused", rofi_status);                             \
+            return retval;                                                                                     \
+        }                                                                                                      \
+    } while (0)
+
+/* ROFI-R10: the transport exists from a successful rofi_init until rofi_finit closes it (ACTIVE, or TERM while
+ * rofi_finit is still waiting on it). */
+static int rofi_transport_alive(void) {
+    unsigned long rofi_status = rofi.desc.status;
+    return rofi_status == ROFI_STATUS_ACTIVE || rofi_status == ROFI_STATUS_TERM;
+}
+
 /**
  * @brief ROFI Initialization function.
  *
@@ -66,7 +85,7 @@ int rofi_init(char *provs, char *domains) {
  *
  */
 unsigned int rofi_get_size(void) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    // ROFI-R10: no assert; the value is set by rofi_init and stays valid after rofi_finit (0 before rofi_init)
     DEBUG_MSG("Getting number of processes (%u)...", rofi.desc.nodes);
     return rofi_get_size_internal();
 }
@@ -85,7 +104,7 @@ unsigned int rofi_get_size(void) {
  *
  */
 size_t rofi_get_inject_size(void) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    // ROFI-R10: no assert; the value is set by rofi_init and stays valid after rofi_finit (0 before rofi_init)
     return (size_t)rofi.desc.inject_size;
 }
 
@@ -102,7 +121,7 @@ size_t rofi_get_inject_size(void) {
  *
  */
 unsigned int rofi_get_id(void) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    // ROFI-R10: no assert; the value is set by rofi_init and stays valid after rofi_finit (0 before rofi_init)
     DEBUG_MSG("Getting process ID (%u)...", rofi.desc.nid);
     return rofi_get_id_internal();
 }
@@ -122,7 +141,7 @@ unsigned int rofi_get_id(void) {
  *
  */
 int rofi_finit(void) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10: a second rofi_finit, or one after a failed rofi_init, returns an error
     DEBUG_MSG("Finalizing ROFI runtime...");
     rofi_finit_internal();
     DEBUG_MSG("ROFI runtime shutdown completed.");
@@ -139,7 +158,10 @@ int rofi_finit(void) {
  *
  */
 int rofi_flush() {
-    rofi_flush_internal();
+    if (!rofi_transport_alive()) { // ROFI-R10: nothing to flush before rofi_init or once rofi_finit has closed the transport
+        return 0;
+    }
+    return rofi_flush_internal(); // ROFI-R9: the function had no return statement, so its value was garbage
 }
 
 /**
@@ -164,7 +186,7 @@ int rofi_flush() {
  *
  */
 int rofi_put(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
 
     if (dst == NULL || src == NULL || size == 0 || id >= rofi.desc.nodes) {
         ERR_MSG("Invalide argument. dst %p src %p size %lu id %u", dst, src, size, id);
@@ -195,7 +217,7 @@ int rofi_put(void *dst, void *src, size_t size, unsigned int id, unsigned long f
  *
  */
 int rofi_iput(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
 
     if (dst == NULL || src == NULL || size == 0 || id >= rofi.desc.nodes) {
         ERR_MSG("Invalide argument.");
@@ -230,7 +252,7 @@ int rofi_iput(void *dst, void *src, size_t size, unsigned int id, unsigned long 
  *
  */
 int rofi_get(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
 
     if (dst == NULL || src == NULL || size == 0 || id >= rofi.desc.nodes) {
         ERR_MSG("Invalide argument.");
@@ -261,7 +283,7 @@ int rofi_get(void *dst, void *src, size_t size, unsigned int id, unsigned long f
  *
  */
 int rofi_iget(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
 
     if (dst == NULL || src == NULL || size == 0 || id >= rofi.desc.nodes) {
         ERR_MSG("Invalide argument.");
@@ -292,15 +314,15 @@ int rofi_iget(void *dst, void *src, size_t size, unsigned int id, unsigned long 
  *
  */
 int rofi_send(unsigned int pe, void *buf, size_t size, unsigned long flags) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
 
     if (buf == NULL || size == 0 || pe >= rofi.desc.nodes) {
         ERR_MSG("Invalid argument.");
         return -1;
     }
 
-    DEBUG_MSG("SEND pe %d buf %p size %lu flags 0x%lx",
-              pe, buf, size, flags);
+    DEBUG_MSG("SEND pe %u buf %p size %lu flags 0x%lx",
+              pe, buf, size, flags); // ROFI-H1: format matches the argument type
 
     return rofi_send_internal(pe, buf, size, flags);
 }
@@ -321,7 +343,7 @@ int rofi_send(unsigned int pe, void *buf, size_t size, unsigned long flags) {
  *
  */
 int rofi_recv(void *buf, size_t size, unsigned long flags) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
 
     if (buf == NULL || size == 0) {
         ERR_MSG("Invalid argument.");
@@ -346,7 +368,7 @@ int rofi_recv(void *buf, size_t size, unsigned long flags) {
  *
  */
 void rofi_barrier(void) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(); // ROFI-R10
     DEBUG_MSG("Process %u/%u entering barrier...", rofi.desc.nid, rofi.desc.nodes);
     rofi_barrier_internal();
     DEBUG_MSG("Process %u/%u leaving barrier...", rofi.desc.nid, rofi.desc.nodes);
@@ -372,6 +394,7 @@ void rofi_barrier(void) {
 int rofi_alloc(size_t size, unsigned long flags, void **addr) {
     DEBUG_MSG("ALLOC size %lu flags 0x%lx",
               size, flags);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10: the transport may be gone (it used to be used regardless)
 
     if (!size) {
         ERR_MSG("Invalid size (%lu)", size);
@@ -409,6 +432,7 @@ err:
  */
 int rofi_register_external(void *addr, size_t size, unsigned long flags) {
     DEBUG_MSG("REGISTER EXTERNAL addr %p size %lu flags 0x%lx", addr, size, flags);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
 
     if (!addr || !size) {
         ERR_MSG("Invalid external memory region (%p, %lu)", addr, size);
@@ -440,6 +464,7 @@ int rofi_register_external(void *addr, size_t size, unsigned long flags) {
 int rofi_sub_alloc(size_t size, unsigned long flags, void **addr, uint64_t *pes, uint64_t num_pes) {
     DEBUG_MSG("ALLOC size %lu flags 0x%lx",
               size, flags);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
 
     if (!size) {
         ERR_MSG("Invalid size (%lu)", size);
@@ -507,6 +532,11 @@ int rofi_sub_release(void *addr, uint64_t *pes, uint64_t num_pes) {
  */
 int rofi_wait(void) {
     DEBUG_MSG("Waiting for asynchronous messages...");
+    /* ROFI-R10: before rofi_init, or once rofi_finit has waited for everything and closed the transport, there is nothing
+     * to wait for (the counters are gone, so waiting would dereference them) */
+    if (!rofi_transport_alive()) {
+        return 0;
+    }
     return rofi_wait_internal();
 }
 
@@ -544,7 +574,7 @@ void *rofi_get_remote_addr(void *addr, unsigned int id) {
  *
  */
 void *rofi_get_local_addr_from_remote_addr(void *addr, unsigned int id) {
-    DEBUG_MSG("Translating address %p on node %lu...", addr, id);
+    DEBUG_MSG("Translating address %p on node %u...", addr, id); // ROFI-H1: format matches the argument type
     return rofi_get_local_addr_from_remote_addr_internal(addr, id);
 }
 
@@ -563,7 +593,7 @@ void *rofi_get_local_addr_from_remote_addr(void *addr, unsigned int id) {
  *
  */
 int rofi_query_atomic(rofi_datatype_t datatype, rofi_atomic_op_t op) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     return rofi_query_atomic_internal(datatype, op);
 }
 
@@ -582,7 +612,7 @@ int rofi_query_atomic(rofi_datatype_t datatype, rofi_atomic_op_t op) {
  *
  */
 int rofi_query_fetch_atomic(rofi_datatype_t datatype, rofi_atomic_op_t op) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     return rofi_query_fetch_atomic_internal(datatype, op);
 }
 
@@ -601,7 +631,7 @@ int rofi_query_fetch_atomic(rofi_datatype_t datatype, rofi_atomic_op_t op) {
  *
  */
 int rofi_query_compare_atomic(rofi_datatype_t datatype, rofi_atomic_op_t op) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     return rofi_query_compare_atomic_internal(datatype, op);
 }
 
@@ -622,7 +652,7 @@ int rofi_query_compare_atomic(rofi_datatype_t datatype, rofi_atomic_op_t op) {
  *
  */
 int rofi_query_collective(rofi_collective_op_t op, rofi_datatype_t datatype, rofi_atomic_op_t reduce_op) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     return rofi_query_collective_internal(op, datatype, reduce_op);
 }
 
@@ -651,7 +681,7 @@ int rofi_query_collective(rofi_collective_op_t op, rofi_datatype_t datatype, rof
  */
 int rofi_collective_post(rofi_collective_op_t op, const uint64_t *pes, uint64_t num_pes, uint64_t root, const void *src, void *dst,
                          size_t count, rofi_datatype_t datatype, rofi_atomic_op_t reduce_op, void **req) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     return rofi_collective_post_internal(op, pes, num_pes, root, src, dst, count, datatype, reduce_op, req);
 }
 
@@ -666,7 +696,7 @@ int rofi_collective_post(rofi_collective_op_t op, const uint64_t *pes, uint64_t 
  * \b thread-safe: yes
  */
 int rofi_collective_progress(void *req) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     return rofi_collective_progress_internal(req);
 }
 
@@ -687,7 +717,7 @@ int rofi_collective_progress(void *req) {
  * \b thread-safe: yes
  */
 int rofi_collective_join(const uint64_t *pes, uint64_t num_pes) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     return rofi_collective_join_internal(pes, num_pes);
 }
 
@@ -720,7 +750,7 @@ const char *rofi_compiled_provider(void) { return "verbs"; }
  * \b thread-safe: yes
  */
 int rofi_has_atomics(void) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(0); // ROFI-R10
     return rofi_has_atomics_internal();
 }
 
@@ -743,7 +773,7 @@ int rofi_has_atomics(void) {
  */
 ssize_t rofi_atomic_op(void *addr, const void *value, size_t count, rofi_datatype_t datatype, rofi_atomic_op_t op,
                        unsigned int id) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     return rofi_atomic_op_internal(addr, value, count, datatype, op, id);
 }
 
@@ -767,7 +797,7 @@ ssize_t rofi_atomic_op(void *addr, const void *value, size_t count, rofi_datatyp
  */
 ssize_t rofi_atomic_fetch(void *addr, const void *value, void *result, size_t count, rofi_datatype_t datatype,
                           rofi_atomic_op_t op, unsigned int id) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     return rofi_atomic_fetch_internal(addr, value, result, count, datatype, op, id);
 }
 
@@ -792,6 +822,6 @@ ssize_t rofi_atomic_fetch(void *addr, const void *value, void *result, size_t co
  */
 ssize_t rofi_compare_atomic(void *addr, const void *value, const void *compare, void *result, size_t count,
                             rofi_datatype_t datatype, rofi_atomic_op_t op, unsigned int id) {
-    assert(rofi.desc.status == ROFI_STATUS_ACTIVE);
+    ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     return rofi_compare_atomic_internal(addr, value, compare, result, count, datatype, op, id);
 }

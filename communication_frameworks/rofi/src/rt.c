@@ -67,7 +67,7 @@ int rt_init(void) {
         if (PMI_SUCCESS != PMI_KVS_Get_name_length_max(&max_name_len)) {
             return 5;
         }
-        kvs_name = (char *)malloc(max_name_len);
+        kvs_name = (char *)malloc((size_t)max_name_len); // ROFI-H5
         if (NULL == kvs_name)
             return 6;
 
@@ -82,7 +82,7 @@ int rt_init(void) {
         }
 
         //        if (enable_node_ranks) {
-        location_array = malloc(sizeof(int) * size);
+        location_array = malloc(sizeof(int) * (size_t)size); // ROFI-H5
         if (NULL == location_array)
             return 10;
         //       }
@@ -95,11 +95,11 @@ int rt_init(void) {
         max_name_len = 0;
     }
 
-    kvs_key = (char *)malloc(max_key_len);
+    kvs_key = (char *)malloc((size_t)max_key_len); // ROFI-H5
     if (NULL == kvs_key)
         return 11;
 
-    kvs_value = (char *)malloc(max_val_len);
+    kvs_value = (char *)malloc((size_t)max_val_len); // ROFI-H5
     if (NULL == kvs_value)
         return 12;
 
@@ -122,14 +122,10 @@ int rt_finit(void) {
 }
 
 void rt_abort(int exit_code, const char msg[]) {
-
-#ifdef HAVE___BUILTIN_TRAP
-    if (shmem_internal_params.TRAP_ON_ABORT)
-        __builtin_trap();
-#endif
+    /* ROFI-H13: removed a HAVE___BUILTIN_TRAP block left over from SOS; it used the undefined shmem_internal_params. */
 
     if (size == 1) {
-        fprintf(stderr, "%s\n", msg);
+        (void)fprintf(stderr, "%s\n", msg); // ROFI-H3: result discarded on purpose
         exit(exit_code);
     }
 
@@ -140,7 +136,9 @@ void rt_abort(int exit_code, const char msg[]) {
 }
 
 int rt_get_node_rank(int pe) {
-    assert(pe < size && pe >= 0);
+    if (pe >= size || pe < 0) { // ROFI-H21: argument check, was an assert (live in release builds)
+        return -1;
+    }
 
     if (size == 1) {
         return 0;
@@ -163,20 +161,21 @@ void rt_barrier(void) {
     PMI_Barrier();
 }
 
-int rt_util_encode(const void *inval, int invallen, char *outval,
-                   int outvallen) {
+/* ROFI-H5: lengths are size_t (callers pass size_t; the int parameter narrowed them) */
+int rt_util_encode(const void *inval, size_t invallen, char *outval,
+                   size_t outvallen) {
     static unsigned char encodings[] = {
         '0', '1', '2', '3', '4', '5', '6', '7',
         '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
-    int i;
+    size_t i;
 
-    if (invallen * 2 + 1 > outvallen) {
+    if (outvallen == 0 || invallen > (outvallen - 1) / 2) { // invallen * 2 + 1 > outvallen, without overflow
         return 1;
     }
 
     for (i = 0; i < invallen; i++) {
-        outval[2 * i] = encodings[((unsigned char *)inval)[i] & 0xf];
-        outval[2 * i + 1] = encodings[((unsigned char *)inval)[i] >> 4];
+        outval[2 * i] = (char)encodings[((const unsigned char *)inval)[i] & 0xf]; // ROFI-H5
+        outval[2 * i + 1] = (char)encodings[((const unsigned char *)inval)[i] >> 4]; // ROFI-H5
     }
 
     outval[invallen * 2] = '\0';
@@ -192,20 +191,30 @@ int rt_util_decode(const char *inval, void *outval, size_t outvallen) {
         return 1;
     }
 
+    /* ROFI-H12: reject characters rt_util_encode never produces (non-hex digits were decoded as garbage).
+     * ROFI-H5: the nibbles are combined as unsigned char. */
     for (i = 0; i < outvallen; ++i) {
+        unsigned char lo, hi;
         if (*inval >= '0' && *inval <= '9') {
-            ret[i] = *inval - '0';
+            lo = (unsigned char)(*inval - '0');
+        }
+        else if (*inval >= 'a' && *inval <= 'f') {
+            lo = (unsigned char)(*inval - 'a' + 10);
         }
         else {
-            ret[i] = *inval - 'a' + 10;
+            return 3;
         }
         inval++;
         if (*inval >= '0' && *inval <= '9') {
-            ret[i] |= ((*inval - '0') << 4);
+            hi = (unsigned char)(*inval - '0');
+        }
+        else if (*inval >= 'a' && *inval <= 'f') {
+            hi = (unsigned char)(*inval - 'a' + 10);
         }
         else {
-            ret[i] |= ((*inval - 'a' + 10) << 4);
+            return 3;
         }
+        ret[i] = (char)(lo | (hi << 4));
         inval++;
     }
 
@@ -213,20 +222,25 @@ int rt_util_decode(const char *inval, void *outval, size_t outvallen) {
 }
 
 int rt_put(char *key, void *value, size_t valuelen) {
-    snprintf(kvs_key, max_key_len, "rofi-%lu-%s", (long unsigned)rank, key);
+    int n = snprintf(kvs_key, (size_t)max_key_len, "rofi-%lu-%s", (long unsigned)rank, key);
+    if (n < 0 || n >= max_key_len) { // ROFI-H3: a truncated key would name another entry
+        return 4;
+    }
     if (0 != rt_util_encode(value, valuelen, kvs_value,
-                            max_val_len)) {
+                            (size_t)max_val_len)) {
         return 1;
     }
 
     if (size == 1) {
+        // ROFI-H21: was assert()ed; rt_init sets both to exactly these sizes in singleton mode
+        if (max_key_len > SINGLETON_KEY_LEN || max_val_len > SINGLETON_VAL_LEN) {
+            return 5;
+        }
         singleton_kvs_t *e = malloc(sizeof(singleton_kvs_t));
         if (e == NULL)
             return 3;
-        assert(max_key_len <= SINGLETON_KEY_LEN);
-        assert(max_val_len <= SINGLETON_VAL_LEN);
-        strncpy(e->key, kvs_key, max_key_len);
-        strncpy(e->val, kvs_value, max_val_len);
+        strncpy(e->key, kvs_key, (size_t)max_key_len);
+        strncpy(e->val, kvs_value, (size_t)max_val_len);
         HASH_ADD_STR(singleton_kvs, key, e);
     }
     else {
@@ -240,13 +254,21 @@ int rt_put(char *key, void *value, size_t valuelen) {
 }
 
 int rt_get(int pe, char *key, void *value, size_t valuelen) {
-    snprintf(kvs_key, max_key_len, "rofi-%lu-%s", (long unsigned)pe, key);
+    int n = snprintf(kvs_key, (size_t)max_key_len, "rofi-%lu-%s", (long unsigned)pe, key);
+    if (n < 0 || n >= max_key_len) { // ROFI-H3: as in rt_put
+        return 4;
+    }
     if (size == 1) {
         singleton_kvs_t *e;
         HASH_FIND_STR(singleton_kvs, kvs_key, e);
         if (e == NULL)
             return 3;
-        kvs_value = e->val;
+        /* ROFI-R14: decode straight from the entry. `kvs_value = e->val` repointed the shared value buffer at the entry
+         * (leaking the buffer), so the next rt_put encoded its value over that entry's. */
+        if (0 != rt_util_decode(e->val, value, valuelen)) {
+            return 2;
+        }
+        return 0;
     }
     else {
         if (PMI_SUCCESS != PMI_KVS_Get(kvs_name, kvs_key, kvs_value, max_val_len)) {
@@ -260,7 +282,8 @@ int rt_get(int pe, char *key, void *value, size_t valuelen) {
     return 0;
 }
 
-int rt_util_populate_node(int *location_array, int size, int *node_size) {
+// ROFI-H4: parameters renamed; they shadowed the file-scope location_array, size and node_size
+int rt_util_populate_node(int *loc_array, int npes, int *node_size_out) {
     int ret, i, n_node_pes = 0;
     char hostname[MAX_HOSTNAME_LEN + 1];
 
@@ -273,7 +296,7 @@ int rt_util_populate_node(int *location_array, int size, int *node_size) {
     /* gethostname() doesn't guarantee null-termination, add NIL */
     hostname[MAX_HOSTNAME_LEN] = '\0';
 
-    for (i = 0; i < size; i++) {
+    for (i = 0; i < npes; i++) {
         char peer_hostname[MAX_HOSTNAME_LEN + 1];
         size_t hlen;
 
@@ -282,26 +305,32 @@ int rt_util_populate_node(int *location_array, int size, int *node_size) {
             ERR_MSG("Failed during hostname_len read from KVS (%d)", ret);
             return ret;
         }
+        if (hlen > MAX_HOSTNAME_LEN) { // ROFI-H12: the name is decoded into a MAX_HOSTNAME_LEN + 1 buffer
+            ERR_MSG("Hostname of PE %d is too long (%zu)", i, hlen);
+            return 1;
+        }
 
         ret = rt_get(i, "hostname", peer_hostname, hlen);
         if (ret != 0) {
             ERR_MSG("Failed during hostname read from KVS (%d)", ret);
             return ret;
         }
-        if (strncmp(hostname, peer_hostname, hlen) == 0) {
-            location_array[i] = n_node_pes;
+        peer_hostname[hlen] = '\0';
+        // ROFI-H12: exact match; strncmp over the peer's length matched prefixes ("node1" == "node10")
+        if (strcmp(hostname, peer_hostname) == 0) {
+            loc_array[i] = n_node_pes;
             n_node_pes++;
         }
         else
-            location_array[i] = -1;
+            loc_array[i] = -1;
     }
 
-    if (n_node_pes < 1 || n_node_pes > size) {
+    if (n_node_pes < 1 || n_node_pes > npes) {
         ERR_MSG("Invalid node size (%d)\n", n_node_pes);
         return 1;
     }
 
-    *node_size = n_node_pes;
+    *node_size_out = n_node_pes;
 
     return 0;
 }
@@ -371,11 +400,13 @@ int rt_exchange(void) {
     return 0;
 }
 
-int rt_exchange_data(char *data_name, void *data, size_t size, void *recvbuf, unsigned int rank, unsigned int nranks) {
+// ROFI-H4: parameters renamed; `size` and `rank` shadowed the file-scope PMI size and rank
+int rt_exchange_data(char *data_name, void *data, size_t data_size, void *recvbuf, unsigned int my_rank, unsigned int nranks) {
     unsigned int i;
     int ret;
 
-    ret = rt_put(data_name, (void *)data, size);
+    (void)my_rank;
+    ret = rt_put(data_name, (void *)data, data_size);
     if (ret) {
         ERR_MSG("Failed during hostname store to KVS: (%d)", ret);
         return ret;
@@ -390,7 +421,7 @@ int rt_exchange_data(char *data_name, void *data, size_t size, void *recvbuf, un
     }
 
     for (i = 0; i < nranks; i++) {
-        ret = rt_get(i, data_name, recvbuf + i * size, size);
+        ret = rt_get((int)i, data_name, (char *)recvbuf + i * data_size, data_size); // ROFI-H5
         if (ret) {
             ERR_MSG("Failed during hostname read from KVS (%d)", ret);
             return ret;

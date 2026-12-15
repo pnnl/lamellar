@@ -131,7 +131,7 @@ static int rofi_query_atomic_internal_with_mode(rofi_datatype_t datatype, rofi_a
     int ret;
 
     if (rofi_to_fi_datatype(datatype, &fi_datatype) != 0 || rofi_to_fi_atomic_op(op, &fi_op) != 0) {
-        ERR_MSG("Invalid ROFI atomic query datatype (%d) or op (%d)", datatype, op);
+        ERR_MSG("Invalid ROFI atomic query datatype (%d) or op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
         return -1;
     }
 
@@ -208,7 +208,7 @@ int rofi_collective_post_internal(rofi_collective_op_t op, const uint64_t *pes, 
     enum fi_datatype fi_datatype;
     enum fi_op fi_op;
     if (req == NULL || rofi_collective_args(op, datatype, reduce_op, &fi_datatype, &fi_op) != 0) {
-        ERR_MSG("Invalid collective arguments: op=%d datatype=%d reduce_op=%d", op, datatype, reduce_op);
+        ERR_MSG("Invalid collective arguments: op=%d datatype=%d reduce_op=%d", (int)op, (int)datatype, (int)reduce_op); // ROFI-H1: format matches the argument type
         return -1;
     }
     return rofi_transport_collective_post(&rofi, op, pes, num_pes, root, src, dst, count, fi_datatype, fi_op, req);
@@ -234,36 +234,48 @@ int rofi_has_atomics_internal(void) {
 }
 
 void *rofi_get_remote_addr_internal(void *addr, unsigned int id) {
-    rofi_mr_desc *el = mr_get(&rofi, addr);
-    int ret = 0;
+    rofi_mr_info el; // ROFI-L1: a copy taken under mr_lock; ROFI-L2: mr_lookup checks id < nodes (el->iov[id] was read unchecked)
 
-    if (!el) {
+    if (mr_lookup(&rofi, addr, id, &el)) {
         ERR_MSG("MR not found for address %p", addr);
         return NULL;
     }
 
-    DEBUG_MSG("\t Found MR [0x%lx - 0x%lx] Addr: %p Key: 0x%lx ", el->start, el->start + el->size, (void *)(addr - (uintptr_t)el->start + el->iov[id].addr), el->iov[id].key);
-    return (void *)(addr - (uintptr_t)el->start + el->iov[id].addr);
+    DEBUG_MSG("\t Found MR [%p - %p] Addr: %p Key: 0x%" PRIx64, el.start, el.start + el.size, (void *)(addr - (uintptr_t)el.start + el.remote.addr), (uint64_t)el.remote.key);
+    return (void *)(addr - (uintptr_t)el.start + el.remote.addr);
 }
 
 void *rofi_get_local_addr_from_remote_addr_internal(void *addr, unsigned int id) {
-    rofi_mr_desc *el = mr_get_from_remote(&rofi, addr, id);
-    int ret = 0;
+    rofi_mr_info el; // ROFI-L1 / ROFI-L2, as above
 
-    if (!el) {
+    if (mr_lookup_from_remote(&rofi, addr, id, &el)) {
         ERR_MSG("MR not found for remote address %p", addr);
         return NULL;
     }
 
-    DEBUG_MSG("\t Found MR [0x%lx - 0x%lx] Addr: %p Key: 0x%lx", el->start, el->start + el->size, (void *)(addr - el->iov[id].addr + (uintptr_t)el->start), el->iov[id].key);
-    return (void *)(addr - el->iov[id].addr + (uintptr_t)el->start);
+    DEBUG_MSG("\t Found MR [%p - %p] Addr: %p Key: 0x%" PRIx64, el.start, el.start + el.size, (void *)(addr - el.remote.addr + (uintptr_t)el.start), (uint64_t)el.remote.key);
+    return (void *)(addr - el.remote.addr + (uintptr_t)el.start);
+}
+
+/* ROFI-L2: 0 when [addr, addr + size) lies inside the region `el`. Only the start address was checked, so a transfer
+ * running past the end of a region went out to the NIC (on verbs RC the remote access error moves the QP to the error
+ * state and flushes every request queued on that connection). */
+static int rofi_check_window(const rofi_mr_info *el, const void *addr, size_t size) {
+    uintptr_t off = (uintptr_t)addr - (uintptr_t)el->start;
+    if (size > el->size || off > el->size - size) {
+        ERR_MSG("\t %zu bytes at %p run past the end of the memory region [%p - %p]", size, addr, el->start,
+                (const void *)((const char *)el->start + el->size));
+        return -1;
+    }
+    return 0;
 }
 
 int rofi_wait_internal(void) {
-    rofi_transport_put_wait_all(&rofi);
-    rofi_transport_get_wait_all(&rofi);
+    /* ROFI-R9: return the waits' errors; they were ignored and 0 was always returned */
+    int ret = rofi_transport_put_wait_all(&rofi);
+    int get_ret = rofi_transport_get_wait_all(&rofi);
     // rofi_transport_barrier(&rofi);
-    return 0;
+    return ret ? ret : get_ret;
 }
 
 void *rofi_alloc_internal(size_t size, unsigned long flags) {
@@ -276,6 +288,7 @@ void *rofi_alloc_internal(size_t size, unsigned long flags) {
 
     if (rofi_transport_exchange_mr_info(&rofi, mr)) {
         ERR_MSG("Error exchanging memory region info. Aborting!");
+        mr_rm(&rofi, mr->start); // ROFI-R11: do not leave a half-exchanged region mapped and registered in mr_tab
         return NULL;
     }
 
@@ -307,6 +320,7 @@ void *rofi_sub_alloc_internal(size_t size, unsigned long flags, uint64_t *pes, u
 
     if (rofi_transport_sub_exchange_mr_info(&rofi, mr, pes, num_pes)) {
         ERR_MSG("Error exchanging memory region info. Aborting!");
+        mr_rm(&rofi, mr->start); // ROFI-R11, as in rofi_alloc_internal
         return NULL;
     }
 
@@ -334,49 +348,60 @@ unsigned int rofi_get_id_internal(void) {
 int rofi_flush_internal(void) {
     // DEBUG_MSG("\t Flushing...");
     pthread_mutex_lock(&rofi.lock);
-    rofi_transport_progress(&rofi);
+    int ret = rofi.cq != NULL ? rofi_transport_progress(&rofi) : 0; // ROFI-R10: the transport may have been closed meanwhile
     pthread_mutex_unlock(&rofi.lock);
-    return 0;
+    // ROFI-R9: report what progress found (a CQ error is a positive errno-style code), as a negative error
+    return ret > 0 ? -ret : ret;
 }
 
 void rofi_barrier_internal(void) {
     rofi_transport_barrier(&rofi);
 }
 
+static void *rofi_get_local_mr_desc(const void *addr);
+
+/* ROFI-H2: the local descriptor for an RMA buffer. Put and get passed the descriptor of the region holding the remote
+ * address for the local buffer, which is only right when the local buffer is in that same region. That is still the
+ * fast path (no second lookup); otherwise the region holding the local buffer is looked up (NULL when there is none).
+ * The providers in use ignore desc today (rxm without FI_MR_LOCAL, CXI without hybrid MR descriptors). */
+static void *rofi_local_desc(const rofi_mr_info *el, const void *buf, size_t size) {
+    const char *b = (const char *)buf;
+    const char *start = (const char *)el->start;
+    if (b >= start && b < start + el->size && size <= (size_t)(start + el->size - b)) {
+        return el->mr_desc;
+    }
+    return rofi_get_local_mr_desc(buf);
+}
+
 int rofi_put_internal(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
-    rofi_mr_desc *el = mr_get(&rofi, dst);
+    rofi_mr_info el; // ROFI-L1: copied under mr_lock (was a table entry used after the lock was dropped)
     struct fi_rma_iov rma_iov;
     int ret = 0;
 
-    if (!el) {
+    if (mr_lookup(&rofi, dst, id, &el)) {
         ERR_MSG("\t No mr found for address %p on node %u", dst, id);
         return -1;
     }
-    DEBUG_MSG("\t Found MR [0x%p - 0x%p] Key: 0x%lx for dst address %p", el->start, el->start + el->size, el->mr_key, dst);
-
-    for (int i = 0; i < rofi.desc.nodes; i++) {
-        DEBUG_MSG("remote addr: %d %p", i, el->iov[id].addr);
+    if (rofi_check_window(&el, dst, size)) { // ROFI-L2
+        return -1;
     }
+    DEBUG_MSG("\t Found MR [%p - %p] Key: 0x%" PRIx64 " for dst address %p", el.start, el.start + el.size, el.mr_key, dst);
+    DEBUG_MSG("remote addr: %u %p", id, (void *)(uintptr_t)el.remote.addr);
 
-#ifdef __OFI_PROV_CXI__
-    // if CXI, use offset instead of virtual address
-    rma_iov.addr = (uint64_t)(dst - el->start + el->iov[id].addr) - (uint64_t)el->start;
-#else
-    rma_iov.addr = (uint64_t)(dst - el->start + el->iov[id].addr);
-#endif
-    rma_iov.key = el->iov[id].key;
+    rma_iov.addr = rofi_transport_rma_addr(dst, el.start, el.remote.addr); // ROFI-R6: CXI offset no longer assumes equal VAs
+    rma_iov.key = el.remote.key;
     if (rma_iov.key == 0) {
         ERR_MSG("\t No Key found for address %p on node %u", dst, id);
         return -1;
     }
-    DEBUG_MSG("\t Writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx (threshold %lu, in-flight msgs: %lu) sync: %d",
-              size, src, rma_iov.addr, id, rma_iov.key, rofi.desc.inject_size,
-              rofi.put_cntr,
-              flags & ROFI_SYNC);
+    DEBUG_MSG("\t Writing %zu bytes from %p to address 0x%" PRIx64 " at node %u with key 0x%" PRIx64 " (threshold %" PRIu64 ", in-flight msgs: %" PRIu64 ") sync: %lu",
+              size, src, (uint64_t)rma_iov.addr, id, (uint64_t)rma_iov.key, rofi.desc.inject_size,
+              (uint64_t)rofi.pending_put_cntr,
+              flags & ROFI_SYNC); // ROFI-H1: matching formats; "in-flight" printed the counter's fid pointer with %lu
 
     
     if (flags & ROFI_SYNC) {
-        if (rofi_transport_put(&rofi, &rma_iov, id, src, size, el->mr_desc, NULL)) {
+        if (rofi_transport_put(&rofi, &rma_iov, id, src, size, rofi_local_desc(&el, src, size), NULL)) { // ROFI-H2
             ERR_MSG("\t Error writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx",
                     size, src, rma_iov.addr, id, rma_iov.key);
             return -1;
@@ -387,7 +412,7 @@ int rofi_put_internal(void *dst, void *src, size_t size, unsigned int id, unsign
         }
     }
     else {
-        if (rofi_transport_put(&rofi, &rma_iov, id, src, size, el->mr_desc, NULL)) {
+        if (rofi_transport_put(&rofi, &rma_iov, id, src, size, rofi_local_desc(&el, src, size), NULL)) { // ROFI-H2
             ERR_MSG("\t Error writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx",
                     size, src, rma_iov.addr, id, rma_iov.key);
             return -1;
@@ -399,44 +424,44 @@ int rofi_put_internal(void *dst, void *src, size_t size, unsigned int id, unsign
 }
 
 int rofi_get_internal(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
-    rofi_mr_desc *el = mr_get(&rofi, src);
+    rofi_mr_info el; // ROFI-L1, as in rofi_put_internal
     struct fi_rma_iov rma_iov;
     int ret = 0;
 
-    if (!el) {
+    if (mr_lookup(&rofi, src, id, &el)) {
         ERR_MSG("\t No mr found for address %p on node %u", src, id);
         return -1;
     }
-    DEBUG_MSG("\t Found MR [0x%p - 0x%p] Key: 0x%lx", el->start, el->start + el->size, el->mr_key);
+    if (rofi_check_window(&el, src, size)) { // ROFI-L2
+        return -1;
+    }
+    DEBUG_MSG("\t Found MR [%p - %p] Key: 0x%" PRIx64, el.start, el.start + el.size, el.mr_key);
 
-#ifdef __OFI_PROV_CXI__
-    rma_iov.addr = (uint64_t)(src - el->start + el->iov[id].addr) - (uint64_t)el->start;
-#else
-    rma_iov.addr = (uint64_t)(src - el->start + el->iov[id].addr);
-#endif
-    rma_iov.key = el->iov[id].key;
+    rma_iov.addr = rofi_transport_rma_addr(src, el.start, el.remote.addr); // ROFI-R6
+    rma_iov.key = el.remote.key;
     if (rma_iov.key == 0) {
         ERR_MSG("\t No Key found for address %p on node %u", src, id);
         return -1;
     }
-    DEBUG_MSG("\t Reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx (threshold %lu, in-flight msgs: %lu) sync: %d",
-              size, rma_iov.addr, dst, id, rma_iov.key, rofi.desc.max_message_size,
-              rofi.get_cntr,
-              flags & ROFI_SYNC);
+    DEBUG_MSG("\t Reading %zu bytes from address 0x%" PRIx64 " to %p at node %u with key 0x%" PRIx64 " (threshold %" PRIu64 ", in-flight msgs: %" PRIu64 ") sync: %lu",
+              size, (uint64_t)rma_iov.addr, dst, id, (uint64_t)rma_iov.key, rofi.desc.max_message_size,
+              (uint64_t)rofi.pending_get_cntr,
+              flags & ROFI_SYNC); // ROFI-H1: as above
 
     if (flags & ROFI_SYNC) {
 
-        if (rofi_transport_get(&rofi, &rma_iov, id, dst, size, el->mr_desc, NULL)) {
+        if (rofi_transport_get(&rofi, &rma_iov, id, dst, size, rofi_local_desc(&el, dst, size), NULL)) { // ROFI-H2
             ERR_MSG("\t Error reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx",
                     size, rma_iov.addr, src, id, rma_iov.key);
             return -1;
         }
         if (rofi_transport_get_wait_all(&rofi)) {
             ERR_MSG("\t Error waiting for get");
+            return -1; // ROFI-R9: the error was printed and then 0 returned, as for a completed get
         }
     }
     else {
-        if (rofi_transport_get(&rofi, &rma_iov, id, dst, size, el->mr_desc, NULL)) {
+        if (rofi_transport_get(&rofi, &rma_iov, id, dst, size, rofi_local_desc(&el, dst, size), NULL)) { // ROFI-H2
             ERR_MSG("\t Error reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx",
                     size, rma_iov.addr, src, id, rma_iov.key);
             return -1;
@@ -463,22 +488,28 @@ int rofi_recv_internal(void *buf, size_t size, unsigned long flags) {
     return 0;
 }
 
-static int rofi_prepare_atomic_iov(void *addr, unsigned int id, struct fi_rma_iov *rma_iov) {
-    rofi_mr_desc *el = mr_get(&rofi, addr);
+static int rofi_prepare_atomic_iov(void *addr, size_t bytes, unsigned int id, struct fi_rma_iov *rma_iov) {
+    rofi_mr_info el; // ROFI-L1, as in rofi_put_internal
 
-    if (!el) {
+    if (mr_lookup(&rofi, addr, id, &el)) {
         ERR_MSG("MR not found for address %p on node %u", addr, id);
         return -1;
     }
-    DEBUG_MSG("\t Found MR [0x%p - 0x%p] Key: 0x%lx for dst address %p", el->start, el->start + el->size, el->mr_key, addr);
+    if (rofi_check_window(&el, addr, bytes)) { // ROFI-L2
+        return -1;
+    }
+    DEBUG_MSG("\t Found MR [%p - %p] Key: 0x%" PRIx64 " for dst address %p", el.start, el.start + el.size, el.mr_key, addr);
 
-    rma_iov->addr = (uint64_t)((uintptr_t)addr - (uintptr_t)el->start + el->iov[id].addr);
-    if (rma_iov->addr == 0) {
+    /* ROFI-R5: CXI takes an offset into the region, but the atomics sent the remote virtual address on every provider,
+     * so on CXI each atomic targeted an offset ~1 GiB or more past the start of the region. The check is now on the
+     * remote start (0 when the region was never exchanged with `id`), since offset 0 is a valid CXI target. */
+    if (el.remote.addr == 0) {
         ERR_MSG("\t No address found for address %p on node %u", addr, id);
         return -1;
     }
+    rma_iov->addr = rofi_transport_rma_addr(addr, el.start, el.remote.addr);
 
-    rma_iov->key = el->iov[id].key;
+    rma_iov->key = el.remote.key;
     if (rma_iov->key == 0) {
         ERR_MSG("\t No Key found for address %p on node %u", addr, id);
         return -1;
@@ -488,18 +519,17 @@ static int rofi_prepare_atomic_iov(void *addr, unsigned int id, struct fi_rma_io
 }
 
 static void *rofi_get_local_mr_desc(const void *addr) {
-    rofi_mr_desc *el;
+    rofi_mr_info el; // ROFI-L1, as in rofi_put_internal
 
     if (addr == NULL) {
         return NULL;
     }
 
-    el = mr_get(&rofi, (void *)addr);
-    if (!el) {
+    if (mr_lookup(&rofi, addr, rofi.desc.nid, &el)) {
         return NULL;
     }
 
-    return el->mr_desc;
+    return el.mr_desc;
 }
 
 ssize_t rofi_atomic_op_internal(void *addr, const void *value, size_t count, rofi_datatype_t datatype, rofi_atomic_op_t op,
@@ -516,16 +546,16 @@ ssize_t rofi_atomic_op_internal(void *addr, const void *value, size_t count, rof
     }
 
     if (rofi_to_fi_datatype(datatype, &fi_datatype) != 0 || rofi_to_fi_atomic_op(op, &fi_op) != 0) {
-        ERR_MSG("Invalid atomic_op datatype (%d) or op (%d)", datatype, op);
+        ERR_MSG("Invalid atomic_op datatype (%d) or op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
         return -1;
     }
 
     if (rofi_query_atomic_internal(datatype, op) != 0) {
-        ERR_MSG("Atomic op is not supported by the provider for datatype (%d) and op (%d)", datatype, op);
+        ERR_MSG("Atomic op is not supported by the provider for datatype (%d) and op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
         return -1;
     }
 
-    if (rofi_prepare_atomic_iov(addr, id, &rma_iov) != 0) {
+    if (rofi_prepare_atomic_iov(addr, count * rofi_transport_datatype_size(fi_datatype), id, &rma_iov) != 0) { // ROFI-L2: pass the size
         return -1;
     }
 
@@ -550,16 +580,16 @@ ssize_t rofi_atomic_fetch_internal(void *addr, const void *value, void *result, 
     }
 
     if (rofi_to_fi_datatype(datatype, &fi_datatype) != 0 || rofi_to_fi_atomic_op(op, &fi_op) != 0) {
-        ERR_MSG("Invalid atomic_fetch datatype (%d) or op (%d)", datatype, op);
+        ERR_MSG("Invalid atomic_fetch datatype (%d) or op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
         return -1;
     }
 
     if (rofi_query_fetch_atomic_internal(datatype, op) != 0) {
-        ERR_MSG("Atomic fetch is not supported by the provider for datatype (%d) and op (%d)", datatype, op);
+        ERR_MSG("Atomic fetch is not supported by the provider for datatype (%d) and op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
         return -1;
     }
 
-    if (rofi_prepare_atomic_iov(addr, id, &rma_iov) != 0) {
+    if (rofi_prepare_atomic_iov(addr, count * rofi_transport_datatype_size(fi_datatype), id, &rma_iov) != 0) { // ROFI-L2: pass the size
         return -1;
     }
 
@@ -588,16 +618,16 @@ ssize_t rofi_compare_atomic_internal(void *addr, const void *value, const void *
     }
 
     if (rofi_to_fi_datatype(datatype, &fi_datatype) != 0 || rofi_to_fi_atomic_op(op, &fi_op) != 0) {
-        ERR_MSG("Invalid compare_atomic datatype (%d) or op (%d)", datatype, op);
+        ERR_MSG("Invalid compare_atomic datatype (%d) or op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
         return -1;
     }
 
     if (rofi_query_compare_atomic_internal(datatype, op) != 0) {
-        ERR_MSG("Compare atomic is not supported by the provider for datatype (%d) and op (%d)", datatype, op);
+        ERR_MSG("Compare atomic is not supported by the provider for datatype (%d) and op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
         return -1;
     }
 
-    if (rofi_prepare_atomic_iov(addr, id, &rma_iov) != 0) {
+    if (rofi_prepare_atomic_iov(addr, count * rofi_transport_datatype_size(fi_datatype), id, &rma_iov) != 0) { // ROFI-L2: pass the size
         return -1;
     }
 
@@ -610,59 +640,101 @@ ssize_t rofi_compare_atomic_internal(void *addr, const void *value, const void *
     return ret;
 }
 
+/* ROFI-H9: allocation results are checked (NULL is returned and everything is freed); ROFI-H5: size_t indices */
 rofi_names_t *rofi_parse_names_internal(char *names_list) {
     char token = ';';
-    int name_cnt = 0;
-    for (int i = 0; i < strlen(names_list); i++) {
+    size_t len = strlen(names_list);
+    size_t name_cnt = 0;
+    for (size_t i = 0; i < len; i++) {
         if (names_list[i] == token) {
             name_cnt++;
         }
     }
     name_cnt += 1;
     char **name_strs = (char **)calloc(name_cnt, sizeof(char *));
+    rofi_names_t *names = (rofi_names_t *)calloc(1, sizeof(rofi_names_t));
+    size_t p = 0;
+    size_t i = 0;
+    if (name_strs == NULL || names == NULL) {
+        goto fail;
+    }
 
-    int p = 0;
-    int i = 0;
-    for (int k = 0; k < strlen(names_list); k++) {
+    for (size_t k = 0; k < len; k++) {
         if (names_list[k] == token) {
             name_strs[p] = strndup(&names_list[i], k - i);
+            if (name_strs[p] == NULL) {
+                goto fail;
+            }
             p++;
             i = k + 1;
         }
     }
-    name_strs[p] = strndup(&names_list[i], strlen(names_list) - i);
-    rofi_names_t *names = (rofi_names_t *)calloc(1, sizeof(rofi_names_t));
-    names->num = name_cnt;
+    name_strs[p] = strndup(&names_list[i], len - i);
+    if (name_strs[p] == NULL) {
+        goto fail;
+    }
+    names->num = (int)name_cnt;
     names->names = name_strs;
     return names;
+
+fail:
+    if (name_strs != NULL) {
+        for (size_t n = 0; n < name_cnt; n++) {
+            free(name_strs[n]);
+        }
+    }
+    free(name_strs);
+    free(names);
+    return NULL;
 }
 
 
+
+/* ROFI-R8: frees a list from rofi_parse_names_internal (NULL is fine) */
+static void rofi_free_names(rofi_names_t *names) {
+    if (names) {
+        for (int i = 0; i < names->num; i++) {
+            free(names->names[i]);
+        }
+        free(names->names);
+        free(names);
+    }
+}
 
 int rofi_init_internal(char *provs, char *domains) {
     pthread_rwlock_init(&rofi.mr_lock, NULL);
     pthread_mutex_init(&rofi.lock, NULL);
     pthread_mutex_init(&rofi.sub_alloc_lock, NULL);
     pthread_mutex_init(&rofi.coll_join_lock, NULL);
+    pthread_mutex_init(&rofi.barrier_lock, NULL); // ROFI-L6
     int ret = 0;
-    rofi.desc.PageSize = sysconf(_SC_PAGESIZE);
+    /* ROFI-R8: declared up front so that every failure can go through the error path below, which frees them and sets
+     * ROFI_STATUS_ERR; the early returns used to leak them and leave the status as it was. */
+    struct fi_info *hints = NULL;
+    rofi_names_t *prov_names = NULL;
+    rofi_names_t *domain_names = NULL;
+    uint64_t global_barrier_size, sub_alloc_barrier_size, sub_alloc_size; // ROFI-R8: hoisted above the error gotos
+    size_t rofi_mr_size; // ROFI-H5: was int
+    rofi.desc.PageSize = (unsigned long)sysconf(_SC_PAGESIZE); // ROFI-H5
 
     ret = rt_init();
     if (ret) {
         ERR_MSG("Error initializing ROFI RT. Aborting.");
+        ret = -1;
         goto err;
     }
 
-    rofi.desc.nodes = rt_get_size();
-    rofi.desc.nid = rt_get_rank();
+    rofi.desc.nodes = (unsigned int)rt_get_size(); // ROFI-H5: rt_init succeeded, so both are non-negative
+    rofi.desc.nid = (unsigned int)rt_get_rank();
 
     rofi.info = NULL;
 
-    DEBUG_MSG("Initializing process %d/%d...", rofi.desc.nid, rofi.desc.nodes);
+    DEBUG_MSG("Initializing process %u/%u...", rofi.desc.nid, rofi.desc.nodes); // ROFI-H1: format matches the argument type
 
-    struct fi_info *hints = fi_allocinfo();
+    hints = fi_allocinfo();
     if (!hints) {
-        return EXIT_FAILURE;
+        ret = -ENOMEM; // ROFI-R8: was `return EXIT_FAILURE` with the status left unset
+        goto err;
     }
 
 #if defined (__OFI_PROV_VERBS__)
@@ -679,7 +751,7 @@ int rofi_init_internal(char *provs, char *domains) {
 
 #elif defined (__OFI_PROV_CXI__)
 
-    DEBUG_MSG("Process %d requesting CXI provider", rofi.desc.nid);
+    DEBUG_MSG("Process %u requesting CXI provider", rofi.desc.nid); // ROFI-H1: format matches the argument type
 
     // NOTES: 
     // (1) The following hints are based on working through the code path 
@@ -718,55 +790,66 @@ int rofi_init_internal(char *provs, char *domains) {
     ERR_MSG("Invalid or no OFI provider selected during ROFI configuration!");
 #endif
 
-    rofi_names_t *prov_names = NULL;
     if (provs) {
         prov_names = rofi_parse_names_internal(provs);
+        if (prov_names == NULL) { // ROFI-H9
+            ret = -ENOMEM;
+            goto err;
+        }
     }
 
-    rofi_names_t *domain_names = NULL;
     if (domains) {
         domain_names = rofi_parse_names_internal(domains);
+        if (domain_names == NULL) { // ROFI-H9
+            ret = -ENOMEM;
+            goto err;
+        }
     }
 
     // I think the endpoints we support are all connected so I'm not sure these are even used?
     rofi.remote_addrs = (fi_addr_t *)malloc(rofi.desc.nodes * sizeof(fi_addr_t));
     if (!rofi.remote_addrs) {
         ERR_MSG("Error allocating memory for remote addresses. Aborting!");
-        return -ENOMEM;
+        ret = -ENOMEM;
+        goto err;
     }
 
-    for (int i = 0; i < rofi.desc.nodes; i++) {
+    for (unsigned int i = 0; i < rofi.desc.nodes; i++) { // ROFI-H5
         rofi.remote_addrs[i] = i;
     }
 
-    rofi_transport_init(hints, &rofi, prov_names, domain_names);
-
-    if (prov_names) {
-        for (int i = 0; i < prov_names->num; i++) {
-            free(prov_names->names[i]);
-        }
-        free(prov_names->names);
-        free(prov_names);
+    // ROFI-R7: per-peer token counts of the MR-exchange barrier
+    rofi.sub_alloc_seq_sent = (uint64_t *)calloc(rofi.desc.nodes, sizeof(uint64_t));
+    rofi.sub_alloc_seq_recvd = (uint64_t *)calloc(rofi.desc.nodes, sizeof(uint64_t));
+    if (!rofi.sub_alloc_seq_sent || !rofi.sub_alloc_seq_recvd) {
+        ERR_MSG("Error allocating memory for the MR-exchange barrier. Aborting!");
+        ret = -ENOMEM;
+        goto err;
     }
 
-    if (domain_names) {
-        for (int i = 0; i < domain_names->num; i++) {
-            free(domain_names->names[i]);
-        }
-        free(domain_names->names);
-        free(domain_names);
+    /* ROFI-R8: the result was ignored, so a failed transport init (fabric, domain, endpoint, AV, ...) carried on into
+     * mr_add with a NULL or half-built domain and endpoint. */
+    ret = rofi_transport_init(hints, &rofi, prov_names, domain_names);
+    rofi_free_names(prov_names);
+    rofi_free_names(domain_names);
+    prov_names = NULL;
+    domain_names = NULL;
+    if (ret) {
+        ERR_MSG("Error initializing the ROFI transport (%d). Aborting.", ret);
+        goto err_transport;
     }
 
     mr_init();
-    uint64_t global_barrier_size = rofi.desc.nodes * sizeof(uint64_t);
-    uint64_t sub_alloc_barrier_size = rofi.desc.nodes * sizeof(uint64_t);
-    uint64_t sub_alloc_size = rofi.desc.nodes * sizeof(struct fi_rma_iov);
-    int rofi_mr_size = global_barrier_size + sub_alloc_barrier_size + sub_alloc_size;
+    global_barrier_size = rofi.desc.nodes * sizeof(uint64_t);
+    sub_alloc_barrier_size = rofi.desc.nodes * sizeof(uint64_t);
+    sub_alloc_size = rofi.desc.nodes * sizeof(struct fi_rma_iov);
+    rofi_mr_size = global_barrier_size + sub_alloc_barrier_size + sub_alloc_size;
 
     rofi.mr = mr_add(&rofi, rofi_mr_size, 0);
     if (!rofi.mr) {
         ERR_MSG("Error allocating memory for memory region alloc buffer. Aborting!");
-        return -ENOMEM;
+        ret = -ENOMEM;
+        goto err_transport; // ROFI-R8
     }
     
     if (rofi.desc.nodes > 1) {
@@ -777,7 +860,7 @@ int rofi_init_internal(char *provs, char *domains) {
     // ORIGINAL: ret = rofi_transport_exchange_mr_info(&rofi, rofi.mr);
 
     if (ret) {
-        return ret;
+        goto err_transport; // ROFI-R8
     }
 
     rofi.global_barrier_id = 0;
@@ -786,27 +869,47 @@ int rofi_init_internal(char *provs, char *domains) {
     rofi.sub_alloc_barrier_buf = (uint64_t *)(rofi.mr->start + global_barrier_size);
     rofi.sub_alloc_buf = (struct fi_rma_iov *)(rofi.mr->start + global_barrier_size + sub_alloc_barrier_size);
 
-    for (int i = 0; i < rofi.desc.nodes; i++) {
+    for (unsigned int i = 0; i < rofi.desc.nodes; i++) { // ROFI-H5
         rofi.global_barrier_buf[i] = 0;
         rofi.sub_alloc_barrier_buf[i] = 0;
         rofi.sub_alloc_buf[i].key = 0;
         rofi.sub_alloc_buf[i].addr = 0;
     }
     fi_freeinfo(hints);
+    hints = NULL;
 
     //if (rofi.desc.nodes > 1) {
     //    rt_barrier();
     //}
+    // ROFI-R8 / ROFI-R13: a failed init barrier fails init (its result was ignored)
 #ifdef __OFI_PROV_CXI__
-    rofi_transport_barrier_msg(&rofi);
+    ret = rofi_transport_barrier_msg(&rofi);
 #else
-    rofi_transport_barrier(&rofi);
+    ret = rofi_transport_barrier(&rofi);
 #endif
+    if (ret) {
+        ERR_MSG("Error in the initialization barrier (%d). Aborting.", ret);
+        goto err_transport;
+    }
     return 0;
 
+err_transport:
+    // ROFI-R8: release what the transport set up; rofi_transport_fini copes with a partial init (ROFI-R16)
+    mr_free(&rofi);
+    rofi.mr = NULL;
+    rofi_transport_fini(&rofi);
 err:
+    rofi_free_names(prov_names);
+    rofi_free_names(domain_names);
+    fi_freeinfo(hints);
+    free(rofi.remote_addrs);
+    rofi.remote_addrs = NULL;
+    free(rofi.sub_alloc_seq_sent);
+    free(rofi.sub_alloc_seq_recvd);
+    rofi.sub_alloc_seq_sent = NULL;
+    rofi.sub_alloc_seq_recvd = NULL;
     rofi.desc.status = ROFI_STATUS_ERR;
-    return -1;
+    return ret < 0 ? ret : -1;
 }
 
 int rofi_finit_internal(void) {
@@ -824,11 +927,17 @@ int rofi_finit_internal(void) {
 
     pthread_mutex_lock(&rofi.lock);
     rofi_transport_fini(&rofi);
+    // ROFI-R10: the transport is gone; rofi_wait and rofi_flush test for this state (and for a NULL cq under the lock)
+    rofi.desc.status = ROFI_STATUS_END;
     pthread_mutex_unlock(&rofi.lock);
     if (rofi.desc.nodes > 1) {
         rt_barrier();
     }
     rt_finit();
+    free(rofi.sub_alloc_seq_sent); // ROFI-R7
+    free(rofi.sub_alloc_seq_recvd);
+    rofi.sub_alloc_seq_sent = NULL;
+    rofi.sub_alloc_seq_recvd = NULL;
 
     return 0;
 }

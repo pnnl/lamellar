@@ -77,8 +77,10 @@ void calc_pe_and_offset(int idx, int local_size, int *pe, int *offset) {
 }
 
 // puts do not need to complete on the remote side before returning from this function
-int put_op(unsigned long long *array, int pe, int offset, unsigned long long value) {
-    if (rofi_put(&array[offset], &value, sizeof(unsigned long long), pe, 0x0)) {
+/* ROFI-H22: takes the value by pointer like get_op, which is how op_ptr calls it; it took the value itself, so the
+ * call through op_ptr passed a pointer where the value was expected (and put that pointer's bits) */
+int put_op(unsigned long long *array, int pe, int offset, unsigned long long *value) {
+    if (rofi_put(&array[offset], value, sizeof(unsigned long long), pe, 0x0)) {
         fprintf(stderr, "Error in put to PE %d index %d\n", pe, offset);
         exit(1);
     }

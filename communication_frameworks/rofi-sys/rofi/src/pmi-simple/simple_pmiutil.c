@@ -46,7 +46,8 @@ struct PMIU_keyval_pairs {
     char key[MAXKEYLEN];
     char value[MAXVALLEN];	
 };
-static struct PMIU_keyval_pairs PMIU_keyval_tab[64] = { { {0}, {0} } };
+#define PMIU_MAXKEYVALS 64 /* ROFI-H18: named so the parser can bound the index */
+static struct PMIU_keyval_pairs PMIU_keyval_tab[PMIU_MAXKEYVALS] = { { {0}, {0} } };
 static int  PMIU_keyval_tab_idx = 0;
 
 /* This is used to prepend printed output.  Set the initial value to 
@@ -227,6 +228,11 @@ int PMIU_parse_keyvals( char *st )
 	if ( *p == '\n' || *p == '\0' )
 	    return PMI_SUCCESS;	/* normal exit */
 	/* got normal character */
+	if ( PMIU_keyval_tab_idx >= PMIU_MAXKEYVALS ) { /* ROFI-H18: the index was unbounded */
+	    PMIU_printf( 1, "PMIU_parse_keyvals: more than %d keys in %s\n",
+		       PMIU_MAXKEYVALS, st );
+	    return PMI_FAIL;
+	}
 	keystart = p;		/* remember where key started */
 	while ( *p != ' ' && *p != '=' && *p != '\n' && *p != '\0' )
 	    p++;
@@ -249,6 +255,8 @@ int PMIU_parse_keyvals( char *st )
         MPL_strncpy( PMIU_keyval_tab[PMIU_keyval_tab_idx].value, valstart, 
 		      MAXVALLEN );
 	offset = (int)(p - valstart);
+	if ( offset >= MAXVALLEN ) /* ROFI-H18: MPL_strncpy stopped at MAXVALLEN; keep the terminator inside value */
+	    offset = MAXVALLEN - 1;
 	/* When compiled with -fPIC, the pgcc compiler generates incorrect
 	   code if "p - valstart" is used instead of using the 
 	   intermediate offset */

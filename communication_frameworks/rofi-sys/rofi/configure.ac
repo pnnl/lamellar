@@ -152,16 +152,13 @@ if test "$enable_stats" = "yes" ; then
   AS_VAR_APPEND(CFLAGS, " -D_STATS=1")
 fi
 
+dnl ROFI is Linux-only (the macOS branch of this check was removed): it needs the __data_start/_end linker symbols.
 AC_MSG_CHECKING([for data segment pointer])
 AC_TRY_RUN([
-#ifdef __APPLE__
-#include <mach-o/getsect.h>
-#else
 #pragma weak __data_start
 #pragma weak _end
 extern int __data_start;
 extern int _end;
-#endif
 
 /* Ensure data segment is not empty.  Anything simpler gets optimized
  * away by the compiler. */
@@ -173,14 +170,9 @@ int ensure_nonempty_data(void) {
 int main(void) {
     void *base;
     long length;
-#ifdef __APPLE__
-    base = (void*) get_etext();
-    length = get_end() - get_etext();
-#else
     if (&__data_start == (int*) 0 || &_end == (int*) 0) return 1;
     base = (void*) &__data_start;
     length = (long) ((char*) &_end - (char*) &__data_start);
-#endif
     if (!(base != (void*)0 && length > 0)) return 2;
     return 0;
 }],
