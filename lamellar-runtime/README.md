@@ -423,7 +423,7 @@ LAMELLAR_LAUNCHER=srun salloc -N 2 ./app <app args> -- --nodes 2 --pes 8 --mpi=p
 ```
 srun --mpi=pmi2 --kill-on-bad-exit=1 -N 2 -n 8 ./app <app args>
 ```
-Always give `--kill-on-bad-exit=1` when you start the job with `srun` yourself. When a PE panics, the runtime exits that process with status 101 and relies on the launcher to end the others; `srun` does not do that by default, so the remaining PEs wait forever in a collective for the one that is gone (tested: a plain `srun` stayed hung until it was killed, with the flag the job ended at once). The launch path where the binary starts `srun` itself adds the flag for you.
+Always give `--kill-on-bad-exit=1` when you start the job with `srun` yourself. When a PE panics (on a runtime thread, or uncaught out of `main`), the runtime exits that process with status 101 and relies on the launcher to end the others; `srun` does not do that by default, so the remaining PEs wait forever in a collective for the one that is gone (tested: a plain `srun` stayed hung until it was killed, with the flag the job ended at once). The launch path where the binary starts `srun` itself adds the flag for you.
 
 The batch script of an `sbatch` job and the shell of an `salloc` allocation are not steps, so a binary run there still launches itself. A single-task step (`srun -n1 ./app -- --pes 4`) is not treated as launched either, so it launches as well.
 

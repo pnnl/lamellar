@@ -603,6 +603,10 @@ name = "compare_exchange_test"
 path = "tests/array/atomic_ops/compare_exchange_test.rs"
 
 [[example]]
+name = "panic_recovery_test"
+path = "tests/panic/panic_recovery_test.rs"
+
+[[example]]
 name = "network_atomic_ops_test"
 path = "tests/array/atomic_ops/network_atomic_ops_test.rs"
 

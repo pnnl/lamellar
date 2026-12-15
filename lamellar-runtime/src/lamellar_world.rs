@@ -496,6 +496,13 @@ fn runtime_panic_hook(panic_info: &std::panic::PanicHookInfo<'_>) {
     println!("[PE {my_pe}] {panic_info}");
     println!("{backtrace:#?}");
 
+    // A panic on the main thread or a program's own thread may still be caught (`catch_unwind`, or a `JoinHandle`), so
+    // the hook must not shut the runtime down: a program that catches it carries on with a working runtime. Whether
+    // it was caught shows only later, when unwinding drops a `LamellarWorld` handle (see `LamellarWorld::drop`).
+    if !on_runtime_thread() {
+        return;
+    }
+
     let mut shutdown = false;
     for lamellae in LAMELLAES.read().values().filter(|_| team_rt_ptr_addr != 0) {
         // Hold the allocation lookup while the reconstructed team Darc is in use.
@@ -560,15 +567,24 @@ impl Drop for LamellarWorld {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn drop(&mut self) {
         trace!(target: "drop", "begin drop LamellarWorld");
+        // The last world handle dropped while a panic unwinds: the panic was not caught inside the scope that owned
+        // the world (e.g. it is leaving `main`). This is where an uncaught panic on the main thread or a program's own
+        // thread becomes visible; the panic hook cannot tell (see `runtime_panic_hook`). The PEs may be at different
+        // points, so no collective step can finish: leave at once (LAMELLAR_PANIC_ABORT, default on), and the launcher
+        // ends the job; with it off, skip the collective teardown and let the process end after the unwinding.
+        // Dropping a clone that is not the last one (e.g. owned by a thread that panics and is joined) does not count,
+        // as in 0.9.0: the program may handle that panic. A world that unwinding never drops (a static, a leaked
+        // value) never sees the panic.
+        // (`force_shutdown` is not called here: some backends, e.g. shmem, do not implement its deinit step and it would
+        // panic again during the unwind.)
         let cnt = self.ref_cnt.fetch_sub(1, Ordering::SeqCst);
-        if cnt == 1 {
-            debug!("Dropping LamellarWorld");
-            // A panic is unwinding past the world: the PEs may be at different points, so the collective shutdown below could
-            // wait forever for peers that are not coming. Leave instead; the launcher ends the job when this process exits
-            // with a failure status.
-            if std::thread::panicking() && crate::env_var::panic_abort() {
+        if cnt == 1 && std::thread::panicking() {
+            if crate::env_var::panic_abort() {
                 exit_after_panic(self.my_pe, "the program panicked");
             }
+            debug!("LamellarWorld dropped while unwinding: collective teardown skipped");
+        } else if cnt == 1 {
+            debug!("Dropping LamellarWorld");
             if self.team.panic.load(Ordering::SeqCst) < 2 {
                 self.team.barrier();
                 self.team.wait_all();
