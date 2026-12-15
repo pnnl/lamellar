@@ -2,6 +2,7 @@
 #define ROFI_H
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h> /* ROFI-H23: for ssize_t (rofi_atomic_op and others); the header did not compile on its own */
 
 #define ROFI_ERR_ALLOC 0x01
 

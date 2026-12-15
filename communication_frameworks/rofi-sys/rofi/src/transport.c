@@ -1149,6 +1149,10 @@ int rofi_transport_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr) {
 
     //create an array from 0..num_pes-1 to represent all PEs for the sub barrier
     uint64_t *pes = (uint64_t *)malloc(rofi->desc.nodes * sizeof(uint64_t));
+    if (pes == NULL) { // ROFI-H25: was written unchecked (NULL dereference when the allocation fails)
+        ERR_MSG("malloc failed");
+        return -ENOMEM;
+    }
     for (uint64_t i = 0; i < rofi->desc.nodes; i++) {
         pes[i] = i;
     }
