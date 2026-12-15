@@ -5,8 +5,11 @@
  * known code, so Goblint sees ROFI's own threads, locks and shared state instead of calls through unknown pointers.
  *
  * Results are nondeterministic (__VERIFIER_nondet_int) wherever ROFI branches on them, so both the success and the
- * error paths are analysed. The model keeps no state that ROFI could race on: posts "complete" by bumping a counter
- * value that is only read back as a number, and the queues always report nothing (or a nondeterministic error).
+ * error paths are analysed. The queues report one completion, nothing, or a nondeterministic error.
+ *
+ * FI_THREAD_DOMAIN (what ROFI asks for on verbs) leaves serialising every call on a domain's objects to the
+ * application. The model states that contract: each such call updates `m_domain_calls` (DOMAIN_CALL()), so any two
+ * calls that ROFI can make concurrently without a common lock show up as a Goblint race on that variable.
  */
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +26,9 @@
 
 extern int __VERIFIER_nondet_int(void);
 
+static unsigned long m_domain_calls; /* see FI_THREAD_DOMAIN above */
+#define DOMAIN_CALL() (m_domain_calls++)
+
 /* 0, or one of the errors ROFI handles (EAGAIN, EAVAIL, a hard error) */
 static int nd_ret(void) {
     switch (__VERIFIER_nondet_int()) {
@@ -35,6 +41,8 @@ static int nd_ret(void) {
 
 /* ---------- fi_info ---------- */
 
+void fi_freeinfo(struct fi_info *info);
+
 struct fi_info *fi_dupinfo(const struct fi_info *info) {
     struct fi_info *n = calloc(1, sizeof(*n));
     if (!n) return NULL;
@@ -44,6 +52,11 @@ struct fi_info *fi_dupinfo(const struct fi_info *info) {
     n->domain_attr = calloc(1, sizeof(*n->domain_attr));
     n->fabric_attr = calloc(1, sizeof(*n->fabric_attr));
     n->nic = NULL;
+    /* like libfabric: all of it or NULL */
+    if (!n->tx_attr || !n->rx_attr || !n->ep_attr || !n->domain_attr || !n->fabric_attr) {
+        fi_freeinfo(n);
+        return NULL;
+    }
     if (info) {
         n->caps = info->caps;
         n->mode = info->mode;
@@ -96,17 +109,17 @@ const char *fi_strerror(int errnum) {
 
 /* ---------- generic fid ops ---------- */
 
-static int m_close(struct fid *fid) { (void)fid; return nd_ret() == -FI_EIO ? -FI_EIO : 0; }
-static int m_bind(struct fid *fid, struct fid *bfid, uint64_t flags) { (void)fid; (void)bfid; (void)flags; return nd_ret() == -FI_EIO ? -FI_EIO : 0; }
-static int m_control(struct fid *fid, int command, void *arg) { (void)fid; (void)command; (void)arg; return nd_ret() == -FI_EIO ? -FI_EIO : 0; }
+static int m_close(struct fid *fid) { DOMAIN_CALL(); (void)fid; return nd_ret() == -FI_EIO ? -FI_EIO : 0; }
+static int m_bind(struct fid *fid, struct fid *bfid, uint64_t flags) { DOMAIN_CALL(); (void)fid; (void)bfid; (void)flags; return nd_ret() == -FI_EIO ? -FI_EIO : 0; }
+static int m_control(struct fid *fid, int command, void *arg) { DOMAIN_CALL(); (void)fid; (void)command; (void)arg; return nd_ret() == -FI_EIO ? -FI_EIO : 0; }
 static struct fi_ops m_fid_ops = {.size = sizeof(struct fi_ops), .close = m_close, .bind = m_bind, .control = m_control};
 
 /* ---------- counters ---------- */
 
 static uint64_t m_cntr_value; /* successes, as a number only */
-static uint64_t m_cntr_read(struct fid_cntr *c) { (void)c; return m_cntr_value + (uint64_t)__VERIFIER_nondet_int(); }
-static uint64_t m_cntr_readerr(struct fid_cntr *c) { (void)c; return (uint64_t)__VERIFIER_nondet_int(); }
-static int m_cntr_wait(struct fid_cntr *c, uint64_t threshold, int timeout) {
+static uint64_t m_cntr_read(struct fid_cntr *c) { DOMAIN_CALL(); (void)c; return m_cntr_value + (uint64_t)__VERIFIER_nondet_int(); }
+static uint64_t m_cntr_readerr(struct fid_cntr *c) { DOMAIN_CALL(); (void)c; return (uint64_t)__VERIFIER_nondet_int(); }
+static int m_cntr_wait(struct fid_cntr *c, uint64_t threshold, int timeout) { DOMAIN_CALL();
     (void)c; (void)threshold; (void)timeout;
     return __VERIFIER_nondet_int() ? -FI_ETIMEDOUT : 0;
 }
@@ -116,7 +129,7 @@ static int m_ncntr;
 
 /* ---------- completion queue ---------- */
 
-static ssize_t m_cq_read(struct fid_cq *cq, void *buf, size_t count) {
+static ssize_t m_cq_read(struct fid_cq *cq, void *buf, size_t count) { DOMAIN_CALL();
     (void)cq; (void)count;
     int r = nd_ret();
     if (r == 0) {
@@ -125,7 +138,7 @@ static ssize_t m_cq_read(struct fid_cq *cq, void *buf, size_t count) {
     }
     return r;
 }
-static ssize_t m_cq_readerr(struct fid_cq *cq, struct fi_cq_err_entry *buf, uint64_t flags) {
+static ssize_t m_cq_readerr(struct fid_cq *cq, struct fi_cq_err_entry *buf, uint64_t flags) { DOMAIN_CALL();
     (void)cq; (void)flags;
     if (__VERIFIER_nondet_int()) {
         memset(buf, 0, sizeof(*buf));
@@ -143,7 +156,7 @@ static struct fid_cq m_cq;
 
 /* ---------- event queue ---------- */
 
-static ssize_t m_eq_read(struct fid_eq *eq, uint32_t *event, void *buf, size_t len, uint64_t flags) {
+static ssize_t m_eq_read(struct fid_eq *eq, uint32_t *event, void *buf, size_t len, uint64_t flags) { DOMAIN_CALL();
     (void)eq; (void)len; (void)flags;
     if (__VERIFIER_nondet_int()) return -FI_EAGAIN;
     *event = FI_JOIN_COMPLETE;
@@ -155,11 +168,11 @@ static struct fid_eq m_eq;
 
 /* ---------- address vector and sets ---------- */
 
-static int m_avset_insert(struct fid_av_set *set, fi_addr_t addr) { (void)set; (void)addr; return nd_ret() == -FI_EIO ? -FI_EIO : 0; }
-static int m_avset_addr(struct fid_av_set *set, fi_addr_t *coll_addr) { (void)set; *coll_addr = 0; return 0; }
+static int m_avset_insert(struct fid_av_set *set, fi_addr_t addr) { DOMAIN_CALL(); (void)set; (void)addr; return nd_ret() == -FI_EIO ? -FI_EIO : 0; }
+static int m_avset_addr(struct fid_av_set *set, fi_addr_t *coll_addr) { DOMAIN_CALL(); (void)set; *coll_addr = 0; return 0; }
 static struct fi_ops_av_set m_avset_ops = {.size = sizeof(struct fi_ops_av_set), .insert = m_avset_insert, .addr = m_avset_addr};
 
-static int m_av_insert(struct fid_av *av, const void *addr, size_t count, fi_addr_t *fi_addr, uint64_t flags, void *context) {
+static int m_av_insert(struct fid_av *av, const void *addr, size_t count, fi_addr_t *fi_addr, uint64_t flags, void *context) { DOMAIN_CALL();
     (void)av; (void)addr; (void)flags; (void)context;
     for (size_t i = 0; i < count; i++) fi_addr[i] = i;
     return __VERIFIER_nondet_int() ? -FI_EINVAL : (int)count;
@@ -168,7 +181,7 @@ static const char *m_av_straddr(struct fid_av *av, const void *addr, char *buf, 
     (void)av; (void)addr; (void)len;
     return buf;
 }
-static int m_av_set(struct fid_av *av, struct fi_av_set_attr *attr, struct fid_av_set **set, void *context) {
+static int m_av_set(struct fid_av *av, struct fi_av_set_attr *attr, struct fid_av_set **set, void *context) { DOMAIN_CALL();
     (void)av; (void)attr; (void)context;
     struct fid_av_set *s = calloc(1, sizeof(*s));
     if (!s) return -FI_ENOMEM;
@@ -182,7 +195,7 @@ static struct fid_av m_av;
 
 /* ---------- endpoint ---------- */
 
-static ssize_t post(void) {
+static ssize_t post(void) { DOMAIN_CALL();
     int r = nd_ret();
     if (r == 0) m_cntr_value++; /* the post completes */
     return r == -FI_EAVAIL ? -FI_EAGAIN : r;
@@ -219,7 +232,7 @@ static ssize_t m_compare_atomic(struct fid_ep *ep, const void *buf, size_t count
     (void)addr; (void)key; (void)dt; (void)op; (void)ctx;
     return post();
 }
-static int m_atomic_valid(struct fid_ep *ep, enum fi_datatype dt, enum fi_op op, size_t *count) {
+static int m_atomic_valid(struct fid_ep *ep, enum fi_datatype dt, enum fi_op op, size_t *count) { DOMAIN_CALL();
     (void)ep; (void)dt; (void)op;
     *count = 1;
     return __VERIFIER_nondet_int() ? -FI_EOPNOTSUPP : 0;
@@ -240,13 +253,13 @@ static ssize_t m_sendmsg(struct fid_ep *ep, const struct fi_msg *msg, uint64_t f
 static ssize_t m_recvmsg(struct fid_ep *ep, const struct fi_msg *msg, uint64_t flags) { (void)ep; (void)msg; (void)flags; return post(); }
 static struct fi_ops_msg m_msg_ops = {.size = sizeof(struct fi_ops_msg), .send = m_send, .recv = m_recv, .sendmsg = m_sendmsg, .recvmsg = m_recvmsg};
 
-static int m_getname(fid_t fid, void *addr, size_t *addrlen) {
+static int m_getname(fid_t fid, void *addr, size_t *addrlen) { DOMAIN_CALL();
     (void)fid;
     memset(addr, 0, 16);
     *addrlen = 16;
     return 0;
 }
-static int m_join(struct fid_ep *ep, const void *addr, uint64_t flags, struct fid_mc **mc, void *context) {
+static int m_join(struct fid_ep *ep, const void *addr, uint64_t flags, struct fid_mc **mc, void *context) { DOMAIN_CALL();
     (void)ep; (void)addr; (void)flags; (void)context;
     struct fid_mc *m = calloc(1, sizeof(*m));
     if (!m) return -FI_ENOMEM;
@@ -294,7 +307,7 @@ static struct fid_ep m_ep;
 /* ---------- memory registration ---------- */
 
 static int m_mr_reg(struct fid *fid, const void *buf, size_t len, uint64_t access, uint64_t offset, uint64_t requested_key,
-                    uint64_t flags, struct fid_mr **mr, void *context) {
+                    uint64_t flags, struct fid_mr **mr, void *context) { DOMAIN_CALL();
     (void)fid; (void)buf; (void)len; (void)access; (void)offset; (void)flags; (void)context;
     if (__VERIFIER_nondet_int()) return -FI_ENOMEM;
     struct fid_mr *m = calloc(1, sizeof(*m));
@@ -308,7 +321,7 @@ static struct fi_ops_mr m_mr_ops = {.size = sizeof(struct fi_ops_mr), .reg = m_m
 
 /* ---------- domain and fabric ---------- */
 
-static int m_cntr_open(struct fid_domain *d, struct fi_cntr_attr *attr, struct fid_cntr **cntr, void *ctx) {
+static int m_cntr_open(struct fid_domain *d, struct fi_cntr_attr *attr, struct fid_cntr **cntr, void *ctx) { DOMAIN_CALL();
     (void)d; (void)attr; (void)ctx;
     if (m_ncntr == 4 || __VERIFIER_nondet_int()) return -FI_ENOMEM;
     struct fid_cntr *c = &m_cntr[m_ncntr++];
@@ -317,7 +330,7 @@ static int m_cntr_open(struct fid_domain *d, struct fi_cntr_attr *attr, struct f
     *cntr = c;
     return 0;
 }
-static int m_cq_open(struct fid_domain *d, struct fi_cq_attr *attr, struct fid_cq **cq, void *ctx) {
+static int m_cq_open(struct fid_domain *d, struct fi_cq_attr *attr, struct fid_cq **cq, void *ctx) { DOMAIN_CALL();
     (void)d; (void)attr; (void)ctx;
     if (__VERIFIER_nondet_int()) return -FI_ENOMEM;
     m_cq.fid.ops = &m_fid_ops;
@@ -325,7 +338,7 @@ static int m_cq_open(struct fid_domain *d, struct fi_cq_attr *attr, struct fid_c
     *cq = &m_cq;
     return 0;
 }
-static int m_av_open(struct fid_domain *d, struct fi_av_attr *attr, struct fid_av **av, void *ctx) {
+static int m_av_open(struct fid_domain *d, struct fi_av_attr *attr, struct fid_av **av, void *ctx) { DOMAIN_CALL();
     (void)d; (void)attr; (void)ctx;
     if (__VERIFIER_nondet_int()) return -FI_ENOMEM;
     m_av.fid.ops = &m_fid_ops;
@@ -333,7 +346,7 @@ static int m_av_open(struct fid_domain *d, struct fi_av_attr *attr, struct fid_a
     *av = &m_av;
     return 0;
 }
-static int m_endpoint(struct fid_domain *d, struct fi_info *info, struct fid_ep **ep, void *ctx) {
+static int m_endpoint(struct fid_domain *d, struct fi_info *info, struct fid_ep **ep, void *ctx) { DOMAIN_CALL();
     (void)d; (void)info; (void)ctx;
     if (__VERIFIER_nondet_int()) return -FI_ENOMEM;
     m_ep.fid.ops = &m_fid_ops;
@@ -345,7 +358,7 @@ static int m_endpoint(struct fid_domain *d, struct fi_info *info, struct fid_ep 
     *ep = &m_ep;
     return 0;
 }
-static int m_query_collective(struct fid_domain *d, enum fi_collective_op coll, struct fi_collective_attr *attr, uint64_t flags) {
+static int m_query_collective(struct fid_domain *d, enum fi_collective_op coll, struct fi_collective_attr *attr, uint64_t flags) { DOMAIN_CALL();
     (void)d; (void)coll; (void)attr; (void)flags;
     return __VERIFIER_nondet_int() ? -FI_ENOSYS : 0;
 }
