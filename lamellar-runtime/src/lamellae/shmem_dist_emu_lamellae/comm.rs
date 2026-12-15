@@ -117,9 +117,9 @@ impl ShmemDistEmuComm {
 }
 
 impl CommShutdown for ShmemDistEmuComm {
-    //TODO perform cleanups of the shared memory if possible
     fn force_shutdown(&self) {
-        unimplemented!();
+        // The mappings go with the process; the memfd side files this PE published in /dev/shm would not.
+        crate::lamellae::shmem_utils::remove_owned_side_files();
     }
 }
 

@@ -86,7 +86,10 @@ impl LibfabricComm {
 }
 
 impl CommShutdown for LibfabricComm {
-    fn force_shutdown(&self) {}
+    fn force_shutdown(&self) {
+        // the on-node segments' mappings go with the process; the memfd side files this PE published would not
+        crate::lamellae::shmem_utils::remove_owned_side_files();
+    }
 }
 
 impl CommProgress for LibfabricComm {

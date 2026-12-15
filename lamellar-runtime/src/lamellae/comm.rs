@@ -129,6 +129,9 @@ impl Comm {
 
 #[enum_dispatch]
 pub(crate) trait CommShutdown {
+    /// Local cleanup when the process is about to end after a panic (reached through `LamellaeShutdown::force_deinit`).
+    /// It runs while the PE is going down, so it must not panic, must not block, and must not wait for, or talk to,
+    /// other PEs (they may be gone): only things this process owns that would outlive it.
     fn force_shutdown(&self);
 }
 

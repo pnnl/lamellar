@@ -152,9 +152,10 @@ impl ShmemComm {
 }
 
 impl CommShutdown for ShmemComm {
-    //TODO perform cleanups of the shared memory if possible
     fn force_shutdown(&self) {
-        unimplemented!();
+        // The heap's names are unlinked right after start-up and its mappings go with the process, so nothing outlives
+        // it. Stop recycling offsets across PEs: a peer may be gone or still reading.
+        self.allocator.heap().set_shutting_down();
     }
 }
 

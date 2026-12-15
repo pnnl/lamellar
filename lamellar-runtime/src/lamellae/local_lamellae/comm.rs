@@ -168,7 +168,7 @@ impl LocalComm {
 }
 
 impl CommShutdown for LocalComm {
-    //TODO perform cleanups of the shared memory if possible
+    // a single PE in one process: nothing is shared, nothing outlives the process
     fn force_shutdown(&self) {}
 }
 

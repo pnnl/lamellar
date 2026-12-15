@@ -1,6 +1,9 @@
 //! H-17: a panic caught on the main thread or on a program's own thread leaves the runtime usable, and an uncaught
 //! panic still ends the whole job promptly with status 101, with LAMELLAR_PANIC_ABORT on (default) or off.
-//! Runs the `panic_recovery_test` example as a launched job on the shmem backend (one node).
+//! PANIC-SHUT1: a runtime-thread panic shuts the runtime down (force_shutdown runs) and ends the job with status 101,
+//! also with LAMELLAR_PANIC_ABORT off, while a panic an active message catches itself leaves the job running.
+//! Runs the `panic_recovery_test` example as a launched job on the shmem backend (one node), some cases on
+//! shmem-dist-emu as well.
 
 use assert_cmd::Command;
 use serial_test::serial;
@@ -9,13 +12,23 @@ use std::time::{Duration, Instant};
 mod common;
 
 fn run(mode: &str, target: usize, pes: usize, abort: &str) -> (Option<i32>, String, Duration) {
+    run_on("shmem", mode, target, pes, abort)
+}
+
+fn run_on(
+    backend: &str,
+    mode: &str,
+    target: usize,
+    pes: usize,
+    abort: &str,
+) -> (Option<i32>, String, Duration) {
     common::ensure_example_built("panic_recovery_test");
     let start = Instant::now();
     let output = Command::new(format!(
         "./target/{}/examples/panic_recovery_test",
         common::profile()
     ))
-    .env("LAMELLAR_BACKEND", "shmem")
+    .env("LAMELLAR_BACKEND", backend)
     .env("LAMELLAR_PANIC_ABORT", abort)
     .arg(mode)
     .arg(target.to_string())
@@ -115,4 +128,73 @@ fn runtime_thread_panic_ends_the_job() {
         took < Duration::from_secs(30),
         "the job must end promptly, took {took:?}"
     );
+}
+
+fn runtime_thread_panic(backend: &str, abort: &str) {
+    let (rc, out, took) = run_on(backend, "am_panic", 0, 2, abort);
+    assert!(
+        out.contains("AM panic on thread") && !out.contains("AM panic on thread main"),
+        "the AM must panic on a runtime thread:\n{out}"
+    );
+    assert_eq!(
+        rc,
+        Some(101),
+        "AM panic on a worker thread, {backend}, LAMELLAR_PANIC_ABORT={abort}: exit status"
+    );
+    assert!(
+        took < Duration::from_secs(30),
+        "the job must end promptly, took {took:?}"
+    );
+    assert!(
+        !out.contains("passed the barrier"),
+        "no PE may pass the barrier after the panic:\n{out}"
+    );
+    // the panic hook (abort on) or the worker's unwinding (abort off) reached the runtime and shut it down
+    assert!(
+        out.contains("[PE 0] trying to shutdown Lamellar Runtime"),
+        "force_shutdown must run on the panicking PE:\n{out}"
+    );
+    assert!(
+        !out.contains("unable to shutdown Lamellar Runtime gracefully"),
+        "{out}"
+    );
+}
+
+#[test]
+#[serial]
+fn runtime_thread_panic_shuts_the_runtime_down() {
+    runtime_thread_panic("shmem", "1");
+}
+
+#[test]
+#[serial]
+fn runtime_thread_panic_ends_the_job_without_panic_abort() {
+    runtime_thread_panic("shmem", "0");
+}
+
+#[test]
+#[serial]
+fn runtime_thread_panic_ends_the_job_without_panic_abort_shmem_dist_emu() {
+    runtime_thread_panic("shmem-dist-emu", "0");
+}
+
+#[test]
+#[serial]
+fn runtime_thread_panic_shuts_the_runtime_down_shmem_dist_emu() {
+    runtime_thread_panic("shmem-dist-emu", "1");
+}
+
+#[test]
+#[serial]
+fn panic_caught_in_an_am_leaves_the_runtime_usable_without_panic_abort() {
+    // with LAMELLAR_PANIC_ABORT off the hook leaves a runtime-thread panic alone, as it may be caught: one caught inside
+    // the AM does not shut anything down
+    let (rc, out, _) = run("am_caught", 0, 2, "0");
+    assert_eq!(rc, Some(0), "panic caught inside an AM: exit status");
+    assert!(
+        out.contains("PANIC_RECOVERY am caught pe=1 caught=true"),
+        "{out}"
+    );
+    assert!(!out.contains("trying to shutdown"), "{out}");
+    assert_eq!(out.matches("PANIC_RECOVERY ok").count(), 2, "{out}");
 }

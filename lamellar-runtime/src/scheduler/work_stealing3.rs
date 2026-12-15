@@ -47,6 +47,8 @@ impl WorkStealingThread {
         let builder = thread::Builder::new().name("worker_thread".into());
         builder
             .spawn(move || {
+                // an uncaught panic unwinding out of this worker ends the process (see the guard)
+                let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
                 // println!("TestSchdulerWorker thread running {:?} core: {:?}", std::thread::current().id(), id);
                 // let _span = trace_span!("WorkStealingThread::run");
                 if let Some(id) = id {

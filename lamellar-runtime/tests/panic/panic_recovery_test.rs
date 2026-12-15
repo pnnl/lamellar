@@ -5,6 +5,8 @@
 //!   panic_recovery_test uncaught_user <pe>  PE <pe> panics on a user thread that owns a world clone; main joins it
 //!                                           (the join catches the panic) and then uses the runtime
 //!   panic_recovery_test am_panic <pe>       an AM sent to PE <pe> panics there (on a runtime thread)
+//!   panic_recovery_test am_caught <pe>      an AM sent to PE <pe> catches a panic of its own there, then the runtime
+//!                                           is used (run with LAMELLAR_PANIC_ABORT=0)
 use lamellar::active_messaging::prelude::*;
 use lamellar::array::prelude::*;
 use lamellar::darc::prelude::*;
@@ -35,6 +37,20 @@ impl LamellarAM for Boom {
                 .to_string();
             panic!("panic_recovery_test: AM panic on thread {name}");
         }
+    }
+}
+
+#[lamellar::AmData(Debug, Clone)]
+struct CaughtBoom {}
+#[lamellar::am]
+impl LamellarAM for CaughtBoom {
+    async fn exec(self) -> bool {
+        let name = std::thread::current()
+            .name()
+            .unwrap_or("unnamed")
+            .to_string();
+        std::panic::catch_unwind(|| panic!("panic_recovery_test: caught in an AM on thread {name}"))
+            .is_err()
     }
 }
 
@@ -130,6 +146,17 @@ fn main() {
             }
             world.barrier();
             println!("PANIC_RECOVERY passed the barrier pe={my_pe}");
+        }
+        "am_caught" => {
+            if my_pe == (target + 1) % world.num_pes() {
+                let caught = world.exec_am_pe(target, CaughtBoom {}).block();
+                println!("PANIC_RECOVERY am caught pe={my_pe} caught={caught}");
+            }
+            if my_pe == target {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            world.barrier();
+            use_runtime(&world);
         }
         _ => panic!("unknown mode {mode}"),
     }
