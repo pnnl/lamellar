@@ -77,6 +77,11 @@ impl ShmemDistEmuComm {
             )
         };
 
+        // every PE has mapped the control segment (the world-wide allocation above needs each PE's word in it)
+        if my_pe == 0 {
+            allocator.unlink_ctl_name();
+        }
+
         #[cfg(feature = "pmi")]
         if let Some(ref pmi) = pmi_info {
             pmi.barrier(false)

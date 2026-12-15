@@ -2259,6 +2259,12 @@ impl OptOfi {
                 self.my_pe,
             );
         }
+        // every same-node PE attached this PE's segment before it entered the exchange: drop the name now, so a job that
+        // is killed later leaves nothing in /dev/shm (a no-op for xpmem, which has no name)
+        #[cfg(feature = "enable-on-node-shmem")]
+        if let Some(segment) = same_node_segments[self.my_pe].as_ref() {
+            segment.unlink_name();
+        }
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let _ = tokens;
 

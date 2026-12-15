@@ -22,8 +22,9 @@
 //! The segids travel through the control segment. See `xpmem_init` and `Drop` for the
 //! kernel-module semantics relied on.
 //!
-//! All shm names are unlinked right after init, so nothing is left in `/dev/shm` even if
-//! a PE is killed.
+//! All shm names are unlinked during init, as soon as every PE has mapped them (the control
+//! segment after the first barrier, the region files after the last), so nothing is left in
+//! `/dev/shm` if a PE is killed after init.
 
 use std::ffi::CString;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -276,6 +277,12 @@ impl ShmemHeap {
         };
         // every region file exists (tmpfs default) / every vote is in (xpmem requested) after this barrier
         heap.barrier();
+        // the barrier lives in the control segment, so every PE has mapped it: its name is no longer needed (nobody
+        // attaches later), and a PE killed from here on cannot leave it in /dev/shm
+        if my_pe == 0 {
+            // SAFETY: `shm_unlink` takes a NUL-terminated name, which the temporary `CString` provides for the call.
+            unsafe { libc::shm_unlink(shm_name(job_id, "ctl").as_ptr()) };
+        }
 
         let n_want = heap.hdr().xp_want.load(Ordering::Acquire);
         let n_unusable = heap.hdr().xp_unusable.load(Ordering::Acquire);
@@ -329,10 +336,6 @@ impl ShmemHeap {
         if !backing_xpmem {
             // SAFETY: `shm_unlink` takes a NUL-terminated name, which the temporary `CString` provides for the call.
             unsafe { libc::shm_unlink(shm_name(job_id, &my_pe.to_string()).as_ptr()) };
-        }
-        if my_pe == 0 {
-            // SAFETY: as above.
-            unsafe { libc::shm_unlink(shm_name(job_id, "ctl").as_ptr()) };
         }
         if my_pe == 0 {
             info!(
