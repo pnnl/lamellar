@@ -63,7 +63,7 @@ rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t size, unsigned long mode) {
         DEBUG_MSG("\t Node: %u Key: 0x%" PRIx64 " Addr: 0x%" PRIx64, i, (uint64_t)el->iov[i].key, (uint64_t)el->iov[i].addr); // ROFI-H1: was %o (octal) for the node id
 #endif
 
-    pthread_rwlock_wrlock(&rofi->mr_lock);
+    rofi_rwlock_wrlock(&rofi->mr_lock);
     /* ROFI-H7: removed HASH_FIND_PTR(mr_tab, &addr, tmp) here: addr was always NULL at this point, so it never found
      * anything. mr_add_external keeps its lookup, which is on the caller's address. */
 
@@ -123,7 +123,7 @@ rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t size, unsigned long mode) {
     DEBUG_MSG("\t Added new memory region: ADDR=%p (%p) size=0x%lx mode=%u key=0x%lx desc=%p next=%p",
               el->start, mr_next_addr, el->size, el->mode, el->mr_key, el->mr_desc, mr_next_addr);
 
-    pthread_rwlock_unlock(&rofi->mr_lock);
+    rofi_rwlock_unlock(&rofi->mr_lock);
     return el;
 
 #ifdef __OFI_PROV_CXI__
@@ -133,7 +133,7 @@ err_mr:
 err_mmap:
     (void)munmap(addr, size); // ROFI-H3: already failing, result unused
 err_lock:
-    pthread_rwlock_unlock(&rofi->mr_lock);
+    rofi_rwlock_unlock(&rofi->mr_lock);
     // ROFI-H7: removed the unused err_iov label
     free(el->iov);
 err_el:
@@ -169,7 +169,7 @@ rofi_mr_desc *mr_add_external(rofi_transport_t *rofi, void *addr, size_t size, u
         return NULL;
     }
 
-    pthread_rwlock_wrlock(&rofi->mr_lock);
+    rofi_rwlock_wrlock(&rofi->mr_lock);
     HASH_FIND_PTR(mr_tab, &addr, tmp);
     if (tmp) {
         ERR_MSG("Memory region %p is already registered", addr);
@@ -209,7 +209,7 @@ rofi_mr_desc *mr_add_external(rofi_transport_t *rofi, void *addr, size_t size, u
     DEBUG_MSG("\t Added external memory region: ADDR=%p size=0x%lx mode=%u key=0x%lx desc=%p",
               el->start, el->size, el->mode, el->mr_key, el->mr_desc);
 
-    pthread_rwlock_unlock(&rofi->mr_lock);
+    rofi_rwlock_unlock(&rofi->mr_lock);
     return el;
 
 #ifdef __OFI_PROV_CXI__
@@ -217,7 +217,7 @@ err_mr:
     (void)fi_close((struct fid *)el->fid); // ROFI-H3: already failing, result unused
 #endif
 err_lock:
-    pthread_rwlock_unlock(&rofi->mr_lock);
+    rofi_rwlock_unlock(&rofi->mr_lock);
     free(el->iov);
     free(el);
     return NULL;
@@ -227,7 +227,7 @@ rofi_mr_desc *mr_get(rofi_transport_t *rofi, const void *addr) {
     rofi_mr_desc *el = NULL;
     rofi_mr_desc *tmp = NULL;
 
-    pthread_rwlock_rdlock(&rofi->mr_lock);
+    rofi_rwlock_rdlock(&rofi->mr_lock);
     HASH_ITER(hh, mr_tab, el, tmp) {
         // DEBUG_MSG("\t MR %p - %p size=%ld mode=0x%x",
         //           el->start, el->start + el->size, el->size, el->mode);
@@ -237,7 +237,7 @@ rofi_mr_desc *mr_get(rofi_transport_t *rofi, const void *addr) {
     el = NULL;
 
 out:
-    pthread_rwlock_unlock(&rofi->mr_lock);
+    rofi_rwlock_unlock(&rofi->mr_lock);
     return el;
 }
 
@@ -249,7 +249,7 @@ rofi_mr_desc *mr_get_from_remote(rofi_transport_t *rofi, const void *remote_addr
         ERR_MSG("PE %lu is out of range (%u PEs)", remote_id, rofi->desc.nodes);
         return NULL;
     }
-    pthread_rwlock_rdlock(&rofi->mr_lock);
+    rofi_rwlock_rdlock(&rofi->mr_lock);
     HASH_ITER(hh, mr_tab, el, tmp) {
 
         void *start = (void *)el->iov[remote_id].addr;
@@ -264,7 +264,7 @@ rofi_mr_desc *mr_get_from_remote(rofi_transport_t *rofi, const void *remote_addr
     el = NULL; // ROFI-L2: was the no-op statement `el == NULL;`
 
 out:
-    pthread_rwlock_unlock(&rofi->mr_lock);
+    rofi_rwlock_unlock(&rofi->mr_lock);
     return el;
 }
 
@@ -286,7 +286,7 @@ int mr_lookup(rofi_transport_t *rofi, const void *addr, unsigned long pe, rofi_m
         ERR_MSG("PE %lu is out of range (%u PEs)", pe, rofi->desc.nodes);
         return -1;
     }
-    pthread_rwlock_rdlock(&rofi->mr_lock);
+    rofi_rwlock_rdlock(&rofi->mr_lock);
     HASH_ITER(hh, mr_tab, el, tmp) {
         if (el->start <= addr && (const char *)addr < ((const char *)el->start + el->size)) {
             mr_fill_info(el, pe, out);
@@ -294,7 +294,7 @@ int mr_lookup(rofi_transport_t *rofi, const void *addr, unsigned long pe, rofi_m
             break;
         }
     }
-    pthread_rwlock_unlock(&rofi->mr_lock);
+    rofi_rwlock_unlock(&rofi->mr_lock);
     return ret;
 }
 
@@ -307,7 +307,7 @@ int mr_lookup_from_remote(rofi_transport_t *rofi, const void *remote_addr, unsig
         ERR_MSG("PE %lu is out of range (%u PEs)", remote_id, rofi->desc.nodes);
         return -1;
     }
-    pthread_rwlock_rdlock(&rofi->mr_lock);
+    rofi_rwlock_rdlock(&rofi->mr_lock);
     HASH_ITER(hh, mr_tab, el, tmp) {
         const char *start = (const char *)(uintptr_t)el->iov[remote_id].addr;
         const char *end = start + el->size;
@@ -317,7 +317,7 @@ int mr_lookup_from_remote(rofi_transport_t *rofi, const void *remote_addr, unsig
             break;
         }
     }
-    pthread_rwlock_unlock(&rofi->mr_lock);
+    rofi_rwlock_unlock(&rofi->mr_lock);
     return ret;
 }
 
@@ -339,7 +339,7 @@ int mr_rm(rofi_transport_t *rofi, void *addr) {
     rofi_mr_desc *el, *tmp;
     int ret = 0;
 
-    pthread_rwlock_wrlock(&rofi->mr_lock);
+    rofi_rwlock_wrlock(&rofi->mr_lock);
     HASH_ITER(hh, mr_tab, el, tmp) {
         if (el->start == addr) {
             DEBUG_MSG("Removing memory region %p size 0x%lx", el->start, el->size);
@@ -352,20 +352,20 @@ int mr_rm(rofi_transport_t *rofi, void *addr) {
     ret = -1;
 
 out:
-    pthread_rwlock_unlock(&rofi->mr_lock);
+    rofi_rwlock_unlock(&rofi->mr_lock);
     return ret;
 }
 
 int mr_free(rofi_transport_t *rofi) {
     rofi_mr_desc *el, *tmp;
 
-    pthread_rwlock_wrlock(&rofi->mr_lock);
+    rofi_rwlock_wrlock(&rofi->mr_lock);
     HASH_ITER(hh, mr_tab, el, tmp) {
         DEBUG_MSG("\t MR ADDR=%p size=%zu mode=0x%x",
                   el->start, el->size, el->mode); // ROFI-H1: format matches the argument type
         HASH_DEL(mr_tab, el);
         mr_release(el); // ROFI-H3
     }
-    pthread_rwlock_unlock(&rofi->mr_lock);
+    rofi_rwlock_unlock(&rofi->mr_lock);
     return 0;
 }

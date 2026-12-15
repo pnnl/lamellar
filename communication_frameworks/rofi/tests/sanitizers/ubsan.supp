@@ -1,0 +1,2 @@
+# UndefinedBehaviorSanitizer suppressions for the ROFI dynamic checks (see rofi/ROFI.md, "Dynamic checks").
+# Intentionally empty: every UBSan report in ROFI code is triaged as a finding.

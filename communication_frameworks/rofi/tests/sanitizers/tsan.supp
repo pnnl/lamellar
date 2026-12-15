@@ -1,0 +1,10 @@
+# ThreadSanitizer suppressions for the ROFI dynamic checks (see rofi/ROFI.md, "Dynamic checks").
+# libfabric and rdma-core are not instrumented: TSan does not see their atomics, spinlocks and progress threads, so the
+# memory they hand back (completion entries, counters) can look unsynchronised. Writes by the NIC are invisible to TSan
+# altogether (no report, true or false).
+race:libfabric.so
+race:libibverbs.so
+race:libmlx5.so
+race:librdmacm.so
+# No called_from_lib:libfabric.so: it hides libfabric's own pthread_mutex_lock but not the matching unlock in its
+# destructor (fi_fini), which then shows up as "unlock of an unlocked mutex" at exit in every run.
