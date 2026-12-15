@@ -34,6 +34,11 @@ SRC=$(cd "$here/../../rofi" && pwd)
 DST=$(cd "$here/../rofi" && pwd)
 STAMP="$DST/.autotools-stamp"
 
+# Development-only trees under rofi/tests/ that are never shipped: the dynamic-check sources (fault-injection shim
+# and its tests, the Goblint model driver and stubs, sanitizer suppressions; see rofi/ROFI.md, "Dynamic checks").
+# They are not part of ROFI's build, and the published crate must not carry them.
+DEV_ONLY_RE='^tests/(fault-inject|goblint|sanitizers)/'
+
 # Hand-written files mirrored from rofi/ (paths relative to both roots). Files
 # rofi/ keeps but that are not built or shipped are left out.
 authored_files() {
@@ -42,7 +47,7 @@ authored_files() {
         find src tests -type f \( -name '*.c' -o -name '*.h' -o -name 'Makefile.am' \)
         printf '%s\n' configure.ac Makefile.am README.md ROFI.md docs/Makefile.am \
             docs/Doxyfile.in uthash/LICENSE uthash/src/uthash.h
-    ) | grep -vE '^src/context\.c$' | sort
+    ) | grep -vE '^src/context\.c$' | grep -vE "$DEV_ONLY_RE" | sort
 }
 
 # "<destination><TAB><source>" pairs. make dist replaced the uthash/include
