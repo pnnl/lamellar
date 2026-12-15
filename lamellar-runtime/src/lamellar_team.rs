@@ -1217,45 +1217,6 @@ impl LamellarTeamRT {
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
-    pub(crate) fn force_shutdown(&self) {
-        // println!("force_shutdown {:?} {:?}",self.tid, std::thread::current().id());
-        let first = self
-            .panic
-            .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
-            .is_ok();
-        if self.tid == std::thread::current().id() {
-            self.panic.store(2, Ordering::SeqCst);
-        }
-        self.scheduler.force_shutdown();
-        if first {
-            self.lamellae.force_shutdown();
-        }
-        // if self.panic.compare_exchange(false,true,Ordering::SeqCst,Ordering::SeqCst).is_ok(){
-        // println!("Im first! {:?} {:?}",self.tid, std::thread::current().id());
-
-        if self.tid == std::thread::current().id() {
-            // println!("Im main thread!");
-            self.mem_regions.write().clear();
-            self.sub_teams.write().clear();
-            // std::process::exit(1);
-            self.lamellae.force_deinit();
-            // std::process::exit(1);
-        }
-        // // }
-        // else if self.tid == std::thread::current().id() {
-        //     println!("Im main thread!");
-        //     self.scheduler.force_shutdown();
-        //     self.lamellae.force_shutdown();
-        //     self.mem_regions.write().clear();
-        //     self.sub_teams.write().clear();
-        //     //
-        //     self.lamellae.force_deinit();
-        //     std::process::exit(1);
-        // }
-        // println!("force_shutdown done {:?} {:?}",self.tid, std::thread::current().id());
-    }
-
-    //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn destroy(&self) {
         trace!(target: "drop","destroying team? {:?}", self.mem_regions.read().len());
         if self.panic.load(Ordering::SeqCst) == 0 {

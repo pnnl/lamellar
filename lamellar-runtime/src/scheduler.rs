@@ -408,6 +408,8 @@ impl Scheduler {
         );
         // println!("am ptr {:p} ", &am);
         let am_future = async move {
+            // nobody awaits this task, so a panic it does not catch itself ends the process (see the guard)
+            let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
             trace!(target: "tasks", "[AM_ID {am_id}] execing");
             ame.process_msg(am, am_stall_mark, false).await;
             num_ams.fetch_sub(1, Ordering::Relaxed);
@@ -436,6 +438,8 @@ impl Scheduler {
         let am_id = self.max_ams.fetch_add(1, Ordering::Relaxed);
         trace!(target: "tasks", "[AM_ID {am_id}] launched on thread {tid}");
         let am_future = async move {
+            // nobody awaits this task, so a panic it does not catch itself ends the process (see the guard)
+            let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
             trace!(target: "tasks", "[AM_ID {am_id}] execing on thread {tid}");
             ame.process_msg(am, am_stall_mark, false).await;
             num_ams.fetch_sub(1, Ordering::Relaxed);
@@ -465,6 +469,8 @@ impl Scheduler {
         let am_id = self.max_ams.fetch_add(1, Ordering::Relaxed);
         trace!(target: "tasks", "[AM_ID {am_id}] launched immediate");
         let am_future = async move {
+            // nobody awaits this task, so a panic it does not catch itself ends the process (see the guard)
+            let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
             trace!(target: "tasks", "[AM_ID {am_id}] execing immediate");
             ame.process_msg(am, am_stall_mark, false).await;
             num_ams.fetch_sub(1, Ordering::Relaxed);
@@ -520,6 +526,8 @@ impl Scheduler {
         trace!(target: "lamellae_debug", "submit_remote_am:  lamellae cnt: {:?}", Arc::strong_count(lamellae));
 
         let am_future = async move {
+            // nobody awaits this task, so a panic it does not catch itself ends the process (see the guard)
+            let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
             trace!(target: "tasks", "[AM_ID {am_id}] execing remote");
             let msg = data.deserialize_header().msg;
             ame.exec_msg(msg, data, &lamellae_clone).await;
@@ -604,6 +612,8 @@ impl Scheduler {
                 .fetch_add(1, Ordering::Relaxed)
         );
         let future = async move {
+            // nobody awaits this task, so a panic it does not catch itself ends the process (see the guard)
+            let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
             trace!(target: "tasks", "[TASK_ID {task_id}] execing");
             task.await;
             num_tasks.fetch_sub(1, Ordering::Relaxed);
@@ -633,6 +643,8 @@ impl Scheduler {
                 .fetch_add(1, Ordering::Relaxed)
         );
         let future = async move {
+            // nobody awaits this task, so a panic it does not catch itself ends the process (see the guard)
+            let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
             trace!(target: "tasks", "[TASK_ID {task_id}] execing");
             task.await;
             num_tasks.fetch_sub(1, Ordering::Relaxed);
@@ -662,6 +674,8 @@ impl Scheduler {
                 .fetch_add(1, Ordering::Relaxed)
         );
         let future = async move {
+            // nobody awaits this task, so a panic it does not catch itself ends the process (see the guard)
+            let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
             task.await;
             num_tasks.fetch_sub(1, Ordering::Relaxed);
             stats!(
@@ -690,6 +704,8 @@ impl Scheduler {
                 .fetch_add(1, Ordering::Relaxed)
         );
         let future = async move {
+            // nobody awaits this task, so a panic it does not catch itself ends the process (see the guard)
+            let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
             task.await;
             num_tasks.fetch_sub(1, Ordering::Relaxed);
             stats!(

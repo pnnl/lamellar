@@ -70,7 +70,7 @@
 //! - `LAMELLAR_BLOCKING_CALL_WARNING` - flag used to print warnings when users call barriers on worker threads. Default: true
 //! - `LAMELLAR_DROPPED_UNUSED_HANDLE_WARNING` - flag used to print warnings when users drop active message handles without awaiting, spawning, or blocking on them. Default:
 //! - `LAMELLAR_UNSPAWNED_TASK_WARNING` - flag used to print warnings when users attempt to call wait_all while there are tasks that have not been spawned. Default: true
-//! - `LAMELLAR_PANIC_ABORT` - flag: when a panic escapes a PE (a runtime thread panics, or a panic unwinds the last `LamellarWorld` handle, e.g. out of `main`) exit the process at once with status 101, so the launcher ends the whole job, instead of waiting in the collective shutdown for PEs that never arrive. A panic the program catches (`catch_unwind`, a joined thread) leaves the runtime working. Off (`0`): a panic that leaves `main` skips the collective shutdown and the process ends with status 101 once `main` has unwound. A world that unwinding never drops (a static, a leaked value) does not see the panic. Default: true
+//! - `LAMELLAR_PANIC_ABORT` - flag: when a panic escapes a PE (a runtime thread panics, or a panic unwinds the last `LamellarWorld` handle, e.g. out of `main`) exit the process at once with status 101, so the launcher ends the whole job, instead of waiting in the collective shutdown for PEs that never arrive. A panic the program catches (`catch_unwind`, a joined thread) leaves the runtime working. Off (`0`): a panic that leaves `main` skips the collective shutdown and the process ends with status 101 once `main` has unwound; a panic on a runtime thread may be caught inside the active message or task, and one that is not ends the process with status 101 when it leaves the thread. Either way a runtime-thread panic first shuts this PE's runtime down and tells the other PEs, which then end too. A world that unwinding never drops (a static, a leaked value) does not see the panic. Default: true
 //! - `LAMELLAR_BARRIER_DISSEMINATION_FACTOR` - (Experimental) The dissemination factor for the n-way barrier, default: 2
 //! - `LAMELLAR_BATCH_OP_THREADS` - the number of threads used to initiate batched operations, defaults to 1/2 LAMELLAR_THREADS (it was 1/4, which left a single task packing a whole batch at 4 threads per PE)
 //! - `LAMELLAR_ARRAY_INDEX_SIZE` - specify static or dynamic array index size
@@ -507,7 +507,9 @@ pub struct Config {
     /// When a panic escapes a PE (a runtime thread panics, or a panic unwinds the last `LamellarWorld` handle, e.g. out of `main`) the
     /// process exits at once with status 101, so the launcher ends the whole job. A panic the program catches (`catch_unwind`, a joined
     /// thread) leaves the runtime working. Off: a panic that leaves `main` skips the collective shutdown and the process ends with
-    /// status 101 once `main` has unwound. A world that unwinding never drops (a static, a leaked value) does not see the panic.
+    /// status 101 once `main` has unwound; a runtime-thread panic that is not caught inside its active message or task ends the
+    /// process with status 101 when it leaves the thread. Either way a runtime-thread panic first shuts this PE's runtime down and
+    /// tells the other PEs, which then end too. A world that unwinding never drops (a static, a leaked value) does not see the panic.
     /// Default: true
     #[serde(deserialize_with = "deserialize_bool_or_int_to_bool", default)]
     pub panic_abort: Option<bool>,

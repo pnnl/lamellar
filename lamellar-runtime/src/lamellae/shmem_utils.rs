@@ -46,6 +46,20 @@ enum Backing {
     },
 }
 
+/// The memfd side files this process has published and not yet removed: a PE that ends without dropping its segments
+/// (after a panic) removes them in its backend's `CommShutdown::force_shutdown`.
+static OWNED_SIDE_FILES: parking_lot::Mutex<Vec<PathBuf>> = parking_lot::Mutex::new(Vec::new());
+
+/// Remove the memfd side files this process published (see `OWNED_SIDE_FILES`), best effort: for a process that is about
+/// to end after a panic. Does not block (gives up if the list is busy) and ignores errors.
+pub(crate) fn remove_owned_side_files() {
+    if let Some(mut files) = OWNED_SIDE_FILES.try_lock_for(std::time::Duration::from_millis(100)) {
+        for side in files.drain(..) {
+            let _ = std::fs::remove_file(side);
+        }
+    }
+}
+
 pub(crate) struct ShmemSegment {
     base_addr: *mut u8,
     #[allow(dead_code)] // never read: holding the backing keeps the mapping alive
@@ -164,6 +178,7 @@ impl Drop for Backing {
                 unsafe { libc::close(fd) };
             }
             if let Some(side) = side.take() {
+                OWNED_SIDE_FILES.lock().retain(|f| f != &side);
                 let _ = std::fs::remove_file(side);
             }
         }
@@ -523,6 +538,7 @@ fn attach_memfd(
             .unwrap_or_else(|e| panic!("unable to write side file {:?}: {e}", tmp));
         std::fs::rename(&tmp, &side)
             .unwrap_or_else(|e| panic!("unable to publish {:?}: {e}", side));
+        OWNED_SIDE_FILES.lock().push(side.clone());
         (map, Some(fd), Some(side))
     } else {
         let start = std::time::Instant::now();

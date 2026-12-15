@@ -115,6 +115,8 @@ impl SmolRt {
             std::thread::Builder::new()
                 .name("lamellar_worker".to_string())
                 .spawn(move || {
+                    // an uncaught panic unwinding out of this worker ends the process (see the guard)
+                    let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
                     let _ = async_io::block_on(ex.run(rx.recv()));
                 })
                 .expect("failed to spawn lamellar_worker thread");

@@ -161,6 +161,8 @@ impl WorkStealingThread {
         let builder = thread::Builder::new().name("worker_thread".into());
         builder
             .spawn(move || {
+                // an uncaught panic unwinding out of this worker ends the process (see the guard)
+                let _panic_guard = crate::lamellar_world::RuntimeThreadPanicGuard;
                 let tid = LAMELLAR_THREAD_ID.with(|tid| *tid);
                 // let log_name= format!("lamellar_log-pe-{}-thread-{}-", my_pe, tid);
                 // file_per_thread_logger::initialize(&log_name);
