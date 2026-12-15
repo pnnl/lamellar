@@ -67,9 +67,9 @@ static inline void atomic_max_u64(_Atomic uint64_t *p, uint64_t v) {
 
 
 static int rofi_transport_dissemination_barrier(rofi_transport_t *rofi, uint64_t *barrier_id, uint64_t *barrier_buf, uint64_t *pes,
-                                                uint64_t me, uint64_t num_pes, uint64_t *seq_sent, uint64_t *seq_recvd);
+                                                uint64_t me, uint64_t num_pes, uint64_t *seq_sent, uint64_t *seq_recvd) ROFI_EXCLUDES(rofi->lock);
 
-static void rofi_transport_close_coll_groups(rofi_transport_t *rofi) {
+static void rofi_transport_close_coll_groups(rofi_transport_t *rofi) ROFI_REQUIRES(rofi->lock) {
     struct rofi_coll_group *grp = rofi->coll_groups;
     rofi->coll_groups = NULL;
     while (grp != NULL) {
@@ -595,7 +595,7 @@ int rofi_transport_init_av(rofi_transport_t *rofi) {
 
 // Marks the in-flight collective whose completion carries `context` as finished (`err` is 0 or a positive errno-style code).
 // Returns 1 when `context` belongs to a collective issued through rofi_collective_post, 0 otherwise. Called with rofi->lock held.
-static int rofi_transport_coll_complete(rofi_transport_t *rofi, void *context, int err) {
+static int rofi_transport_coll_complete(rofi_transport_t *rofi, void *context, int err) ROFI_REQUIRES(rofi->lock) {
     for (struct rofi_coll_req *req = rofi->coll_pending; req != NULL; req = req->next) {
         if ((void *)req == context) {
             req->err = err;
@@ -608,7 +608,7 @@ static int rofi_transport_coll_complete(rofi_transport_t *rofi, void *context, i
 
 /* ROFI-R4: one place that prints a CQ error entry. `err` is a positive errno-style code and is described with
  * fi_strerror(); fi_cq_strerror() takes the provider's `prov_errno`. The old copies passed `err` to fi_cq_strerror too. */
-static void rofi_transport_print_cq_err(rofi_transport_t *rofi, const struct fi_cq_err_entry *ebuf) {
+static void rofi_transport_print_cq_err(rofi_transport_t *rofi, const struct fi_cq_err_entry *ebuf) ROFI_REQUIRES(rofi->lock) {
     const char *prov_msg = fi_cq_strerror(rofi->cq, ebuf->prov_errno, ebuf->err_data, NULL, 0);
 #if __OFI_VERSION__ >= 120
     ERR_MSG("CQ error entry: context: %p flags 0x%" PRIx64 " len: %zu buf: %p data: %" PRIu64 " tag %" PRIu64 " olen %zu err %d (%s) prov_err %d (%s) err_data %p err_data_size %zu src_addr %" PRIu64,
@@ -674,16 +674,16 @@ int rofi_transport_ctx_check_err(rofi_transport_t *rofi, int err) {
   
     if (err == -FI_EAGAIN || err == -FI_EAVAIL) {
         struct fi_cq_err_entry ebuf = {0};
-        pthread_mutex_lock(&rofi->lock);
+        rofi_mutex_lock(&rofi->lock);
         int ret = (int)fi_cq_readerr(rofi->cq, (void *)&ebuf, 0); // ROFI-H5: ssize_t, an errno or a count
         /* ROFI-R4: `ebuf.err` is a positive errno-style code, so the old `ebuf.err == -FI_EACCES` test never matched and
          * every entry read here was dropped unreported. Report any entry and return it as a negative error. */
         if (ret > 0) {
             rofi_transport_print_cq_err(rofi, &ebuf);
-            pthread_mutex_unlock(&rofi->lock);
+            rofi_mutex_unlock(&rofi->lock);
             return -(ebuf.err ? ebuf.err : FI_EIO);
         }
-        pthread_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->lock);
         if (ret < 0 && ret != -FI_EAGAIN) {
             ROFI_TRANSPORT_ERR_MSG("fi_cq_readerr", ret);
             return ret;
@@ -719,7 +719,7 @@ int rofi_transport_check_rma_err(rofi_transport_t *rofi, int err) {
 #define ROFI_CNTR_WAIT_MS 10
 
 /* ROFI-R3: the error count of `cntr` that the last wait on it has already reported. */
-static uint64_t *rofi_transport_cntr_err_seen(rofi_transport_t *rofi, struct fid_cntr *cntr) {
+static uint64_t *rofi_transport_cntr_err_seen(rofi_transport_t *rofi, struct fid_cntr *cntr) ROFI_REQUIRES(rofi->lock) {
     if (cntr == rofi->put_cntr) {
         return &rofi->put_err_seen;
     }
@@ -739,8 +739,10 @@ static uint64_t *rofi_transport_cntr_err_seen(rofi_transport_t *rofi, struct fid
  * never finished: fi_cntr_wait(..., -1) blocked for good (the util counter returns -FI_EAVAIL only when the error count
  * moves during the call), the error count was read once and never used, and a shadowing `ret` discarded the results.
  * Failed operations now count as completed, the wait is bounded so the counts are re-read, and errors are returned.
- * This replaces rofi_transport_locked_ctx_check_err, whose only callers were the two old wait loops. */
-static int rofi_transport_cntr_wait_locked(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) {
+ * This replaces rofi_transport_locked_ctx_check_err, whose only callers were the two old wait loops.
+ * ROFI-TSA: annotated as it is (R3): the whole wait runs with rofi->lock held, which REQUIRES states but cannot flag,
+ * since the analysis has no notion of blocking. No annotation had to work around it. */
+static int rofi_transport_cntr_wait_locked(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) ROFI_REQUIRES(rofi->lock) {
     uint64_t *err_seen = rofi_transport_cntr_err_seen(rofi, cntr);
     uint64_t target = atomic_load_explicit(pending_cntr, memory_order_relaxed);
     uint64_t errs;
@@ -769,17 +771,17 @@ static int rofi_transport_cntr_wait_locked(rofi_transport_t *rofi, _Atomic uint6
     return 0;
 }
 
-int rofi_transport_locked_wait_on_cntr(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) {
+int rofi_transport_locked_wait_on_cntr(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) ROFI_REQUIRES(rofi->lock) {
     return rofi_transport_cntr_wait_locked(rofi, pending_cntr, cntr); // ROFI-R3
 }
 
 int rofi_transport_wait_on_cntr(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) {
     /* ROFI-R3: the lock is still held for the whole wait, as before (dropping it between bounded waits is a concurrency
      * change left to the maintainers); the wait itself now ends when an operation fails. */
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     // ROFI-R10: rofi_finit may have closed the transport (under this lock) since the caller read `cntr`
     int ret = rofi->cq != NULL ? rofi_transport_cntr_wait_locked(rofi, pending_cntr, cntr) : 0;
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     return ret;
 }
 
@@ -787,7 +789,7 @@ int rofi_transport_wait_on_cntr(rofi_transport_t *rofi, _Atomic uint64_t *pendin
 // memory-region exchange and an application group), so a waiter can read the completion of the other one. It parks that
 // completion here, by context, and each waiter checks here before reading the queue; otherwise the other join would
 // never see its event (and this one would fail). Both are called with rofi->lock held.
-static void rofi_transport_park_join(rofi_transport_t *rofi, void *context) {
+static void rofi_transport_park_join(rofi_transport_t *rofi, void *context) ROFI_REQUIRES(rofi->lock) {
     for (int i = 0; i < ROFI_JOIN_DONE_SLOTS; i++) {
         if (rofi->join_done[i] == NULL) {
             rofi->join_done[i] = context;
@@ -797,7 +799,7 @@ static void rofi_transport_park_join(rofi_transport_t *rofi, void *context) {
     ERR_MSG("no room to park a join completion for context %p", context);
 }
 
-static int rofi_transport_take_join(rofi_transport_t *rofi, void *context) {
+static int rofi_transport_take_join(rofi_transport_t *rofi, void *context) ROFI_REQUIRES(rofi->lock) {
     for (int i = 0; i < ROFI_JOIN_DONE_SLOTS; i++) {
         if (rofi->join_done[i] == context) {
             rofi->join_done[i] = NULL;
@@ -887,7 +889,7 @@ int rofi_transport_wait_on_context_comp(rofi_transport_t *rofi, void *context) {
 }
 
 int rofi_transport_put_inject(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov, fi_addr_t pe, const void *src_addr, size_t len) {
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_put_cntr, fi_cntr_read(rofi->put_cntr));
 
     DEBUG_MSG("fi_inject_write %p %p %zu %" PRIu64 " 0x%" PRIx64 " 0x%" PRIx64 " pending_put_cntr=%" PRIu64, (void *)rofi->ep, src_addr, len, (uint64_t)pe, (uint64_t)rma_iov->addr, (uint64_t)rma_iov->key, (uint64_t)rofi->pending_put_cntr); // ROFI-H1: format matches the argument type
@@ -895,13 +897,13 @@ int rofi_transport_put_inject(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov
     while (ret) { // retry while FI_EAGAIN
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
-            pthread_mutex_unlock(&rofi->lock);
+            rofi_mutex_unlock(&rofi->lock);
             return ret;
         }
         ret = (int)fi_inject_write(rofi->ep, src_addr, len, pe, rma_iov->addr, rma_iov->key); // ROFI-H5: ssize_t, an errno or a count
     }
     atomic_fetch_add_explicit(&rofi->pending_put_cntr, 1, memory_order_relaxed); // ensure visibility
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     DEBUG_MSG("fi_inject_write done %p %p %zu %" PRIu64 " 0x%" PRIx64 " 0x%" PRIx64 " pending_put_cntr=%" PRIu64, (void *)rofi->ep, src_addr, len, (uint64_t)pe, (uint64_t)rma_iov->addr, (uint64_t)rma_iov->key, (uint64_t)rofi->pending_put_cntr); // ROFI-H1: format matches the argument type
     return 0;
 }
@@ -911,7 +913,7 @@ int rofi_transport_put_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
     uint8_t *src_cur_addr = (uint8_t *)src_addr;
     uint8_t *src_end_addr = src_cur_addr + len;
     uint64_t dst_cur_addr = (uint64_t)rma_iov->addr;
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     
     atomic_max_u64(&rofi->pending_put_cntr, fi_cntr_read(rofi->put_cntr));
     DEBUG_MSG("fi_write %p %p %lu %" PRIu64 " 0x%" PRIx64 " 0x%" PRIx64 " pending_put_cntr=%" PRIu64, (void *)rofi->ep, (void *)src_cur_addr, (unsigned long)len, (uint64_t)pe, (uint64_t)rma_iov->addr, (uint64_t)rma_iov->key, (uint64_t)rofi->pending_put_cntr); // ROFI-H1: format matches the argument type
@@ -924,7 +926,7 @@ int rofi_transport_put_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
         while (ret) { // retry while FI_EAGAIN
             ret = rofi_transport_check_rma_err(rofi, ret);
             if (ret) {
-                pthread_mutex_unlock(&rofi->lock);
+                rofi_mutex_unlock(&rofi->lock);
                 return ret;
             }
             ret = (int)fi_write(rofi->ep, src_cur_addr, cur_len, desc, pe, dst_cur_addr, rma_iov->key, context); // ROFI-H5
@@ -933,7 +935,7 @@ int rofi_transport_put_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
         src_cur_addr += cur_len;
         dst_cur_addr += cur_len;
     }
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     DEBUG_MSG("fi_write %p %p %lu %" PRIu64 " 0x%" PRIx64 " 0x%" PRIx64 " pending_put_cntr=%" PRIu64, (void *)rofi->ep, src_addr, (unsigned long)len, (uint64_t)pe, (uint64_t)rma_iov->addr, (uint64_t)rma_iov->key, (uint64_t)rofi->pending_put_cntr); // ROFI-H1: format matches the argument type
     return 0;
 }
@@ -954,19 +956,19 @@ int rofi_transport_put_wait_all(rofi_transport_t *rofi) {
 
 int rofi_transport_get_small(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov, uint64_t pe, void *dst_addr, size_t len, void *desc, void *context) {
 
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_get_cntr, fi_cntr_read(rofi->get_cntr));
     int ret = (int)fi_read(rofi->ep, dst_addr, len, desc, pe, rma_iov->addr, rma_iov->key, context); // ROFI-H5
     while (ret) { // retry while FI_EAGAIN
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
-            pthread_mutex_unlock(&rofi->lock); // ROFI-R1: this error return used to leave rofi->lock held, deadlocking every later ROFI call on the PE
+            rofi_mutex_unlock(&rofi->lock); // ROFI-R1: this error return used to leave rofi->lock held, deadlocking every later ROFI call on the PE
             return ret;
         }
         ret = (int)fi_read(rofi->ep, dst_addr, len, desc, pe, rma_iov->addr, rma_iov->key, context); // ROFI-H5
     }
     atomic_fetch_add_explicit(&rofi->pending_get_cntr, 1, memory_order_relaxed);
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     return 0;
 }
 
@@ -975,7 +977,7 @@ int rofi_transport_get_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
 
     uint8_t *dst_cur_addr = (uint8_t *)dst_addr;
     uint8_t *dst_end_addr = dst_cur_addr + len;
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_get_cntr, fi_cntr_read(rofi->get_cntr));
     while (dst_cur_addr < dst_end_addr) {
         uint64_t cur_len = MIN((uint64_t)(dst_end_addr - dst_cur_addr), rofi->desc.max_message_size); // ROFI-H5
@@ -983,7 +985,7 @@ int rofi_transport_get_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
         while (ret) { // retry while FI_EAGAIN
             ret = rofi_transport_check_rma_err(rofi, ret);
             if (ret) {
-                pthread_mutex_unlock(&rofi->lock); // ROFI-R1: this error return used to leave rofi->lock held, deadlocking every later ROFI call on the PE
+                rofi_mutex_unlock(&rofi->lock); // ROFI-R1: this error return used to leave rofi->lock held, deadlocking every later ROFI call on the PE
                 return ret;
             }
             ret = (int)fi_read(rofi->ep, dst_cur_addr, cur_len, desc, pe, src_cur_addr, rma_iov->key, context); // ROFI-H5
@@ -993,7 +995,7 @@ int rofi_transport_get_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
         src_cur_addr += cur_len;
         dst_cur_addr += cur_len;
     }
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     return 0;
 }
 
@@ -1012,7 +1014,7 @@ int rofi_transport_get_wait_all(rofi_transport_t *rofi) {
 
 int rofi_transport_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov, uint64_t pe, const void *value, size_t count,
                           enum fi_datatype datatype, enum fi_op op, void *value_desc, void *context) {
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_put_cntr, fi_cntr_read(rofi->put_cntr));
 
     int ret = (int)fi_atomic(rofi->ep, value, count, value_desc, rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key, // ROFI-H5
@@ -1020,21 +1022,21 @@ int rofi_transport_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov, ui
     while (ret) {
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
-            pthread_mutex_unlock(&rofi->lock);
+            rofi_mutex_unlock(&rofi->lock);
             return ret;
         }
         ret = (int)fi_atomic(rofi->ep, value, count, value_desc, rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key, // ROFI-H5
                         datatype, op, context);
     }
     atomic_fetch_add_explicit(&rofi->pending_put_cntr, 1, memory_order_relaxed);
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     return 0;
 }
 
 int rofi_transport_atomic_fetch(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov, uint64_t pe, const void *value, void *result,
                                 size_t count, enum fi_datatype datatype, enum fi_op op, void *value_desc,
                                 void *result_desc, void *context) {
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_get_cntr, fi_cntr_read(rofi->get_cntr));
 
     int ret = (int)fi_fetch_atomic(rofi->ep, value, count, value_desc, result, result_desc, rofi->remote_addrs[pe], // ROFI-H5
@@ -1042,21 +1044,21 @@ int rofi_transport_atomic_fetch(rofi_transport_t *rofi, struct fi_rma_iov *rma_i
     while (ret) {
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
-            pthread_mutex_unlock(&rofi->lock);
+            rofi_mutex_unlock(&rofi->lock);
             return ret;
         }
         ret = (int)fi_fetch_atomic(rofi->ep, value, count, value_desc, result, result_desc, rofi->remote_addrs[pe], // ROFI-H5
                               rma_iov->addr, rma_iov->key, datatype, op, context);
     }
     atomic_fetch_add_explicit(&rofi->pending_get_cntr, 1, memory_order_relaxed);
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     return 0;
 }
 
 int rofi_transport_compare_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov, uint64_t pe, const void *value,
                                   const void *compare, void *result, size_t count, enum fi_datatype datatype, enum fi_op op,
                                   void *value_desc, void *compare_desc, void *result_desc, void *context) {
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_get_cntr, fi_cntr_read(rofi->get_cntr) );
 
     int ret = (int)fi_compare_atomic(rofi->ep, value, count, value_desc, compare, compare_desc, result, result_desc, // ROFI-H5
@@ -1064,25 +1066,25 @@ int rofi_transport_compare_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma
     while (ret) {
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
-            pthread_mutex_unlock(&rofi->lock);
+            rofi_mutex_unlock(&rofi->lock);
             return ret;
         }
         ret = (int)fi_compare_atomic(rofi->ep, value, count, value_desc, compare, compare_desc, result, result_desc, // ROFI-H5
                                 rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key, datatype, op, context);
     }
     atomic_fetch_add_explicit(&rofi->pending_get_cntr, 1, memory_order_relaxed);
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     return 0;
 }
 
 int rofi_transport_send(rofi_transport_t *rofi, void *buf, size_t len, uint64_t pe) {
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     uint64_t finish_flag = 0;
     int ret = (int)fi_send(rofi->ep, buf, len, NULL, rofi->remote_addrs[pe], &finish_flag); // ROFI-H5: ssize_t, an errno or a count
     while (ret) { // retry while FI_EAGAIN
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
-            pthread_mutex_unlock(&rofi->lock);
+            rofi_mutex_unlock(&rofi->lock);
             return ret;
         }
         ret = (int)fi_send(rofi->ep, buf, len, NULL, rofi->remote_addrs[pe], &finish_flag); // ROFI-H5: ssize_t, an errno or a count
@@ -1091,20 +1093,20 @@ int rofi_transport_send(rofi_transport_t *rofi, void *buf, size_t len, uint64_t 
      * reached) and return the wait's result (it was ignored). */
     atomic_fetch_add_explicit(&rofi->pending_send_cntr, 1, memory_order_relaxed);
     ret = rofi_transport_locked_wait_on_cntr(rofi, &rofi->pending_send_cntr, rofi->send_cntr);
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
 
     return ret;
 }
 
 // we actually need to make this async, so store the finish flag in a hashmap, that we can use to check on subsequent calls
 int rofi_transport_recv(rofi_transport_t *rofi, void *buf, size_t len) {
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     uint64_t finish_flag = 0;
     int ret = (int)fi_recv(rofi->ep, buf, len, NULL, 0, &finish_flag); // ROFI-H5: ssize_t, an errno or a count
     while (ret) { // retry while FI_EAGAIN
         ret = rofi_transport_check_rma_err(rofi, ret);
         if (ret) {
-            pthread_mutex_unlock(&rofi->lock);
+            rofi_mutex_unlock(&rofi->lock);
             return ret;
         }
         ret = (int)fi_recv(rofi->ep, buf, len, NULL, 0, &finish_flag); // ROFI-H5: ssize_t, an errno or a count
@@ -1112,7 +1114,7 @@ int rofi_transport_recv(rofi_transport_t *rofi, void *buf, size_t len) {
     /* ROFI-R3: count the receive only once it is posted and return the wait's result (see rofi_transport_send). */
     atomic_fetch_add_explicit(&rofi->pending_recv_cntr, 1, memory_order_relaxed);
     ret = rofi_transport_locked_wait_on_cntr(rofi, &rofi->pending_recv_cntr, rofi->recv_cntr);
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
 
     return ret;
 }
@@ -1210,7 +1212,7 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
         ERR_MSG("MR-info exchange used before its barrier state was set up");
         return -EINVAL;
     }
-    pthread_mutex_lock(&rofi->sub_alloc_lock);
+    rofi_mutex_lock(&rofi->sub_alloc_lock);
 
     struct fi_rma_iov *sub_alloc_buf = rofi->sub_alloc_buf;
     sub_alloc_buf[global_me].addr = (uint64_t)mr->start;
@@ -1220,7 +1222,7 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
     int ret = rofi_transport_dissemination_barrier(rofi, NULL, rofi->sub_alloc_barrier_buf, pes, team_me, num_pes,
                                                    rofi->sub_alloc_seq_sent, rofi->sub_alloc_seq_recvd);
     if (ret) {
-        pthread_mutex_unlock(&rofi->sub_alloc_lock);
+        rofi_mutex_unlock(&rofi->sub_alloc_lock);
         return ret;
     }
 
@@ -1231,7 +1233,7 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
 
         ret = rofi_get_internal(dst, src, sizeof(struct fi_rma_iov), (unsigned int)global_pe, 0); // ROFI-H5: global_pe < nodes
         if (ret) {
-            pthread_mutex_unlock(&rofi->sub_alloc_lock);
+            rofi_mutex_unlock(&rofi->sub_alloc_lock);
             return ret;
         }
     }
@@ -1242,14 +1244,14 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
 
         ret = rofi_get_internal(dst, src, sizeof(struct fi_rma_iov), (unsigned int)global_pe, 0); // ROFI-H5: global_pe < nodes
         if (ret) {
-            pthread_mutex_unlock(&rofi->sub_alloc_lock);
+            rofi_mutex_unlock(&rofi->sub_alloc_lock);
             return ret;
         }
     }
     ret = rofi_transport_get_wait_all(rofi);
     if (ret) {
         ERR_MSG("\t Error waiting for get");
-        pthread_mutex_unlock(&rofi->sub_alloc_lock);
+        rofi_mutex_unlock(&rofi->sub_alloc_lock);
         return ret;
     }
     for (uint64_t pe = 0; pe < num_pes; pe++) {
@@ -1259,7 +1261,7 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
     }
     ret = rofi_transport_dissemination_barrier(rofi, NULL, rofi->sub_alloc_barrier_buf, pes, team_me, num_pes,
                                                rofi->sub_alloc_seq_sent, rofi->sub_alloc_seq_recvd); // ROFI-R7
-    pthread_mutex_unlock(&rofi->sub_alloc_lock);
+    rofi_mutex_unlock(&rofi->sub_alloc_lock);
     return ret;
 }
 
@@ -1267,7 +1269,7 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
 // join would mark a bit beyond its mask and corrupt memory. Groups are kept per distinct PE set, so this takes more than ~250
 // different sub-teams; fail the join cleanly instead. Called with rofi->lock held.
 #define ROFI_MAX_COLL_GROUPS 250
-static int rofi_transport_coll_group_room(rofi_transport_t *rofi) {
+static int rofi_transport_coll_group_room(rofi_transport_t *rofi) ROFI_REQUIRES(rofi->lock) {
     int count = 0;
     for (struct rofi_coll_group *grp = rofi->coll_groups; grp != NULL; grp = grp->next) {
         count++;
@@ -1280,7 +1282,7 @@ static int rofi_transport_coll_group_room(rofi_transport_t *rofi) {
 }
 
 // Returns the joined collective group over `pes`, joining it the first time. Called with rofi->lock held.
-static int rofi_transport_get_coll_group(rofi_transport_t *rofi, uint64_t *pes, uint64_t num_pes, struct fid_mc **mc_out) {
+static int rofi_transport_get_coll_group(rofi_transport_t *rofi, uint64_t *pes, uint64_t num_pes, struct fid_mc **mc_out) ROFI_REQUIRES(rofi->lock) {
     for (struct rofi_coll_group *grp = rofi->coll_groups; grp != NULL; grp = grp->next) {
         if (grp->purpose == ROFI_COLL_GROUP_MR_EXCHANGE && grp->num_pes == num_pes && memcmp(grp->pes, pes, num_pes * sizeof(uint64_t)) == 0) {
             *mc_out = grp->mc;
@@ -1382,7 +1384,9 @@ static int rofi_transport_check_pes(rofi_transport_t *rofi, const uint64_t *pes,
     return 0;
 }
 
-static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes);
+/* ROFI-TSA: takes rofi->lock and keeps it across the join and the allgather wait (ROFI_REQUIRES on wait_on_event and
+ * wait_on_context_comp), the same design point as R3. */
+static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) ROFI_EXCLUDES(rofi->lock);
 
 int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) {
     if (rofi->desc.nodes == 1) {
@@ -1435,11 +1439,11 @@ int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr
 
 static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) {
     DEBUG_MSG("Broadcasting MR Info (key: 0x%" PRIx64 ", 0x%" PRIx64 ", addr: %p) to %" PRIu64 " PEs....", mr->mr_key, (uint64_t)fi_mr_key(mr->fid), mr->start, num_pes); // ROFI-H1: format matches the argument type
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     struct fid_mc *mc;
     int ret = rofi_transport_get_coll_group(rofi, pes, num_pes, &mc);
     if (ret) {
-        pthread_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->lock);
         return ret;
     }
 
@@ -1452,7 +1456,7 @@ static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi
 
     struct fi_rma_iov *results = malloc(num_pes * sizeof(struct fi_rma_iov));
     if (results == NULL) {
-        pthread_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->lock);
         ERR_MSG("malloc failed");
         return -1;
     }
@@ -1462,14 +1466,14 @@ static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi
     ret = (int)fi_allgather(rofi->ep, &rma_iov, sizeof(rma_iov), NULL, results, NULL, coll_addr2, FI_UINT8, 0, &done_flag); // ROFI-H5
     if (ret) {
         ROFI_TRANSPORT_ERR_MSG("fi_allgather", ret);
-        pthread_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->lock);
         free(results);
         return ret;
     }
     ret = rofi_transport_wait_on_context_comp(rofi, &done_flag);
     if (ret) {
         ROFI_TRANSPORT_ERR_MSG("rofi_transport_wait_on_event", ret);
-        pthread_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->lock);
         free(results);
         return ret;
     }
@@ -1480,12 +1484,12 @@ static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi
     }
     free(results);
     // the group stays joined and is reused by every later exchange over the same PEs (see rofi_coll_group)
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     return 0;
 }
 
 // Returns the joined group of `purpose` over exactly `pes`, or NULL. Called with rofi->lock held.
-static struct fid_mc *rofi_transport_find_coll_group(rofi_transport_t *rofi, int purpose, const uint64_t *pes, uint64_t num_pes) {
+static struct fid_mc *rofi_transport_find_coll_group(rofi_transport_t *rofi, int purpose, const uint64_t *pes, uint64_t num_pes) ROFI_REQUIRES(rofi->lock) {
     for (struct rofi_coll_group *grp = rofi->coll_groups; grp != NULL; grp = grp->next) {
         if (grp->purpose == purpose && grp->num_pes == num_pes && memcmp(grp->pes, pes, num_pes * sizeof(uint64_t)) == 0) {
             return grp->mc;
@@ -1500,24 +1504,24 @@ static struct fid_mc *rofi_transport_find_coll_group(rofi_transport_t *rofi, int
 // (which need rofi->lock to put, get or flush) have made the progress it is waiting for. The lock is taken around each
 // poll instead. The group is kept for later collectives over the same PEs, so group ids (see rofi_coll_group) are only used
 // once per distinct PE set.
-static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint64_t *pes, uint64_t num_pes, struct fid_mc **mc_out) {
+static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint64_t *pes, uint64_t num_pes, struct fid_mc **mc_out) ROFI_EXCLUDES(rofi->lock, rofi->coll_join_lock) {
     if (rofi_transport_check_pes(rofi, pes, num_pes)) { // ROFI-L3
         return -FI_EINVAL;
     }
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     struct fid_mc *found = rofi_transport_find_coll_group(rofi, ROFI_COLL_GROUP_USER, pes, num_pes);
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     if (found != NULL) {
         *mc_out = found;
         return 0;
     }
 
-    pthread_mutex_lock(&rofi->coll_join_lock);
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->coll_join_lock);
+    rofi_mutex_lock(&rofi->lock);
     found = rofi_transport_find_coll_group(rofi, ROFI_COLL_GROUP_USER, pes, num_pes);
     if (found != NULL) { // joined by another thread while we waited for coll_join_lock
-        pthread_mutex_unlock(&rofi->lock);
-        pthread_mutex_unlock(&rofi->coll_join_lock);
+        rofi_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->coll_join_lock);
         *mc_out = found;
         return 0;
     }
@@ -1565,8 +1569,8 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
     done_flag = (uint64_t *)calloc(1, sizeof(uint64_t));
     if (done_flag == NULL) {
         fi_close(&av_set->fid);
-        pthread_mutex_unlock(&rofi->lock);
-        pthread_mutex_unlock(&rofi->coll_join_lock);
+        rofi_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->coll_join_lock);
         return -ENOMEM;
     }
     ret = fi_join_collective(rofi->ep, coll_addr, av_set, 0, &mc, done_flag);
@@ -1574,20 +1578,20 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
         ROFI_TRANSPORT_ERR_MSG("fi_join_collective", ret);
         fi_close(&av_set->fid);
         free(done_flag);
-        pthread_mutex_unlock(&rofi->lock);
-        pthread_mutex_unlock(&rofi->coll_join_lock);
+        rofi_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->coll_join_lock);
         return ret;
     }
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
 
     joined = 0;
     while (!joined) {
         uint32_t ev;
         struct fi_eq_entry entry;
-        pthread_mutex_lock(&rofi->lock);
+        rofi_mutex_lock(&rofi->lock);
         if (rofi_transport_take_join(rofi, done_flag)) { // a memory-region exchange read our completion
             // joined: leave the loop (the flag was set here but never read again; clang deadcode.DeadStores)
-            pthread_mutex_unlock(&rofi->lock);
+            rofi_mutex_unlock(&rofi->lock);
             break;
         }
         ret = (int)fi_eq_read(rofi->eq, &ev, &entry, sizeof(entry), 0); // ROFI-H5: ssize_t, an errno or a count
@@ -1611,9 +1615,9 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
         if (ret == 0 && !joined) {
             ret = rofi_transport_progress(rofi);
         }
-        pthread_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->lock);
         if (ret) {
-            pthread_mutex_unlock(&rofi->coll_join_lock);
+            rofi_mutex_unlock(&rofi->coll_join_lock);
             return ret; // ROFI-L4: done_flag, av_set and mc leaked on purpose: the join may still complete
         }
         if (!joined) {
@@ -1628,7 +1632,7 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
         free(grp);
         free(pes_copy);
         ERR_MSG("malloc failed");
-        pthread_mutex_unlock(&rofi->coll_join_lock);
+        rofi_mutex_unlock(&rofi->coll_join_lock);
         return -ENOMEM;
     }
     memcpy(pes_copy, pes, num_pes * sizeof(uint64_t));
@@ -1637,17 +1641,17 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
     grp->pes = pes_copy;
     grp->av_set = av_set;
     grp->mc = mc;
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     grp->next = rofi->coll_groups;
     rofi->coll_groups = grp;
-    pthread_mutex_unlock(&rofi->lock);
-    pthread_mutex_unlock(&rofi->coll_join_lock);
+    rofi_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->coll_join_lock);
     *mc_out = mc;
     return 0;
 
 fail_unlock:
-    pthread_mutex_unlock(&rofi->lock);
-    pthread_mutex_unlock(&rofi->coll_join_lock);
+    rofi_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->coll_join_lock);
     return ret;
 }
 
@@ -1703,9 +1707,9 @@ int rofi_transport_query_collective(rofi_transport_t *rofi, rofi_collective_op_t
     attr.op = reduces ? reduce_op : FI_NOOP;
     attr.datatype = datatype;
     attr.mode = 0;
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     int ret = fi_query_collective(rofi->domain, fi_cop, &attr, 0);
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     return ret;
 }
 
@@ -1793,7 +1797,7 @@ int rofi_transport_collective_post(rofi_transport_t *rofi, rofi_collective_op_t 
         count = padded;
     }
 
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     req->next = rofi->coll_pending;
     rofi->coll_pending = req;
     fi_addr_t coll_addr = fi_mc_addr(mc);
@@ -1833,9 +1837,9 @@ int rofi_transport_collective_post(rofi_transport_t *rofi, rofi_collective_op_t 
         if (ret == -FI_EAGAIN) {
             ret = rofi_transport_progress(rofi);
             if (ret == 0) {
-                pthread_mutex_unlock(&rofi->lock);
+                rofi_mutex_unlock(&rofi->lock);
                 sched_yield();
-                pthread_mutex_lock(&rofi->lock);
+                rofi_mutex_lock(&rofi->lock);
                 ret = -FI_EAGAIN;
             }
         }
@@ -1848,13 +1852,13 @@ int rofi_transport_collective_post(rofi_transport_t *rofi, rofi_collective_op_t 
                 break;
             }
         }
-        pthread_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->lock);
         ROFI_TRANSPORT_ERR_MSG("collective post", ret);
         free(req->bounce);
         free(req);
         return ret;
     }
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     *req_out = req;
     return 0;
 }
@@ -1892,11 +1896,11 @@ int rofi_transport_collective_join(rofi_transport_t *rofi, const uint64_t *pes, 
 int rofi_transport_collective_progress(rofi_transport_t *rofi, void *req_ptr) {
     struct rofi_coll_req *req = (struct rofi_coll_req *)req_ptr;
     if (!atomic_load_explicit(&req->done, memory_order_acquire)) {
-        if (pthread_mutex_trylock(&rofi->lock) != 0) {
+        if (rofi_mutex_trylock(&rofi->lock) != 0) {
             return 0;
         }
         int ret = rofi_transport_progress(rofi);
-        pthread_mutex_unlock(&rofi->lock);
+        rofi_mutex_unlock(&rofi->lock);
         if (ret && !atomic_load_explicit(&req->done, memory_order_acquire)) {
             return ret < 0 ? ret : -ret;
         }
@@ -1905,14 +1909,14 @@ int rofi_transport_collective_progress(rofi_transport_t *rofi, void *req_ptr) {
         }
     }
 
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     for (struct rofi_coll_req **cur = &rofi->coll_pending; *cur != NULL; cur = &(*cur)->next) {
         if (*cur == req) {
             *cur = req->next;
             break;
         }
     }
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     int err = req->err;
     if (req->bounce != NULL) {
         if (err == 0) {
@@ -1952,9 +1956,9 @@ static int rofi_transport_dissemination_barrier(rofi_transport_t *rofi, uint64_t
     if (barrier_id != NULL) {
         *barrier_id += 1;
     }
-    pthread_mutex_lock(&rofi->lock);
+    rofi_mutex_lock(&rofi->lock);
     ret = rofi_transport_progress(rofi);
-    pthread_mutex_unlock(&rofi->lock);
+    rofi_mutex_unlock(&rofi->lock);
     if (ret) { // ROFI-R2: this progress result was discarded (clang deadcode.DeadStores); the wait loop below returns it
         return ret;
     }
@@ -1995,13 +1999,13 @@ static int rofi_transport_dissemination_barrier(rofi_transport_t *rofi, uint64_t
             DEBUG_MSG("%" PRIu64 " Receiving barrier token %" PRIu64 " from PE %" PRIu64 " at remote addr 0x%" PRIx64 " with key 0x%" PRIx64, me, expected, recv_pe, (uint64_t)rofi->mr->iov[recv_pe].addr, (uint64_t)rofi->mr->iov[recv_pe].key);
 
             while (barrier_buf[recv_pe] < expected) {
-                pthread_mutex_lock(&rofi->lock);
+                rofi_mutex_lock(&rofi->lock);
                 ret = rofi_transport_progress(rofi);
                 if (ret) {
-                    pthread_mutex_unlock(&rofi->lock); // ROFI-R2: this error return used to leave rofi->lock held
+                    rofi_mutex_unlock(&rofi->lock); // ROFI-R2: this error return used to leave rofi->lock held
                     return ret;
                 }
-                pthread_mutex_unlock(&rofi->lock);
+                rofi_mutex_unlock(&rofi->lock);
                 sched_yield();
             }
             if (seq_recvd != NULL) {
@@ -2020,9 +2024,9 @@ int rofi_transport_inner_barrier(rofi_transport_t *rofi, uint64_t *barrier_id, u
 int rofi_transport_barrier(rofi_transport_t *rofi) {
     /* ROFI-L6: global_barrier_id is updated without rofi->lock, so two threads in rofi_barrier at once corrupted the
      * barrier protocol; serialize them. */
-    pthread_mutex_lock(&rofi->barrier_lock);
+    rofi_mutex_lock(&rofi->barrier_lock);
     int ret = rofi_transport_inner_barrier(rofi, &rofi->global_barrier_id, rofi->global_barrier_buf, NULL, rofi->desc.nid, rofi->desc.nodes);
-    pthread_mutex_unlock(&rofi->barrier_lock);
+    rofi_mutex_unlock(&rofi->barrier_lock);
     return ret;
 }
 

@@ -4,7 +4,6 @@
 #include <pthread.h>
 #include <stdatomic.h>
 
-#include <pthread.h>
 #include <rdma/fabric.h>
 #include <rdma/fi_cm.h>
 #include <rdma/fi_domain.h>
@@ -22,6 +21,44 @@
 #endif
 
 typedef struct rofi_transport_t rofi_transport_t;
+
+/* Clang thread-safety analysis (-Wthread-safety). The macros expand to nothing on other compilers, so gcc builds are
+ * unchanged. rofi-sys/tools/thread-safety-check.sh builds every configuration with them.
+ *
+ * Limits of the analysis in C: clang cannot resolve a GUARDED_BY on a struct member that names a sibling member
+ * (`lock` is not in scope in C, and clang 19+'s late parsing resolves it to a free name, not to `rofi->lock`), nor
+ * ACQUIRED_BEFORE between members. So the data that `lock` protects is covered through the functions that touch it
+ * (ROFI_REQUIRES), and the lock order is left to Goblint (tests/goblint/). What the analysis does check: every acquire
+ * has a matching release on every path (the R1/R2 class), a function that needs a lock is only called with it held,
+ * and a function that takes a lock is not called with that lock already held (self-deadlock). */
+#if defined(__clang__)
+#define ROFI_TSA_ATTR(x) __attribute__((x))
+#else
+#define ROFI_TSA_ATTR(x)
+#endif
+#define ROFI_CAPABILITY(x) ROFI_TSA_ATTR(capability(x))
+#define ROFI_REQUIRES(...) ROFI_TSA_ATTR(requires_capability(__VA_ARGS__))
+#define ROFI_EXCLUDES(...) ROFI_TSA_ATTR(locks_excluded(__VA_ARGS__))
+#define ROFI_ACQUIRE(...) ROFI_TSA_ATTR(acquire_capability(__VA_ARGS__))
+#define ROFI_ACQUIRE_SHARED(...) ROFI_TSA_ATTR(acquire_shared_capability(__VA_ARGS__))
+#define ROFI_RELEASE(...) ROFI_TSA_ATTR(release_capability(__VA_ARGS__))
+#define ROFI_RELEASE_GENERIC(...) ROFI_TSA_ATTR(release_generic_capability(__VA_ARGS__))
+#define ROFI_TRY_ACQUIRE(...) ROFI_TSA_ATTR(try_acquire_capability(__VA_ARGS__))
+#define ROFI_ASSERT_CAPABILITY(x) ROFI_TSA_ATTR(assert_capability(x))
+#define ROFI_NO_TSA ROFI_TSA_ATTR(no_thread_safety_analysis)
+
+/* The same types as pthread's, so pthread_*_init/destroy take them unchanged; the attribute makes them capabilities. */
+typedef pthread_mutex_t rofi_mutex_t ROFI_CAPABILITY("mutex");
+typedef pthread_rwlock_t rofi_rwlock_t ROFI_CAPABILITY("rwlock");
+
+/* ROFI-H3: the pthread results stay unchecked, as before (default mutexes fail only on misuse). */
+static inline void rofi_mutex_lock(rofi_mutex_t *m) ROFI_ACQUIRE(*m) ROFI_NO_TSA { (void)pthread_mutex_lock(m); }
+static inline void rofi_mutex_unlock(rofi_mutex_t *m) ROFI_RELEASE(*m) ROFI_NO_TSA { (void)pthread_mutex_unlock(m); }
+/* 0 when the lock was taken, as pthread_mutex_trylock */
+static inline int rofi_mutex_trylock(rofi_mutex_t *m) ROFI_TRY_ACQUIRE(0, *m) ROFI_NO_TSA { return pthread_mutex_trylock(m); }
+static inline void rofi_rwlock_rdlock(rofi_rwlock_t *l) ROFI_ACQUIRE_SHARED(*l) ROFI_NO_TSA { (void)pthread_rwlock_rdlock(l); }
+static inline void rofi_rwlock_wrlock(rofi_rwlock_t *l) ROFI_ACQUIRE(*l) ROFI_NO_TSA { (void)pthread_rwlock_wrlock(l); }
+static inline void rofi_rwlock_unlock(rofi_rwlock_t *l) ROFI_RELEASE_GENERIC(*l) ROFI_NO_TSA { (void)pthread_rwlock_unlock(l); }
 
 #include "context.h"
 #include "mr.h"
@@ -130,18 +167,18 @@ struct rofi_transport_t {
     uint64_t *global_barrier_buf;
     uint64_t *sub_alloc_barrier_buf;
     struct fi_rma_iov *sub_alloc_buf;
-    pthread_mutex_t lock;
+    rofi_mutex_t lock;
     /* ROFI-R7: per peer, the barrier tokens this PE has sent to it and consumed from it in the MR-exchange barrier
      * (rofi_transport_sub_exchange_mr_info_manual); nodes entries each, protected by sub_alloc_lock */
     uint64_t *sub_alloc_seq_sent;
     uint64_t *sub_alloc_seq_recvd;
-    pthread_mutex_t barrier_lock; // ROFI-L6: serializes rofi_transport_barrier (global_barrier_id is not otherwise protected)
-    pthread_mutex_t sub_alloc_lock; // serializes rofi_transport_sub_exchange_mr_info_manual against the shared sub_alloc_buf/sub_alloc_barrier_* scratch fields above
-    pthread_rwlock_t mr_lock;
+    rofi_mutex_t barrier_lock; // ROFI-L6: serializes rofi_transport_barrier (global_barrier_id is not otherwise protected)
+    rofi_mutex_t sub_alloc_lock; // serializes rofi_transport_sub_exchange_mr_info_manual against the shared sub_alloc_buf/sub_alloc_barrier_* scratch fields above
+    rofi_rwlock_t mr_lock;
     uint64_t fi_collective;
     struct rofi_coll_group *coll_groups; // protected by `lock`
     struct rofi_coll_req *coll_pending;  // protected by `lock`
-    pthread_mutex_t coll_join_lock;      // serializes the joins of application collective groups (see rofi_transport_get_user_coll_group)
+    rofi_mutex_t coll_join_lock;      // serializes the joins of application collective groups (see rofi_transport_get_user_coll_group)
     // contexts of FI_JOIN_COMPLETE events that a waiter read off the shared event queue but that belong to another join
     // (see rofi_transport_park_join); protected by `lock`
     void *join_done[ROFI_JOIN_DONE_SLOTS];
