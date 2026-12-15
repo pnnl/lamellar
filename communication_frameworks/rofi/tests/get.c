@@ -33,7 +33,7 @@ int main(void) {
 
     rofi_barrier();
 
-    printf("[%u] Reading %d elements\n", me, N);
+    printf("[%u] Reading %llu elements\n", me, N); // ROFI-H22
 
 
     #ifdef ROFI_IGET

@@ -41,15 +41,15 @@ int main(void) {
 
     printf("Allocated %p\n", src);
 
-    for (i = 0; i < n; i++) {
-        printf("%d: %p\n", i, src + i * num_rounds);
+    for (i = 0; i < (unsigned int)n; i++) { // ROFI-H22
+        printf("%u: %p\n", i, src + i * num_rounds);
         target[i] = (uint64_t *)src + i * num_rounds;
         for (int j = 0; j < num_rounds; j++) {
             target[i][j] = 0;
         }
     }
     src = src + n * num_rounds;
-    for (i = 0; i < num_rounds; i++) {
+    for (i = 0; i < (unsigned int)num_rounds; i++) { // ROFI-H22
         src[i] = 0;
     }
 
@@ -69,7 +69,7 @@ int main(void) {
             for (int i = 1; i <= n; i++) {
                 int recv_pe = (int)(me - i * pow(n + 1, round)) % np;
                 printf("%d Receiving %d from %d\n", me, bc, recv_pe);
-                while (target[i - 1][round] < bc) {
+                while (target[i - 1][round] < (uint64_t)bc) { // ROFI-H22
                     rofi_flush();
                     sched_yield();
                 }

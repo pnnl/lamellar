@@ -12,7 +12,7 @@ int main(void) {
     unsigned int me, np;
     unsigned int i;
     int ret = 0;
-    char *addr1;
+    char *addr1 = NULL; // ROFI-H22: printed below on PEs that do not allocate (cppcheck uninitvar)
 
     rofi_init("verbs", NULL);
 
@@ -26,7 +26,7 @@ int main(void) {
            me, np, SIZE);
 
     uint64_t *first_half_pes = malloc(np / 2 * sizeof(uint64_t));
-    for (int pe = 0; pe < np / 2; pe++) {
+    for (unsigned int pe = 0; pe < np / 2; pe++) { // ROFI-H22
         first_half_pes[pe] = pe;
     }
 
@@ -43,7 +43,7 @@ int main(void) {
     if (me < np / 2) {
         printf("Address Mappig on all nodes:\n");
         for (i = 0; i < np; i++)
-            printf("\t Node %u: %d\n", i, rofi_get_remote_addr((void *)addr1, i));
+            printf("\t Node %u: %p\n", i, rofi_get_remote_addr((void *)addr1, i)); // ROFI-H22: an address, was %d
     }
 
     if (me < np / 2) {

@@ -130,7 +130,7 @@ int main(void) {
             int remainder = total_size % 8;
             
             // Check 8 bytes at a time
-            for (j = 0; j < word_count; j++) {
+            for (j = 0; j < (unsigned int)word_count; j++) { // ROFI-H22
                 if (target_64[j] != expected_pattern) {
                     // Count individual byte errors in this word
                     char *byte_ptr = (char*)&target_64[j];
@@ -144,7 +144,7 @@ int main(void) {
             
             // Check remaining bytes
             char *remainder_ptr = target + (word_count * 8);
-            for (j = 0; j < remainder; j++) {
+            for (j = 0; j < (unsigned int)remainder; j++) { // ROFI-H22
                 if (remainder_ptr[j] != 'a') {
                     err_cnt++;
                 }

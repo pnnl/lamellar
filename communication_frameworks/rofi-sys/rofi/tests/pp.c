@@ -87,7 +87,7 @@ int main(void) {
             clock_gettime(CLOCK_MONOTONIC, &(results[i].end));
         }
         else {
-            for (int p = 1; p < np; p++) {
+            for (unsigned int p = 1; p < np; p++) { // ROFI-H22
                 ret = rofi_recv((void *)recv_buf, size, 0x0);
                 printf("pe: %d ", recv_buf[0]);
             }

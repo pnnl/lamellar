@@ -115,7 +115,7 @@ int main(int argc, char *argv[]) {
     // verify results
     int errors = 0;
     for (int i = 0; i < args.local_num_gathers; i++) {
-        if (gathered[i] != indices[i]) {
+        if (gathered[i] != (unsigned long long)indices[i]) { // ROFI-H22: indices are non-negative
             if (errors < 10) {
                 fprintf(stderr, "[%d] Error at gather %d: got %llu, expected %d\n", me, i, gathered[i], indices[i]);
             }

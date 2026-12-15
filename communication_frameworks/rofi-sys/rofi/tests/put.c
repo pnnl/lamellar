@@ -33,7 +33,7 @@ int main(void) {
 
     rofi_barrier();
 
-    printf("[%u] Writing %d elements\n", me, N);
+    printf("[%u] Writing %llu elements\n", me, N); // ROFI-H22
 
 
     #ifdef ROFI_IPUT
