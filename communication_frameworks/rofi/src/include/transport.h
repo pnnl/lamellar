@@ -44,10 +44,11 @@
 #include <rdma/fi_domain.h>
 #include <rdma/fi_rma.h>
 
+/* ROFI-H1 / ROFI-H3: thread id cast to int for %d, fprintf result discarded on purpose (see rofi_debug.h) */
 #define ROFI_TRANSPORT_ERR_MSG(call, retv)                                               \
     do {                                                                                 \
-        fprintf(stderr, "[ROFI TRANSPORT ERR][PE: %d][TID: %d][%s:%d] " call " failed: %s (%d)\n", \
-                rt_get_rank(), syscall(__NR_gettid), __FILE__, __LINE__, fi_strerror(retv), (int)(retv));      \
+        (void)fprintf(stderr, "[ROFI TRANSPORT ERR][PE: %d][TID: %d][%s:%d] " call " failed: %s (%d)\n", \
+                      rt_get_rank(), (int)syscall(__NR_gettid), __FILE__, __LINE__, fi_strerror((int)(retv)), (int)(retv)); \
     } while (0)
 
 #define MIN(a, b) \

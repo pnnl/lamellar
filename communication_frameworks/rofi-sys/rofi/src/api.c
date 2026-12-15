@@ -321,8 +321,8 @@ int rofi_send(unsigned int pe, void *buf, size_t size, unsigned long flags) {
         return -1;
     }
 
-    DEBUG_MSG("SEND pe %d buf %p size %lu flags 0x%lx",
-              pe, buf, size, flags);
+    DEBUG_MSG("SEND pe %u buf %p size %lu flags 0x%lx",
+              pe, buf, size, flags); // ROFI-H1: format matches the argument type
 
     return rofi_send_internal(pe, buf, size, flags);
 }
@@ -574,7 +574,7 @@ void *rofi_get_remote_addr(void *addr, unsigned int id) {
  *
  */
 void *rofi_get_local_addr_from_remote_addr(void *addr, unsigned int id) {
-    DEBUG_MSG("Translating address %p on node %lu...", addr, id);
+    DEBUG_MSG("Translating address %p on node %u...", addr, id); // ROFI-H1: format matches the argument type
     return rofi_get_local_addr_from_remote_addr_internal(addr, id);
 }
 

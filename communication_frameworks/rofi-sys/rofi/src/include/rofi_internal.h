@@ -147,7 +147,11 @@ struct rofi_transport_t {
     void *join_done[ROFI_JOIN_DONE_SLOTS];
 };
 
+/* ROFI-H4: transport.c and mr.c take the transport as a parameter named `rofi`, which shadowed this global;
+ * they define ROFI_TRANSPORT_NO_GLOBAL so the global is not visible there. */
+#ifndef ROFI_TRANSPORT_NO_GLOBAL
 extern rofi_transport_t rofi;
+#endif
 
 int rofi_init_internal(char *, char *);
 int rofi_finit_internal(void);

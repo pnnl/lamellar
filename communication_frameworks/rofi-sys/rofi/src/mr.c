@@ -1,9 +1,11 @@
 #include <assert.h>
+#include <inttypes.h> /* ROFI-H1: PRIx64 and friends */
 #include <pthread.h>
 #include <rdma/fi_rma.h>
 #include <stdio.h>
 #include <sys/mman.h>
 
+#define ROFI_TRANSPORT_NO_GLOBAL // ROFI-H4: see rofi_internal.h
 #include <rofi_debug.h>
 #include <rofi_internal.h>
 
@@ -31,15 +33,15 @@ int mr_init() {
                 (void *)&__data_start, (void *)&_end);
 
     ofi_data_base = (void *)&__data_start;
-    ofi_data_length = (long)((char *)&_end - (char *)&__data_start);
+    ofi_data_length = (unsigned long)((char *)&_end - (char *)&__data_start); // ROFI-H5: the type of ofi_data_length
     mr_next_addr = (void *)(((unsigned long)ofi_data_base + ofi_data_length + GIGA) & ~(GIGA - 1));
 
-    DEBUG_MSG("data base=%p length=%ld next address=%p", ofi_data_base, ofi_data_length, mr_next_addr);
+    DEBUG_MSG("data base=%p length=%lu next address=%p", ofi_data_base, ofi_data_length, mr_next_addr); // ROFI-H1: format matches the argument type
     return 0;
 }
 
 rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t size, unsigned long mode) {
-    rofi_mr_desc *el, *tmp;
+    rofi_mr_desc *el; // ROFI-H7: tmp went with the removed lookup
     void *addr = NULL;
     int err;
     unsigned long PageSize = rofi->desc.PageSize;
@@ -57,22 +59,25 @@ rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t size, unsigned long mode) {
         goto err_el;
     }
 #ifdef _DEBUG
-    for (int i = 0; i < rofi->desc.nodes; i++)
-        DEBUG_MSG("\t Node: %o Key: 0x%lx Addr: 0x%lx", i, el->iov[i].key, el->iov[i].addr);
+    for (unsigned int i = 0; i < rofi->desc.nodes; i++) // ROFI-H5
+        DEBUG_MSG("\t Node: %u Key: 0x%" PRIx64 " Addr: 0x%" PRIx64, i, (uint64_t)el->iov[i].key, (uint64_t)el->iov[i].addr); // ROFI-H1: was %o (octal) for the node id
 #endif
 
     pthread_rwlock_wrlock(&rofi->mr_lock);
-    HASH_FIND_PTR(mr_tab, &addr, tmp);
-    if (tmp)
-        goto err_lock;
+    /* ROFI-H7: removed HASH_FIND_PTR(mr_tab, &addr, tmp) here: addr was always NULL at this point, so it never found
+     * anything. mr_add_external keeps its lookup, which is on the caller's address. */
 
+    if (size > SIZE_MAX - PageSize) { // ROFI-H6: the round-up below would wrap to a small size
+        ERR_MSG("Memory region size %zu is too large", size);
+        goto err_lock;
+    }
     size = ((PageSize - 1) & size) ? ((size + PageSize) & ~(PageSize - 1)) : size;
 
     addr = mmap(mr_next_addr, size, PROT_READ | PROT_WRITE,
                 MAP_ANON | MAP_PRIVATE, -1, 0);
 
     if (addr == MAP_FAILED) {
-        ERR_MSG("Error mapping memory region (%ld bytes) at %p. Aborting!", size, mr_next_addr);
+        ERR_MSG("Error mapping memory region (%zu bytes) at %p. Aborting!", size, mr_next_addr); // ROFI-H1: format matches the argument type
         perror("mmap");
         goto err_lock;
     }
@@ -104,11 +109,11 @@ rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t size, unsigned long mode) {
     DEBUG_MSG("Performed fi_mr_bind and fi_mr_enable for CXI provider");
 #endif
 
-    assert(err == 0);
+    // ROFI-H21: removed assert(err == 0); every non-zero err above already jumped to an error label
 
     el->start = addr;
     el->size = size;
-    el->mode = mode;
+    el->mode = (unsigned int)mode; // ROFI-H5: the field is unsigned int; modes are small flag values
     el->mr_key = fi_mr_key(el->fid);
     el->mr_desc = fi_mr_desc(el->fid);
     HASH_ADD_PTR(mr_tab, start, el);
@@ -123,13 +128,13 @@ rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t size, unsigned long mode) {
 
 #ifdef __OFI_PROV_CXI__
 err_mr:
-    fi_close((struct fid *)el->fid); // ROFI-R11: as mr_add_external does
+    (void)fi_close((struct fid *)el->fid); // ROFI-R11: as mr_add_external does; ROFI-H3: already failing, result unused
 #endif
 err_mmap:
-    munmap(addr, size);
+    (void)munmap(addr, size); // ROFI-H3: already failing, result unused
 err_lock:
     pthread_rwlock_unlock(&rofi->mr_lock);
-err_iov:
+    // ROFI-H7: removed the unused err_iov label
     free(el->iov);
 err_el:
     free(el);
@@ -195,7 +200,7 @@ rofi_mr_desc *mr_add_external(rofi_transport_t *rofi, void *addr, size_t size, u
 
     el->start = addr;
     el->size = size;
-    el->mode = mode;
+    el->mode = (unsigned int)mode; // ROFI-H5: the field is unsigned int; modes are small flag values
     el->mr_key = fi_mr_key(el->fid);
     el->mr_desc = fi_mr_desc(el->fid);
     HASH_ADD_PTR(mr_tab, start, el);
@@ -209,7 +214,7 @@ rofi_mr_desc *mr_add_external(rofi_transport_t *rofi, void *addr, size_t size, u
 
 #ifdef __OFI_PROV_CXI__
 err_mr:
-    fi_close((struct fid *)el->fid);
+    (void)fi_close((struct fid *)el->fid); // ROFI-H3: already failing, result unused
 #endif
 err_lock:
     pthread_rwlock_unlock(&rofi->mr_lock);
@@ -316,6 +321,20 @@ int mr_lookup_from_remote(rofi_transport_t *rofi, const void *remote_addr, unsig
     return ret;
 }
 
+/* ROFI-H3: deregisters and frees a region already removed from mr_tab. A failed fi_close or munmap is reported; the
+ * caller's result is unchanged, since the region is gone from the table either way and there is nothing to retry. */
+static void mr_release(rofi_mr_desc *el) {
+    int err = fi_close((struct fid *)el->fid);
+    if (err) {
+        ERR_MSG("Error closing OFI memory region %p (%d)", el->start, err);
+    }
+    if (!el->external && munmap(el->start, el->size) != 0) {
+        perror("munmap");
+    }
+    free(el->iov);
+    free(el);
+}
+
 int mr_rm(rofi_transport_t *rofi, void *addr) {
     rofi_mr_desc *el, *tmp;
     int ret = 0;
@@ -325,11 +344,7 @@ int mr_rm(rofi_transport_t *rofi, void *addr) {
         if (el->start == addr) {
             DEBUG_MSG("Removing memory region %p size 0x%lx", el->start, el->size);
             HASH_DEL(mr_tab, el);
-            fi_close((struct fid *)el->fid);
-            if (!el->external)
-                munmap(el->start, el->size);
-            free(el->iov);
-            free(el);
+            mr_release(el); // ROFI-H3
             goto out;
         }
     }
@@ -346,14 +361,10 @@ int mr_free(rofi_transport_t *rofi) {
 
     pthread_rwlock_wrlock(&rofi->mr_lock);
     HASH_ITER(hh, mr_tab, el, tmp) {
-        DEBUG_MSG("\t MR ADDR=%p size=%ld mode=0x%x",
-                  el->start, el->size, el->mode);
+        DEBUG_MSG("\t MR ADDR=%p size=%zu mode=0x%x",
+                  el->start, el->size, el->mode); // ROFI-H1: format matches the argument type
         HASH_DEL(mr_tab, el);
-        fi_close((struct fid *)el->fid);
-        if (!el->external)
-            munmap(el->start, el->size);
-        free(el->iov);
-        free(el);
+        mr_release(el); // ROFI-H3
     }
     pthread_rwlock_unlock(&rofi->mr_lock);
     return 0;
