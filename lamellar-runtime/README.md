@@ -3,7 +3,7 @@ Lamellar - Rust HPC runtime
 
 Lamellar is an investigation of the applicability of the Rust systems programming language for HPC as an alternative to C and C++, with a focus on PGAS approaches.
 
-**Minimum supported Rust version: 1.95.** The runtime workspace uses edition
+**Minimum supported Rust version: 1.100** (1.95 up to 0.9.1). The runtime workspace uses edition
 2024. This checkout pins Rust 1.100.0 for development in the repository-root
 `rust-toolchain.toml`, which rustup selects automatically.
 
@@ -359,14 +359,14 @@ cargo run --profile release-dev --features '<feature-list>' --example <example-n
 - everything between the two `--` is forwarded to your application unmodified
 - everything after the second `--` is forwarded to the launcher (`prterun`/`srun`) — `--np <N>` sets the number of PEs, `--map-by` controls process/thread placement, etc.
 
-Example (uses `enable-ucx`, `enable-libfabric`, `enable-rofi-c`, and `tokio-executor` features together, launching 2 PEs, 4 threads each):
+Example (uses the `enable-ucx`, `enable-libfabric` and `enable-rofi-c` features together, launching 2 PEs, 4 threads each):
 ```
-cargo run --profile release --features 'enable-ucx,enable-libfabric,enable-rofi-c,tokio-executor' --example load_store_test -- AtomicArray Block f32 128 -- --pes 2 --threads-per-pe 4 --lamellae shmem
+cargo run --profile release --features 'enable-ucx,enable-libfabric,enable-rofi-c' --example load_store_test -- AtomicArray Block f32 128 -- --pes 2 --threads-per-pe 4 --lamellae shmem
 ```
 
 or for an example where the binary does not take arguments (note the `-- --` this is necessary due to how cargo parses args):
 ```
-cargo run --profile release --features 'enable-ucx,enable-libfabric,enable-rofi-c,tokio-executor' --example am_no_return -- -- --pes 2 --threads-per-pe 4 --lamellae shmem
+cargo run --profile release --features 'enable-ucx,enable-libfabric,enable-rofi-c' --example am_no_return -- -- --pes 2 --threads-per-pe 4 --lamellae shmem
 ```
 
 
@@ -423,7 +423,7 @@ LAMELLAR_LAUNCHER=srun salloc -N 2 ./app <app args> -- --nodes 2 --pes 8 --mpi=p
 ```
 srun --mpi=pmi2 --kill-on-bad-exit=1 -N 2 -n 8 ./app <app args>
 ```
-Always give `--kill-on-bad-exit=1` when you start the job with `srun` yourself. When a PE panics, the runtime exits that process with status 101 and relies on the launcher to end the others; `srun` does not do that by default, so the remaining PEs wait forever in a collective for the one that is gone (tested: a plain `srun` stayed hung until it was killed, with the flag the job ended at once). The launch path where the binary starts `srun` itself adds the flag for you.
+Always give `--kill-on-bad-exit=1` when you start the job with `srun` yourself. When a PE panics (on a runtime thread, or uncaught out of `main`), the runtime exits that process with status 101 and relies on the launcher to end the others; `srun` does not do that by default, so the remaining PEs wait forever in a collective for the one that is gone (tested: a plain `srun` stayed hung until it was killed, with the flag the job ended at once). The launch path where the binary starts `srun` itself adds the flag for you.
 
 The batch script of an `sbatch` job and the shell of an `salloc` allocation are not steps, so a binary run there still launches itself. A single-task step (`srun -n1 ./app -- --pes 4`) is not treated as launched either, so it launches as well.
 
@@ -604,7 +604,8 @@ Commonly used variables include:
      - possible values
          - `lamellar` -- default, work stealing backend
          - `smol` -- alternative backend built on the smol `async-executor` (the deprecated name `async_std` is still accepted)
-         - `tokio` -- only available with the `tokio-executor` feature in which case it is the default executor
+         - `tokio` -- deprecated (removed in 0.10 unless a user needs it); only available with the `tokio-executor` feature, in which case it is the default executor (with a warning). From a tokio application, use the default `lamellar` executor: `.await` Lamellar handles from tokio tasks and make blocking calls (`block_on`, `.block()`) from `spawn_blocking`
+ - `FI_PROVIDER` (libfabric's own variable) - the `libfabric*` and `rofi_c` backends need libfabric's `off_coll` provider, which `ofi_rxm` opens for collectives. An include list without it (e.g. `FI_PROVIDER=verbs`) makes start-up fail (`fi_cq_open` returns -38); use `FI_PROVIDER="verbs,off_coll"` or an exclude list such as `FI_PROVIDER="^psm3"`. Lamellar prints a warning at start-up when the value filters `off_coll` out.
 
 Repository Organization 
 -----------------------

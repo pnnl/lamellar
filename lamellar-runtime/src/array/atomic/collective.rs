@@ -637,6 +637,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     ///
     /// # Examples
     ///```no_run
+    /// # #![allow(deprecated)]
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -649,6 +650,10 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// All PEs must call compatible collectives with matching buffer lengths in the same order. `src_and_dst`
     /// must contain valid initialized elements and stay exclusively available for reading and writing until
     /// completion, including no access through buffer aliases. Only the network-atomic variant is supported.
+    #[deprecated(
+        since = "0.9.2",
+        note = "not implemented for AtomicArray (always panics; NetworkAtomicArray and UnsafeArray have working versions); it will be removed or finished in 0.10"
+    )]
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn sum_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
@@ -684,6 +689,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     ///
     /// # Examples
     ///```no_run
+    /// # #![allow(deprecated)]
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -696,6 +702,10 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// All PEs must call compatible collectives with matching buffer lengths in the same order. `src_and_dst`
     /// must contain valid initialized elements and stay exclusively available for reading and writing until
     /// completion, including no access through buffer aliases. Only the network-atomic variant is supported.
+    #[deprecated(
+        since = "0.9.2",
+        note = "not implemented for AtomicArray (always panics; NetworkAtomicArray and UnsafeArray have working versions); it will be removed or finished in 0.10"
+    )]
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn max_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
@@ -731,6 +741,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     ///
     /// # Examples
     ///```no_run
+    /// # #![allow(deprecated)]
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -743,6 +754,10 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// All PEs must call compatible collectives with matching buffer lengths in the same order. `src_and_dst`
     /// must contain valid initialized elements and stay exclusively available for reading and writing until
     /// completion, including no access through buffer aliases. Only the network-atomic variant is supported.
+    #[deprecated(
+        since = "0.9.2",
+        note = "not implemented for AtomicArray (always panics; NetworkAtomicArray and UnsafeArray have working versions); it will be removed or finished in 0.10"
+    )]
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn min_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
@@ -778,6 +793,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     ///
     /// # Examples
     ///```no_run
+    /// # #![allow(deprecated)]
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -790,6 +806,10 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
     /// All PEs must call compatible collectives with matching buffer lengths in the same order. `src_and_dst`
     /// must contain valid initialized elements and stay exclusively available for reading and writing until
     /// completion, including no access through buffer aliases. Only the network-atomic variant is supported.
+    #[deprecated(
+        since = "0.9.2",
+        note = "not implemented for AtomicArray (always panics; NetworkAtomicArray and UnsafeArray have working versions); it will be removed or finished in 0.10"
+    )]
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn prod_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
@@ -827,6 +847,7 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     ///
     /// # Examples
     ///```no_run
+    /// # #![allow(deprecated)]
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -839,6 +860,10 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// All PEs must call compatible collectives with matching buffer lengths in the same order. `src_and_dst`
     /// must contain valid initialized elements and stay exclusively available for reading and writing until
     /// completion, including no access through buffer aliases. Only the network-atomic variant is supported.
+    #[deprecated(
+        since = "0.9.2",
+        note = "not implemented for AtomicArray (always panics; NetworkAtomicArray and UnsafeArray have working versions); it will be removed or finished in 0.10"
+    )]
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn bit_and_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
@@ -867,6 +892,7 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     ///
     /// # Examples
     ///```no_run
+    /// # #![allow(deprecated)]
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -879,6 +905,10 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// All PEs must call compatible collectives with matching buffer lengths in the same order. `src_and_dst`
     /// must contain valid initialized elements and stay exclusively available for reading and writing until
     /// completion, including no access through buffer aliases. Only the network-atomic variant is supported.
+    #[deprecated(
+        since = "0.9.2",
+        note = "not implemented for AtomicArray (always panics; NetworkAtomicArray and UnsafeArray have working versions); it will be removed or finished in 0.10"
+    )]
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn bit_xor_all_in_place<B: AsLamellarBuffer<T>>(
         &self,
@@ -907,6 +937,7 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     ///
     /// # Examples
     ///```no_run
+    /// # #![allow(deprecated)]
     /// use lamellar::array::prelude::*;
     /// use lamellar::memregion::prelude::*;
     /// let world = LamellarWorldBuilder::new().build();
@@ -919,6 +950,10 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
     /// All PEs must call compatible collectives with matching buffer lengths in the same order. `src_and_dst`
     /// must contain valid initialized elements and stay exclusively available for reading and writing until
     /// completion, including no access through buffer aliases. Only the network-atomic variant is supported.
+    #[deprecated(
+        since = "0.9.2",
+        note = "not implemented for AtomicArray (always panics; NetworkAtomicArray and UnsafeArray have working versions); it will be removed or finished in 0.10"
+    )]
     #[deny(unsafe_op_in_unsafe_fn)]
     pub unsafe fn bit_or_all_in_place<B: AsLamellarBuffer<T>>(
         &self,

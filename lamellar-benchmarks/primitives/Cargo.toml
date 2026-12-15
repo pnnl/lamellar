@@ -27,7 +27,7 @@ harness = false
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 
 [workspace.dependencies]
 lamellar = { version = "0.9.1", features = [

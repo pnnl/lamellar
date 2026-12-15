@@ -21,8 +21,8 @@ This repository holds the Lamellar runtime and the crates built around it: the n
 
 Latest releases on crates.io: `lamellar` 0.9.1 (see the [release notes](https://github.com/pnnl/lamellar/releases)), `lamellar-openshmem` 0.2.1 and `lamellar-openshmem-tools` 0.2.1.
 
-The runtime, supporting crates, and benchmark workspace use **edition 2024**. `lamellar` needs **Rust 1.95 or
-newer** (the supporting crates declare their own, lower, minimums). The checkout pins Rust **1.100.0** for
+The runtime, supporting crates, and benchmark workspace use **edition 2024**. `lamellar` needs **Rust 1.100 or
+newer** (1.95 up to 0.9.1) (the supporting crates declare their own, lower, minimums). The checkout pins Rust **1.100.0** for
 development through `rust-toolchain.toml`; rustup selects it automatically. The standalone tutorial
 crates retain their existing editions and pinned Lamellar revisions for now.
 

@@ -14,9 +14,7 @@ use crossbeam_deque::Worker;
 use rand::prelude::*;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::panic;
 use std::pin::Pin;
-use std::process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
@@ -743,12 +741,8 @@ impl WorkStealing {
         self.thread_injs
             .push(Arc::new(crossbeam_deque::Injector::new()));
 
-        let orig_hook = panic::take_hook();
-        panic::set_hook(Box::new(move |panic_info| {
-            // invoke the default handler and exit the process
-            orig_hook(panic_info);
-            process::exit(1);
-        }));
+        // No panic hook of its own: the world installs the process's one hook, which chains to the previous hook,
+        // before it builds the executor (H-17). A hook here would wrap that one and exit on every panic.
         // let core_ids = match core_affinity::get_core_ids() {
         //     Some(core_ids) => core_ids,
         //     None => {

@@ -1,5 +1,5 @@
 # clippy settings for the lamellar-runtime workspace. Lint levels are in Cargo.toml ([lints.clippy]).
-msrv = "1.95"
+msrv = "1.100"
 
 # Tests may unwrap, expect, panic and index freely.
 allow-unwrap-in-tests = true

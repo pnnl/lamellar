@@ -15,6 +15,8 @@ pub(crate) enum RuntimeWarning<'a> {
     Oversubscribed(usize, usize),
     /// An AM's serialized size changed between sizing and encoding (the AM's type name).
     AmSizeChanged(&'a str),
+    /// the `FI_PROVIDER` value, which filters out libfabric's `off_coll` provider
+    FiProviderWithoutOffColl(&'a str),
 }
 
 impl<'a> RuntimeWarning<'a> {
@@ -56,7 +58,9 @@ impl<'a> RuntimeWarning<'a> {
                 RuntimeWarning::BarrierTimeout(elapsed) => {
                     elapsed > &config().deadlock_warning_timeout
                 }
-                RuntimeWarning::Oversubscribed(_, _) | RuntimeWarning::AmSizeChanged(_) => true,
+                RuntimeWarning::Oversubscribed(_, _)
+                | RuntimeWarning::AmSizeChanged(_)
+                | RuntimeWarning::FiProviderWithoutOffColl(_) => true,
             }
         } else {
             false
@@ -66,7 +70,9 @@ impl<'a> RuntimeWarning<'a> {
     #[cfg(feature = "runtime-warnings-panic")]
     fn panic(&self, msg: &str) {
         match self {
-            RuntimeWarning::BarrierTimeout(_) | RuntimeWarning::Oversubscribed(_, _) => {}
+            RuntimeWarning::BarrierTimeout(_)
+            | RuntimeWarning::Oversubscribed(_, _)
+            | RuntimeWarning::FiProviderWithoutOffColl(_) => {}
             _ => panic!("{msg}
                 Note this warning causes a panic because you have compiled lamellar with the `runtime-warnings-panic` feature.
                 Recompile without this feature to only print warnings, rather than panic.
@@ -107,6 +113,10 @@ impl<'a> RuntimeWarning<'a> {
                     format!("[LAMELLAR WARNING] The serialized size of active message {name} changed between sizing and encoding it for sending. 
                     This usually means the AM (or data it holds, for example behind a Mutex) is mutated concurrently while it is being sent, or its Serialize impl is not deterministic. 
                     The AM was sent as it serialized at encoding time; this warning is printed once per AM type.")
+                }
+                RuntimeWarning::FiProviderWithoutOffColl(value) => {
+                    format!("[LAMELLAR WARNING] FI_PROVIDER={value:?} filters out libfabric's `off_coll` provider, which `ofi_rxm` opens for Lamellar's collectives; start-up will likely fail (`fi_cq_open` returns -38, InitError(38), or a crash).
+                    Add off_coll to the list, e.g. FI_PROVIDER=\"verbs,off_coll\", or use an exclude list that leaves it in, e.g. FI_PROVIDER=\"^psm3\".")
                 }
                 RuntimeWarning::BarrierTimeout(_) => {
                     format!("[LAMELLAR WARNING][{:?}] You have encountered a barrier timeout. Potential deadlock detected.
