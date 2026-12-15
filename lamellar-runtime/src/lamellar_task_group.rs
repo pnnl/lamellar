@@ -1114,7 +1114,7 @@ impl LamellarTaskGroup {
                     orig_reqs = self.counters.send_req_cnt.load(Ordering::SeqCst);
                     orig_launched = self.counters.launched_req_cnt.load(Ordering::SeqCst);
                     // self.team.flush();
-                    if std::thread::current().id() == *crate::MAIN_THREAD {
+                    if self.team.scheduler.runs_tasks_while_waiting() {
                         self.team.scheduler.exec_task();
                     }
                     if temp_now.elapsed().as_secs_f64() > config().deadlock_warning_timeout {

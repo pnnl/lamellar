@@ -356,6 +356,14 @@ impl Scheduler {
         matches!(*self.executor, Executor::SingleThread(_))
     }
 
+    /// Whether a thread spinning in a blocking wait (`wait_all`) should run queued tasks while it waits. The main thread
+    /// always does. With the single thread executor every waiting thread must: it has no worker threads, so a program's
+    /// own `std::thread` waiting in `wait_all` (while the main thread is busy elsewhere, e.g. joining it) is the only
+    /// thread that can run the tasks it waits for, including the one that serves incoming messages (SCHED-ST1).
+    pub(crate) fn runs_tasks_while_waiting(&self) -> bool {
+        self.is_single_thread() || std::thread::current().id() == *crate::MAIN_THREAD
+    }
+
     pub(crate) fn new(
         executor: Arc<Executor>,
         active_message_engine: RegisteredActiveMessages,
