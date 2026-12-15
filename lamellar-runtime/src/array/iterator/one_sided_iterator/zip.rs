@@ -140,7 +140,11 @@ where
                         Poll::Ready(None)
                     }
                 },
-                Poll::Pending => Poll::Pending,
+                // keep the item from `a` for the next poll (it was dropped, and the pair went out of step)
+                Poll::Pending => {
+                    *this.state = ZipState::AReady(a);
+                    Poll::Pending
+                }
             },
             ZipState::BReady(b) => match this.a.poll_next(cx) {
                 Poll::Ready(a) => match a {
@@ -153,7 +157,10 @@ where
                         Poll::Ready(None)
                     }
                 },
-                Poll::Pending => Poll::Pending,
+                Poll::Pending => {
+                    *this.state = ZipState::BReady(b);
+                    Poll::Pending
+                }
             },
             ZipState::Finished => Poll::Ready(None),
         }
@@ -166,6 +173,10 @@ where
         let this = self.project();
         this.a.advance_index_pin(count);
         this.b.advance_index_pin(count);
+    }
+    /// `chunks` of a zip cuts its chunks from the first iterator (its `ElemType` and `Array` are the first one's).
+    fn elem_layout(&self) -> (usize, usize) {
+        self.a.elem_layout()
     }
     fn array(&self) -> Self::Array {
         self.a.array()

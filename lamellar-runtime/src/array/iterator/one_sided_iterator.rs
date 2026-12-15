@@ -68,6 +68,11 @@ pub(crate) mod private {
 
         fn advance_index_pin(self: Pin<&mut Self>, count: usize);
 
+        /// Where the elements this iterator yields next sit in `array()`, before it is started (`init`): the index of
+        /// the next one and the distance between consecutive ones. `chunks` fetches each chunk with one `get_buffer`
+        /// from this, instead of from index 0 with stride 1 (ARR-SKCH1).
+        fn elem_layout(&self) -> (usize, usize);
+
         /// Return the original array this distributed iterator belongs too
         fn array(&self) -> Self::Array;
 
@@ -551,6 +556,10 @@ impl<T: Dist + 'static + Clone + Send, A: LamellarArray<T> + Send> private::OneS
             }
         }
     }
+    fn elem_layout(&self) -> (usize, usize) {
+        (self.index, 1)
+    }
+
     fn array(&self) -> Self::Array {
         self.array.clone()
     }

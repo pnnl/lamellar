@@ -63,6 +63,10 @@ where
         let step_size = self.step_size;
         self.project().iter.advance_index_pin(count * step_size);
     }
+    fn elem_layout(&self) -> (usize, usize) {
+        let (start, stride) = self.iter.elem_layout();
+        (start, stride.saturating_mul(self.step_size))
+    }
     fn array(&self) -> Self::Array {
         self.iter.array()
     }
