@@ -59,6 +59,7 @@ out:
     if (!me)
         rofi_verify(ret);
     rofi_finit();
+    free(first_half_pes); /* ROFI-H26: LeakSanitizer reported it in the multi-PE ASan run */
 
     return 0;
 }

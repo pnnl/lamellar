@@ -131,5 +131,8 @@ int main(int argc, char *argv[]) {
         printf("PE %d Indexed gather completed with %d errors\n", me, errors);
     }
 
+    /* ROFI-H26: free the index and result buffers (LeakSanitizer reported them in the multi-PE ASan run). */
+    free(indices);
+    free(gathered);
     return 0;
 }
