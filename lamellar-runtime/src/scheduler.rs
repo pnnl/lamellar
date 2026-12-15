@@ -172,6 +172,7 @@ impl<T> LamellarTask<T> {
     pub fn block(self) -> T {
         RuntimeWarning::BlockingCall("LamellarTask::block", "<task>.await").print();
         debug!(target: "collective", "LamellarTask::block called task_id: {:?} ", self.task_id);
+        let _running = crate::warnings::RunningTasks::enter();
         self.executor.clone().block_on(self)
     }
 }
@@ -354,6 +355,14 @@ impl Scheduler {
     #[allow(dead_code)]
     pub(crate) fn is_single_thread(&self) -> bool {
         matches!(*self.executor, Executor::SingleThread(_))
+    }
+
+    /// Whether a thread spinning in a blocking wait (`wait_all`) should run queued tasks while it waits. The main thread
+    /// always does. With the single thread executor every waiting thread must: it has no worker threads, so a program's
+    /// own `std::thread` waiting in `wait_all` (while the main thread is busy elsewhere, e.g. joining it) is the only
+    /// thread that can run the tasks it waits for, including the one that serves incoming messages (SCHED-ST1).
+    pub(crate) fn runs_tasks_while_waiting(&self) -> bool {
+        self.is_single_thread() || std::thread::current().id() == *crate::MAIN_THREAD
     }
 
     pub(crate) fn new(
@@ -727,7 +736,10 @@ impl Scheduler {
                 .unwrap()
                 .fetch_add(1, Ordering::Relaxed)
         );
-        self.executor.exec_task();
+        {
+            let _running = crate::warnings::RunningTasks::enter();
+            self.executor.exec_task();
+        }
         stats!(
             TASKS_FINISHED
                 .get(&TaskType::TaskExec)
@@ -757,7 +769,10 @@ impl Scheduler {
         let task_id = self.max_tasks.fetch_add(1, Ordering::Relaxed);
         trace!(target: "tasks", "[TASK_ID {task_id}] launched block_on");
         trace!(target: "tasks", "[TASK_ID {task_id}] execing block_on");
-        let res = self.executor.block_on(task);
+        let res = {
+            let _running = crate::warnings::RunningTasks::enter();
+            self.executor.block_on(task)
+        };
         trace!(target: "tasks", "[TASK_ID {task_id}] finished block_on");
         stats!(
             TASKS_FINISHED

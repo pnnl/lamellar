@@ -1714,7 +1714,7 @@ impl LamellarTeamRT {
                         self.world_counters.launched_req_cnt.load(Ordering::SeqCst);
                     // std::thread::yield_now();
                     // self.flush();
-                    if std::thread::current().id() == *crate::MAIN_THREAD {
+                    if self.scheduler.runs_tasks_while_waiting() {
                         self.scheduler.exec_task()
                     }; //mmight as well do useful work while we wait }
                     if temp_now.exceeded(config().deadlock_warning_timeout) {

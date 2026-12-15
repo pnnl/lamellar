@@ -52,6 +52,10 @@ where
         self.project().iter.advance_index_pin(count);
     }
 
+    fn elem_layout(&self) -> (usize, usize) {
+        self.iter.elem_layout()
+    }
+
     fn array(&self) -> Self::Array {
         self.iter.array()
     }

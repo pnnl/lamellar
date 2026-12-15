@@ -1292,3 +1292,15 @@ path = "examples/array_examples/network_atomic_unsupported.rs"
 [[example]]
 name = "register_external"
 path = "examples/misc/register_external.rs"
+
+[[example]]
+name = "foreign_thread_test"
+path = "tests/sched/foreign_thread_test.rs"
+
+[[example]]
+name = "one_sided_adapters_test"
+path = "tests/array/iterator/one_sided_adapters_test.rs"
+
+[[example]]
+name = "block_on_overhead"
+path = "examples/misc/block_on_overhead.rs"

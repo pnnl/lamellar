@@ -1,8 +1,58 @@
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::config;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// Set in [`ASYNC_CONTEXT`] on an executor's worker threads: everything they run is an async task.
+const WORKER_THREAD: usize = 1 << (usize::BITS - 1);
+
+thread_local! {
+    /// Whether this thread is running async tasks, for the blocking-call warnings (SCHED-WARN1): the
+    /// [`WORKER_THREAD`] bit on an executor's worker threads, plus (in the low bits) how many blocking waits that run
+    /// queued tasks on this thread (`block_on`, `exec_task`) it is inside. A task polled inside such a wait, and the
+    /// future given to `block_on` itself, run in an async context; the waiting thread itself does not.
+    static ASYNC_CONTEXT: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Mark the calling thread as one of an executor's worker threads (called once, when the thread starts).
+pub(crate) fn mark_executor_worker_thread() {
+    ASYNC_CONTEXT.with(|c| c.set(c.get() | WORKER_THREAD));
+}
+
+/// Held while a thread waits in a call that may run queued tasks on it (`block_on`, `exec_task`): a blocking call made
+/// in that time comes from a task (or from the future being blocked on), so it is in an async context.
+/// Compiled to nothing with the `disable-runtime-warnings` feature, which is the only reader.
+pub(crate) struct RunningTasks(());
+
+impl RunningTasks {
+    #[inline(always)]
+    pub(crate) fn enter() -> Self {
+        #[cfg(not(feature = "disable-runtime-warnings"))]
+        ASYNC_CONTEXT.with(|c| c.set(c.get().wrapping_add(1)));
+        RunningTasks(())
+    }
+}
+
+impl Drop for RunningTasks {
+    #[inline(always)]
+    fn drop(&mut self) {
+        #[cfg(not(feature = "disable-runtime-warnings"))]
+        ASYNC_CONTEXT.with(|c| c.set(c.get().wrapping_sub(1)));
+    }
+}
+
+/// Whether a blocking call on this thread is made from an async context: on an executor worker thread, or inside a
+/// task (or `block_on` future) that a blocking wait on a program's own thread is running. The main thread is never
+/// reported, as before: the single thread executor runs its tasks there, and reporting it would add warnings (or, with
+/// `runtime-warnings-panic`, panics) to programs that run today.
+#[inline]
+#[cfg_attr(feature = "disable-runtime-warnings", allow(dead_code))]
+fn in_async_context() -> bool {
+    let v = ASYNC_CONTEXT.with(Cell::get);
+    v & WORKER_THREAD != 0 || (v != 0 && std::thread::current().id() != *crate::MAIN_THREAD)
+}
 
 pub(crate) enum RuntimeWarning<'a> {
     UnspawnedTask(&'a str),
@@ -40,12 +90,7 @@ impl<'a> RuntimeWarning<'a> {
                     None => true,
                 },
                 RuntimeWarning::BlockingCall(_, _) | RuntimeWarning::BlockOn => {
-                    if std::thread::current().id() != *crate::MAIN_THREAD {
-                        // println!(
-                        //     "warning: blocking call detected in thread {:?} main: {:?}",
-                        //     std::thread::current().id(),
-                        //     *crate::MAIN_THREAD
-                        // );
+                    if in_async_context() {
                         match crate::env_var::blocking_call_warning() {
                             Some(true) => true,
                             Some(false) => false,
@@ -142,5 +187,48 @@ impl<'a> RuntimeWarning<'a> {
                 std::backtrace::Backtrace::capture()
             );
         }
+    }
+}
+
+#[cfg(all(test, not(feature = "disable-runtime-warnings")))]
+mod tests {
+    use super::*;
+
+    /// SCHED-WARN1: a program's own thread is not an async context; a worker thread, and a thread inside a wait that
+    /// runs tasks, are.
+    #[test]
+    fn async_context_detection() {
+        // whichever thread the runtime took as its main thread, the threads spawned here are not it
+        let _ = *crate::MAIN_THREAD;
+        std::thread::spawn(|| {
+            assert!(!in_async_context(), "a plain user thread");
+            {
+                let _outer = RunningTasks::enter();
+                assert!(in_async_context(), "inside a wait that runs tasks");
+                {
+                    let _inner = RunningTasks::enter();
+                    assert!(in_async_context(), "nested");
+                }
+                assert!(in_async_context(), "still inside the outer wait");
+            }
+            assert!(!in_async_context(), "after the wait");
+            // the guard is released on unwind too
+            let _ = std::panic::catch_unwind(|| {
+                let _g = RunningTasks::enter();
+                panic!("unwind through the guard");
+            });
+            assert!(!in_async_context(), "after an unwind");
+        })
+        .join()
+        .unwrap();
+        std::thread::spawn(|| {
+            mark_executor_worker_thread();
+            assert!(in_async_context(), "a worker thread");
+            let g = RunningTasks::enter();
+            drop(g);
+            assert!(in_async_context(), "a worker thread, after a wait");
+        })
+        .join()
+        .unwrap();
     }
 }
