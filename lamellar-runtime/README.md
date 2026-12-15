@@ -3,7 +3,7 @@ Lamellar - Rust HPC runtime
 
 Lamellar is an investigation of the applicability of the Rust systems programming language for HPC as an alternative to C and C++, with a focus on PGAS approaches.
 
-**Minimum supported Rust version: 1.95.** The runtime workspace uses edition
+**Minimum supported Rust version: 1.100** (1.95 up to 0.9.1). The runtime workspace uses edition
 2024. This checkout pins Rust 1.100.0 for development in the repository-root
 `rust-toolchain.toml`, which rustup selects automatically.
 

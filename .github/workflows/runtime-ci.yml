@@ -141,10 +141,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v3
-      - name: Install Rust 1.95
-        run: rustup toolchain install 1.95 --profile minimal
-      - name: check on 1.95
-        run: cargo +1.95 check --lib
+      - name: Install Rust 1.100
+        run: rustup toolchain install 1.100 --profile minimal
+      - name: check on 1.100
+        run: cargo +1.100 check --lib
 
   doc:
     runs-on: ubuntu-latest
