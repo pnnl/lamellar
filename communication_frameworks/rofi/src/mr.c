@@ -7,16 +7,13 @@
 #include <rofi_debug.h>
 #include <rofi_internal.h>
 
-#ifdef __APPLE__
-#include <mach-o/getsect.h>
-#else
+/* ROFI-H19: ROFI is Linux-only; the macOS (mach-o) data-segment code was removed. */
 /* Declare data_start and end as weak to avoid a linker error if the symbols
  * are not present.  During initialization we check if the symbols exist. */
 #pragma weak __data_start
 #pragma weak _end
 extern int __data_start;
 extern int _end;
-#endif
 
 rofi_mr_desc *mr_tab = NULL;
 void *mr_next_addr;
@@ -29,17 +26,12 @@ extern struct fid_domain *domain;
 int mr_init() {
     mr_tab = NULL;
 
-#ifdef __APPLE__
-    ofi_data_base = (void *)get_etext();
-    ofi_data_length = get_end() - get_etext();
-#else
     if (&__data_start == (int *)0 || &_end == (int *)0)
         ERR_MSG("Unable to locate symmetric data segment (%p, %p)\n",
                 (void *)&__data_start, (void *)&_end);
 
     ofi_data_base = (void *)&__data_start;
     ofi_data_length = (long)((char *)&_end - (char *)&__data_start);
-#endif
     mr_next_addr = (void *)(((unsigned long)ofi_data_base + ofi_data_length + GIGA) & ~(GIGA - 1));
 
     DEBUG_MSG("data base=%p length=%ld next address=%p", ofi_data_base, ofi_data_length, mr_next_addr);
