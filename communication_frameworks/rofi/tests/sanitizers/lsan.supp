@@ -8,3 +8,6 @@ leak:libnl
 # ROFI-L4: the join context, av_set and mc are leaked on purpose when a join fails after it was posted.
 leak:rofi_transport_get_coll_group
 leak:rofi_transport_get_user_coll_group
+# PMIx (linked statically into Lamellar binaries) keeps its key index and cached values until exit.
+leak:pmix_
+leak:PMIx_

@@ -65,6 +65,10 @@ sym=$(command -v llvm-symbolizer || true)
         echo "export ASAN_OPTIONS='abort_on_error=0:halt_on_error=0:detect_leaks=1:verify_asan_link_order=0:print_suppressions=0:suppressions=$supp/asan.supp'"
         echo "export LSAN_OPTIONS='suppressions=$supp/lsan.supp:print_suppressions=0'"
         echo "export UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=0:suppressions=$supp/ubsan.supp'"
+        # libfabric's default memory monitor (memhooks) patches the code of mmap/munmap in place. With the ASan runtime
+        # preloaded those symbols are ASan's interceptors, and the patched process dies with SIGILL (seen in a Lamellar
+        # rofi_c run). userfaultfd monitors the same events without patching code.
+        echo "export FI_MR_CACHE_MONITOR=\${FI_MR_CACHE_MONITOR:-uffd}"
     else
         echo "export TSAN_OPTIONS='halt_on_error=0:second_deadlock_stack=1:report_signal_unsafe=0:suppressions=$supp/tsan.supp'"
     fi
