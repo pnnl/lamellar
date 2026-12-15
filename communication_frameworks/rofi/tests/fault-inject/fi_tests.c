@@ -295,8 +295,10 @@ static int t_mp_barrier_cqerr(void) {
     _exit(0);
 }
 
-/* R3 / R4 / R12: PE 1 exits without rofi_finit after the allocation; PE 0 keeps putting and getting until a wait fails.
- * The waits must return an error (verbs reports the dead peer as a completion error once the QP retries run out). */
+/* R3 / R4 / R12 / B2: PE 1 is killed after the allocation; PE 0 keeps putting and getting. An operation that libfabric
+ * completes in error must come back as an error (ERROR-RETURNED; R3/R4/R12). Gets and fetch-atomics in flight to the
+ * dead peer may never complete or report an error, and a get-counter wait then never ends: the known open issue ROFI-B2
+ * (it needs a wait deadline or peer-failure detection). A HANG here is therefore B2, not a regression of R3. */
 static int t_mp_killed_peer(void) {
     char *buf = setup();
     unsigned me = rofi_get_id();
