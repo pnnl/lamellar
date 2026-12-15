@@ -465,8 +465,11 @@ fn force_shutdown_world(my_pe: usize) -> bool {
     let Some(world) = WORLD_SHUTDOWN.get() else {
         return false;
     };
-    let (Some(scheduler), Some(lamellae)) = (world.scheduler.upgrade(), world.lamellae.upgrade())
-    else {
+    // ManuallyDrop: these references are leaked, never released here (see above)
+    let (Some(scheduler), Some(lamellae)) = (
+        world.scheduler.upgrade().map(ManuallyDrop::new),
+        world.lamellae.upgrade().map(ManuallyDrop::new),
+    ) else {
         return false;
     };
     println!("[PE {my_pe}] trying to shutdown Lamellar Runtime");
@@ -476,7 +479,6 @@ fn force_shutdown_world(my_pe: usize) -> bool {
         .is_ok();
     // on this thread: an executor worker that panicked takes itself out of the executor's count
     scheduler.force_shutdown();
-    std::mem::forget(scheduler);
     if first {
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let helper = std::thread::Builder::new()
@@ -486,7 +488,6 @@ fn force_shutdown_world(my_pe: usize) -> bool {
                 PANIC_HOOK_SILENCED.with(|s| s.set(true));
                 lamellae.force_shutdown();
                 lamellae.force_deinit();
-                std::mem::forget(lamellae);
                 let _ = done_tx.send(());
             });
         let finished = match helper {
@@ -498,8 +499,6 @@ fn force_shutdown_world(my_pe: usize) -> bool {
                 "[PE {my_pe}] the backend did not finish its shutdown within {BACKEND_SHUTDOWN_WAIT:?}; exiting without it"
             );
         }
-    } else {
-        std::mem::forget(lamellae);
     }
     true
 }
