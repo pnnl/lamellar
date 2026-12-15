@@ -74,8 +74,8 @@ static inline int MPL_strncpy(char *dest, const char *src, size_t n)
     const char *s_ptr = src;
     register int i;
 
-    if (n == 0)
-        return 0;
+    if (n == 0) /* ROFI-H18: no room for the terminator; this returned success with dest left unterminated */
+        return 1;
 
     i = (int) n;
     while (*s_ptr && i-- > 0) {

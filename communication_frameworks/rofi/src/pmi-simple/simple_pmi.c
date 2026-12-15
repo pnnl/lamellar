@@ -786,7 +786,7 @@ static int PMII_getmaxes( int *kvsname_max, int *keylen_max, int *vallen_max )
     PMIU_getval( "cmd", cmd, PMIU_MAXLINE );
     if ( strncmp( cmd, "response_to_init", PMIU_MAXLINE ) != 0 ) {
 	MPL_snprintf(errmsg, PMIU_MAXLINE, 
-		      "got unexpected response to init :%s: (full line = %s)",
+		      "got unexpected response to init :%.400s: (full line = %.400s)", /* ROFI-H18: bounded, -Wformat-truncation */
 		      cmd, buf  );
 	PMI_Abort( -1, errmsg );
     }
@@ -797,7 +797,7 @@ static int PMII_getmaxes( int *kvsname_max, int *keylen_max, int *vallen_max )
             PMIU_getval( "pmi_version", buf, PMIU_MAXLINE );
             PMIU_getval( "pmi_subversion", buf1, PMIU_MAXLINE );
 	    MPL_snprintf(errmsg, PMIU_MAXLINE, 
-			  "pmi_version mismatch; client=%d.%d mgr=%s.%s",
+			  "pmi_version mismatch; client=%d.%d mgr=%.400s.%.400s", /* ROFI-H18: bounded, -Wformat-truncation */
 			  PMI_VERSION, PMI_SUBVERSION, buf, buf1 );
 	    PMI_Abort( -1, errmsg );
         }
@@ -960,10 +960,12 @@ static int PMII_Connect_to_pm( char *hostname, int portnum )
 	    
 	case ETIMEDOUT: /* timed out */
 	    PMIU_printf( 1, "connect failed with timeout\n" );
+	    close(fd); /* ROFI-H18: the socket leaked on this error return */
 	    return PMI_FAIL;
 
 	default:
 	    PMIU_printf( 1, "connect failed with errno %d\n", errno );
+	    close(fd); /* ROFI-H18 */
 	    return PMI_FAIL;
 	}
     }
@@ -1156,6 +1158,7 @@ static int PMII_singinit(void)
     rc = bind(singinit_listen_sock, (struct sockaddr *)&sin ,sizeof(sin));
     if (rc == -1) {
         perror("PMII_singinit: socket bind failed");
+        close(singinit_listen_sock); /* ROFI-H18: the socket leaked on this error return */
         return PMI_FAIL;
     }
 
@@ -1163,6 +1166,7 @@ static int PMII_singinit(void)
     rc = getsockname( singinit_listen_sock, (struct sockaddr *) &sin, &len ); 
     if (rc == -1) {
         perror("PMII_singinit: getsockname failed");
+        close(singinit_listen_sock); /* ROFI-H18: the socket leaked on this error return */
         return PMI_FAIL;
     }
 
@@ -1170,6 +1174,7 @@ static int PMII_singinit(void)
     rc = listen(singinit_listen_sock, 5);
     if (rc == -1) {
         perror("PMII_singinit: listen failed");
+        close(singinit_listen_sock); /* ROFI-H18: the socket leaked on this error return */
         return PMI_FAIL;
     }
 
@@ -1196,6 +1201,7 @@ static int PMII_singinit(void)
 	PMIU_printf(1, "  This singleton init program attempted to access some feature\n");
 	PMIU_printf(1, "  for which process manager support was required, e.g. spawn or universe_size.\n");
 	PMIU_printf(1, "  But the necessary mpiexec is not in your path.\n");
+	close(singinit_listen_sock); /* ROFI-H18 */
 	return PMI_FAIL;
     }
     else
