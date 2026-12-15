@@ -105,6 +105,11 @@
 //! - `LAMELLAR_SHMEM_EXTERNAL` - (`shmem` backend, boolean) let the runtime register caller memory such as the program's `.data`/`.bss`
 //!   as remotely accessible, by remapping it onto shared memory. Invasive, so off by default; `LamellarWorldBuilder::with_shmem_external` overrides it
 //! - `LAMELLAR_SHMEM_STATS` - (`shmem` backend, boolean) count mailbox traffic and print the totals, default: off
+//! - `LAMELLAR_SHM_SWEEP` - (boolean) at start-up, each process (every backend but `local`) removes the stale `lamellar_*` names of
+//!   earlier jobs from `/dev/shm`: only names of its own user, not modified for 30 s, whose owner is provably gone (a memfd side
+//!   file whose publishing process no longer exists on the node, or a posix segment that no process of the user has open or
+//!   mapped). The backends themselves remove each name as soon as every PE has mapped it, so only jobs that die during set-up
+//!   leave any. Set to `0` to turn the sweep off. Default: on
 //! - `LAMELLAR_ROFI_PARK_MB` - (rofi_c backend) heap MB of parked buffers (unmanaged puts) after which a put waits for the puts in flight,
 //!   so memory stays bounded, default: 0 (off; parked buffers are freed by the next barrier or `wait_all`)
 //! - `LAMELLAR_UCX_WORKERS` - (ucx backends) UCX workers per PE; data-path operations use worker `thread id % n`, barriers and key exchange

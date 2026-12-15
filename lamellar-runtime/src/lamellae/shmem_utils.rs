@@ -17,6 +17,8 @@ use std::path::PathBuf;
 /// * `posix` (`LAMELLAR_ON_NODE_SHM_BACKING=posix`): the original `shm_open` segments under `/dev/shm`, whose names are
 ///   likewise removed as soon as every PE has mapped them.
 ///
+/// Names that a job dying during set-up still leaves are removed by the start-up sweep (`shm_sweep`).
+///
 /// Default order: xpmem when usable; otherwise posix for every segment that fits (see `posix_fits`: the segment size times
 /// the PEs of the node must stay within three quarters of the `/dev/shm` capacity), memfd for the rest.  The choice is a
 /// pure function of the segment size and node-wide constants, so the owner and every attaching PE of a segment agree.
