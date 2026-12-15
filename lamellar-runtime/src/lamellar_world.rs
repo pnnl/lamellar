@@ -651,8 +651,40 @@ pub struct LamellarWorldBuilder {
     primary_lamellae: Backend,
     // secondary_lamellae: HashSet<Backend>,
     executor: ExecutorType,
+    executor_source: ExecutorSource,
     num_threads: usize,
     overrides: crate::env_var::Overrides,
+}
+
+/// Who chose the builder's executor: for the deprecation warning of the tokio executor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(feature = "tokio-executor"), allow(dead_code))]
+enum ExecutorSource {
+    /// nobody: the compiled-in default (tokio when the `tokio-executor` feature is on)
+    Default,
+    /// `LAMELLAR_EXECUTOR`
+    Env,
+    /// `with_executor`
+    Builder,
+}
+
+/// One-time `[LAMELLAR WARNING]` when the deprecated tokio executor is selected by `LAMELLAR_EXECUTOR` or by the
+/// feature's default. Choosing it in code (`with_executor`) already gets the compiler's deprecation warning.
+#[cfg(feature = "tokio-executor")]
+fn warn_tokio_executor(source: ExecutorSource) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    let why = match source {
+        ExecutorSource::Env => "LAMELLAR_EXECUTOR=tokio selects the tokio executor",
+        ExecutorSource::Default => {
+            "the `tokio-executor` feature makes tokio the default executor, and no executor was chosen"
+        }
+        ExecutorSource::Builder => return,
+    };
+    WARNED.call_once(|| {
+        eprintln!(
+            "[LAMELLAR WARNING]: {why}. The tokio executor is deprecated and will be removed in 0.10 unless a user needs it. Please set LAMELLAR_EXECUTOR=lamellar (the default without the feature); from a tokio application, `.await` Lamellar handles and make blocking calls from `spawn_blocking`."
+        );
+    });
 }
 
 impl LamellarWorldBuilder {
@@ -692,6 +724,7 @@ impl LamellarWorldBuilder {
                     );
                 }
                 #[cfg(feature = "tokio-executor")]
+                #[allow(deprecated)]
                 ExecutorType::Tokio
             }
             "smol" => ExecutorType::Smol,
@@ -724,10 +757,16 @@ impl LamellarWorldBuilder {
         };
 
         let num_threads = config().threads;
+        let executor_source = if std::env::var_os("LAMELLAR_EXECUTOR").is_some() {
+            ExecutorSource::Env
+        } else {
+            ExecutorSource::Default
+        };
         LamellarWorldBuilder {
             primary_lamellae: Default::default(),
             // secondary_lamellae: HashSet::new(),
             executor,
+            executor_source,
             num_threads,
             overrides: Default::default(),
         }
@@ -779,6 +818,7 @@ impl LamellarWorldBuilder {
     //#[tracing::instrument(skip_all, level = "debug")]
     pub fn with_executor(mut self, sched: ExecutorType) -> LamellarWorldBuilder {
         self.executor = sched;
+        self.executor_source = ExecutorSource::Builder;
         self
     }
 
@@ -897,6 +937,11 @@ impl LamellarWorldBuilder {
         // timer = std::time::Instant::now();
         // The work stealing executor always adds a worker thread to the main thread, so a request for a single
         // thread would run two busy threads on one core. Use the single thread executor for that case instead.
+        #[cfg(feature = "tokio-executor")]
+        #[allow(deprecated)]
+        if matches!(self.executor, ExecutorType::Tokio) {
+            warn_tokio_executor(self.executor_source);
+        }
         let executor = match self.executor {
             ExecutorType::LamellarWorkStealing if self.num_threads == 1 => {
                 ExecutorType::SingleThread

@@ -17,7 +17,7 @@
 //!         - `lamellar` -- default, work stealing backend
 //!         - `single_thread` -- no worker threads: the thread that calls into the runtime runs its tasks (the default of the OpenSHMEM shim)
 //!         - `smol` -- alternative backend built on the smol `async-executor` (the deprecated name `async_std` is still accepted as an alias)
-//!         - `tokio` -- only available with the `tokio-executor` feature in which case it is the default executor
+//!         - `tokio` -- deprecated (removed in 0.10 unless a user needs it); only available with the `tokio-executor` feature, in which case it is the default executor (with a warning)
 //! - `LAMELLAR_BATCHER` - selects how small active messages are batched for remote operations
 //!     - possible values
 //!         - `auto` -- default, `stream` on the shmem backend, `adaptive` everywhere else
@@ -517,7 +517,7 @@ pub struct Config {
     #[serde(default = "default_backend")]
     pub backend: String, //rofi,shmem,local
 
-    /// The executor (thread scheduler) to use, default: 'lamellar' unless the tokio feature is turned on
+    /// The executor (thread scheduler) to use, default: 'lamellar' unless the (deprecated) tokio feature is turned on
     #[serde(default = "default_executor")]
     pub executor: String, //lamellar,tokio,smol
 

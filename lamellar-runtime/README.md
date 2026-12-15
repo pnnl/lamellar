@@ -359,14 +359,14 @@ cargo run --profile release-dev --features '<feature-list>' --example <example-n
 - everything between the two `--` is forwarded to your application unmodified
 - everything after the second `--` is forwarded to the launcher (`prterun`/`srun`) — `--np <N>` sets the number of PEs, `--map-by` controls process/thread placement, etc.
 
-Example (uses `enable-ucx`, `enable-libfabric`, `enable-rofi-c`, and `tokio-executor` features together, launching 2 PEs, 4 threads each):
+Example (uses the `enable-ucx`, `enable-libfabric` and `enable-rofi-c` features together, launching 2 PEs, 4 threads each):
 ```
-cargo run --profile release --features 'enable-ucx,enable-libfabric,enable-rofi-c,tokio-executor' --example load_store_test -- AtomicArray Block f32 128 -- --pes 2 --threads-per-pe 4 --lamellae shmem
+cargo run --profile release --features 'enable-ucx,enable-libfabric,enable-rofi-c' --example load_store_test -- AtomicArray Block f32 128 -- --pes 2 --threads-per-pe 4 --lamellae shmem
 ```
 
 or for an example where the binary does not take arguments (note the `-- --` this is necessary due to how cargo parses args):
 ```
-cargo run --profile release --features 'enable-ucx,enable-libfabric,enable-rofi-c,tokio-executor' --example am_no_return -- -- --pes 2 --threads-per-pe 4 --lamellae shmem
+cargo run --profile release --features 'enable-ucx,enable-libfabric,enable-rofi-c' --example am_no_return -- -- --pes 2 --threads-per-pe 4 --lamellae shmem
 ```
 
 
@@ -604,7 +604,7 @@ Commonly used variables include:
      - possible values
          - `lamellar` -- default, work stealing backend
          - `smol` -- alternative backend built on the smol `async-executor` (the deprecated name `async_std` is still accepted)
-         - `tokio` -- only available with the `tokio-executor` feature in which case it is the default executor
+         - `tokio` -- deprecated (removed in 0.10 unless a user needs it); only available with the `tokio-executor` feature, in which case it is the default executor (with a warning). From a tokio application, use the default `lamellar` executor: `.await` Lamellar handles from tokio tasks and make blocking calls (`block_on`, `.block()`) from `spawn_blocking`
  - `FI_PROVIDER` (libfabric's own variable) - the `libfabric*` and `rofi_c` backends need libfabric's `off_coll` provider, which `ofi_rxm` opens for collectives. An include list without it (e.g. `FI_PROVIDER=verbs`) makes start-up fail (`fi_cq_open` returns -38); use `FI_PROVIDER="verbs,off_coll"` or an exclude list such as `FI_PROVIDER="^psm3"`. Lamellar prints a warning at start-up when the value filters `off_coll` out.
 
 Repository Organization 

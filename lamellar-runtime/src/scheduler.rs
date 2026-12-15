@@ -101,9 +101,8 @@ pub(crate) struct ReqId {
 }
 
 /// Indicates the executor backend
-/// Default is a work stealing executor
-/// If the "tokio-executor" feature is enabled,the tokio executor can also be used
-/// allowing seamless integration with tokio based applications
+/// Default is a work stealing executor (`LamellarWorkStealing`, `LAMELLAR_EXECUTOR=lamellar`).
+/// The tokio executor (`ExecutorType::Tokio`, `tokio-executor` feature) is deprecated since 0.9.2.
 #[derive(Debug)]
 pub enum ExecutorType {
     /// The default work stealing executor
@@ -124,12 +123,21 @@ pub enum ExecutorType {
     Smol,
     #[cfg(feature = "tokio-executor")]
     #[cfg_attr(docsrs, doc(cfg(feature = "tokio-executor")))]
-    /// The tokio executor
+    /// The tokio executor (deprecated since 0.9.2)
+    ///
+    /// Lamellar runs its tasks on a private tokio runtime that it builds itself; it does not run on an application's
+    /// runtime. To use Lamellar from a tokio application, keep the default `lamellar` executor: `.await` Lamellar
+    /// handles from tokio tasks (they are ordinary futures), and make blocking calls (`world.block_on`, `.block()`)
+    /// from `tokio::task::spawn_blocking`.
     ///
     /// Do not call `block_on` (or a blocking `.block()`) from a thread that is driving async tasks: inside an active
     /// message or a spawned task, or under `#[tokio::main]`. Tokio panics there ("Cannot start a runtime from within a
     /// runtime"); `.await` the future instead. Inside `tokio::task::block_in_place` and on `spawn_blocking` threads it is
     /// allowed. Debug builds detect the forbidden case and panic with a Lamellar message that says so.
+    #[deprecated(
+        since = "0.9.2",
+        note = "the tokio executor will be removed in 0.10 unless a user needs it; use the default `LamellarWorkStealing` (`lamellar`) executor, and from a tokio application `.await` Lamellar handles and make blocking calls from `spawn_blocking`"
+    )]
     Tokio,
     /// Run every submitted future inline on the calling thread (no worker threads).
     SingleThread,

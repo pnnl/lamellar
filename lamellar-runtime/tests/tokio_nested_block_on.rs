@@ -5,6 +5,8 @@
 //! Needs the `tokio-executor` feature; one PE on the `Local` backend inside the test process:
 //! `cargo test --features tokio-executor --test tokio_nested_block_on`.
 #![cfg(feature = "tokio-executor")]
+// the tokio executor is deprecated (0.9.2); this test keeps it working until it is removed
+#![allow(deprecated)]
 
 use lamellar::ActiveMessaging;
 
