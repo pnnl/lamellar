@@ -39,7 +39,7 @@ fn block_all(tickets: &[Arc<Ticket>], ofi: &OptOfi) {
 /// reading/writing this future's `result`/`dst`/`staging`/boxed source, which are freed
 /// right after `drop` returns. Blocks (self-progressing) until every ticket is done; free
 /// when the op already completed normally.
-fn wait_in_flight(tickets: &[Arc<Ticket>], ofi: &OptOfi) {
+pub(super) fn wait_in_flight(tickets: &[Arc<Ticket>], ofi: &OptOfi) {
     if tickets.iter().any(|t| !t.is_done()) {
         block_all(tickets, ofi);
     }

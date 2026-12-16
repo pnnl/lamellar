@@ -731,6 +731,10 @@ name = "collective_drop_test"
 path = "tests/array/collective/collective_drop_test.rs"
 
 [[example]]
+name = "coll_inflight_drop_test"
+path = "tests/memregion/collective/coll_inflight_drop_test.rs"
+
+[[example]]
 name = "prod_scatter_test"
 path = "tests/array/collective/prod_scatter_test.rs"
 

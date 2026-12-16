@@ -156,13 +156,19 @@ impl AtomicOpKind {
 pub(crate) struct Ticket {
     done: AtomicBool,
     waker: Mutex<Option<Waker>>,
+    /// LF-COLLDROP1: the buffers of a collective whose future was dropped before its completion was observed (see
+    /// `CollInFlight` in collective.rs). Set only while `done` is false, and `done` is set under this lock, so the
+    /// buffers are either dropped by the future itself (the collective had already completed) or taken by the
+    /// `progress()` call that completes the ticket, never both and never before the completion.
+    parked: Mutex<Option<Box<dyn Send>>>,
 }
 
 impl Ticket {
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Ticket {
             done: AtomicBool::new(false),
             waker: Mutex::new(None),
+            parked: Mutex::new(None),
         })
     }
 
@@ -173,6 +179,7 @@ impl Ticket {
         Arc::new(Ticket {
             done: AtomicBool::new(true),
             waker: Mutex::new(None),
+            parked: Mutex::new(None),
         })
     }
 
@@ -203,6 +210,40 @@ impl Ticket {
         self.done.store(true, Ordering::Release);
         if let Some(waker) = self.waker.lock().take() {
             waker.wake();
+        }
+    }
+
+    /// LF-COLLDROP1: [`Self::complete`] for a collective's ticket. Returns the buffers its dropped future parked
+    /// ([`Self::park_until_done`]), which the provider no longer touches now. `progress()` holds the CQ lock, so it
+    /// hands them to `CommGroup::defer_drop` instead of dropping them there (their drop can wait for puts and gets,
+    /// which takes that lock).
+    fn complete_coll(&self) -> Option<Box<dyn Send>> {
+        let parked = {
+            let mut parked = self.parked.lock();
+            self.done.store(true, Ordering::Release);
+            parked.take()
+        };
+        if let Some(waker) = self.waker.lock().take() {
+            waker.wake();
+        }
+        parked
+    }
+
+    /// LF-COLLDROP1: keeps `keep` (the buffers a collective's provider may still read or write) alive until this
+    /// collective ticket is completed. If it already is, `keep` is dropped here, on the caller's thread; otherwise the
+    /// `progress()` call that completes the ticket takes it ([`Self::complete_coll`]). Never waits, so it is safe in a
+    /// `Drop`, during unwinding, and on a thread that must drive progress. Must not be called with the CQ lock held.
+    pub(crate) fn park_until_done(&self, keep: Box<dyn Send>) {
+        let mut parked = self.parked.lock();
+        if self.done.load(Ordering::Acquire) {
+            drop(parked);
+            drop(keep);
+        } else {
+            debug_assert!(
+                parked.is_none(),
+                "a collective ticket parks its buffers once"
+            );
+            *parked = Some(keep);
         }
     }
 }
@@ -290,6 +331,13 @@ pub(crate) struct CommGroup {
     // FI_JOIN_COMPLETE contexts read by a waiter they didn't belong to. Belt-and-braces
     // with `join_lock`; checked before each EQ read.
     pending_join_events: Mutex<Vec<usize>>,
+    // LF-COLLDROP1: buffers of dropped collective futures whose collective has completed, taken from the ticket by
+    // `progress()` (which holds `lock`, so must not drop them itself) and dropped by `drain_deferred`, which runs with
+    // no CommGroup lock held. `deferred_len` is their number, so the drain is one atomic load when there are none. They
+    // can hold an `Arc<OptOfi>` (a `LibfabricAlloc`), so they must be drained before teardown: `OptOfi::quiesce`, which
+    // the team drop and `LibfabricComm::drop` both call, drains after waiting for every collective.
+    deferred: Mutex<Vec<Box<dyn Send>>>,
+    deferred_len: AtomicUsize,
 }
 
 unsafe impl Send for CommGroup {}
@@ -379,12 +427,35 @@ impl CommGroup {
                     // a ticketed collective (C1) still counts like every other collective, before its own waiter is
                     // released
                     self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
+                    // LF-COLLDROP1: the buffers of its dropped future, if any, can go now, but not under `self.lock`
+                    if let Some(parked) = ticket.complete_coll() {
+                        self.defer_drop(parked);
+                    }
+                } else {
+                    ticket.complete();
                 }
-                ticket.complete();
             }
         } else if ret != -(libfabric_sys::FI_EAGAIN as isize) {
             panic!("Error reading CQ: {} ({})", ret, self.decode_cq_error());
         }
+    }
+
+    /// LF-COLLDROP1: queue `parked` for [`Self::drain_deferred`]. Called from `progress()`, under `self.lock`.
+    fn defer_drop(&self, parked: Box<dyn Send>) {
+        self.deferred.lock().push(parked);
+        self.deferred_len.fetch_add(1, Ordering::Release);
+    }
+
+    /// LF-COLLDROP1: drops the buffers of completed collectives whose futures were dropped early. Must be called with
+    /// neither `self.lock` nor `self.coll_lock` held: the drops can free a `LibfabricAlloc` (which waits for puts and
+    /// gets) or a user buffer.
+    fn drain_deferred(&self) {
+        if self.deferred_len.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let parked = std::mem::take(&mut *self.deferred.lock());
+        self.deferred_len.fetch_sub(parked.len(), Ordering::AcqRel);
+        drop(parked);
     }
 
     /// Drains and decodes a pending CQ error entry via `fi_cq_readerr`/`fi_cq_strerror`,
@@ -1462,6 +1533,8 @@ impl OptOfi {
             coll_lock: Mutex::new(()),
             join_lock: Mutex::new(()),
             pending_join_events: Mutex::new(Vec::new()),
+            deferred: Mutex::new(Vec::new()),
+            deferred_len: AtomicUsize::new(0),
             barrier_impl: RwLock::new(BarrierImpl::Pmi(my_pmi.clone())),
         };
 
@@ -2841,6 +2914,7 @@ impl OptOfi {
     pub(crate) fn wait_all(&self) {
         self.comm_group.wait_rma();
         self.release_parked();
+        self.comm_group.drain_deferred();
     }
 
     pub(crate) fn thread_wait(&self) {
@@ -2852,6 +2926,9 @@ impl OptOfi {
     pub(crate) fn quiesce(&self) {
         self.comm_group.wait_all();
         self.release_parked();
+        // LF-COLLDROP1: every collective has completed, so this drops every parked collective buffer (and the
+        // `Arc<OptOfi>` they may hold) before a team drop or the backend teardown goes on
+        self.comm_group.drain_deferred();
     }
 
     /// C1: the completion ticket for a blocking collective, when `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own`; `None` (the
@@ -2883,10 +2960,14 @@ impl OptOfi {
             }
             crate::lamellae::comm::serve_or_yield();
         }
+        self.comm_group.drain_deferred();
     }
 
     pub(crate) fn poll_wait_for_collectives(&self) -> Poll<()> {
-        self.comm_group.poll_wait_for_collectives()
+        let ready = self.comm_group.poll_wait_for_collectives();
+        // LF-COLLDROP1: the CQ lock taken in there has been released
+        self.comm_group.drain_deferred();
+        ready
     }
 
     pub(crate) fn progress_all(&self) {

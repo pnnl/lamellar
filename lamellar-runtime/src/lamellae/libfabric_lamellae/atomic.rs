@@ -11,6 +11,7 @@ use crate::{
 use super::{
     Scheduler,
     fabric::{LibfabricAlloc, OneSidedLibfabricAlloc, Ticket},
+    rdma::wait_in_flight,
 };
 
 use pin_project::{pin_project, pinned_drop};
@@ -87,6 +88,10 @@ impl<T> PinnedDrop for LibfabricAtomicFuture<T> {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
+        // LF-COLLDROP1: dropped while the atomic is in flight (a `select!`, a timeout, an aborted task), the provider may
+        // still read its operand, freed right after this returns. Wait for it as the put/get futures do
+        // (`wait_in_flight`): a one-sided operation completes without the other PEs posting anything.
+        wait_in_flight(&self.tickets, &self.alloc.ofi);
     }
 }
 
@@ -158,6 +163,10 @@ impl<T> PinnedDrop for LibfabricAtomicFetchFuture<T> {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
+        // LF-COLLDROP1: dropped while the atomic is in flight (a `select!`, a timeout, an aborted task), the provider may
+        // still read its operand and `result`, freed right after this returns. Wait for it as the put/get futures do
+        // (`wait_in_flight`): a one-sided operation completes without the other PEs posting anything.
+        wait_in_flight(self.ticket.as_slice(), &self.alloc.ofi);
     }
 }
 
@@ -230,6 +239,10 @@ impl<T> PinnedDrop for LibfabricAtomicCompareExchangeFuture<T> {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
+        // LF-COLLDROP1: dropped while the atomic is in flight (a `select!`, a timeout, an aborted task), the provider may
+        // still read its `current`, `new` and `result`, freed right after this returns. Wait for it as the put/get futures do
+        // (`wait_in_flight`): a one-sided operation completes without the other PEs posting anything.
+        wait_in_flight(self.ticket.as_slice(), &self.alloc.ofi);
     }
 }
 
