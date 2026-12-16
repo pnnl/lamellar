@@ -48,14 +48,9 @@ impl<T: Remote + Send + 'static> UcxBasicAtomicFuture<T> {
         );
         for pe in &self.remote_pes {
             // a same-node CPU atomic yields no request: keep the request of an earlier remote PE
-            if let Some(req) = UcxBasicAlloc::inner_atomic_op(
-                &self.alloc,
-                *pe,
-                self.offset,
-                false,
-                &mut self.op,
-                true,
-            ) {
+            if let Some(req) =
+                UcxBasicAlloc::inner_atomic_op(&self.alloc, *pe, self.offset, false, &self.op, true)
+            {
                 self.request = Some(req);
             }
         }
@@ -148,7 +143,7 @@ impl<T: Remote + Send + 'static> UcxBasicAtomicFetchFuture<T> {
             self.remote_pe,
             self.offset,
             false,
-            &mut self.op,
+            &self.op,
             std::slice::from_mut(self.result.as_mut()),
         );
         self.spawned = true;
@@ -340,19 +335,14 @@ impl CommAllocAtomic for UcxBasicAlloc {
     fn atomic_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) {
-        UcxBasicAlloc::inner_atomic_op(self, pe, offset, true, &mut op, true);
+        UcxBasicAlloc::inner_atomic_op(self, pe, offset, true, &op, true);
     }
-    fn atomic_op_unmanaged<T: Remote + 'static>(
-        &self,
-        mut op: AtomicOp<T>,
-        pe: usize,
-        offset: usize,
-    ) {
-        UcxBasicAlloc::inner_atomic_op(self, pe, offset, false, &mut op, false);
+    fn atomic_op_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
+        UcxBasicAlloc::inner_atomic_op(self, pe, offset, false, &op, false);
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -375,9 +365,9 @@ impl CommAllocAtomic for UcxBasicAlloc {
         }
         .into()
     }
-    fn atomic_op_all_unmanaged<T: Remote + 'static>(&self, mut op: AtomicOp<T>, offset: usize) {
+    fn atomic_op_all_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, offset: usize) {
         for pe in self.all_pes() {
-            UcxBasicAlloc::inner_atomic_op(self, pe, offset, false, &mut op, false);
+            UcxBasicAlloc::inner_atomic_op(self, pe, offset, false, &op, false);
         }
     }
 
@@ -407,7 +397,7 @@ impl CommAllocAtomic for UcxBasicAlloc {
     fn atomic_fetch_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) -> T {
@@ -417,7 +407,7 @@ impl CommAllocAtomic for UcxBasicAlloc {
             pe,
             offset,
             true,
-            &mut op,
+            &op,
             std::slice::from_mut(&mut result),
         );
         result
@@ -499,7 +489,7 @@ impl CommAllocAtomic for OneSidedUcxBasicAlloc {
     fn atomic_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) {
@@ -508,20 +498,15 @@ impl CommAllocAtomic for OneSidedUcxBasicAlloc {
             "atomic op called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        UcxBasicAlloc::inner_atomic_op(&self.alloc, pe, offset, true, &mut op, true);
+        UcxBasicAlloc::inner_atomic_op(&self.alloc, pe, offset, true, &op, true);
     }
-    fn atomic_op_unmanaged<T: Remote + 'static>(
-        &self,
-        mut op: AtomicOp<T>,
-        pe: usize,
-        offset: usize,
-    ) {
+    fn atomic_op_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
         assert_eq!(
             pe, self.remote_pe,
             "atomic op called on OneSidedUcxBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        UcxBasicAlloc::inner_atomic_op(&self.alloc, pe, offset, false, &mut op, false);
+        UcxBasicAlloc::inner_atomic_op(&self.alloc, pe, offset, false, &op, false);
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -567,7 +552,7 @@ impl CommAllocAtomic for OneSidedUcxBasicAlloc {
     fn atomic_fetch_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) -> T {
@@ -582,7 +567,7 @@ impl CommAllocAtomic for OneSidedUcxBasicAlloc {
             pe,
             offset,
             true,
-            &mut op,
+            &op,
             std::slice::from_mut(&mut result),
         );
         result

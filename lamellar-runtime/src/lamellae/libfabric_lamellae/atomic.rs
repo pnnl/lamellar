@@ -60,7 +60,7 @@ impl<T: Send + 'static> LibfabricAtomicFuture<T> {
                 &self.alloc,
                 *pe,
                 self.offset,
-                &mut self.op,
+                &self.op,
             ));
         }
         self.tickets = tickets;
@@ -132,7 +132,7 @@ impl<T: Remote> LibfabricAtomicFetchFuture<T> {
             &self.alloc,
             self.remote_pe,
             self.offset,
-            &mut self.op,
+            &self.op,
             std::slice::from_mut(self.result.as_mut()),
         ));
         self.spawned = true;
@@ -280,19 +280,14 @@ impl CommAllocAtomic for LibfabricAlloc {
     fn atomic_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) {
-        LibfabricAlloc::atomic_op_inner(self, pe, offset, &mut op, true);
+        LibfabricAlloc::atomic_op_inner(self, pe, offset, &op, true);
     }
-    fn atomic_op_unmanaged<T: Remote + 'static>(
-        &self,
-        mut op: AtomicOp<T>,
-        pe: usize,
-        offset: usize,
-    ) {
-        LibfabricAlloc::atomic_op_inner(self, pe, offset, &mut op, false);
+    fn atomic_op_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
+        LibfabricAlloc::atomic_op_inner(self, pe, offset, &op, false);
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -313,9 +308,9 @@ impl CommAllocAtomic for LibfabricAlloc {
         }
         .into()
     }
-    fn atomic_op_all_unmanaged<T: Remote + 'static>(&self, mut op: AtomicOp<T>, offset: usize) {
+    fn atomic_op_all_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, offset: usize) {
         for pe in self.all_pes() {
-            LibfabricAlloc::atomic_op_inner(self, pe, offset, &mut op, false);
+            LibfabricAlloc::atomic_op_inner(self, pe, offset, &op, false);
         }
     }
     fn atomic_fetch_op<T: Remote>(
@@ -342,13 +337,13 @@ impl CommAllocAtomic for LibfabricAlloc {
     fn atomic_fetch_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) -> T {
         let mut result: T = unsafe { std::mem::zeroed() };
         let mut_result_slice = std::slice::from_mut(&mut result);
-        LibfabricAlloc::atomic_fetch_op_inner(self, pe, offset, &mut op, mut_result_slice, true);
+        LibfabricAlloc::atomic_fetch_op_inner(self, pe, offset, &op, mut_result_slice, true);
         result
     }
 
@@ -426,7 +421,7 @@ impl CommAllocAtomic for OneSidedLibfabricAlloc {
     fn atomic_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) {
@@ -435,21 +430,16 @@ impl CommAllocAtomic for OneSidedLibfabricAlloc {
             "atomic op called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricAlloc::atomic_op_inner(&self.alloc, pe, offset, &mut op, true);
+        LibfabricAlloc::atomic_op_inner(&self.alloc, pe, offset, &op, true);
     }
 
-    fn atomic_op_unmanaged<T: Remote + 'static>(
-        &self,
-        mut op: AtomicOp<T>,
-        pe: usize,
-        offset: usize,
-    ) {
+    fn atomic_op_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
         assert_eq!(
             pe, self.remote_pe,
             "atomic op called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricAlloc::atomic_op_inner(&self.alloc, pe, offset, &mut op, false);
+        LibfabricAlloc::atomic_op_inner(&self.alloc, pe, offset, &op, false);
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -492,7 +482,7 @@ impl CommAllocAtomic for OneSidedLibfabricAlloc {
     fn atomic_fetch_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) -> T {
@@ -503,14 +493,7 @@ impl CommAllocAtomic for OneSidedLibfabricAlloc {
         );
         let mut result: T = unsafe { std::mem::zeroed() };
         let mut_result_slice = std::slice::from_mut(&mut result);
-        LibfabricAlloc::atomic_fetch_op_inner(
-            &self.alloc,
-            pe,
-            offset,
-            &mut op,
-            mut_result_slice,
-            true,
-        );
+        LibfabricAlloc::atomic_fetch_op_inner(&self.alloc, pe, offset, &op, mut_result_slice, true);
         result
     }
     fn atomic_compare_exchange<T: Remote + PartialEq>(

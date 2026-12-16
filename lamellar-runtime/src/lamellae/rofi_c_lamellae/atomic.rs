@@ -24,7 +24,7 @@ fn exec_rofi_atomic_op<T: Remote + Copy + 'static>(
     alloc: &RofiCAlloc,
     pe: usize,
     offset: usize,
-    op: &mut AtomicOp<T>,
+    op: &AtomicOp<T>,
 ) {
     assert!(offset < alloc.num_bytes() / std::mem::size_of::<T>());
     let addr = (alloc.start() + offset * std::mem::size_of::<T>()) as *mut T;
@@ -39,7 +39,7 @@ fn exec_rofi_atomic_fetch<T: Remote + Copy + 'static>(
     alloc: &RofiCAlloc,
     pe: usize,
     offset: usize,
-    op: &mut AtomicOp<T>,
+    op: &AtomicOp<T>,
     result: &mut T,
 ) {
     assert!(offset < alloc.num_bytes() / std::mem::size_of::<T>());
@@ -86,7 +86,7 @@ pub(crate) struct RofiCAtomicFuture<T> {
 impl<T: Remote + Copy + 'static> RofiCAtomicFuture<T> {
     fn exec_op(&mut self) {
         for pe in &self.remote_pes {
-            exec_rofi_atomic_op(&self.alloc, *pe, self.offset, &mut self.op);
+            exec_rofi_atomic_op(&self.alloc, *pe, self.offset, &self.op);
         }
         self.spawned = true;
     }
@@ -157,7 +157,7 @@ impl<T: Remote + Copy + 'static> RofiCAtomicFetchFuture<T> {
             &self.alloc,
             self.remote_pe,
             self.offset,
-            &mut self.op,
+            &self.op,
             self.result.as_mut(),
         );
         self.spawned = true;
@@ -315,16 +315,16 @@ impl CommAllocAtomic for RofiCAlloc {
     fn atomic_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) {
-        exec_rofi_atomic_op(self, pe, offset, &mut op);
+        exec_rofi_atomic_op(self, pe, offset, &op);
         self.wait().expect("rofi-c atomic wait failed");
     }
 
-    fn atomic_op_unmanaged<T: Remote>(&self, mut op: AtomicOp<T>, pe: usize, offset: usize) {
-        exec_rofi_atomic_op(self, pe, offset, &mut op);
+    fn atomic_op_unmanaged<T: Remote>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
+        exec_rofi_atomic_op(self, pe, offset, &op);
     }
 
     fn atomic_op_all<T: Remote>(
@@ -347,9 +347,10 @@ impl CommAllocAtomic for RofiCAlloc {
         .into()
     }
 
-    fn atomic_op_all_unmanaged<T: Remote>(&self, mut op: AtomicOp<T>, offset: usize) {
+    fn atomic_op_all_unmanaged<T: Remote>(&self, op: AtomicOp<T>, offset: usize) {
+        // AUDIT-ATOMSUB1: the same op for every PE, read only (see `operand_ptr`)
         for pe in self.all_pes() {
-            exec_rofi_atomic_op(self, pe, offset, &mut op);
+            exec_rofi_atomic_op(self, pe, offset, &op);
         }
     }
 
@@ -378,12 +379,12 @@ impl CommAllocAtomic for RofiCAlloc {
     fn atomic_fetch_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) -> T {
         let mut result: T = unsafe { std::mem::zeroed() };
-        exec_rofi_atomic_fetch(self, pe, offset, &mut op, &mut result);
+        exec_rofi_atomic_fetch(self, pe, offset, &op, &mut result);
         self.wait().expect("rofi-c atomic wait failed");
         result
     }

@@ -272,42 +272,11 @@ fn rofi_retry_status(ret: i32) -> RdmaResult {
     }
 }
 
-fn negate_atomic_value<T>(value: *mut T) {
-    let num_bytes = std::mem::size_of::<T>();
-    let mut bytes = vec![0u8; num_bytes];
-    unsafe {
-        std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes);
-    }
-    for byte in bytes.iter_mut() {
-        *byte = !*byte;
-    }
-
-    let mut carry: u16 = 1;
-    #[cfg(target_endian = "little")]
-    for byte in bytes.iter_mut() {
-        let sum = *byte as u16 + carry;
-        *byte = sum as u8;
-        carry = sum >> 8;
-        if carry == 0 {
-            break;
-        }
-    }
-    #[cfg(target_endian = "big")]
-    for byte in bytes.iter_mut().rev() {
-        let sum = *byte as u16 + carry;
-        *byte = sum as u8;
-        carry = sum >> 8;
-        if carry == 0 {
-            break;
-        }
-    }
-
-    unsafe {
-        std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes);
-    }
-}
-
-fn operand_ptr<T: Copy + 'static>(op: &mut AtomicOp<T>) -> *const T {
+/// The operand of `op`. AUDIT-ATOMSUB1: this used to negate a `Sub`/`FetchSub` operand in place on every call, and
+/// `atomic_op_all` calls it once per PE with the same op, so the sign alternated from PE to PE. The memory region now
+/// rewrites those ops as sums of the negated operand before they reach the backend (`AtomicOp::sub_as_sum`), and this
+/// only reads.
+fn operand_ptr<T: Copy + 'static>(op: &AtomicOp<T>) -> *const T {
     match op {
         AtomicOp::Min(val)
         | AtomicOp::Max(val)
@@ -326,11 +295,10 @@ fn operand_ptr<T: Copy + 'static>(op: &mut AtomicOp<T>) -> *const T {
         | AtomicOp::FetchBitAnd(val) => val.as_ref().get_ref(),
         AtomicOp::Read(zero) => zero.as_ptr(),
         AtomicOp::Cas => unreachable!("CAS operations do not have a source value"),
-        AtomicOp::Sub(val) | AtomicOp::FetchSub(val) => {
-            unsafe {
-                negate_atomic_value(val.as_mut().get_unchecked_mut());
-            }
-            val.as_ref().get_ref()
+        AtomicOp::Sub(_) | AtomicOp::FetchSub(_) => {
+            unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            )
         }
     }
 }
@@ -419,7 +387,7 @@ pub(crate) fn rofi_c_atomic_op_avail<T: 'static>(op: AtomicOpType) -> bool {
 
 pub(crate) fn rofi_c_atomic_op<T: Copy + 'static>(
     addr: *mut T,
-    op: &mut AtomicOp<T>,
+    op: &AtomicOp<T>,
     pe: usize,
 ) -> RdmaResult {
     let dt = get_rofi_c_dt::<T>().expect("type should be atomic");
@@ -453,7 +421,7 @@ pub(crate) fn rofi_c_atomic_op<T: Copy + 'static>(
 
 pub(crate) fn rofi_c_atomic_fetch<T: Copy + 'static>(
     addr: *mut T,
-    op: &mut AtomicOp<T>,
+    op: &AtomicOp<T>,
     result: &mut T,
     pe: usize,
 ) -> RdmaResult {

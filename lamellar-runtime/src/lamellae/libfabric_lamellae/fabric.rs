@@ -414,10 +414,28 @@ impl CommGroup {
     /// unlocked work queues exactly like `fi_cq_read` does. So cntr access must hold
     /// `self.lock` like `progress()`; unlocked reads raced the CQ path and double-freed
     /// coll work items (glibc heap corruption). Returns None on lock contention.
-    fn try_progress_read_cntr(&self, cntr: *mut libfabric_sys::fid_cntr) -> Option<u64> {
+    ///
+    /// AUDIT-LFWAIT1: also reads the counter's error count, and panics (the way `progress` reports a CQ error) once
+    /// an operation counted on it has failed. A failed operation never increments the success count, so a wait for
+    /// `cntr >= pending` would spin forever, and every later blocking op, `wait_all` and barrier with it, whenever the
+    /// error is not seen as a CQ error entry by this thread (the provider reports it on the counter only, or another
+    /// thread's `progress` read the entry). It runs only on the polling path, after the cheap first check in
+    /// `wait_for_cntr` found work outstanding: one `fi_cntr_readerr` more per poll, under the lock already held.
+    fn try_progress_read_cntr(&self, cntr: *mut libfabric_sys::fid_cntr, dir: &str) -> Option<u64> {
         let _lock = self.lock.try_lock()?;
         self.progress();
-        Some(unsafe { libfabric_sys::inlined_fi_cntr_read(cntr) as u64 })
+        // SAFETY: `cntr` is one of this CommGroup's open counters (`put_cntr`/`get_cntr`), and `self.lock` is held, as
+        // every counter access needs (see above).
+        let done = unsafe { libfabric_sys::inlined_fi_cntr_read(cntr) as u64 };
+        // SAFETY: as for `fi_cntr_read` just above.
+        let failed = unsafe { libfabric_sys::inlined_fi_cntr_readerr(cntr) };
+        if failed != 0 {
+            panic!(
+                "libfabric: {failed} {dir} operation(s) completed in error, so waiting for them would never end ({})",
+                self.decode_cq_error()
+            );
+        }
+        Some(done)
     }
 
     fn read_cntr_locked(&self, cntr: *mut libfabric_sys::fid_cntr) -> u64 {
@@ -428,7 +446,7 @@ impl CommGroup {
     // Pure polling: no `fi_cntr_wait` (it would have to hold `self.lock` for its whole
     // timeout, starving other waiters -- the old starvation hang). Whoever gets the lock
     // progresses the CQ and reads the cntr; everyone else yields and retries.
-    fn wait_for_cntr(&self, pending: &AtomicU64, cntr: *mut libfabric_sys::fid_cntr, _dir: &str) {
+    fn wait_for_cntr(&self, pending: &AtomicU64, cntr: *mut libfabric_sys::fid_cntr, dir: &str) {
         let mut prev_expected_cnt = pending.load(Ordering::SeqCst);
         let mut old_cnt = self.read_cntr_locked(cntr);
         let mut expected_cnt = pending.load(Ordering::SeqCst);
@@ -439,7 +457,8 @@ impl CommGroup {
             old_cnt = cur_cnt;
 
             loop {
-                if let Some(c) = self.try_progress_read_cntr(cntr) {
+                // AUDIT-LFWAIT1: panics if an operation on this counter failed
+                if let Some(c) = self.try_progress_read_cntr(cntr, dir) {
                     cur_cnt = c;
                     break;
                 }
@@ -3065,42 +3084,6 @@ fn build_same_node_segments(
 }
 
 impl LibfabricAlloc {
-    /// # Safety
-    /// `value` must be valid for reads and writes of `size_of::<OFI>()` bytes.
-    unsafe fn negate_atomic_value<OFI>(value: *mut OFI) {
-        let num_bytes = std::mem::size_of::<OFI>();
-        let mut bytes = vec![0u8; num_bytes];
-        // SAFETY: `value` is readable for `size_of::<OFI>()` bytes (fn contract) and `bytes` is a fresh local Vec of exactly `num_bytes`.
-        unsafe { std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes) };
-        for byte in bytes.iter_mut() {
-            *byte = !*byte;
-        }
-
-        let mut carry: u16 = 1;
-        #[cfg(target_endian = "little")]
-        for byte in bytes.iter_mut() {
-            let sum = *byte as u16 + carry;
-            *byte = sum as u8;
-            carry = sum >> 8;
-            if carry == 0 {
-                break;
-            }
-        }
-        #[cfg(target_endian = "big")]
-        for byte in bytes.iter_mut().rev() {
-            let sum = *byte as u16 + carry;
-            *byte = sum as u8;
-            carry = sum >> 8;
-            if carry == 0 {
-                break;
-            }
-        }
-
-        // let mut result = std::mem::MaybeUninit::<OFI>::uninit();
-        // SAFETY: `value` is writable for `size_of::<OFI>()` bytes (fn contract) and `bytes` holds exactly `num_bytes` initialized bytes.
-        unsafe { std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes) };
-    }
-
     fn new(
         ofi: Arc<OptOfi>,
         mem: LibfabricMem,
@@ -4090,7 +4073,7 @@ impl LibfabricAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut AtomicOp<T>,
+        op: &AtomicOp<T>,
         // fi_inject_atomic (below) generates no CQ entry, but the put counter still counts it, so a blocking
         // atomic waits on that counter -- see post_put_inject's doc comment.
         blocking: bool,
@@ -4113,9 +4096,9 @@ impl LibfabricAlloc {
         let remote_key = remote_alloc_info.key();
 
         match op {
-            AtomicOp::Sub(src) => unsafe {
-                Self::negate_atomic_value(src.as_mut().get_unchecked_mut())
-            },
+            AtomicOp::Sub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             AtomicOp::FetchMin(_)
             | AtomicOp::FetchMax(_)
             | AtomicOp::FetchSum(_)
@@ -4155,7 +4138,7 @@ impl LibfabricAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut AtomicOp<T>,
+        op: &AtomicOp<T>,
         result: &mut [T],
         blocking: bool,
     ) {
@@ -4180,9 +4163,9 @@ impl LibfabricAlloc {
         let cg = &self.ofi.comm_group;
         let data_type = rust_type_to_fi_type::<T>().expect("Unsupported type for atomic operation");
         match op {
-            AtomicOp::FetchSub(src) => unsafe {
-                Self::negate_atomic_value(src.as_mut().get_unchecked_mut())
-            },
+            AtomicOp::FetchSub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             AtomicOp::Min(_)
             | AtomicOp::Max(_)
             | AtomicOp::Sum(_)
@@ -4284,7 +4267,7 @@ impl LibfabricAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut AtomicOp<T>,
+        op: &AtomicOp<T>,
     ) -> Arc<Ticket> {
         #[cfg(feature = "enable-on-node-shmem")]
         {
@@ -4304,9 +4287,9 @@ impl LibfabricAlloc {
         let remote_key = remote_alloc_info.key();
 
         match op {
-            AtomicOp::Sub(src) => unsafe {
-                Self::negate_atomic_value(src.as_mut().get_unchecked_mut())
-            },
+            AtomicOp::Sub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             AtomicOp::FetchMin(_)
             | AtomicOp::FetchMax(_)
             | AtomicOp::FetchSum(_)
@@ -4368,7 +4351,7 @@ impl LibfabricAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut AtomicOp<T>,
+        op: &AtomicOp<T>,
         result: &mut [T],
     ) -> Arc<Ticket> {
         #[cfg(feature = "enable-on-node-shmem")]
@@ -4392,9 +4375,9 @@ impl LibfabricAlloc {
         let cg = &self.ofi.comm_group;
         let data_type = rust_type_to_fi_type::<T>().expect("Unsupported type for atomic operation");
         match op {
-            AtomicOp::FetchSub(src) => unsafe {
-                Self::negate_atomic_value(src.as_mut().get_unchecked_mut())
-            },
+            AtomicOp::FetchSub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             AtomicOp::Min(_)
             | AtomicOp::Max(_)
             | AtomicOp::Sum(_)

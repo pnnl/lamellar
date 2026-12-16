@@ -539,6 +539,66 @@ impl<T> AtomicOp<T> {
     }
 }
 
+/// AUDIT-ATOMSUB1: `-v` as a new value, for the element types the network atomics support; `None` for any other type.
+/// Integers wrap (two's complement), so `x + (-v) == x - v` for signed and unsigned types alike. Floats flip the sign,
+/// and IEEE 754 defines `x - v` as `x + (-v)`, so the sum is exact. (The negation this replaces complemented the bytes
+/// of any `T`, which for `f32`/`f64` is not `-v`.) The type tests compare `TypeId`s, which are known at compile time,
+/// so each instance compiles to one `wrapping_neg` or one sign flip.
+fn negated<T: Copy + 'static>(v: T) -> Option<T> {
+    use std::any::Any;
+    let v = &v as &dyn Any;
+    macro_rules! negate_as {
+        ($($t:ty => $neg:expr),* $(,)?) => {
+            $(
+                if let Some(&x) = v.downcast_ref::<$t>() {
+                    let n: $t = $neg(x);
+                    return (&n as &dyn Any).downcast_ref::<T>().copied();
+                }
+            )*
+        };
+    }
+    negate_as!(
+        u8 => u8::wrapping_neg, u16 => u16::wrapping_neg, u32 => u32::wrapping_neg, u64 => u64::wrapping_neg,
+        u128 => u128::wrapping_neg, usize => usize::wrapping_neg, i8 => i8::wrapping_neg, i16 => i16::wrapping_neg,
+        i32 => i32::wrapping_neg, i64 => i64::wrapping_neg, i128 => i128::wrapping_neg, isize => isize::wrapping_neg,
+        f32 => |x: f32| -x, f64 => |x: f64| -x,
+    );
+    None
+}
+
+impl<T: Copy + 'static> AtomicOp<T> {
+    /// AUDIT-ATOMSUB1: rewrites `Sub(v)` as `Sum(-v)` and `FetchSub(v)` as `FetchSum(-v)`, once, before the op reaches a
+    /// backend; every other op is returned unchanged.
+    ///
+    /// The network backends only have an add, and each used to negate the operand in place every time it issued the op.
+    /// `atomic_op_all` issues one op to every PE, so the sign flipped from PE to PE: PEs 0, 2, ... were subtracted from
+    /// and PEs 1, 3, ... added to (and on the backends with an on-node CPU path, an on-node PE after a remote one got the
+    /// already negated operand through a native subtract). The op is owned here, so nothing else can observe its
+    /// operand; it is negated in its own box (which stays where the backends need it: the operand of a non-injected
+    /// atomic must live until the op completes) and retagged as a sum, so no issue path writes to it and issuing it any
+    /// number of times is the same. It replaces one negation per issued PE, which also allocated, so this costs less.
+    /// Types other than the integers and floats (which no network backend supports) keep their `Sub`/`FetchSub`.
+    pub(crate) fn sub_as_sum(self) -> Self {
+        match self {
+            AtomicOp::Sub(mut v) => match negated(*v) {
+                Some(n) => {
+                    v.set(n);
+                    AtomicOp::Sum(v)
+                }
+                None => AtomicOp::Sub(v),
+            },
+            AtomicOp::FetchSub(mut v) => match negated(*v) {
+                Some(n) => {
+                    v.set(n);
+                    AtomicOp::FetchSum(v)
+                }
+                None => AtomicOp::FetchSub(v),
+            },
+            op => op,
+        }
+    }
+}
+
 impl<T> std::fmt::Debug for AtomicOp<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -1054,5 +1114,59 @@ mod tests {
         assert_zero_filled::<&'static u8>();
         assert_zero_filled::<fn()>();
         assert_zero_filled::<u32>();
+    }
+
+    fn operand<T: Copy>(op: &AtomicOp<T>) -> T {
+        match op {
+            AtomicOp::Sum(v) | AtomicOp::FetchSum(v) | AtomicOp::Sub(v) | AtomicOp::FetchSub(v) => {
+                **v
+            }
+            other => panic!("unexpected op {other:?}"),
+        }
+    }
+
+    /// AUDIT-ATOMSUB1: `Sub(v)` becomes `Sum(-v)` and `FetchSub(v)` becomes `FetchSum(-v)` exactly once (rewriting the
+    /// result again changes nothing), with wrapping negation for integers and a sign flip for floats.
+    #[test]
+    fn sub_as_sum_negates_once() {
+        fn check<T: Copy + PartialEq + std::fmt::Debug + 'static>(v: T, neg: T) {
+            let op = AtomicOp::Sub(Box::pin(v)).sub_as_sum();
+            assert!(matches!(op, AtomicOp::Sum(_)), "{op:?}");
+            assert_eq!(operand(&op), neg);
+            let op = op.sub_as_sum();
+            assert_eq!(operand(&op), neg, "a second rewrite must not negate again");
+            let op = AtomicOp::FetchSub(Box::pin(v)).sub_as_sum();
+            assert!(matches!(op, AtomicOp::FetchSum(_)), "{op:?}");
+            assert_eq!(operand(&op), neg);
+            assert_eq!(operand(&op.sub_as_sum()), neg);
+            let op = AtomicOp::Sum(Box::pin(v)).sub_as_sum();
+            assert_eq!(operand(&op), v, "a sum is left alone");
+        }
+        check(3u8, 253u8);
+        check(3u16, u16::MAX - 2);
+        check(3u32, u32::MAX - 2);
+        check(3u64, u64::MAX - 2);
+        check(3u128, u128::MAX - 2);
+        check(3usize, usize::MAX - 2);
+        check(-7i8, 7i8);
+        check(i8::MIN, i8::MIN);
+        check(7i16, -7i16);
+        check(7i32, -7i32);
+        check(7i64, -7i64);
+        check(7i128, -7i128);
+        check(7isize, -7isize);
+        check(2.5f32, -2.5f32);
+        check(2.5f64, -2.5f64);
+        // the byte-wise two's complement this replaces gave -1.75 for 2.5f64 (bits 0x4004.. -> 0xbffc..)
+        assert_eq!(f64::from_bits((!2.5f64.to_bits()).wrapping_add(1)), -1.75);
+        assert_eq!(
+            1000u64.wrapping_add(operand(&AtomicOp::Sub(Box::pin(7u64)).sub_as_sum())),
+            993
+        );
+        // a type no backend has atomics for keeps its Sub
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        struct Pair(u8, u8);
+        let op = AtomicOp::Sub(Box::pin(Pair(1, 2))).sub_as_sum();
+        assert!(matches!(op, AtomicOp::Sub(_)), "{op:?}");
     }
 }

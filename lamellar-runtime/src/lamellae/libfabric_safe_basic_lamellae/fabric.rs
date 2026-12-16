@@ -465,17 +465,28 @@ impl CommGroup {
         while cur_cnt < expected_cnt || prev_expected_cnt < expected_cnt || cur_cnt != old_cnt {
             prev_expected_cnt = expected_cnt;
             old_cnt = cur_cnt;
-            let _ = self.progress();
+            // AUDIT-SBWAIT1: this loop dropped every error but a timeout and waited again with no timeout, holding the
+            // PE-wide lock, so one failed operation hung the PE: a failed op never counts as a success, so the counter
+            // never reaches `pending`. Now a CQ error entry (from `progress`), an operation counted as failed on this
+            // counter, and any `fi_cntr_wait` error except a timeout end the wait with that error, which the callers
+            // already report (`try_wait` panics with it). The error count is read before every wait because
+            // `fi_cntr_wait` only notices errors that arrive while it waits. All of it runs only while ops are
+            // outstanding; a wait that finds everything complete does not enter the loop.
+            self.progress()?;
+            if cntr.readerr() != 0 {
+                return Err(libfabric::error::Error {
+                    c_err: libc::EIO.unsigned_abs(), // FI_EIO is the errno value
+                    kind: libfabric::error::ErrorKind::IoError,
+                });
+            }
             let wait_result = cntr.wait(prev_expected_cnt as u64, -1);
 
-            if let Err(err) = wait_result
-                && let libfabric::error::ErrorKind::TimedOut = err.kind
-                && let Err(err) = self.progress()
-            {
-                match err.kind {
-                    libfabric::error::ErrorKind::TryAgain => {}
-                    _ => return Err(err),
+            match wait_result {
+                Ok(()) => {}
+                Err(err) if matches!(err.kind, libfabric::error::ErrorKind::TimedOut) => {
+                    self.progress()?;
                 }
+                Err(err) => return Err(err),
             }
 
             cur_cnt = cntr.read();
@@ -2238,46 +2249,6 @@ fn build_same_node_segments(
     (bases, segments)
 }
 impl LibfabricSafeBasicAlloc {
-    /// # Safety
-    /// `value` must be valid for reads and writes of `size_of::<OFI>()` bytes.
-    unsafe fn negate_atomic_value<OFI>(value: *mut OFI) {
-        let num_bytes = std::mem::size_of::<OFI>();
-        let mut bytes = vec![0u8; num_bytes];
-        // SAFETY: `value` is valid for reads of `size_of::<OFI>()` bytes (fn contract) and `bytes` is a freshly allocated, distinct buffer of that length.
-        unsafe {
-            std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes);
-        }
-        for byte in bytes.iter_mut() {
-            *byte = !*byte;
-        }
-
-        let mut carry: u16 = 1;
-        #[cfg(target_endian = "little")]
-        for byte in bytes.iter_mut() {
-            let sum = *byte as u16 + carry;
-            *byte = sum as u8;
-            carry = sum >> 8;
-            if carry == 0 {
-                break;
-            }
-        }
-        #[cfg(target_endian = "big")]
-        for byte in bytes.iter_mut().rev() {
-            let sum = *byte as u16 + carry;
-            *byte = sum as u8;
-            carry = sum >> 8;
-            if carry == 0 {
-                break;
-            }
-        }
-
-        // let mut result = std::mem::MaybeUninit::<OFI>::uninit();
-        // SAFETY: `value` is valid for writes of `size_of::<OFI>()` bytes (fn contract) and `bytes` holds that many initialized bytes in a distinct local buffer.
-        unsafe {
-            std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes);
-        }
-    }
-
     pub(crate) fn new(
         ofi: Arc<Ofi>,
         mem: LibfabricSafeBasicMem,
@@ -2594,6 +2565,22 @@ impl LibfabricSafeBasicAlloc {
         self.range.end - self.range.start
     }
 
+    /// AUDIT-SBDESC1: the local descriptor for an RMA buffer: this allocation's, when the buffer lies inside it, and
+    /// none otherwise. The RMA paths passed this allocation's descriptor for every local buffer, but that buffer is
+    /// usually somewhere else (user memory, a staging block from another registration), so the descriptor did not
+    /// describe it. This backend does not ask for FI_MR_LOCAL, so libfabric registers a buffer given without a
+    /// descriptor itself; verbs;ofi_rxm does that and ignores the descriptor anyway, so nothing changes there, but a
+    /// provider that uses a supplied descriptor would get the wrong key (the C ROFI fixed the same thing as ROFI-H2).
+    /// Two compares on the fast path, no lookup.
+    fn local_desc_for(
+        &self,
+        addr: usize,
+        bytes: usize,
+    ) -> Option<libfabric::mr::MemoryRegionDesc<'_>> {
+        let inside = addr >= self.start() && addr + bytes <= self.start() + self.num_bytes();
+        inside.then(|| self.mr.descriptor())
+    }
+
     #[cfg(feature = "enable-on-node-shmem")]
     fn shifted_same_node_bases(&self, offset: usize) -> Arc<Vec<Option<usize>>> {
         Arc::new(
@@ -2784,7 +2771,11 @@ impl LibfabricSafeBasicAlloc {
                 cg.post_put(blocking, || unsafe {
                     cg.ep.write_to(
                         &src_addr[curr_idx..curr_idx + msg_len],
-                        Some(self.mr.descriptor()),
+                        // AUDIT-SBDESC1
+                        self.local_desc_for(
+                            src_addr[curr_idx..].as_ptr() as usize,
+                            msg_len * std::mem::size_of::<T>(),
+                        ),
                         &cg.mapped_addresses[pe],
                         remote_dst_addr,
                         &remote_key,
@@ -2869,10 +2860,13 @@ impl LibfabricSafeBasicAlloc {
             //     std::mem::size_of_val(dst_addr),
             //     dst_addr.len(),
             // );
+            // AUDIT-SBDESC1
+            let (dst_start, dst_bytes) =
+                (dst_addr.as_ptr() as usize, std::mem::size_of_val(dst_addr));
             cg.post_get(blocking, || unsafe {
                 cg.ep.read_from(
                     dst_addr,
-                    Some(self.mr.descriptor()),
+                    self.local_desc_for(dst_start, dst_bytes),
                     &cg.mapped_addresses[pe],
                     remote_src_addr,
                     &remote_key,
@@ -2895,9 +2889,14 @@ impl LibfabricSafeBasicAlloc {
                         &raw mut dst_addr[curr_idx..curr_idx + msg_len],
                         msg_len * std::mem::size_of::<T>()
                     );
+                    // AUDIT-SBDESC1
+                    let desc = self.local_desc_for(
+                        dst_addr[curr_idx..].as_ptr() as usize,
+                        msg_len * std::mem::size_of::<T>(),
+                    );
                     cg.ep.read_from(
                         &mut dst_addr[curr_idx..curr_idx + msg_len],
-                        Some(self.mr.descriptor()),
+                        desc,
                         &cg.mapped_addresses[pe],
                         remote_src_addr,
                         &remote_key,
@@ -2958,10 +2957,12 @@ impl LibfabricSafeBasicAlloc {
         let remote_src_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
         let remote_key = remote_alloc_info.key();
         let cg = &self.ofi.comm_group;
+        // AUDIT-SBDESC1
+        let (dst_start, dst_bytes) = (dst_addr.as_ptr() as usize, std::mem::size_of_val(dst_addr));
         cg.post_get(blocking, || unsafe {
             cg.ep.read_from(
                 dst_addr,
-                Some(self.mr.descriptor()),
+                self.local_desc_for(dst_start, dst_bytes),
                 &cg.mapped_addresses[pe],
                 remote_src_addr,
                 &remote_key,
@@ -2975,7 +2976,7 @@ impl LibfabricSafeBasicAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut LamellarAtomicOp<T>,
+        op: &LamellarAtomicOp<T>,
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
         #[cfg(feature = "enable-on-node-shmem")]
@@ -3020,7 +3021,7 @@ impl LibfabricSafeBasicAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut LamellarAtomicOp<T>,
+        op: &LamellarAtomicOp<T>,
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
@@ -3033,10 +3034,9 @@ impl LibfabricSafeBasicAlloc {
         let remote_key = remote_alloc_info.key();
 
         match op {
-            LamellarAtomicOp::Sub(src) => {
-                // SAFETY: `src` is the op's own pinned operand, valid for reads and writes of one `T` (the same size as `OFI`); it is negated in place and never moved out of the pin.
-                unsafe { Self::negate_atomic_value(src.as_mut().get_unchecked_mut()) }
-            }
+            LamellarAtomicOp::Sub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             LamellarAtomicOp::FetchMin(_)
             | LamellarAtomicOp::FetchMax(_)
             | LamellarAtomicOp::FetchSum(_)
@@ -3075,7 +3075,7 @@ impl LibfabricSafeBasicAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut LamellarAtomicOp<T>,
+        op: &LamellarAtomicOp<T>,
         result: &mut [T],
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
@@ -3129,7 +3129,7 @@ impl LibfabricSafeBasicAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut LamellarAtomicOp<T>,
+        op: &LamellarAtomicOp<T>,
         result: &mut [T],
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
@@ -3148,10 +3148,9 @@ impl LibfabricSafeBasicAlloc {
         let cg = &self.ofi.comm_group;
 
         match op {
-            LamellarAtomicOp::FetchSub(src) => {
-                // SAFETY: `src` is the op's own pinned operand, valid for reads and writes of one `T` (the same size as `OFI`); it is negated in place and never moved out of the pin.
-                unsafe { Self::negate_atomic_value(src.as_mut().get_unchecked_mut()) }
-            }
+            LamellarAtomicOp::FetchSub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             LamellarAtomicOp::Min(_)
             | LamellarAtomicOp::Max(_)
             | LamellarAtomicOp::Sum(_)

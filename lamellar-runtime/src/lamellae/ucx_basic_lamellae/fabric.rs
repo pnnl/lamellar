@@ -1292,53 +1292,18 @@ impl std::fmt::Debug for UcxBasicAlloc {
 
 #[lamellar_prof::prof]
 impl UcxBasicAlloc {
-    unsafe fn negate_atomic_value<T>(value: *mut T) {
-        let num_bytes = std::mem::size_of::<T>();
-        let mut bytes = vec![0u8; num_bytes];
-        // SAFETY: std::ptr::copy of exactly num_bytes between the live local `bytes` Vec and `value`, which the fn contract requires to be valid for size_of::<T>() bytes.
-        unsafe { std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes) };
-        for byte in bytes.iter_mut() {
-            *byte = !*byte;
-        }
-
-        let mut carry: u16 = 1;
-        #[cfg(target_endian = "little")]
-        for byte in bytes.iter_mut() {
-            let sum = *byte as u16 + carry;
-            *byte = sum as u8;
-            carry = sum >> 8;
-            if carry == 0 {
-                break;
-            }
-        }
-        #[cfg(target_endian = "big")]
-        for byte in bytes.iter_mut().rev() {
-            let sum = *byte as u16 + carry;
-            *byte = sum as u8;
-            carry = sum >> 8;
-            if carry == 0 {
-                break;
-            }
-        }
-
-        // SAFETY: std::ptr::copy of exactly num_bytes between the live local `bytes` Vec and `value`, which the fn contract requires to be valid for size_of::<T>() bytes.
-        unsafe { std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes) };
-    }
-
-    fn ucx_atomic_update<T: Copy>(op: &mut AtomicOp<T>) -> (ucp_atomic_op_t, *const T) {
+    /// AUDIT-ATOMSUB1: only reads `op`. It used to negate a `Sub`/`FetchSub` operand in place on every call, so an op
+    /// issued to several PEs (`atomic_op_all`) alternated between subtracting and adding; the memory region now
+    /// rewrites those ops as sums of the negated operand before they get here (`AtomicOp::sub_as_sum`).
+    fn ucx_atomic_update<T: Copy>(op: &AtomicOp<T>) -> (ucp_atomic_op_t, *const T) {
         match op {
             AtomicOp::Write(val) => (ucp_atomic_op_t::UCP_ATOMIC_OP_SWAP, val.as_ref().get_ref()),
             AtomicOp::Sum(val) | AtomicOp::FetchSum(val) => {
                 (ucp_atomic_op_t::UCP_ATOMIC_OP_ADD, val.as_ref().get_ref())
             }
-            AtomicOp::Sub(val) => (ucp_atomic_op_t::UCP_ATOMIC_OP_ADD, unsafe {
-                Self::negate_atomic_value(val.as_mut().get_unchecked_mut());
-                val.as_ref().get_ref()
-            }),
-            AtomicOp::FetchSub(val) => (ucp_atomic_op_t::UCP_ATOMIC_OP_ADD, unsafe {
-                Self::negate_atomic_value(val.as_mut().get_unchecked_mut());
-                val.as_ref().get_ref()
-            }),
+            AtomicOp::Sub(_) | AtomicOp::FetchSub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             AtomicOp::BitAnd(val) | AtomicOp::FetchBitAnd(val) => {
                 (ucp_atomic_op_t::UCP_ATOMIC_OP_AND, val.as_ref().get_ref())
             }
@@ -1952,7 +1917,7 @@ impl UcxBasicAlloc {
         pe: usize,
         offset: usize,
         blocking: bool,
-        op: &mut AtomicOp<T>,
+        op: &AtomicOp<T>,
         managed: bool,
     ) -> Option<UcxBasicRequest> {
         #[cfg(feature = "enable-on-node-shmem")]
@@ -2025,7 +1990,7 @@ impl UcxBasicAlloc {
         pe: usize,
         offset: usize,
         blocking: bool,
-        op: &mut AtomicOp<T>,
+        op: &AtomicOp<T>,
         result: &mut [T],
     ) -> Option<UcxBasicRequest> {
         #[cfg(feature = "enable-on-node-shmem")]
