@@ -36,10 +36,50 @@ use super::{Scheduler, fabric::LibfabricAlloc};
 use pin_project::{pin_project, pinned_drop};
 use std::{
     future::Future,
+    mem::MaybeUninit,
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
 };
+
+/// C2: the result of an all-reduce or all-gather that returns a new `Vec`. It is `len` elements of uninitialised
+/// storage, the spare capacity of a `Vec::with_capacity(len)` of length 0, which the collective fills. Before, the
+/// `Vec` was zero-filled element by element first (`len * num_pes` elements for an all-gather), only for the provider
+/// to overwrite every byte. No `T` is read from it, or exposed, before the collective has completed: the provider
+/// writes it through the raw pointer of [`Self::slots`], and [`Self::take`] gives the `Vec` its length only after the
+/// completion wait. (It is the `Scratch` pattern of the rofi_c backend.)
+pub(crate) struct CollResult<T> {
+    vec: Vec<T>,
+    len: usize,
+}
+
+impl<T> CollResult<T> {
+    fn new(len: usize) -> Self {
+        Self {
+            vec: Vec::with_capacity(len),
+            len,
+        }
+    }
+
+    /// The storage the collective writes: exactly `len` uninitialised slots.
+    fn slots(&mut self) -> &mut [MaybeUninit<T>] {
+        // `with_capacity(len)` holds at least `len` elements
+        &mut self.vec.spare_capacity_mut()[..self.len]
+    }
+
+    /// The `len` elements the collective wrote, as a `Vec`; an empty `Vec` if they were already taken.
+    ///
+    /// # Safety
+    ///
+    /// The collective that writes [`Self::slots`] has completed (a failed one panics in the CQ progress path instead of
+    /// completing) and it writes all `len` elements on this PE, each with a valid `T` (an all-reduce writes `len`
+    /// reduced elements, an all-gather `len` = `count * num_pes` gathered ones, on every PE).
+    unsafe fn take(&mut self) -> Vec<T> {
+        // SAFETY: the contract above is `take_filled_vec`'s: `vec` holds `len` elements of capacity (or was taken, and
+        // `take_filled_vec` then returns the empty `Vec` left behind), all written by the completed collective.
+        unsafe { crate::lamellae::comm::rdma::take_filled_vec(&mut self.vec, self.len) }
+    }
+}
 
 #[pin_project(PinnedDrop)]
 pub(crate) struct LibfabricCollectiveAllReduceFuture<T: Remote> {
@@ -47,7 +87,7 @@ pub(crate) struct LibfabricCollectiveAllReduceFuture<T: Remote> {
     pub(super) op: ReduceOp,
     pub(crate) index: usize,
     pub(crate) len: usize,
-    pub(crate) result: Vec<T>,
+    pub(crate) result: CollResult<T>,
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
@@ -61,7 +101,7 @@ impl<T: Remote> LibfabricCollectiveAllReduceFuture<T> {
         //     result_ptr
         // );
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
-        LibfabricAlloc::allreduce_inner(&self.alloc, &self.op, src, &mut self.result, false);
+        LibfabricAlloc::allreduce_uninit(&self.alloc, &self.op, src, self.result.slots(), false);
 
         // println!(
         //     "collective reduce op: {:?} initiated",
@@ -74,9 +114,9 @@ impl<T: Remote> LibfabricCollectiveAllReduceFuture<T> {
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
             self.alloc.ofi.quiesce();
-            let mut res = Vec::new();
-            std::mem::swap(&mut self.result, &mut res);
-            res
+            // SAFETY: `quiesce` returned, so every collective issued so far, this one included, has completed, and an
+            // all-reduce writes all `len` result elements.
+            unsafe { self.result.take() }
         })
     }
 
@@ -120,9 +160,9 @@ impl<T: Remote> Future for LibfabricCollectiveAllReduceFuture<T> {
             }
             Poll::Ready(()) => {}
         }
-        let mut res = Vec::new();
-        std::mem::swap(&mut self.result, &mut res);
-        Poll::Ready(res)
+        // SAFETY: `poll_wait_for_collectives` was ready, so every collective issued so far, this one included, has
+        // completed, and an all-reduce writes all `len` result elements.
+        Poll::Ready(unsafe { self.result.take() })
     }
 }
 
@@ -583,7 +623,7 @@ impl CommAllocCollectiveAllReduce for LibfabricAlloc {
             op: op,
             index,
             len,
-            result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
+            result: CollResult::new(len),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -709,7 +749,7 @@ pub(crate) struct LibfabricCollectiveAllGatherFuture<T: Remote> {
     pub(crate) alloc: LibfabricAlloc,
     pub(crate) index: usize,
     pub(crate) len: usize,
-    pub(crate) result: Vec<T>,
+    pub(crate) result: CollResult<T>,
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
@@ -722,7 +762,7 @@ impl<T: Remote> LibfabricCollectiveAllGatherFuture<T> {
         //     "performing collective gather result ptr: {:?} ",
         //     result_ptr
         // );
-        LibfabricAlloc::allgather_inner(&self.alloc, src, &mut self.result, false);
+        LibfabricAlloc::allgather_uninit(&self.alloc, src, self.result.slots(), false);
 
         // println!(
         //     "collective all gather initiated",
@@ -734,9 +774,9 @@ impl<T: Remote> LibfabricCollectiveAllGatherFuture<T> {
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
             self.alloc.ofi.quiesce();
-            let mut res = Vec::new();
-            std::mem::swap(&mut self.result, &mut res);
-            res
+            // SAFETY: `quiesce` returned, so every collective issued so far, this one included, has completed, and an
+            // all-gather writes all `len * num_pes` result elements.
+            unsafe { self.result.take() }
         })
     }
 
@@ -780,9 +820,9 @@ impl<T: Remote> Future for LibfabricCollectiveAllGatherFuture<T> {
             }
             Poll::Ready(()) => {}
         }
-        let mut res = Vec::new();
-        std::mem::swap(&mut self.result, &mut res);
-        Poll::Ready(res)
+        // SAFETY: `poll_wait_for_collectives` was ready, so every collective issued so far, this one included, has
+        // completed, and an all-gather writes all `len * num_pes` result elements.
+        Poll::Ready(unsafe { self.result.take() })
     }
 }
 
@@ -1766,9 +1806,7 @@ impl CommAllocCollectiveAllGather for LibfabricAlloc {
             alloc: self.clone(),
             index,
             len,
-            result: (0..len * self.num_pes())
-                .map(|_| unsafe { std::mem::zeroed() })
-                .collect(),
+            result: CollResult::new(len * self.num_pes()),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,

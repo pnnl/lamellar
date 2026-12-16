@@ -4543,6 +4543,33 @@ impl LibfabricAlloc {
         result: &mut [T],
         blocking: bool,
     ) {
+        debug_assert!(result.len() >= src.len());
+        self.allreduce_raw(op, src, result.as_mut_ptr(), blocking)
+    }
+
+    /// [`Self::allreduce_inner`] into uninitialised storage (C2: the result of a blocking all-reduce is the spare
+    /// capacity of its `Vec`, not a zero-filled copy). The provider stores `src.len()` reduced `T`s into `result`;
+    /// nothing reads it before the collective completes, after which the caller may treat those elements as initialised.
+    pub(crate) fn allreduce_uninit<T: 'static>(
+        &self,
+        op: &AllReduceOp,
+        src: &[T],
+        result: &mut [MaybeUninit<T>],
+        blocking: bool,
+    ) {
+        assert!(result.len() >= src.len());
+        self.allreduce_raw(op, src, result.as_mut_ptr().cast::<T>(), blocking)
+    }
+
+    /// `result` must be valid for `src.len()` writes of `T` until the collective completes; it is only handed to the
+    /// provider, never read here.
+    fn allreduce_raw<T: 'static>(
+        &self,
+        op: &AllReduceOp,
+        src: &[T],
+        result: *mut T,
+        blocking: bool,
+    ) {
         // let res = unsafe {&mut *(result as *mut [T] as *mut [OFI])};
         // let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
@@ -4556,7 +4583,7 @@ impl LibfabricAlloc {
                 src.as_ptr().cast(),
                 src.len(),
                 std::ptr::null_mut(),
-                result.as_mut_ptr().cast(),
+                result.cast(),
                 std::ptr::null_mut(),
                 mcast_group.coll_addr,
                 rust_type_to_fi_type::<T>().expect("Unsupported type for allreduce operation"),
@@ -4584,6 +4611,25 @@ impl LibfabricAlloc {
     // }
 
     pub(crate) fn allgather_inner<T: 'static>(&self, src: &[T], result: &mut [T], blocking: bool) {
+        debug_assert!(result.len() >= src.len() * self.num_pes());
+        self.allgather_raw(src, result.as_mut_ptr(), blocking)
+    }
+
+    /// [`Self::allgather_inner`] into uninitialised storage (C2, see [`Self::allreduce_uninit`]): the provider stores
+    /// `src.len() * num_pes` gathered `T`s into `result`.
+    pub(crate) fn allgather_uninit<T: 'static>(
+        &self,
+        src: &[T],
+        result: &mut [MaybeUninit<T>],
+        blocking: bool,
+    ) {
+        assert!(result.len() >= src.len() * self.num_pes());
+        self.allgather_raw(src, result.as_mut_ptr().cast::<T>(), blocking)
+    }
+
+    /// `result` must be valid for `src.len() * num_pes` writes of `T` until the collective completes; it is only handed
+    /// to the provider, never read here.
+    fn allgather_raw<T: 'static>(&self, src: &[T], result: *mut T, blocking: bool) {
         // let res = unsafe {&mut *(result as *mut [T] as *mut [OFI])};
         // let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
@@ -4597,7 +4643,7 @@ impl LibfabricAlloc {
                 src.as_ptr().cast(),
                 src.len(),
                 std::ptr::null_mut(),
-                result.as_mut_ptr().cast(),
+                result.cast(),
                 std::ptr::null_mut(),
                 mcast_group.coll_addr,
                 rust_type_to_fi_type::<T>().expect("Unsupported type for allgather operation"),
