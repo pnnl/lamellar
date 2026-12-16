@@ -4520,7 +4520,12 @@ impl LibfabricAlloc {
         offset: usize,
         op: &AtomicOp<T>,
         // fi_inject_atomic (below) generates no CQ entry, but the put counter still counts it, so a blocking
-        // atomic waits on that counter -- see post_put_inject's doc comment.
+        // atomic waits on that counter -- see post_put_inject's doc comment. LF-ATOMOP1: the counter invariant
+        // (every op counted in `put_cnt` bumps the write counter exactly once, on success) holds for an injected
+        // atomic on both providers we run: rxm (libfabric 2.7 `rxm_handle_atomic_resp`) bumps the tx counter on the
+        // target's response for every atomic, injected or not; cxi counts a non-fetch AMO on the write counter
+        // (`event_ct_ack`) on its IDC and DMA paths alike. The operand is copied at post (that is FI_INJECT's
+        // contract), so `op` may be a stack temporary of the caller.
         blocking: bool,
     ) {
         #[cfg(feature = "enable-on-node-shmem")]
@@ -4708,6 +4713,16 @@ impl LibfabricAlloc {
     /// paths, skips `fi_inject_atomic` (no context, no completion) and always issues via
     /// `fi_atomicmsg` with `FI_COMPLETION`. Atomics operate on a single element, so exactly one
     /// `Ticket` is produced (already-done for the same-node-shmem fast path).
+    ///
+    /// LF-ATOMOP1: no `FI_INJECT` here, unlike the small ticketed puts. The operand need not be copied at post: it
+    /// is in the `AtomicOp`'s box, which the future keeps until the ticket is done (see the comment at the top of
+    /// atomic.rs). And `FI_INJECT | FI_COMPLETION` would break the ticket on rxm: libfabric 2.7's
+    /// `rxm_handle_atomic_resp` writes no CQ entry for an atomic posted with `FI_INJECT`, even with `FI_COMPLETION`
+    /// set (its RMA path does write one), so the ticket would never complete and `block`/`poll`/`Drop` would wait
+    /// forever, although the write counter still counts the op. cxi does report it, but copies the operand into an
+    /// internal buffer for `FI_INJECT` on its DMA path, and already copies it into the command on its IDC path, so
+    /// it gains nothing there either. Counters: the op is counted in `put_cnt` and bumps the write counter once on
+    /// completion on both providers, so `wait_all`/`quiesce` cover it as well.
     pub(crate) fn atomic_op_ticketed<T: 'static>(
         &self,
         pe: usize,

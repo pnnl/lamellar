@@ -24,6 +24,21 @@ use std::{
 
 use tracing::trace;
 
+// LF-ATOMOP1: what each posted pointer points into, and why it is still valid when the provider reads or writes it.
+// The ticketed (future) paths below post without FI_INJECT, so the provider may use these buffers at any time until
+// the op's completion is read from the CQ:
+// - the operand of every op (non-fetch, fetch, and the `Read` placeholder): `op.src()`, inside the `Pin<Box<T>>` of the
+//   future's `AtomicOp` (see the comment on `AtomicOp`);
+// - a fetch's `result`, and a compare-exchange's `current`, `new` and `result`: boxes owned by the future;
+// - the `fi_ioc`/`fi_rma_ioc`/`fi_msg_atomic` descriptors: stack temporaries of the `*_ticketed` call, which the
+//   provider reads only during the post (rxm and cxi copy the operand out of them, or into a command, before
+//   returning).
+// `block()` moves the future into the `block_in_place` closure after posting, and these futures are `Unpin`, so an
+// awaiting owner can move one between polls. A move copies only the box pointers; the buffers stay where they were
+// posted. They are freed with the future, which is after completion: `block`/`poll` return only once every ticket is
+// done, and `Drop` waits for the tickets first (`wait_in_flight`, LF-COLLDROP1).
+// The blocking and unmanaged paths (`*_inner`) post from stack temporaries, which is sound because a non-fetch op uses
+// `fi_inject_atomic` (copied at post) and a blocking fetch or compare-exchange waits for completion before returning.
 fn poll_all(tickets: &[Arc<Ticket>], cx: &mut Context<'_>) -> Poll<()> {
     for t in tickets {
         if !t.is_done() && !t.register_waker(cx.waker()) {
