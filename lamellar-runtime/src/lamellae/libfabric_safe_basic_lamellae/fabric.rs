@@ -465,17 +465,28 @@ impl CommGroup {
         while cur_cnt < expected_cnt || prev_expected_cnt < expected_cnt || cur_cnt != old_cnt {
             prev_expected_cnt = expected_cnt;
             old_cnt = cur_cnt;
-            let _ = self.progress();
+            // AUDIT-SBWAIT1: this loop dropped every error but a timeout and waited again with no timeout, holding the
+            // PE-wide lock, so one failed operation hung the PE: a failed op never counts as a success, so the counter
+            // never reaches `pending`. Now a CQ error entry (from `progress`), an operation counted as failed on this
+            // counter, and any `fi_cntr_wait` error except a timeout end the wait with that error, which the callers
+            // already report (`try_wait` panics with it). The error count is read before every wait because
+            // `fi_cntr_wait` only notices errors that arrive while it waits. All of it runs only while ops are
+            // outstanding; a wait that finds everything complete does not enter the loop.
+            self.progress()?;
+            if cntr.readerr() != 0 {
+                return Err(libfabric::error::Error {
+                    c_err: libc::EIO.unsigned_abs(), // FI_EIO is the errno value
+                    kind: libfabric::error::ErrorKind::IoError,
+                });
+            }
             let wait_result = cntr.wait(prev_expected_cnt as u64, -1);
 
-            if let Err(err) = wait_result
-                && let libfabric::error::ErrorKind::TimedOut = err.kind
-                && let Err(err) = self.progress()
-            {
-                match err.kind {
-                    libfabric::error::ErrorKind::TryAgain => {}
-                    _ => return Err(err),
+            match wait_result {
+                Ok(()) => {}
+                Err(err) if matches!(err.kind, libfabric::error::ErrorKind::TimedOut) => {
+                    self.progress()?;
                 }
+                Err(err) => return Err(err),
             }
 
             cur_cnt = cntr.read();
