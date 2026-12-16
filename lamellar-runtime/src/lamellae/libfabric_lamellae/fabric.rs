@@ -3065,42 +3065,6 @@ fn build_same_node_segments(
 }
 
 impl LibfabricAlloc {
-    /// # Safety
-    /// `value` must be valid for reads and writes of `size_of::<OFI>()` bytes.
-    unsafe fn negate_atomic_value<OFI>(value: *mut OFI) {
-        let num_bytes = std::mem::size_of::<OFI>();
-        let mut bytes = vec![0u8; num_bytes];
-        // SAFETY: `value` is readable for `size_of::<OFI>()` bytes (fn contract) and `bytes` is a fresh local Vec of exactly `num_bytes`.
-        unsafe { std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes) };
-        for byte in bytes.iter_mut() {
-            *byte = !*byte;
-        }
-
-        let mut carry: u16 = 1;
-        #[cfg(target_endian = "little")]
-        for byte in bytes.iter_mut() {
-            let sum = *byte as u16 + carry;
-            *byte = sum as u8;
-            carry = sum >> 8;
-            if carry == 0 {
-                break;
-            }
-        }
-        #[cfg(target_endian = "big")]
-        for byte in bytes.iter_mut().rev() {
-            let sum = *byte as u16 + carry;
-            *byte = sum as u8;
-            carry = sum >> 8;
-            if carry == 0 {
-                break;
-            }
-        }
-
-        // let mut result = std::mem::MaybeUninit::<OFI>::uninit();
-        // SAFETY: `value` is writable for `size_of::<OFI>()` bytes (fn contract) and `bytes` holds exactly `num_bytes` initialized bytes.
-        unsafe { std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes) };
-    }
-
     fn new(
         ofi: Arc<OptOfi>,
         mem: LibfabricMem,
@@ -4090,7 +4054,7 @@ impl LibfabricAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut AtomicOp<T>,
+        op: &AtomicOp<T>,
         // fi_inject_atomic (below) generates no CQ entry, but the put counter still counts it, so a blocking
         // atomic waits on that counter -- see post_put_inject's doc comment.
         blocking: bool,
@@ -4113,9 +4077,9 @@ impl LibfabricAlloc {
         let remote_key = remote_alloc_info.key();
 
         match op {
-            AtomicOp::Sub(src) => unsafe {
-                Self::negate_atomic_value(src.as_mut().get_unchecked_mut())
-            },
+            AtomicOp::Sub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             AtomicOp::FetchMin(_)
             | AtomicOp::FetchMax(_)
             | AtomicOp::FetchSum(_)
@@ -4155,7 +4119,7 @@ impl LibfabricAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut AtomicOp<T>,
+        op: &AtomicOp<T>,
         result: &mut [T],
         blocking: bool,
     ) {
@@ -4180,9 +4144,9 @@ impl LibfabricAlloc {
         let cg = &self.ofi.comm_group;
         let data_type = rust_type_to_fi_type::<T>().expect("Unsupported type for atomic operation");
         match op {
-            AtomicOp::FetchSub(src) => unsafe {
-                Self::negate_atomic_value(src.as_mut().get_unchecked_mut())
-            },
+            AtomicOp::FetchSub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             AtomicOp::Min(_)
             | AtomicOp::Max(_)
             | AtomicOp::Sum(_)
@@ -4284,7 +4248,7 @@ impl LibfabricAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut AtomicOp<T>,
+        op: &AtomicOp<T>,
     ) -> Arc<Ticket> {
         #[cfg(feature = "enable-on-node-shmem")]
         {
@@ -4304,9 +4268,9 @@ impl LibfabricAlloc {
         let remote_key = remote_alloc_info.key();
 
         match op {
-            AtomicOp::Sub(src) => unsafe {
-                Self::negate_atomic_value(src.as_mut().get_unchecked_mut())
-            },
+            AtomicOp::Sub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             AtomicOp::FetchMin(_)
             | AtomicOp::FetchMax(_)
             | AtomicOp::FetchSum(_)
@@ -4368,7 +4332,7 @@ impl LibfabricAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut AtomicOp<T>,
+        op: &AtomicOp<T>,
         result: &mut [T],
     ) -> Arc<Ticket> {
         #[cfg(feature = "enable-on-node-shmem")]
@@ -4392,9 +4356,9 @@ impl LibfabricAlloc {
         let cg = &self.ofi.comm_group;
         let data_type = rust_type_to_fi_type::<T>().expect("Unsupported type for atomic operation");
         match op {
-            AtomicOp::FetchSub(src) => unsafe {
-                Self::negate_atomic_value(src.as_mut().get_unchecked_mut())
-            },
+            AtomicOp::FetchSub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             AtomicOp::Min(_)
             | AtomicOp::Max(_)
             | AtomicOp::Sum(_)

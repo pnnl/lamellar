@@ -5798,3 +5798,127 @@ impl<T: Remote> Drop for SharedMemoryRegion<T> {
         trace!(target: "drop", "drop SharedMemoryRegion");
     }
 }
+
+/// AUDIT-ATOMSUB1 regression test (multi-PE).
+///
+/// The network backends negated a `Sub` operand in place each time they issued the op, and `atomic_op_all` issues the
+/// same op to every PE, so the sign alternated: PE 0 was subtracted from, PE 1 added to, PE 2 subtracted from, and so
+/// on (on the backends with an on-node CPU path the pattern also depends on which PEs share a node). The public API
+/// only sends `Write` through `atomic_op_all` (`put_all`), so this calls it directly: every PE subtracts its own
+/// `pe + 1` from its own slot on all PEs, with the managed and the unmanaged form, then checks every slot. The public
+/// single-PE paths (`atomic_sub`, `atomic_fetch_sub`, also for `f64` when the backend has float atomics, which the old
+/// byte-wise negation got wrong) are checked as well.
+///
+/// It needs a world of 2 or more PEs (3 or more show the alternation), so it is ignored in `cargo test`; run the lib
+/// test binary under the launcher, for example
+/// `prterun --np 4 --map-by ppr:2:node <lib test binary> memregion::shared::audit_atomsub1 --ignored --nocapture`
+/// with `LAMELLAR_BACKEND` set to the backend under test. On one PE it passes trivially.
+#[cfg(test)]
+mod audit_atomsub1 {
+    use super::SharedMemoryRegion;
+    use crate::lamellae::comm::CommInfo;
+    use crate::lamellae::comm::atomic::{AtomicOp, AtomicOpType};
+    use crate::{ActiveMessaging, LamellarWorldBuilder, RemoteMemoryRegion};
+
+    #[test]
+    #[ignore = "multi-PE: run the lib test binary under a launcher with 2 or more PEs (see the module doc)"]
+    fn sub_reaches_every_pe_negated_once() {
+        let world = LamellarWorldBuilder::new().build();
+        let (my_pe, num_pes) = (world.my_pe(), world.num_pes());
+        const BASE: i64 = 1_000_000;
+        // slots [0, n): managed sub-all; [n, 2n): unmanaged sub-all; [2n, 3n): atomic_sub to each PE;
+        // [3n, 4n): atomic_fetch_sub to each PE. Slot k*n + q belongs to PE q, which subtracts q + 1 from it.
+        let mr: SharedMemoryRegion<i64> = world.alloc_shared_mem_region(4 * num_pes).block();
+        // SAFETY: no RDMA targets the region yet (the barrier below orders these writes before any remote op).
+        unsafe { mr.as_mut_slice().iter_mut().for_each(|x| *x = BASE) };
+        let fmr = world
+            .team_rt
+            .lamellae
+            .comm()
+            .atomic_op_avail::<f64>(AtomicOpType::Sum)
+            .then(|| {
+                let fmr: SharedMemoryRegion<f64> = world.alloc_shared_mem_region(num_pes).block();
+                // SAFETY: as above.
+                unsafe { fmr.as_mut_slice().iter_mut().for_each(|x| *x = 100.0) };
+                fmr
+            });
+        world.barrier();
+        let v = my_pe as i64 + 1;
+        let off = mr.sub_region_offset;
+        mr.mr
+            .atomic_op_all(off + my_pe, AtomicOp::Sub(Box::pin(v)))
+            .block();
+        mr.mr
+            .atomic_op_all_unmanaged(off + num_pes + my_pe, AtomicOp::Sub(Box::pin(v)));
+        let mut fetch_errors = Vec::new();
+        for pe in 0..num_pes {
+            // SAFETY: the index is inside the region on every PE, and the region is only accessed atomically until
+            // the barrier below.
+            unsafe {
+                mr.atomic_sub(pe, 2 * num_pes + my_pe, v).block();
+                let old = mr.atomic_fetch_sub(pe, 3 * num_pes + my_pe, v).block();
+                if old != BASE {
+                    fetch_errors.push(format!(
+                        "atomic_fetch_sub on PE {pe} returned {old}, expected {BASE}"
+                    ));
+                }
+                if let Some(fmr) = &fmr {
+                    fmr.atomic_sub(pe, my_pe, 2.5).block();
+                }
+            }
+        }
+        world.wait_all();
+        world.barrier();
+        let mut errors = fetch_errors;
+        // SAFETY: every op on the region completed (wait_all + barrier on every PE) and no PE writes it again.
+        let got = unsafe { mr.as_slice() };
+        for (k, what) in [
+            "atomic_op_all(Sub)",
+            "atomic_op_all_unmanaged(Sub)",
+            "atomic_sub",
+            "atomic_fetch_sub",
+        ]
+        .iter()
+        .enumerate()
+        {
+            for q in 0..num_pes {
+                let want = BASE - (q as i64 + 1);
+                let have = got[k * num_pes + q];
+                if have != want {
+                    errors.push(format!(
+                        "PE {my_pe}: {what} from PE {q}: {have}, expected {want}"
+                    ));
+                }
+            }
+        }
+        if let Some(fmr) = &fmr {
+            // SAFETY: as above.
+            let fgot = unsafe { fmr.as_slice() };
+            for (q, &have) in fgot.iter().enumerate() {
+                if have != 97.5 {
+                    errors.push(format!(
+                        "PE {my_pe}: f64 atomic_sub from PE {q}: {have}, expected 97.5"
+                    ));
+                }
+            }
+        }
+        println!(
+            "AUDIT-ATOMSUB1 PE {my_pe}/{num_pes}: {} mismatch(es){}",
+            errors.len(),
+            if fmr.is_some() {
+                ", f64 checked"
+            } else {
+                ", no f64 atomics"
+            }
+        );
+        for e in &errors {
+            println!("AUDIT-ATOMSUB1 MISMATCH {e}");
+        }
+        world.barrier();
+        assert!(
+            errors.is_empty(),
+            "{} mismatch(es) on PE {my_pe}",
+            errors.len()
+        );
+    }
+}

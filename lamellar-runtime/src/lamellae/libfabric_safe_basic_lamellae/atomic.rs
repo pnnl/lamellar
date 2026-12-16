@@ -50,7 +50,7 @@ impl<T: Send + 'static> LibfabricSafeBasicAtomicFuture<T> {
                 &self.alloc,
                 *pe,
                 self.offset,
-                &mut self.op,
+                &self.op,
                 false,
             )
             .unwrap();
@@ -128,7 +128,7 @@ impl<T: Remote> LibfabricSafeBasicAtomicFetchFuture<T> {
             &self.alloc,
             self.remote_pe,
             self.offset,
-            &mut self.op,
+            &self.op,
             std::slice::from_mut(self.result.as_mut()),
             false,
         )
@@ -292,19 +292,14 @@ impl CommAllocAtomic for LibfabricSafeBasicAlloc {
     fn atomic_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) {
-        LibfabricSafeBasicAlloc::atomic_op_inner(self, pe, offset, &mut op, true).unwrap();
+        LibfabricSafeBasicAlloc::atomic_op_inner(self, pe, offset, &op, true).unwrap();
     }
-    fn atomic_op_unmanaged<T: Remote + 'static>(
-        &self,
-        mut op: AtomicOp<T>,
-        pe: usize,
-        offset: usize,
-    ) {
-        LibfabricSafeBasicAlloc::atomic_op_inner(self, pe, offset, &mut op, false).unwrap();
+    fn atomic_op_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
+        LibfabricSafeBasicAlloc::atomic_op_inner(self, pe, offset, &op, false).unwrap();
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -325,9 +320,9 @@ impl CommAllocAtomic for LibfabricSafeBasicAlloc {
         }
         .into()
     }
-    fn atomic_op_all_unmanaged<T: Remote + 'static>(&self, mut op: AtomicOp<T>, offset: usize) {
+    fn atomic_op_all_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, offset: usize) {
         for pe in self.all_pes() {
-            LibfabricSafeBasicAlloc::atomic_op_inner(self, pe, offset, &mut op, false).unwrap();
+            LibfabricSafeBasicAlloc::atomic_op_inner(self, pe, offset, &op, false).unwrap();
         }
     }
     fn atomic_fetch_op<T: Remote>(
@@ -354,7 +349,7 @@ impl CommAllocAtomic for LibfabricSafeBasicAlloc {
     fn atomic_fetch_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) -> T {
@@ -364,7 +359,7 @@ impl CommAllocAtomic for LibfabricSafeBasicAlloc {
             self,
             pe,
             offset,
-            &mut op,
+            &op,
             mut_result_slice,
             true,
         )
@@ -446,7 +441,7 @@ impl CommAllocAtomic for OneSidedLibfabricSafeBasicAlloc {
     fn atomic_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) {
@@ -455,21 +450,16 @@ impl CommAllocAtomic for OneSidedLibfabricSafeBasicAlloc {
             "atomic op called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricSafeBasicAlloc::atomic_op_inner(&self.alloc, pe, offset, &mut op, true).unwrap();
+        LibfabricSafeBasicAlloc::atomic_op_inner(&self.alloc, pe, offset, &op, true).unwrap();
     }
 
-    fn atomic_op_unmanaged<T: Remote + 'static>(
-        &self,
-        mut op: AtomicOp<T>,
-        pe: usize,
-        offset: usize,
-    ) {
+    fn atomic_op_unmanaged<T: Remote + 'static>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
         assert_eq!(
             pe, self.remote_pe,
             "atomic op called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
-        LibfabricSafeBasicAlloc::atomic_op_inner(&self.alloc, pe, offset, &mut op, false).unwrap();
+        LibfabricSafeBasicAlloc::atomic_op_inner(&self.alloc, pe, offset, &op, false).unwrap();
     }
     fn atomic_op_all<T: Remote>(
         &self,
@@ -512,7 +502,7 @@ impl CommAllocAtomic for OneSidedLibfabricSafeBasicAlloc {
     fn atomic_fetch_op_blocking<T: Remote>(
         &self,
         _scheduler: &Arc<Scheduler>,
-        mut op: AtomicOp<T>,
+        op: AtomicOp<T>,
         pe: usize,
         offset: usize,
     ) -> T {
@@ -527,7 +517,7 @@ impl CommAllocAtomic for OneSidedLibfabricSafeBasicAlloc {
             &self.alloc,
             pe,
             offset,
-            &mut op,
+            &op,
             mut_result_slice,
             true,
         )

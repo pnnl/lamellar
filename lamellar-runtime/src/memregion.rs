@@ -1419,6 +1419,8 @@ impl<T: Remote> MemoryRegion<T> {
         op: AtomicOp<E>,
     ) -> AtomicOpHandle<E> {
         trace!("atomic_op memregion {:?} index: {:?}", self.alloc, index);
+        // AUDIT-ATOMSUB1: Sub/FetchSub become a sum of the negated operand here, once per op, never in the backends
+        let op = op.sub_as_sum();
         self.alloc
             .inner_alloc
             .atomic_op(&self.scheduler, self.counters.clone(), op, pe, index)
@@ -1428,6 +1430,7 @@ impl<T: Remote> MemoryRegion<T> {
             "atomic_op blocking memregion {:?} index: {:?}",
             self.alloc, index
         );
+        let op = op.sub_as_sum(); // AUDIT-ATOMSUB1, see `atomic_op`
         self.alloc
             .inner_alloc
             .atomic_op_blocking(&self.scheduler, op, pe, index)
@@ -1437,6 +1440,7 @@ impl<T: Remote> MemoryRegion<T> {
             "atomic_op unmanaged memregion {:?} index: {:?}",
             self.alloc, index
         );
+        let op = op.sub_as_sum(); // AUDIT-ATOMSUB1, see `atomic_op`
         self.alloc.inner_alloc.atomic_op_unmanaged(op, pe, index)
     }
 
@@ -1449,6 +1453,8 @@ impl<T: Remote> MemoryRegion<T> {
             "atomic_op_all memregion {:?} index: {:?}",
             self.alloc, offset
         );
+        // AUDIT-ATOMSUB1: negated once here; the backends issue this one op to every PE
+        let op = op.sub_as_sum();
         self.alloc
             .inner_alloc
             .atomic_op_all(&self.scheduler, self.counters.clone(), op, offset)
@@ -1458,6 +1464,7 @@ impl<T: Remote> MemoryRegion<T> {
             "atomic_op_all unmanaged memregion {:?} index: {:?}",
             self.alloc, offset
         );
+        let op = op.sub_as_sum(); // AUDIT-ATOMSUB1, see `atomic_op_all`
         self.alloc.inner_alloc.atomic_op_all_unmanaged(op, offset)
     }
 
@@ -1471,6 +1478,7 @@ impl<T: Remote> MemoryRegion<T> {
             "atomic_fetch_op memregion {:?} index: {:?}",
             self.alloc, index
         );
+        let op = op.sub_as_sum(); // AUDIT-ATOMSUB1, see `atomic_op`
         self.alloc.inner_alloc.atomic_fetch_op(
             &self.scheduler,
             self.counters.clone(),
@@ -1490,6 +1498,7 @@ impl<T: Remote> MemoryRegion<T> {
             "atomic_fetch_op memregion {:?} index: {:?}",
             self.alloc, index
         );
+        let op = op.sub_as_sum(); // AUDIT-ATOMSUB1, see `atomic_op`
         self.alloc
             .inner_alloc
             .atomic_fetch_op_blocking(&self.scheduler, op, pe, index)

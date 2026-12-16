@@ -2238,46 +2238,6 @@ fn build_same_node_segments(
     (bases, segments)
 }
 impl LibfabricSafeBasicAlloc {
-    /// # Safety
-    /// `value` must be valid for reads and writes of `size_of::<OFI>()` bytes.
-    unsafe fn negate_atomic_value<OFI>(value: *mut OFI) {
-        let num_bytes = std::mem::size_of::<OFI>();
-        let mut bytes = vec![0u8; num_bytes];
-        // SAFETY: `value` is valid for reads of `size_of::<OFI>()` bytes (fn contract) and `bytes` is a freshly allocated, distinct buffer of that length.
-        unsafe {
-            std::ptr::copy(value.cast::<u8>(), bytes.as_mut_ptr(), num_bytes);
-        }
-        for byte in bytes.iter_mut() {
-            *byte = !*byte;
-        }
-
-        let mut carry: u16 = 1;
-        #[cfg(target_endian = "little")]
-        for byte in bytes.iter_mut() {
-            let sum = *byte as u16 + carry;
-            *byte = sum as u8;
-            carry = sum >> 8;
-            if carry == 0 {
-                break;
-            }
-        }
-        #[cfg(target_endian = "big")]
-        for byte in bytes.iter_mut().rev() {
-            let sum = *byte as u16 + carry;
-            *byte = sum as u8;
-            carry = sum >> 8;
-            if carry == 0 {
-                break;
-            }
-        }
-
-        // let mut result = std::mem::MaybeUninit::<OFI>::uninit();
-        // SAFETY: `value` is valid for writes of `size_of::<OFI>()` bytes (fn contract) and `bytes` holds that many initialized bytes in a distinct local buffer.
-        unsafe {
-            std::ptr::copy(bytes.as_ptr(), value.cast::<u8>(), num_bytes);
-        }
-    }
-
     pub(crate) fn new(
         ofi: Arc<Ofi>,
         mem: LibfabricSafeBasicMem,
@@ -2975,7 +2935,7 @@ impl LibfabricSafeBasicAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut LamellarAtomicOp<T>,
+        op: &LamellarAtomicOp<T>,
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
         #[cfg(feature = "enable-on-node-shmem")]
@@ -3020,7 +2980,7 @@ impl LibfabricSafeBasicAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut LamellarAtomicOp<T>,
+        op: &LamellarAtomicOp<T>,
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
@@ -3033,10 +2993,9 @@ impl LibfabricSafeBasicAlloc {
         let remote_key = remote_alloc_info.key();
 
         match op {
-            LamellarAtomicOp::Sub(src) => {
-                // SAFETY: `src` is the op's own pinned operand, valid for reads and writes of one `T` (the same size as `OFI`); it is negated in place and never moved out of the pin.
-                unsafe { Self::negate_atomic_value(src.as_mut().get_unchecked_mut()) }
-            }
+            LamellarAtomicOp::Sub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             LamellarAtomicOp::FetchMin(_)
             | LamellarAtomicOp::FetchMax(_)
             | LamellarAtomicOp::FetchSum(_)
@@ -3075,7 +3034,7 @@ impl LibfabricSafeBasicAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut LamellarAtomicOp<T>,
+        op: &LamellarAtomicOp<T>,
         result: &mut [T],
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
@@ -3129,7 +3088,7 @@ impl LibfabricSafeBasicAlloc {
         &self,
         pe: usize,
         offset: usize,
-        op: &mut LamellarAtomicOp<T>,
+        op: &LamellarAtomicOp<T>,
         result: &mut [T],
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
@@ -3148,10 +3107,9 @@ impl LibfabricSafeBasicAlloc {
         let cg = &self.ofi.comm_group;
 
         match op {
-            LamellarAtomicOp::FetchSub(src) => {
-                // SAFETY: `src` is the op's own pinned operand, valid for reads and writes of one `T` (the same size as `OFI`); it is negated in place and never moved out of the pin.
-                unsafe { Self::negate_atomic_value(src.as_mut().get_unchecked_mut()) }
-            }
+            LamellarAtomicOp::FetchSub(_) => unreachable!(
+                "AUDIT-ATOMSUB1: Sub/FetchSub reach the backend as Sum/FetchSum (AtomicOp::sub_as_sum)"
+            ),
             LamellarAtomicOp::Min(_)
             | LamellarAtomicOp::Max(_)
             | LamellarAtomicOp::Sum(_)
