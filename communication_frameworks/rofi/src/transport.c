@@ -1963,7 +1963,11 @@ static int rofi_transport_dissemination_barrier(rofi_transport_t *rofi, uint64_t
     rofi_mutex_lock(&rofi->lock);
     ret = rofi_transport_progress(rofi);
     rofi_mutex_unlock(&rofi->lock);
-    if (ret) { // ROFI-R2: this progress result was discarded (clang deadcode.DeadStores); the wait loop below returns it
+    /* ROFI-R2: this progress result was discarded (clang deadcode.DeadStores); the wait loop below returns it.
+     * ROFI-R17: only a negative result (the CQ could not be read) fails the barrier. A positive one is the errno of some
+     * other operation's error entry, which progress has printed and which that operation's counter wait reports; it
+     * used to end the barrier early on this PE only, so the PE ran ahead of its partners. */
+    if (ret < 0) {
         return ret;
     }
     /* ROFI-L6: partners are computed in 64-bit integers; `(int)(me + i * pow(3, round))` overflowed int (undefined
@@ -2005,7 +2009,7 @@ static int rofi_transport_dissemination_barrier(rofi_transport_t *rofi, uint64_t
             while (barrier_buf[recv_pe] < expected) {
                 rofi_mutex_lock(&rofi->lock);
                 ret = rofi_transport_progress(rofi);
-                if (ret) {
+                if (ret < 0) { // ROFI-R17: as above, an unrelated operation's error entry (ret > 0) does not fail the barrier
                     rofi_mutex_unlock(&rofi->lock); // ROFI-R2: this error return used to leave rofi->lock held
                     return ret;
                 }

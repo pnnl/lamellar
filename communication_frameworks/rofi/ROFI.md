@@ -97,6 +97,7 @@ are those of the analysed tree, before the fixes.
 | R14 | real | 1 PE | rt.c `rt_get` | singleton `rt_get` repoints the global `kvs_value` at a table entry; the next `rt_put` overwrites that entry | manual |
 | R15 | real | all | transport.c `rofi_transport_init` | `rt_put`/`rt_exchange` results ignored during the address exchange | manual |
 | R16 | real | all | transport.c `rofi_transport_fini`, `close_coll_groups` | NULL fids closed after a partial init; wrong fields cleared on close failure; real error code not reported | manual |
+| R17 | real | all | transport.c `rofi_transport_dissemination_barrier`; core.c `rofi_barrier_internal` | the barrier fails when its progress call reads another operation's CQ error entry (a positive errno), so that PE leaves the barrier before its partners; `rofi_barrier_internal` drops the result, so nothing reports it | manual (review of the Rust port, which had the same code) |
 | L1 | likely | all | mr.c `mr_get` and its callers | descriptor returned after the lock is dropped; a concurrent `rofi_release` frees it (use after free) | manual |
 | L2 | likely | all | core.c put/get/atomics, address translation; mr.c `mr_get_from_remote` | no end-of-region check; PE id not checked before indexing `el->iov`; no-op `el == NULL;` | cppcheck `constStatement`; rest manual |
 | L3 | likely | FI_COLLECTIVE path | transport.c `sub_exchange_mr_info`, `get_user_coll_group` | `pes == NULL` dereferenced; `pes[i]` not range-checked; "this PE is in the set" check was dead code | clang 13 `core.NullDereference`, cppcheck `nullPointerRedundantCheck`, clang `DeadStores` |
@@ -188,6 +189,7 @@ still to run".
 | R14 | rt.c: singleton `rt_get` decodes straight from the table entry. | Single-process test: before, a value read back after a later `rt_put` was wrong (0x2222); after, it is correct (0x1111). | None known. |
 | R15 | transport.c: `rt_put`/`rt_exchange` results are checked and returned. | Slurm. | None known. |
 | R16 | transport.c: `ROFI_TRANSPORT_CLOSE` (NULL-safe, clears the right field); `info` set to NULL after freeing; `close_coll_groups` reports the real error code. | Exercised by the R8 test (fini after a failed init). | None known. |
+| R17 | transport.c: the dissemination barrier fails only on a negative progress result (the CQ could not be read). A positive result is an unrelated operation's error entry: progress has printed it, and that operation's counter wait reports it (R3). core.c: `rofi_barrier_internal` returns the barrier result. api.c: `rofi_barrier` prints a failure. Its signature stays `void`, because the Rust bindings are generated from `rofi.h` and lamellar must keep building against a published `rofisys`. | Slurm (barrier-heavy runs, before and after). | A real failure (CQ unreadable, failed token put) is only printed on this path, and the PE still leaves the barrier early. The Rust port returns it to lamellar, which panics. Returning it from C needs a `rofi.h` signature change, which is the maintainer's decision. |
 | L1 | mr.h/mr.c: new `rofi_mr_info` and `mr_lookup`/`mr_lookup_from_remote`, which copy start, size, descriptor, key and the peer's iov under the read lock. core.c: put, get, atomics, address translation and local descriptors use them. | Slurm (release while RMA is in flight). | The copied key can be stale if a region is released during an op. That gives a remote access error, not a use-after-free. |
 | L2 | core.c: new `rofi_check_window` (start and end inside the region) for put, get and the atomics. mr.c: the lookups and `mr_get_from_remote` check `pe < nodes`; the no-op statement is now `el = NULL`. | Slurm (out-of-window put). | Out-of-window ops now fail locally with -1. |
 | L3 | transport.c: new `rofi_transport_check_pes` (range check); NULL `pes` becomes the explicit all-PEs set; the exchange fails if this PE is not in the set; `get_user_coll_group` checks `pes`. | Tool re-run. | None known. |
@@ -556,6 +558,8 @@ where the old behaviour was a hang, an abort or silent corruption:
 - Put, get, the atomics and the other entry points return -1 when ROFI is not active (during or after `rofi_finit`, or
   after a failed init), where they used to abort with SIGABRT. The Rust put/get wrappers return an `RdmaError`.
 - `rofi_flush` now returns a real value (0 or a negative error). The Rust side ignores it.
+- `rofi_barrier` no longer ends early on another operation's CQ error, and prints a real failure (R17). It still
+  returns nothing.
 - An out-of-window or out-of-range-PE put/get/atomic returns -1 locally, where it used to go out to the NIC. The Rust
   wrappers return an `RdmaError`, or panic through `expect` for the atomics.
 - `rofi_init` with an unusable provider returns an error where it used to segfault.

@@ -195,7 +195,7 @@ int rofi_finit_internal(void);
 unsigned int rofi_get_size_internal(void);
 unsigned int rofi_get_id_internal(void);
 int rofi_flush_internal(void);
-void rofi_barrier_internal(void);
+int rofi_barrier_internal(void); // ROFI-R17: returns the barrier's result
 int rofi_put_internal(void *, void *, size_t, unsigned int, unsigned long);
 int rofi_get_internal(void *, void *, size_t, unsigned int, unsigned long);
 int rofi_send_internal(unsigned int, void *, size_t, unsigned long);

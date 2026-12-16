@@ -370,7 +370,12 @@ int rofi_recv(void *buf, size_t size, unsigned long flags) {
 void rofi_barrier(void) {
     ROFI_REQUIRE_ACTIVE(); // ROFI-R10
     DEBUG_MSG("Process %u/%u entering barrier...", rofi.desc.nid, rofi.desc.nodes);
-    rofi_barrier_internal();
+    /* ROFI-R17: a failed barrier was silent. rofi_barrier keeps its void signature (the Rust bindings are generated from
+     * rofi.h, and a published rofisys build must keep working with lamellar), so the failure is printed here. */
+    int ret = rofi_barrier_internal();
+    if (ret != 0) {
+        ERR_MSG("barrier failed: %d; this PE may have left it before its partners", ret);
+    }
     DEBUG_MSG("Process %u/%u leaving barrier...", rofi.desc.nid, rofi.desc.nodes);
 }
 
