@@ -150,7 +150,7 @@ ofi_poll_del(struct fid_poll *pollset, struct fid *event_fid, uint64_t flags)
 	 FI_COLLECTIVE | FI_NAMED_RX_CTX | FI_HMEM)
 
 #define OFI_SECONDARY_TX_CAPS \
-	(FI_TRIGGER | FI_FENCE | FI_RMA_PMEM)
+	(FI_TRIGGER | FI_FENCE | FI_RMA_PMEM | FI_WR)
 
 #define OFI_PRIMARY_RX_CAPS \
 	(FI_MSG | FI_RMA | FI_TAGGED | FI_ATOMIC | \
@@ -159,9 +159,9 @@ ofi_poll_del(struct fid_poll *pollset, struct fid *event_fid, uint64_t flags)
 
 #define OFI_SECONDARY_RX_CAPS \
 	(FI_MULTI_RECV | FI_TRIGGER | FI_RMA_PMEM | FI_SOURCE | \
-	 FI_RMA_EVENT | FI_SOURCE_ERR)
+	 FI_RMA_EVENT | FI_SOURCE_ERR | FI_WR)
 
-#define OFI_DOMAIN_PRIMARY_CAPS (FI_AV_USER_ID | FI_PEER)
+#define OFI_DOMAIN_PRIMARY_CAPS (FI_AV_USER_ID | FI_PEER | FI_XPU)
 #define OFI_DOMAIN_SECONDARY_CAPS \
 	(FI_SHARED_AV | FI_REMOTE_COMM | FI_LOCAL_COMM)
 
@@ -289,6 +289,10 @@ enum {
 	OFI_CLFLUSHOPT_BIT	= (1 << 23),
 	OFI_CLFLUSH_REG		= 3,
 	OFI_CLFLUSH_BIT		= (1 << 19),
+	/* _REG indexes the cpuid result as EAX/EBX/ECX/EDX, so 2 is ECX:
+	 * SSE4.1 is leaf-1 ECX[19], unrelated to CLFLUSH's leaf-1 EDX[19]. */
+	OFI_SSE4_1_REG		= 2,
+	OFI_SSE4_1_BIT		= (1 << 19),
 };
 
 int ofi_cpu_supports(unsigned func, unsigned reg, unsigned bit);

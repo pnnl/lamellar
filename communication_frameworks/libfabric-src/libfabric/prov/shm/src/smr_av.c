@@ -53,19 +53,29 @@ void smr_map_to_endpoint(struct smr_ep *ep, int64_t id)
 	/* enable xpmem locally if the peer also has it enabled */
 	if (smr_get_vma_cap(peer_smr->self_vma_caps, FI_SHM_P2P_XPMEM) &&
 	    smr_get_vma_cap(ep->region->self_vma_caps, FI_SHM_P2P_XPMEM)) {
-		ret = ofi_xpmem_enable(&peer_smr->xpmem_self,
-				       &local_peers[id].xpmem);
-		if (ret) {
-			local_peers[id].xpmem.avail = false;
-			smr_set_vma_cap(&ep->region->self_vma_caps,
-					FI_SHM_P2P_XPMEM, false);
-			return;
+		if (!local_peers[id].xpmem.avail) {
+			ret = ofi_xpmem_enable(&peer_smr->xpmem_self,
+					       &local_peers[id].xpmem);
+			if (ret) {
+				local_peers[id].xpmem.avail = false;
+				smr_set_vma_cap(&ep->region->self_vma_caps,
+						FI_SHM_P2P_XPMEM, false);
+				smr_set_vma_cap(&ep->region->peer_vma_caps,
+						FI_SHM_P2P_XPMEM, false);
+				return;
+			}
+			local_peers[id].xpmem.avail = true;
+			local_peers[id].xpmem.addr_max =
+						peer_smr->xpmem_self.address_max;
 		}
-		local_peers[id].xpmem.avail = true;
-		local_peers[id].xpmem.addr_max =
-					peer_smr->xpmem_self.address_max;
+		if (ep->region != peer_smr)
+			smr_set_vma_cap(&ep->region->peer_vma_caps,
+					FI_SHM_P2P_XPMEM, true);
 	} else {
 		local_peers[id].xpmem.avail = false;
+		if (ep->region != peer_smr)
+			smr_set_vma_cap(&ep->region->peer_vma_caps,
+					FI_SHM_P2P_XPMEM, false);
 	}
 
 	smr_set_ipc_valid(ep, id);
@@ -87,7 +97,7 @@ int smr_map_to_region(struct smr_map *map, int64_t id)
 	struct smr_ep *smr_ep;
 	struct smr_av *av = container_of(map, struct smr_av, smr_map);
 	size_t size;
-	int fd, ret = 0;
+	int fd = -1, ret = 0;
 	struct stat sts;
 	struct dlist_entry *entry;
 	const char *name = smr_no_prefix(peer_buf->name);
@@ -99,7 +109,7 @@ int smr_map_to_region(struct smr_map *map, int64_t id)
 		peer_buf->region = container_of(entry, struct smr_ep_name,
 						entry)->region;
 		pthread_mutex_unlock(&ep_list_lock);
-		return FI_SUCCESS;
+		goto map_eps;
 	}
 	pthread_mutex_unlock(&ep_list_lock);
 
@@ -143,6 +153,16 @@ int smr_map_to_region(struct smr_map *map, int64_t id)
 		goto out;
 	}
 
+	if (peer->version != SMR_VERSION || peer->max_peers != smr_max_peers) {
+		FI_WARN(&smr_prov, FI_LOG_AV,
+			"peer %s region version %d max peers %d, expected %d %d\n",
+			name, peer->version, peer->max_peers, SMR_VERSION,
+			smr_max_peers);
+		munmap(peer, sizeof(*peer));
+		ret = -FI_EINVAL;
+		goto out;
+	}
+
 	size = peer->total_size;
 	munmap(peer, sizeof(*peer));
 
@@ -167,6 +187,7 @@ int smr_map_to_region(struct smr_map *map, int64_t id)
 		}
 	}
 
+map_eps:
 	dlist_foreach_container(&av->util_av.ep_list, struct util_ep, util_ep,
 				av_entry) {
 		smr_ep = container_of(util_ep, struct smr_ep, util_ep);
@@ -174,7 +195,8 @@ int smr_map_to_region(struct smr_map *map, int64_t id)
 	}
 
 out:
-	close(fd);
+	if (fd >= 0)
+		close(fd);
 	return ret;
 }
 
@@ -192,11 +214,16 @@ static void smr_unmap_from_endpoint(struct smr_ep *ep, int64_t id)
 	peer_peers = smr_peer_data(peer_smr);
 	peer_id = smr_peer_data(ep->region)[id].id;
 
-	peer_peers[peer_id].id = -1;
-	peer_peers[peer_id].name_sent = 0;
+	if (peer_id >= 0) {
+		peer_peers[peer_id].id = -1;
+		peer_peers[peer_id].name_sent = 0;
+	}
 
 	local_peers = smr_peer_data(ep->region);
-	ofi_xpmem_release(&local_peers[peer_id].xpmem);
+	if (local_peers[id].xpmem.avail) {
+		ofi_xpmem_release(&local_peers[id].xpmem);
+		local_peers[id].xpmem.avail = false;
+	}
 }
 
 void smr_unmap_region(struct smr_map *map, int64_t peer_id, bool local)
@@ -261,18 +288,18 @@ void smr_map_add(struct smr_map *map, const char *name, int64_t *id)
 		return;
 	}
 
-	while (map->peers[map->cur_id].id_assigned && tries < SMR_MAX_PEERS) {
-		if (++map->cur_id == SMR_MAX_PEERS)
+	while (map->peers[map->cur_id].id_assigned && tries < smr_max_peers) {
+		if (++map->cur_id == smr_max_peers)
 			map->cur_id = 0;
 		tries++;
 	}
 
-	assert(map->cur_id < SMR_MAX_PEERS && tries < SMR_MAX_PEERS);
+	assert(map->cur_id < smr_max_peers && tries < smr_max_peers);
 	*id = map->cur_id;
-	if (++map->cur_id == SMR_MAX_PEERS)
+	if (++map->cur_id == smr_max_peers)
 		map->cur_id = 0;
 	node->data = (void *) (intptr_t) *id;
-	strncpy(map->peers[*id].name, shm_name, SMR_NAME_MAX);
+	strncpy(map->peers[*id].name, shm_name, SMR_NAME_MAX - 1);
 	map->peers[*id].name[SMR_NAME_MAX - 1] = '\0';
 	map->peers[*id].region = NULL;
 	map->num_peers++;
@@ -287,7 +314,7 @@ static void smr_map_del(struct smr_map *map, int64_t id)
 	assert(ofi_genlock_held(&container_of(map, struct smr_av,
 					      smr_map)->util_av.lock));
 
-	assert(id >= 0 && id < SMR_MAX_PEERS);
+	assert(id >= 0 && id < smr_max_peers);
 	pthread_mutex_lock(&ep_list_lock);
 	dlist_foreach_container(&ep_name_list, struct smr_ep_name, name,
 				entry) {
@@ -308,7 +335,7 @@ static void smr_map_del(struct smr_map *map, int64_t id)
 
 struct smr_region *smr_map_get(struct smr_map *map, int64_t id)
 {
-	if (id < 0 || id >= SMR_MAX_PEERS)
+	if (id < 0 || id >= smr_max_peers)
 		return NULL;
 
 	return map->peers[id].region;
@@ -328,6 +355,10 @@ static int smr_map_init(struct smr_map *map, int peer_count, uint16_t flags)
 {
 	int i;
 
+	map->peers = calloc(peer_count, sizeof(*map->peers));
+	if (!map->peers)
+		return -FI_ENOMEM;
+
 	for (i = 0; i < peer_count; i++) {
 		memset(&map->peers[i].name, 0, SMR_NAME_MAX);
 		map->peers[i].id_assigned = 0;
@@ -345,12 +376,14 @@ static void smr_map_cleanup(struct smr_av *av)
 	int64_t i;
 
 	ofi_genlock_lock(&av->util_av.lock);
-	for (i = 0; i < SMR_MAX_PEERS; i++) {
+	for (i = 0; i < smr_max_peers; i++) {
 		if (av->smr_map.peers[i].id_assigned)
 			smr_map_del(&av->smr_map, i);
 	}
 	ofi_rbmap_cleanup(&av->smr_map.rbmap);
 	ofi_genlock_unlock(&av->util_av.lock);
+	free(av->smr_map.peers);
+	av->smr_map.peers = NULL;
 }
 
 static int smr_av_close(struct fid *fid)
@@ -401,7 +434,8 @@ static int smr_av_insert(struct fid_av *av_fid, const void *addr, size_t count,
 		FI_INFO(&smr_prov, FI_LOG_AV, "%s\n", (const char *) addr);
 
 		util_addr = FI_ADDR_NOTAVAIL;
-		if (smr_av->used < SMR_MAX_PEERS) {
+		shm_id = -1;
+		if (smr_av->used < smr_max_peers) {
 			smr_map_add(&smr_av->smr_map, addr, &shm_id);
 			ret = ofi_av_insert_addr(util_av, &shm_id, &util_addr);
 		} else {
@@ -422,7 +456,7 @@ static int smr_av_insert(struct fid_av *av_fid, const void *addr, size_t count,
 			continue;
 		}
 
-		assert(shm_id >= 0 && shm_id < SMR_MAX_PEERS);
+		assert(shm_id >= 0 && shm_id < smr_max_peers);
 		if (flags & FI_AV_USER_ID) {
 			assert(fi_addr);
 			smr_av->smr_map.peers[shm_id].fiaddr = fi_addr[i];
@@ -441,8 +475,7 @@ static int smr_av_insert(struct fid_av *av_fid, const void *addr, size_t count,
 					       av_entry);
         		smr_ep = container_of(util_ep, struct smr_ep, util_ep);
 			smr_ep->region->max_sar_buf_per_peer =
-				MIN(SMR_BUF_BATCH_MAX,
-				    SMR_MAX_PEERS / smr_av->smr_map.num_peers);
+				smr_sar_bufs_per_peer(smr_av->smr_map.num_peers);
 			smr_ep->srx->owner_ops->foreach_unspec_addr(
 						smr_ep->srx, &smr_get_addr);
 		}
@@ -482,13 +515,8 @@ static int smr_av_remove(struct fid_av *av_fid, fi_addr_t *fi_addr,
 			util_ep = container_of(av_entry, struct util_ep,
 					       av_entry);
 			smr_ep = container_of(util_ep, struct smr_ep, util_ep);
-			if (smr_av->smr_map.num_peers > 0)
-				smr_ep->region->max_sar_buf_per_peer =
-						SMR_MAX_PEERS /
-						smr_av->smr_map.num_peers;
-			else
-				smr_ep->region->max_sar_buf_per_peer =
-							SMR_BUF_BATCH_MAX;
+			smr_ep->region->max_sar_buf_per_peer =
+				smr_sar_bufs_per_peer(smr_av->smr_map.num_peers);
 		}
 		smr_av->used--;
 	}
@@ -578,7 +606,7 @@ int smr_av_open(struct fid_domain *domain, struct fi_av_attr *attr,
 	util_attr.addrlen = sizeof(int64_t);
 	util_attr.context_len = 0;
 	util_attr.flags = 0;
-	if (attr->count > SMR_MAX_PEERS) {
+	if (attr->count > smr_max_peers) {
 		FI_INFO(&smr_prov, FI_LOG_AV,
 			"count %d exceeds max peers\n", (int) attr->count);
 		ret = -FI_ENOSYS;
@@ -595,7 +623,7 @@ int smr_av_open(struct fid_domain *domain, struct fi_av_attr *attr,
 	(*av)->fid.ops = &smr_av_fi_ops;
 	(*av)->ops = &smr_av_ops;
 
-	ret = smr_map_init(&smr_av->smr_map, SMR_MAX_PEERS,
+	ret = smr_map_init(&smr_av->smr_map, smr_max_peers,
 			   util_domain->info_domain_caps & FI_HMEM ?
 			   SMR_FLAG_HMEM_ENABLED : 0);
 	if (ret)

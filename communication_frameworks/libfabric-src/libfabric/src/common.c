@@ -39,6 +39,7 @@
 #include "config.h"
 
 #include <complex.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -309,8 +310,8 @@ static bool ofi_parse_env_int(const char *name, int *out)
 		return false;
 
 	char *ep;
-	long val = strtol(e, &ep, 10);
-	if (ep == e)
+	long long val = strtoll(e, &ep, 10);
+	if (ep == e || *ep != '\0' || val < 0 || val > INT_MAX)
 		return false;
 
 	*out = (int) val;
@@ -325,10 +326,13 @@ void ofi_get_local_rank_info(int *local_rank_count, int *local_rank)
 	} launchers[] = {
 		{ "MPI_LOCALNRANKS", "MPI_LOCALRANKID" },
 		{ "OMPI_COMM_WORLD_LOCAL_SIZE", "OMPI_COMM_WORLD_LOCAL_RANK" },
+		{ "MV2_COMM_WORLD_LOCAL_SIZE", "MV2_COMM_WORLD_LOCAL_RANK" },
+		{ "PALS_LOCAL_SIZE", "PALS_LOCAL_RANKID" },
+		{ "PMI_LOCAL_SIZE", "PMI_LOCAL_RANK" },
 		{ "PSC_MPI_PPN", "PSC_MPI_NODE_RANK" },
 		{ "LOCAL_WORLD_SIZE", "LOCAL_RANK" },
-		{ "SLURM_NTASKS_PER_NODE", "SLURM_LOCALID" },
 		{ "CCL_LOCAL_SIZE", "CCL_LOCAL_RANK" },
+		{ "SLURM_NTASKS_PER_NODE", "SLURM_LOCALID" },
 	};
 
 	if (local_rank_count)

@@ -195,19 +195,6 @@ static void rxm_finish_recv(struct rxm_rx_buf *rx_buf, size_t done_len)
 		goto release;
 	}
 
-	/* Lamellar: collective SAR/rendezvous receives require their callback
-	 * even when the peer did not request an application CQ completion. */
-	if (rx_buf->ep->util_coll_peer_xfer_ops &&
-	    (rx_buf->pkt.hdr.tag & RXM_PEER_XFER_TAG_FLAG)) {
-		struct fi_cq_tagged_entry cqe = {
-			.tag = rx_buf->pkt.hdr.tag,
-			.op_context = rx_buf->peer_entry->context,
-		};
-		rx_buf->ep->util_coll_peer_xfer_ops->
-			complete(rx_buf->ep->util_coll_ep, &cqe, 0);
-		goto release;
-	}
-
 	if (rx_buf->peer_entry->flags & FI_COMPLETION ||
 	    rx_buf->ep->rxm_info->mode & OFI_BUFFERED_RECV) {
 		rxm_cq_write_recv_comp(rx_buf, rx_buf->peer_entry->context,
@@ -236,8 +223,20 @@ rxm_cq_write_tx_comp(struct rxm_ep *rxm_ep, uint64_t comp_flags,
 static void rxm_finish_rma(struct rxm_ep *rxm_ep, struct rxm_tx_buf *rma_buf,
 			  uint64_t comp_flags)
 {
+	size_t len __attribute__((unused));
+
 	assert(((comp_flags & FI_WRITE) && !(comp_flags & FI_READ)) ||
 	       ((comp_flags & FI_READ) && !(comp_flags & FI_WRITE)));
+
+	/* The data must be in the user buffer before the completion or the
+	 * counter tells the app it is there. */
+	if ((comp_flags & FI_READ) && rma_buf->rma.iov_count) {
+		len = ofi_copy_to_iov(rma_buf->rma.iov,
+				      rma_buf->rma.iov_count, 0,
+				      rma_buf->pkt.data,
+				      rma_buf->pkt.hdr.size);
+		assert(len == rma_buf->pkt.hdr.size);
+	}
 
 	rxm_cq_write_tx_comp(rxm_ep, comp_flags, rma_buf->app_context,
 			     rma_buf->flags);
@@ -262,23 +261,6 @@ void rxm_finish_eager_send(struct rxm_ep *rxm_ep, struct rxm_tx_buf *tx_buf)
 	rxm_cq_write_tx_comp(rxm_ep, ofi_tx_cq_flags(tx_buf->pkt.hdr.op),
 			     tx_buf->app_context, tx_buf->flags);
 	ofi_ep_peer_tx_cntr_inc(&rxm_ep->util_ep, ofi_op_msg);
-}
-
-/* Lamellar: complete collective sends through the peer callback for all
- * protocols, not only the eager path. Keep them out of application CQ/counters. */
-static bool rxm_complete_coll_send(struct rxm_ep *rxm_ep, uint64_t tag,
-				   void *app_context)
-{
-	if (rxm_ep->util_coll_ep && (tag & RXM_PEER_XFER_TAG_FLAG)) {
-		struct fi_cq_tagged_entry cqe = {
-			.tag = tag,
-			.op_context = app_context,
-		};
-		rxm_ep->util_coll_peer_xfer_ops->
-			complete(rxm_ep->util_coll_ep, &cqe, 0);
-		return true;
-	}
-	return false;
 }
 
 static bool rxm_complete_sar(struct rxm_ep *rxm_ep,
@@ -311,17 +293,13 @@ static void rxm_handle_sar_comp(struct rxm_ep *rxm_ep,
 				struct rxm_tx_buf *tx_buf)
 {
 	void *app_context;
-	uint64_t comp_flags, tx_flags, tag;
+	uint64_t comp_flags, tx_flags;
 
 	app_context = tx_buf->app_context;
 	comp_flags = ofi_tx_cq_flags(tx_buf->pkt.hdr.op);
 	tx_flags = tx_buf->flags;
-	tag = tx_buf->pkt.hdr.tag;
 
 	if (!rxm_complete_sar(rxm_ep, tx_buf))
-		return;
-
-	if (rxm_complete_coll_send(rxm_ep, tag, app_context))
 		return;
 
 	rxm_cq_write_tx_comp(rxm_ep, comp_flags, app_context, tx_flags);
@@ -341,7 +319,7 @@ static void rxm_rndv_rx_finish(struct rxm_rx_buf *rx_buf)
 	}
 
 	if (!rx_buf->ep->rdm_mr_local)
-		rxm_msg_mr_closev(rx_buf->mr, rx_buf->peer_entry->count);
+		rxm_msg_mr_closev(rx_buf->owned_mr, rx_buf->peer_entry->count);
 
 	rxm_finish_recv(rx_buf, rx_buf->peer_entry->msg_size);
 }
@@ -349,27 +327,21 @@ static void rxm_rndv_rx_finish(struct rxm_rx_buf *rx_buf)
 static void rxm_rndv_tx_finish(struct rxm_ep *rxm_ep,
 			       struct rxm_tx_buf *tx_buf)
 {
-	bool coll;
-
 	assert(ofi_tx_cq_flags(tx_buf->pkt.hdr.op) & FI_SEND);
 
 	RXM_UPDATE_STATE(FI_LOG_CQ, tx_buf, RXM_RNDV_FINISH);
 	if (!rxm_ep->rdm_mr_local)
 		rxm_msg_mr_closev(tx_buf->rma.mr, tx_buf->rma.count);
 
-	coll = rxm_complete_coll_send(rxm_ep, tx_buf->pkt.hdr.tag,
-				      tx_buf->app_context);
-	if (!coll)
-		rxm_cq_write_tx_comp(rxm_ep, ofi_tx_cq_flags(tx_buf->pkt.hdr.op),
-				     tx_buf->app_context, tx_buf->flags);
+	rxm_cq_write_tx_comp(rxm_ep, ofi_tx_cq_flags(tx_buf->pkt.hdr.op),
+			     tx_buf->app_context, tx_buf->flags);
 
 	if (rxm_ep->rndv_ops == &rxm_rndv_ops_write &&
 	    tx_buf->write_rndv.done_buf) {
 		ofi_buf_free(tx_buf->write_rndv.done_buf);
 		tx_buf->write_rndv.done_buf = NULL;
 	}
-	if (!coll)
-		ofi_ep_peer_tx_cntr_inc(&rxm_ep->util_ep, ofi_op_msg);
+	ofi_ep_peer_tx_cntr_inc(&rxm_ep->util_ep, ofi_op_msg);
 	rxm_free_tx_buf(rxm_ep, tx_buf);
 }
 
@@ -569,6 +541,22 @@ static bool rxm_sar_drain_pkt_list(struct rxm_proto_info *proto_info,
 	return false;
 }
 
+/* Hold from reading a sender's fi_addr until its message is matched or
+ * queued, so that an AV insert cannot resolve the sender in between.
+ */
+static struct ofi_genlock *rxm_resolve_lock(struct rxm_ep *ep)
+{
+	return &container_of(ep->util_ep.av, struct rxm_av,
+			     util_av)->resolve_lock;
+}
+
+static fi_addr_t rxm_rx_buf_src_addr(struct rxm_rx_buf *rx_buf)
+{
+	assert(ofi_genlock_held(rxm_resolve_lock(rx_buf->ep)));
+	return rx_buf->ep->rxm_info->caps & (FI_SOURCE | FI_DIRECTED_RECV) ?
+	       rx_buf->conn->peer->fi_addr : FI_ADDR_UNSPEC;
+}
+
 /* Acquire the SRX entry for a deferred reassembly, once FIRST has arrived.
  * *matched reports whether a posted receive was found or the entry had to be
  * queued as unexpected.
@@ -577,10 +565,13 @@ static struct fi_peer_rx_entry *
 rxm_sar_acquire_entry(struct rxm_rx_buf *rx_buf, bool *matched)
 {
 	struct fid_peer_srx *srx = rx_buf->ep->srx;
+	struct ofi_genlock *resolve_lock = rxm_resolve_lock(rx_buf->ep);
 	struct fi_peer_rx_entry *rx_entry = NULL;
 	struct fi_peer_match_attr match = {0};
 	int ret;
 
+	ofi_genlock_lock(resolve_lock);
+	match.addr = rxm_rx_buf_src_addr(rx_buf);
 	switch (rx_buf->pkt.hdr.op) {
 	case ofi_op_msg:
 		match.msg_size = rx_buf->pkt.hdr.size;
@@ -592,6 +583,7 @@ rxm_sar_acquire_entry(struct rxm_rx_buf *rx_buf, bool *matched)
 		ret = srx->owner_ops->get_tag(srx, &match, &rx_entry);
 		break;
 	default:
+		ofi_genlock_unlock(resolve_lock);
 		FI_WARN(&rxm_prov, FI_LOG_CQ, "Unknown op!\n");
 		assert(0);
 		*matched = false;
@@ -616,6 +608,7 @@ rxm_sar_acquire_entry(struct rxm_rx_buf *rx_buf, bool *matched)
 		rx_entry->peer_context = NULL;
 		*matched = true;
 	}
+	ofi_genlock_unlock(resolve_lock);
 	return rx_entry;
 }
 
@@ -844,10 +837,11 @@ static ssize_t rxm_handle_rndv(struct rxm_rx_buf *rx_buf)
 		total_recv_len = MIN(rx_buf->peer_entry->msg_size,
 				     rx_buf->pkt.hdr.size);
 		ret = rxm_msg_mr_regv(rx_buf->ep, rx_buf->peer_entry->iov,
+				      rx_buf->peer_entry->desc,
 				      rx_buf->peer_entry->count,
 				      total_recv_len,
 				      rx_buf->ep->rndv_ops->rx_mr_access,
-				      rx_buf->mr);
+				      rx_buf->owned_mr, rx_buf->mr);
 		if (ret)
 			return ret;
 
@@ -944,12 +938,12 @@ static inline void rxm_entry_prep_for_queue(struct fi_peer_rx_entry *rx_entry,
 	}
 	if (rx_buf->pkt.ctrl_hdr.type == rxm_ctrl_seg)
 		rxm_init_sar_proto(rx_buf);
-	rxm_replace_rx_buf(rx_buf);
 }
 
 static ssize_t rxm_handle_recv_comp(struct rxm_rx_buf *rx_buf)
 {
 	struct fid_peer_srx *srx = rx_buf->ep->srx;
+	struct ofi_genlock *resolve_lock;
 	struct fi_peer_rx_entry *rx_entry;
 	struct fi_peer_match_attr match = {0};
 	int ret;
@@ -960,9 +954,6 @@ static ssize_t rxm_handle_recv_comp(struct rxm_rx_buf *rx_buf)
 					(int) rx_buf->pkt.ctrl_hdr.conn_id);
 		if (!rx_buf->conn)
 			return -FI_EOTHER;
-		match.addr = rx_buf->conn->peer->fi_addr;
-	} else {
-		match.addr = FI_ADDR_UNSPEC;
 	}
 
 	if (rx_buf->ep->rxm_info->mode & OFI_BUFFERED_RECV) {
@@ -970,6 +961,9 @@ static ssize_t rxm_handle_recv_comp(struct rxm_rx_buf *rx_buf)
 		return 0;
 	}
 
+	resolve_lock = rxm_resolve_lock(rx_buf->ep);
+	ofi_genlock_lock(resolve_lock);
+	match.addr = rxm_rx_buf_src_addr(rx_buf);
 	switch(rx_buf->pkt.hdr.op) {
 	case ofi_op_msg:
 		match.msg_size = rx_buf->pkt.hdr.size;
@@ -977,7 +971,8 @@ static ssize_t rxm_handle_recv_comp(struct rxm_rx_buf *rx_buf)
 		ret = srx->owner_ops->get_msg(srx, &match, &rx_entry);
 		if (ret == -FI_ENOENT) {
 			rxm_entry_prep_for_queue(rx_entry, rx_buf);
-			return srx->owner_ops->queue_msg(rx_entry);
+			ret = srx->owner_ops->queue_msg(rx_entry);
+			goto queued;
 		}
 		rx_entry->peer_context = NULL;
 		break;
@@ -988,15 +983,18 @@ static ssize_t rxm_handle_recv_comp(struct rxm_rx_buf *rx_buf)
 		ret = srx->owner_ops->get_tag(srx, &match, &rx_entry);
 		if (ret == -FI_ENOENT) {
 			rxm_entry_prep_for_queue(rx_entry, rx_buf);
-			return srx->owner_ops->queue_tag(rx_entry);
+			ret = srx->owner_ops->queue_tag(rx_entry);
+			goto queued;
 		}
 		rx_entry->peer_context = NULL;
 		break;
 	default:
+		ofi_genlock_unlock(resolve_lock);
 		FI_WARN(&rxm_prov, FI_LOG_CQ, "Unknown op!\n");
 		assert(0);
 		return -FI_EINVAL;
 	}
+	ofi_genlock_unlock(resolve_lock);
 	rx_buf->peer_entry = rx_entry;
 
 	/* Only a FIRST segment gets here, so the new proto starts out empty. */
@@ -1004,6 +1002,12 @@ static ssize_t rxm_handle_recv_comp(struct rxm_rx_buf *rx_buf)
 		rxm_init_sar_proto(rx_buf);
 
 	return rxm_handle_rx_buf(rx_buf);
+
+queued:
+	/* Reposting calls into the msg provider, so keep it out of the lock. */
+	ofi_genlock_unlock(resolve_lock);
+	rxm_replace_rx_buf(rx_buf);
+	return ret;
 }
 
 static int rxm_sar_match_msg_id(struct dlist_entry *item, const void *arg)
@@ -1818,12 +1822,19 @@ void rxm_handle_comp_error(struct rxm_ep *rxm_ep)
 
 	switch (RXM_GET_PROTO_STATE(err_entry.op_context)) {
 	case RXM_TX:
-	case RXM_RNDV_TX:
-	case RXM_RNDV_WRITE_DONE_SENT:
 	case RXM_ATOMIC_RESP_WAIT:
 		tx_buf = err_entry.op_context;
 		err_entry.op_context = tx_buf->app_context;
 		err_entry.flags = ofi_tx_cq_flags(tx_buf->pkt.hdr.op);
+		rxm_free_tx_buf(rxm_ep, tx_buf);
+		break;
+	case RXM_RNDV_TX:
+	case RXM_RNDV_WRITE_DONE_SENT:
+		tx_buf = err_entry.op_context;
+		err_entry.op_context = tx_buf->app_context;
+		err_entry.flags = ofi_tx_cq_flags(tx_buf->pkt.hdr.op);
+		if (!rxm_ep->rdm_mr_local)
+			rxm_msg_mr_closev(tx_buf->rma.mr, tx_buf->rma.count);
 		rxm_free_tx_buf(rxm_ep, tx_buf);
 		break;
 	case RXM_RNDV_READ_DONE_RECVD:

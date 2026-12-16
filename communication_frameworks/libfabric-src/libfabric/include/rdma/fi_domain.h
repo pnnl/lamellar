@@ -128,6 +128,7 @@ struct fid_av {
 
 #define FI_MR_DMABUF		(1ULL << 40)
 #define FI_MR_SINGLE_USE	(1ULL << 41)
+#define FI_MR_RELAXED_ORDERING	(1ULL << 42)
 #define FI_HMEM_HOST_ALLOC	(1ULL << 45)
 #define FI_HMEM_DEVICE_ONLY	(1ULL << 46)
 
@@ -144,6 +145,7 @@ enum fi_hmem_iface {
 	FI_HMEM_ZE,
 	FI_HMEM_NEURON,
 	FI_HMEM_SYNAPSEAI,
+	FI_HMEM_MUSA,
 };
 
 static inline int fi_hmem_ze_device(int driver_index, int device_index)
@@ -183,6 +185,7 @@ struct fi_mr_attr {
 		int		neuron;
 		int		synapseai;
 		int		rocr;
+		int		musa;
 	} device;
 	void			*hmem_data;
 	size_t			page_size;

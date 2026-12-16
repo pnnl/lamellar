@@ -120,6 +120,12 @@ static inline uint64_t ofi_mr_get_prov_mode(uint32_t version,
 	}
 }
 
+/*
+ * Lock order when nesting: mm_state_lock, then mm_list_rwlock, then mm_lock.
+ * A thread that holds mm_state_lock may be waiting for a monitor's thread to
+ * exit, and that thread takes mm_list_rwlock and mm_lock to deliver events.
+ */
+
 /* Single lock used by all memory monitors and MR caches. */
 extern pthread_mutex_t mm_lock;
 
@@ -185,6 +191,18 @@ struct ofi_mem_monitor {
 			    const void *addr, size_t len,
 			    union ofi_mr_hmem_info *hmem_info);
 
+	/* subscribe() calls into a device runtime and must not run under
+	 * mm_lock. Not for monitors with per-MR state in hmem_info (kdreg2).
+	 * Setting this requires supplying subscription_live.
+	 */
+	bool subscribe_unlocked;
+
+	/* Recheck under mm_lock that an unlocked subscribe is still live
+	 * before publishing the cache entry. Required with subscribe_unlocked.
+	 */
+	bool (*subscription_live)(struct ofi_mem_monitor *notifier,
+				  const void *addr, size_t len);
+
 	/* Valid is a memory monitor operation used to query a memory monitor to
 	 * see if the memory monitor's view of the buffer is still valid. If the
 	 * memory monitor's view of the buffer is no longer valid (e.g. the
@@ -201,6 +219,8 @@ void ofi_monitor_cleanup(struct ofi_mem_monitor *monitor);
 void ofi_monitors_init(void);
 void ofi_monitors_cleanup(void);
 int ofi_monitor_import(struct fid *fid);
+int ofi_parse_mr_cache_monitor(const char *name,
+			       struct ofi_mem_monitor **monitor);
 
 int ofi_monitors_add_cache(struct ofi_mem_monitor **monitors,
 			   struct ofi_mr_cache *cache);
@@ -396,7 +416,8 @@ struct ofi_mr_cache_params {
 
 extern struct ofi_mr_cache_params	cache_params;
 
-#define OFI_HMEM_MAX 6
+/* Update when a new iface is appended to enum fi_hmem_iface. */
+#define OFI_HMEM_MAX (FI_HMEM_MUSA + 1)
 
 struct ofi_mr_cache {
 	struct util_domain		*domain;

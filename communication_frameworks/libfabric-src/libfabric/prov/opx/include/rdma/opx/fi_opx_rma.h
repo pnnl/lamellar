@@ -38,18 +38,16 @@
 #include "rdma/opx/fi_opx_rma_ops.h"
 #include "rdma/opx/fi_opx_hfi1_transport.h"
 #include "rdma/opx/fi_opx_hfi1_sdma.h"
+#include "rdma/opx/opx_rma_types.h"
+#if HAVE_HFISVC
+#include "rdma/opx/opx_hfisvc_rma.h"
+#endif
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define OPX_NO_REMOTE_CQ_DATA 0
-
-struct opx_rma_op_iov {
-	uint64_t	       remote_auth_key;
-	size_t		       remote_offset;
-	struct fi_opx_hmem_iov hmem_iov;
-};
 
 __OPX_FORCE_INLINE__
 int fi_opx_check_rma(struct fi_opx_ep *opx_ep)
@@ -207,6 +205,31 @@ void opx_write_internal(struct fi_opx_ep *opx_ep, const struct fi_opx_hmem_iov *
 	uint64_t slid	  = opx_dst_addr.planes[OPX_PRIMARY_PLANE].lid;
 	uint64_t pbc_dlid = OPX_PBC_DLID(opx_dst_addr.planes[OPX_PRIMARY_PLANE].lid, hfi1_type);
 
+#if HAVE_HFISVC
+	/* hfisvc write for off-SHM SYSTEM at/above the floor; a real op (atomic-write) is staged on the target so it
+	 * is capped at OPX_HFISVC_ATOMIC_STAGING_MAX and oversized falls back to two-sided, but a plain write
+	 * (op == FI_NOOP) lands directly in the target MR with no staging and is uncapped; writedata rides PUT_CQ,
+	 * inject bypasses. */
+	if (!is_shm && opx_ep->use_hfisvc && (op == FI_NOOP || iov->len <= OPX_HFISVC_ATOMIC_STAGING_MAX) &&
+	    !(tx_op_flags & FI_INJECT) && iov->iface == FI_HMEM_SYSTEM &&
+	    iov->len >= opx_ep_tx_hfisvc_min(opx_ep, opx_ep->tx, iov->iface)) {
+		assert(work != NULL);
+		const uint64_t cq_data		 = tx_op_flags & FI_REMOTE_CQ_DATA;
+		const uint64_t dput_opcode	 = cq_data ? FI_OPX_HFI_DPUT_OPCODE_PUT_CQ : FI_OPX_HFI_DPUT_OPCODE_PUT;
+		const uint64_t hfisvc_data	 = cq_data ? data : 0ul;
+		struct opx_rma_op_iov hfisvc_iov = {.hmem_iov	     = *iov,
+						    .remote_auth_key = key,
+						    .remote_offset   = addr_offset};
+
+		FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rma_write_path.hfisvc);
+		opx_hfisvc_rma_invoke_send_rts(opx_ep, work, &hfisvc_iov, 1ul, opx_dst_addr, hfisvc_data, cc,
+					       dput_opcode, dt, op, lock_required, reliability, hfi1_type);
+		OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_WRITE_INTERNAL, iov->len, 0);
+		return;
+	}
+	FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rma_write_path.fallback_dput);
+#endif
+
 	if (tx_op_flags & FI_REMOTE_CQ_DATA) {
 		struct fi_opx_rma_request *rma_req = ofi_buf_alloc(opx_tx->rma_request_pool);
 		assert(rma_req != NULL);
@@ -298,7 +321,9 @@ void opx_write_internal(struct fi_opx_ep *opx_ep, const struct fi_opx_hmem_iov *
 		params->target_hfi_unit		= opx_dst_addr.planes[OPX_PRIMARY_PLANE].hfi1_unit;
 		params->tx_index		= opx_dst_addr.tx_index;
 
-		fi_opx_hfi1_dput_sdma_init(opx_ep, params, iov->len, 0, 0, NULL, is_hmem, hfi1_type);
+		/* The RMA-write path never plumbs a source dma-buf MR (sbuf_dmabuf_mr),
+		 * so no exported fd can reach the SDMA meminfo here. */
+		fi_opx_hfi1_dput_sdma_init(opx_ep, params, iov->len, 0, 0, NULL, is_hmem, hfi1_type, false);
 		FI_OPX_DEBUG_COUNTERS_INC_COND(is_hmem && is_shm, opx_ep->debug_counters.hmem.rma_write_intranode);
 		FI_OPX_DEBUG_COUNTERS_INC_COND(is_hmem && !is_shm, opx_ep->debug_counters.hmem.rma_write_hfi);
 	}
@@ -359,6 +384,68 @@ ssize_t opx_rma_get_context(struct fi_opx_ep *opx_ep, const void *user_context, 
 
 	*context = ctx;
 	return FI_SUCCESS;
+}
+
+/* Route a node-local RMA op through the imported shm peer.  OPX is FABRIC_DIRECT,
+ * so the fi_writemsg/fi_readmsg macros resolve to OPX's own ops; drive the shm
+ * peer's vtable directly.  The OPX completion counter (cc) is handed to shm as
+ * the op context and FI_COMPLETION is forced so shm always calls back through
+ * opx_peer_cq_write(), which fires cc->hit_zero() once for the whole transfer. */
+__OPX_FORCE_INLINE__
+ssize_t opx_shm_rma_writemsg(struct fi_opx_ep *opx_ep, const fi_addr_t shm_addr, const struct iovec *msg_iov,
+			     void **desc, const size_t iov_count, const struct fi_rma_iov *rma_iov,
+			     const size_t rma_iov_count, const uint64_t data, struct fi_opx_completion_counter *cc,
+			     const uint64_t flags)
+{
+	/* shm_desc[] is sized to the advertised iov_limit; reject an over-length
+	 * app iov_count rather than overrun it while translating descriptors. */
+	if (OFI_UNLIKELY(iov_count > FI_OPX_IOV_LIMIT)) {
+		return -FI_EINVAL;
+	}
+
+	void *shm_desc[FI_OPX_IOV_LIMIT];
+	if (desc) {
+		opx_get_desc_for_shm((int) iov_count, desc, shm_desc);
+	}
+
+	struct fi_msg_rma msg = {.msg_iov	= msg_iov,
+				 .desc		= desc ? shm_desc : NULL,
+				 .iov_count	= iov_count,
+				 .addr		= shm_addr,
+				 .rma_iov	= rma_iov,
+				 .rma_iov_count = rma_iov_count,
+				 .context	= cc,
+				 .data		= data};
+
+	return opx_ep->shm_ep->rma->writemsg(opx_ep->shm_ep, &msg, flags | FI_COMPLETION);
+}
+
+__OPX_FORCE_INLINE__
+ssize_t opx_shm_rma_readmsg(struct fi_opx_ep *opx_ep, const fi_addr_t shm_addr, const struct iovec *msg_iov,
+			    void **desc, const size_t iov_count, const struct fi_rma_iov *rma_iov,
+			    const size_t rma_iov_count, struct fi_opx_completion_counter *cc, const uint64_t flags)
+{
+	/* shm_desc[] is sized to the advertised iov_limit; reject an over-length
+	 * app iov_count rather than overrun it while translating descriptors. */
+	if (OFI_UNLIKELY(iov_count > FI_OPX_IOV_LIMIT)) {
+		return -FI_EINVAL;
+	}
+
+	void *shm_desc[FI_OPX_IOV_LIMIT];
+	if (desc) {
+		opx_get_desc_for_shm((int) iov_count, desc, shm_desc);
+	}
+
+	struct fi_msg_rma msg = {.msg_iov	= msg_iov,
+				 .desc		= desc ? shm_desc : NULL,
+				 .iov_count	= iov_count,
+				 .addr		= shm_addr,
+				 .rma_iov	= rma_iov,
+				 .rma_iov_count = rma_iov_count,
+				 .context	= cc,
+				 .data		= 0};
+
+	return opx_ep->shm_ep->rma->readmsg(opx_ep->shm_ep, &msg, flags | FI_COMPLETION);
 }
 
 ssize_t fi_opx_inject_write_generic(struct fid_ep *ep, const void *buf, size_t len, fi_addr_t dst_addr,

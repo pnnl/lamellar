@@ -38,13 +38,14 @@ _efa_files = \
 	prov/efa/src/efa_av.c \
 	prov/efa/src/efa_av_array.c \
 	prov/efa/src/efa_ah.c \
-	prov/efa/src/efa_conn.c \
-	prov/efa/src/rdm/efa_rdm_domain.c \
+	prov/efa/src/proto/efa_proto_av.c \
+	prov/efa/src/proto/efa_proto_domain.c \
 	prov/efa/src/efa_domain.c \
+	prov/efa/src/efa_xpu.c \
 	prov/efa/src/efa_domain_util.c \
 	prov/efa/src/efa_fabric.c \
 	prov/efa/src/efa_fabric_util.c \
-	prov/efa/src/rdm/efa_rdm_fabric.c \
+	prov/efa/src/proto/efa_proto_fabric.c \
 	prov/efa/src/efa_mr.c \
 	prov/efa/src/efa_strerror.c \
 	prov/efa/src/efa_user_info.c \
@@ -59,34 +60,48 @@ _efa_files = \
 	prov/efa/src/efa_hw_cntr.c \
 	prov/efa/src/efa_msg.c \
 	prov/efa/src/efa_rma.c \
+	prov/efa/src/efa_wr.c \
 	prov/efa/src/efa_cq.c \
 	prov/efa/src/efa_ep.c \
 	prov/efa/src/efa_data_path_direct.c \
-	prov/efa/src/rdm/efa_rdm_peer.c	\
-	prov/efa/src/rdm/efa_rdm_cq.c \
-	prov/efa/src/rdm/efa_rdm_cntr.c \
-	prov/efa/src/rdm/efa_rdm_ep_utils.c \
-	prov/efa/src/rdm/efa_rdm_ep_fiops.c \
-	prov/efa/src/rdm/efa_rdm_rma.c	\
-	prov/efa/src/rdm/efa_rdm_msg.c	\
-	prov/efa/src/rdm/efa_rdm_pke.c \
-	prov/efa/src/rdm/efa_rdm_pke_utils.c \
-	prov/efa/src/rdm/efa_rdm_pke_rtm.c \
-	prov/efa/src/rdm/efa_rdm_pke_rtr.c \
-	prov/efa/src/rdm/efa_rdm_pke_rtw.c \
-	prov/efa/src/rdm/efa_rdm_pke_rta.c \
-	prov/efa/src/rdm/efa_rdm_pke_req.c \
-	prov/efa/src/rdm/efa_rdm_pke_nonreq.c \
-	prov/efa/src/rdm/efa_rdm_pke_cmd.c \
-	prov/efa/src/rdm/efa_rdm_pke_print.c \
-	prov/efa/src/rdm/efa_rdm_pkt_type.c \
-	prov/efa/src/rdm/efa_rdm_ope.c \
-	prov/efa/src/rdm/efa_rdm_rxe_map.c \
-	prov/efa/src/rdm/efa_rdm_atomic.c \
-	prov/efa/src/rdm/efa_rdm_tracepoint_def.c \
-	prov/efa/src/rdm/efa_rdm_srx.c \
-	prov/efa/src/rdm/efa_rdm_util.c \
-	prov/efa/src/rdm/efa_rdm_mr.c
+	prov/efa/src/proto/efa_proto_peer.c	\
+	prov/efa/src/proto/efa_proto_cq.c \
+	prov/efa/src/proto/efa_proto_cntr.c \
+	prov/efa/src/proto/efa_proto_ep_utils.c \
+	prov/efa/src/proto/efa_proto_ep_fiops.c \
+	prov/efa/src/proto/efa_proto_rma.c	\
+	prov/efa/src/proto/efa_proto_msg.c	\
+	prov/efa/src/proto/efa_proto_pke.c \
+	prov/efa/src/proto/efa_proto_pke_utils.c \
+	prov/efa/src/proto/efa_proto_pke_rtm.c \
+	prov/efa/src/proto/efa_proto_pke_rtr.c \
+	prov/efa/src/proto/efa_proto_pke_rtw.c \
+	prov/efa/src/proto/efa_proto_pke_rta.c \
+	prov/efa/src/proto/efa_proto_pke_req.c \
+	prov/efa/src/proto/efa_proto_pke_nonreq.c \
+	prov/efa/src/proto/efa_proto_pke_cmd.c \
+	prov/efa/src/proto/efa_proto_pke_print.c \
+	prov/efa/src/proto/efa_proto_pkt_type.c \
+	prov/efa/src/proto/efa_proto_ope.c \
+	prov/efa/src/proto/efa_proto_rxe_map.c \
+	prov/efa/src/proto/efa_proto_atomic.c \
+	prov/efa/src/proto/efa_proto_tracepoint_def.c \
+	prov/efa/src/proto/efa_proto_srx.c \
+	prov/efa/src/proto/efa_proto_util.c \
+	prov/efa/src/proto/efa_proto_mr.c \
+	prov/efa/src/proto/efa_proto_proto.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_atomic.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_eager.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_eager_write.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_longread_write.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_longcts_write.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_medium.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_short_rtr.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_longcts.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_longread.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_runtread.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_longcts_rtr.c \
+	prov/efa/src/proto/protocols/efa_proto_proto_zero_copy.c
 
 if ENABLE_EFA_DATA_PATH_OPS_STUB
 _efa_files += prov/efa/test/efa_unit_test_data_path_ops.c
@@ -97,19 +112,21 @@ _efa_headers = \
 	prov/efa/src/efa_av.h \
 	prov/efa/src/efa_av_array.h \
 	prov/efa/src/efa_ah.h \
-	prov/efa/src/efa_conn.h \
+	prov/efa/src/proto/efa_proto_av.h \
 	prov/efa/src/efa_mr.h \
 	prov/efa/src/efa_shm.h \
 	prov/efa/src/efa_hmem.h \
 	prov/efa/src/efa_device.h \
 	prov/efa/src/efa_thread_annotations.h \
 	prov/efa/src/efa_domain.h \
+	prov/efa/src/efa_xpu.h \
 	prov/efa/src/efa_domain_util.h \
 	prov/efa/src/efa_fabric_util.h \
 	prov/efa/src/efa_errno.h \
 	prov/efa/src/efa_user_info.h \
 	prov/efa/src/efa_prov_info.h \
 	prov/efa/src/efa_fork_support.h \
+	prov/efa/src/efa_wr.h \
 	prov/efa/src/efa_cq.h \
 	prov/efa/src/efa_cntr.h \
 	prov/efa/src/efa_hw_cntr.h \
@@ -120,6 +137,9 @@ _efa_headers = \
 	prov/efa/src/efa_prov.h \
 	prov/efa/src/efa_env.h \
 	prov/efa/src/fi_ext_efa.h \
+	prov/efa/src/fi_xpu_device_efa.h \
+	prov/efa/src/efa_abi.h \
+	prov/efa/src/efa_wr.h \
 	prov/efa/src/efa_data_path_ops.h \
 	prov/efa/src/efa_io_defs.h \
 	prov/efa/src/efa_io_regs_defs.h \
@@ -128,35 +148,49 @@ _efa_headers = \
 	prov/efa/src/efa_data_path_direct.h \
 	prov/efa/src/efa_data_path_direct_internal.h \
 	prov/efa/src/efa_mmio.h \
-	prov/efa/src/rdm/efa_rdm_peer.h	\
-	prov/efa/src/rdm/efa_rdm_domain.h \
-	prov/efa/src/rdm/efa_rdm_fabric.h \
-	prov/efa/src/rdm/efa_rdm_cq.h \
-	prov/efa/src/rdm/efa_rdm_cntr.h \
-	prov/efa/src/rdm/efa_rdm_ep.h \
-	prov/efa/src/rdm/efa_rdm_rma.h \
-	prov/efa/src/rdm/efa_rdm_msg.h \
-	prov/efa/src/rdm/efa_rdm_pke.h \
-	prov/efa/src/rdm/efa_rdm_pke_utils.h \
-	prov/efa/src/rdm/efa_rdm_pke_req.h \
-	prov/efa/src/rdm/efa_rdm_pke_rtm.h \
-	prov/efa/src/rdm/efa_rdm_pke_rtr.h \
-	prov/efa/src/rdm/efa_rdm_pke_rtw.h \
-	prov/efa/src/rdm/efa_rdm_pke_rta.h \
-	prov/efa/src/rdm/efa_rdm_pke_nonreq.h \
-	prov/efa/src/rdm/efa_rdm_pke_cmd.h \
-	prov/efa/src/rdm/efa_rdm_pke_print.h \
-	prov/efa/src/rdm/efa_rdm_pkt_type.h \
-	prov/efa/src/rdm/efa_rdm_atomic.h \
-	prov/efa/src/rdm/efa_rdm_ope.h \
-	prov/efa/src/rdm/efa_rdm_rxe_map.h \
-	prov/efa/src/rdm/efa_rdm_protocol.h \
-	prov/efa/src/rdm/efa_rdm_tracepoint_def.h \
-	prov/efa/src/rdm/efa_rdm_hmem_tracepoint_def.h \
-	prov/efa/src/rdm/efa_rdm_tracepoint.h \
-	prov/efa/src/rdm/efa_rdm_srx.h \
-	prov/efa/src/rdm/efa_rdm_util.h \
-	prov/efa/src/rdm/efa_rdm_mr.h
+	prov/efa/src/proto/efa_proto_peer.h	\
+	prov/efa/src/proto/efa_proto_domain.h \
+	prov/efa/src/proto/efa_proto_fabric.h \
+	prov/efa/src/proto/efa_proto_cq.h \
+	prov/efa/src/proto/efa_proto_cntr.h \
+	prov/efa/src/proto/efa_proto_ep.h \
+	prov/efa/src/proto/efa_proto_rma.h \
+	prov/efa/src/proto/efa_proto_msg.h \
+	prov/efa/src/proto/efa_proto_pke.h \
+	prov/efa/src/proto/efa_proto_pke_utils.h \
+	prov/efa/src/proto/efa_proto_pke_req.h \
+	prov/efa/src/proto/efa_proto_pke_rtm.h \
+	prov/efa/src/proto/efa_proto_pke_rtr.h \
+	prov/efa/src/proto/efa_proto_pke_rtw.h \
+	prov/efa/src/proto/efa_proto_pke_rta.h \
+	prov/efa/src/proto/efa_proto_pke_nonreq.h \
+	prov/efa/src/proto/efa_proto_pke_cmd.h \
+	prov/efa/src/proto/efa_proto_pke_print.h \
+	prov/efa/src/proto/efa_proto_pkt_type.h \
+	prov/efa/src/proto/efa_proto_atomic.h \
+	prov/efa/src/proto/efa_proto_ope.h \
+	prov/efa/src/proto/efa_proto_rxe_map.h \
+	prov/efa/src/proto/efa_proto_protocol.h \
+	prov/efa/src/proto/efa_proto_tracepoint_def.h \
+	prov/efa/src/proto/efa_proto_hmem_tracepoint_def.h \
+	prov/efa/src/proto/efa_proto_tracepoint.h \
+	prov/efa/src/proto/efa_proto_srx.h \
+	prov/efa/src/proto/efa_proto_util.h \
+	prov/efa/src/proto/efa_proto_mr.h \
+	prov/efa/src/proto/efa_proto_proto.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_atomic.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_eager.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_eager_write.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_longread_write.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_longcts_write.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_medium.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_short_rtr.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_longcts.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_longread.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_runtread.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_longcts_rtr.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_zero_copy.h \
+	prov/efa/src/proto/protocols/efa_proto_proto_write.h
 
 if HAVE_LTTNG
 efa_LDFLAGS += -llttng-ust
@@ -171,10 +205,11 @@ nodist_prov_efa_test_efa_unit_test_SOURCES = \
 	prov/efa/test/efa_unit_test_mocks.c \
 	prov/efa/test/efa_unit_test_common.c \
 	prov/efa/test/efa_unit_test_domain.c \
-	prov/efa/test/efa_unit_test_rdm_domain.c \
+	prov/efa/test/efa_unit_test_proto_domain.c \
 	prov/efa/test/efa_unit_test_fabric.c \
 	prov/efa/test/efa_unit_test_ep.c \
 	prov/efa/test/efa_unit_test_av.c \
+	prov/efa/test/efa_unit_test_proto_av.c \
 	prov/efa/test/efa_unit_test_cq.c \
 	prov/efa/test/efa_unit_test_cntr.c \
 	prov/efa/test/efa_unit_test_device.c \
@@ -187,12 +222,13 @@ nodist_prov_efa_test_efa_unit_test_SOURCES = \
 	prov/efa/test/efa_unit_test_fork_support.c \
 	prov/efa/test/efa_unit_test_runt.c \
 	prov/efa/test/efa_unit_test_mr.c \
-	prov/efa/test/efa_unit_test_rdm_peer.c \
+	prov/efa/test/efa_unit_test_proto_peer.c \
 	prov/efa/test/efa_unit_test_pke.c \
 	prov/efa/test/efa_unit_test_msg.c \
 	prov/efa/test/efa_unit_test_rma.c \
-	prov/efa/test/efa_unit_test_rdm_rma.c \
-	prov/efa/test/efa_unit_test_data_path_direct.c
+	prov/efa/test/efa_unit_test_proto_rma.c \
+	prov/efa/test/efa_unit_test_data_path_direct.c \
+	prov/efa/test/efa_unit_test_proto.c
 
 
 efa_CPPFLAGS += -I$(top_srcdir)/include -I$(top_srcdir)/prov/efa/test $(cmocka_CPPFLAGS)
@@ -204,28 +240,32 @@ prov_efa_test_efa_unit_test_LDFLAGS = -static $(cmocka_rpath) $(efa_LDFLAGS) $(c
 					-Wl,--wrap=ibv_destroy_ah \
 					-Wl,--wrap=ibv_is_fork_initialized \
 					-Wl,--wrap=efadv_query_device \
-					-Wl,--wrap=efa_ah_alloc \
-					-Wl,--wrap=efa_ah_release \
+					-Wl,--wrap=efa_proto_ah_alloc \
+					-Wl,--wrap=efa_proto_ah_release \
 					-Wl,--wrap=ofi_cudaMalloc \
+					-Wl,--wrap=cuda_set_sync_memops \
 					-Wl,--wrap=ofi_cuDeviceGet \
+					-Wl,--wrap=ofi_cuCtxGetCurrent \
 					-Wl,--wrap=ofi_cuCtxCreate_v2 \
 					-Wl,--wrap=ofi_cuCtxDestroy \
 					-Wl,--wrap=ofi_cuMemAlloc \
 					-Wl,--wrap=ofi_cuMemFree \
+					-Wl,--wrap=efa_copy_from_hmem_iov \
 					-Wl,--wrap=ofi_copy_from_hmem_iov \
 					-Wl,--wrap=ofi_copy_to_hmem_iov \
-					-Wl,--wrap=efa_rdm_pke_copy_payload_to_ope \
-					-Wl,--wrap=efa_rdm_pke_read \
-					-Wl,--wrap=efa_rdm_pke_proc_matched_rtm \
-					-Wl,--wrap=efa_rdm_ope_post_send \
+					-Wl,--wrap=efa_proto_pke_copy_payload_to_ope \
+					-Wl,--wrap=efa_proto_pke_read \
 					-Wl,--wrap=efa_device_support_unsolicited_write_recv \
 					-Wl,--wrap=efa_qp_post_recv \
 					-Wl,--wrap=efa_qp_post_send \
 					-Wl,--wrap=efa_qp_post_read \
 					-Wl,--wrap=efa_qp_post_write \
+					-Wl,--wrap=efa_ibv_cq_is_empty_unlocked \
 					-Wl,--wrap=efa_ibv_cq_start_poll \
 					-Wl,--wrap=efa_ibv_cq_next_poll \
+					-Wl,--wrap=efa_ibv_cq_next_poll_unsafe \
 					-Wl,--wrap=efa_ibv_cq_end_poll \
+					-Wl,--wrap=efa_ibv_cq_end_poll_unsafe \
 					-Wl,--wrap=efa_ibv_cq_wc_read_opcode \
 					-Wl,--wrap=efa_ibv_cq_wc_read_qp_num \
 					-Wl,--wrap=efa_ibv_cq_wc_read_vendor_err \
@@ -289,34 +329,70 @@ nodist_prov_efa_test_gtest_efa_gtest_SOURCES = \
 	prov/efa/test/gtest/efa_gtest_common_mocks.cc \
 	prov/efa/test/gtest/efa_gtest_common_resource.cc \
 	prov/efa/test/gtest/efa_gtest_common_helpers.c \
-	prov/efa/test/gtest/efa_gtest_rdm_pke_utils.c \
-	prov/efa/test/gtest/efa_gtest_conn.cc \
+	prov/efa/test/gtest/efa_gtest_proto_pke_utils.c \
+	prov/efa/test/gtest/efa_gtest_proto_av_utils.c \
+	prov/efa/test/gtest/efa_gtest_proto_av.cc \
 	prov/efa/test/gtest/efa_gtest_ah_utils.c \
 	prov/efa/test/gtest/efa_gtest_ah.cc \
+	prov/efa/test/gtest/efa_gtest_av.cc \
 	prov/efa/test/gtest/efa_gtest_av_array.cc \
 	prov/efa/test/gtest/efa_gtest_av_array_utils.c \
-	prov/efa/test/gtest/efa_gtest_rdm_pke_rtm.cc \
-	prov/efa/test/gtest/efa_gtest_rdm_mr.cc \
-	prov/efa/test/gtest/efa_gtest_rdm_pke.cc \
-	prov/efa/test/gtest/efa_gtest_rdm_ope_helpers.c \
-	prov/efa/test/gtest/efa_gtest_rdm_ope.cc \
+	prov/efa/test/gtest/efa_gtest_reverse_av.cc \
+	prov/efa/test/gtest/efa_gtest_reverse_av_utils.c \
+	prov/efa/test/gtest/efa_gtest_proto_pke_rtm.cc \
+	prov/efa/test/gtest/efa_gtest_proto_mr_utils.c \
+	prov/efa/test/gtest/efa_gtest_proto_mr.cc \
+	prov/efa/test/gtest/efa_gtest_proto_pke.cc \
+	prov/efa/test/gtest/efa_gtest_proto_ope_helpers.c \
+	prov/efa/test/gtest/efa_gtest_proto_ope.cc \
+	prov/efa/test/gtest/efa_gtest_proto_ope_ctrl_utils.c \
+	prov/efa/test/gtest/efa_gtest_proto_ope_ctrl.cc \
+	prov/efa/test/gtest/efa_gtest_proto_mr_abort_utils.c \
+	prov/efa/test/gtest/efa_gtest_proto_mr_abort.cc \
+	prov/efa/test/gtest/efa_gtest_proto_proto_utils.c \
+	prov/efa/test/gtest/efa_gtest_proto_proto.cc \
+	prov/efa/test/gtest/efa_gtest_cq_utils.h \
+	prov/efa/test/gtest/efa_gtest_cq_utils.c \
+	prov/efa/test/gtest/efa_gtest_fi_more_helpers.c \
+	prov/efa/test/gtest/efa_gtest_fi_more.cc \
 	prov/efa/test/gtest/efa_gtest_cq.cc \
-	prov/efa/test/gtest/efa_gtest_rdm_cntr.cc \
-	prov/efa/test/gtest/efa_gtest_rdm_peer.cc \
+	prov/efa/test/gtest/efa_gtest_proto_cq_utils.c \
+	prov/efa/test/gtest/efa_gtest_proto_cq.cc \
+	prov/efa/test/gtest/efa_gtest_proto_cntr.cc \
+	prov/efa/test/gtest/efa_gtest_proto_shm_utils.c \
+	prov/efa/test/gtest/efa_gtest_proto_shm.cc \
+	prov/efa/test/gtest/efa_gtest_proto_peer.cc \
+	prov/efa/test/gtest/efa_gtest_proto_srx_utils.c \
+	prov/efa/test/gtest/efa_gtest_proto_srx.cc \
 	prov/efa/test/gtest/efa_gtest_msg.cc \
+	prov/efa/test/gtest/efa_gtest_wr_utils.c \
+	prov/efa/test/gtest/efa_gtest_wr.cc \
 	prov/efa/test/gtest/efa_gtest_rma.cc \
+	prov/efa/test/gtest/efa_gtest_ep.cc \
+	prov/efa/test/gtest/efa_gtest_info_utils.c \
+	prov/efa/test/gtest/efa_gtest_info.cc \
+	prov/efa/test/gtest/efa_gtest_proto_rma.cc \
 	prov/efa/test/gtest/efa_gtest_hmem.cc \
 	prov/efa/test/gtest/efa_gtest_tclass_utils.c \
 	prov/efa/test/gtest/efa_gtest_tclass.cc \
 	prov/efa/test/gtest/efa_gtest_domain_utils.c \
-	prov/efa/test/gtest/efa_gtest_domain.cc
+	prov/efa/test/gtest/efa_gtest_domain.cc \
+	prov/efa/test/gtest/efa_gtest_comp_action.cc \
+	prov/efa/test/gtest/efa_gtest_xpu_ctx.cc \
+	prov/efa/test/gtest/efa_gtest_xpu_addr_utils.h \
+	prov/efa/test/gtest/efa_gtest_xpu_addr_utils.c \
+	prov/efa/test/gtest/efa_gtest_xpu_addr.cc \
+	prov/efa/test/gtest/efa_gtest_eq_utils.h \
+	prov/efa/test/gtest/efa_gtest_eq_utils.c \
+	prov/efa/test/gtest/efa_gtest_eq.cc
 
 prov_efa_test_gtest_efa_gtest_CPPFLAGS = \
 	$(AM_CPPFLAGS) \
 	$(gtest_CPPFLAGS) \
+	$(efa_CPPFLAGS) \
 	-I$(top_srcdir)/include \
 	-I$(top_srcdir)/prov/efa/src \
-	-I$(top_srcdir)/prov/efa/src/rdm \
+	-I$(top_srcdir)/prov/efa/src/proto \
 	-I$(top_srcdir)/prov/efa/test/gtest
 
 prov_efa_test_gtest_efa_gtest_CXXFLAGS = -std=c++17
@@ -334,9 +410,16 @@ prov_efa_test_gtest_efa_gtest_LDFLAGS = \
 	-Wl,--wrap=efadv_query_ah \
 	-Wl,--wrap=efa_av_reverse_av_add \
 	-Wl,--wrap=ofi_mr_map_insert \
+	-Wl,--wrap=efa_device_read_random \
+	-Wl,--wrap=cuda_set_sync_memops \
+	-Wl,--wrap=ofi_cuDevicePrimaryCtxGetState \
+	-Wl,--wrap=ofi_cuDevicePrimaryCtxSetFlags \
+	-Wl,--wrap=efa_ibv_cq_is_empty_unlocked \
 	-Wl,--wrap=efa_ibv_cq_start_poll \
 	-Wl,--wrap=efa_ibv_cq_next_poll \
+	-Wl,--wrap=efa_ibv_cq_next_poll_unsafe \
 	-Wl,--wrap=efa_ibv_cq_end_poll \
+	-Wl,--wrap=efa_ibv_cq_end_poll_unsafe \
 	-Wl,--wrap=efa_ibv_cq_wc_read_opcode \
 	-Wl,--wrap=efa_ibv_cq_wc_read_vendor_err \
 	-Wl,--wrap=efa_ibv_cq_wc_read_qp_num \
@@ -345,17 +428,30 @@ prov_efa_test_gtest_efa_gtest_LDFLAGS = \
 	-Wl,--wrap=efa_ibv_cq_wc_read_byte_len \
 	-Wl,--wrap=efa_ibv_cq_wc_read_src_qp \
 	-Wl,--wrap=efa_ibv_cq_wc_read_slid \
-	-Wl,--wrap=efa_rdm_pke_clone \
+	-Wl,--wrap=efa_ibv_cq_wc_read_sgid \
+	-Wl,--wrap=efa_proto_av_reverse_lookup \
+	-Wl,--wrap=efa_proto_av_reverse_lookup_unsafe \
+	-Wl,--wrap=ofi_av_lookup_fi_addr \
+	-Wl,--wrap=efa_ibv_cq_wc_is_unsolicited \
+	-Wl,--wrap=efa_proto_pke_clone \
 	-Wl,--wrap=efa_qp_post_recv \
 	-Wl,--wrap=efa_qp_post_send \
 	-Wl,--wrap=efa_qp_post_read \
 	-Wl,--wrap=efa_qp_post_write \
 	-Wl,--wrap=efadv_create_qp_ex \
-	-Wl,--wrap=efa_rdm_ep_post_queued_pkts \
-	-Wl,--wrap=efa_rdm_pke_fill_data \
-	-Wl,--wrap=efa_rdm_pke_read \
+	-Wl,--wrap=efa_proto_ep_post_queued_pkts \
+	-Wl,--wrap=efa_proto_pke_read \
+	-Wl,--wrap=efa_copy_from_hmem \
+	-Wl,--wrap=efa_copy_to_hmem \
 	-Wl,--wrap=ibv_modify_qp \
+	-Wl,--wrap=ofi_copy_from_hmem_iov \
+	-Wl,--wrap=ofi_dev_reg_copy_from_hmem_iov \
+	-Wl,--wrap=ofi_copy_to_hmem_iov \
 	-Wl,--wrap=malloc
+
+if HAVE_EFADV_QUERY_QP_WQS
+prov_efa_test_gtest_efa_gtest_LDFLAGS += -Wl,--wrap=efadv_query_qp_wqs
+endif HAVE_EFADV_QUERY_QP_WQS
 
 prov_efa_test_gtest_efa_gtest_LIBS = $(linkback)
 
@@ -363,10 +459,11 @@ endif ENABLE_EFA_GTEST
 
 efa_CPPFLAGS += \
 	-I$(top_srcdir)/prov/efa/src/ \
-	-I$(top_srcdir)/prov/efa/src/rdm/
+	-I$(top_srcdir)/prov/efa/src/proto/
 
 rdmainclude_HEADERS += \
-	prov/efa/src/fi_ext_efa.h
+	prov/efa/src/fi_ext_efa.h \
+	prov/efa/src/fi_xpu_device_efa.h
 
 if HAVE_EFA_DL
 pkglib_LTLIBRARIES += libefa-fi.la

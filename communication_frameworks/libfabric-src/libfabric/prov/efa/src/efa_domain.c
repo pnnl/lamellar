@@ -7,6 +7,8 @@
 
 #include "config.h"
 #include "efa.h"
+#include "efa_xpu.h"
+#include "efa_abi.h"
 #include "efa_av.h"
 #include "efa_cntr.h"
 #include "efa_hw_cntr.h"
@@ -41,6 +43,7 @@ static struct fi_ops_domain efa_domain_ops = {
 	.srx_ctx = fi_no_srx_context,
 	.query_atomic = fi_no_query_atomic,
 	.query_collective = fi_no_query_collective,
+	.xpu_ctx = efa_xpu_ctx_open,
 };
 
 /**
@@ -91,7 +94,7 @@ int efa_domain_init_device_and_pd(struct efa_domain *efa_domain,
 
 /* @brief Allocate a zero byte bounce buf for efa-direct
  *
- * TODO: enable 0-byte bounce buffer usage on efa-RDM path
+ * TODO: enable 0-byte bounce buffer usage on efa-proto path
  *
  * @param efa_domain struct representing the domain to create the buffer for
  * @param info info struct that was validated and returned by fi_getinfo
@@ -228,6 +231,16 @@ static int efa_domain_close(fid_t fid)
 	efa_domain = container_of(fid, struct efa_domain,
 				  util_domain.domain_fid.fid);
 
+	// zero-byte bounce buffer holds a util_domain.ref, but user not responsible for it
+	int internal_refs = efa_domain->zero_byte_bounce_buf_mr ? 1 : 0;
+	if (ofi_atomic_get32(&efa_domain->util_domain.ref) > internal_refs) {
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "Cannot close domain: resources (endpoints, CQs, AVs, "
+			 "counters, or MRs) are still open. All domain "
+			 "resources must be closed before the domain.\n");
+		return -FI_EBUSY;
+	}
+
 	if (efa_domain->zero_byte_bounce_buf_mr) {
 		ret = fi_close(&efa_domain->zero_byte_bounce_buf_mr->mr_fid.fid);
 		if (ret)
@@ -315,14 +328,14 @@ static int efa_domain_query_addr(struct fid_ep *ep_fid, fi_addr_t addr,
 				 uint32_t *remote_qkey)
 {
 	struct efa_base_ep *base_ep = container_of(ep_fid, struct efa_base_ep, util_ep.ep_fid);
-	struct efa_conn *conn = efa_av_addr_to_conn(base_ep->av, addr);
-	if (!conn || !conn->ah || !conn->ep_addr) {
+	struct efa_av_entry *entry = efa_av_addr_to_entry(base_ep->av, addr);
+	if (!entry || !entry->ah) {
 		EFA_WARN(FI_LOG_EP_CTRL, "Failed to find connection for addr %lu\n", addr);
 		return -FI_EINVAL;
 	}
-	*ahn = conn->ah->ahn;
-	*remote_qpn = conn->ep_addr->qpn;
-	*remote_qkey = conn->ep_addr->qkey;
+	*ahn = entry->ah->ahn;
+	*remote_qpn = efa_av_entry_ep_addr(entry)->qpn;
+	*remote_qkey = efa_av_entry_ep_addr(entry)->qkey;
 
 	return FI_SUCCESS;
 }
@@ -330,6 +343,12 @@ static int efa_domain_query_addr(struct fid_ep *ep_fid, fi_addr_t addr,
 #if HAVE_EFADV_QUERY_QP_WQS
 /**
  * @brief Query EFA specific Queue Pair work queue attributes
+ *
+ * The caller owns the structs and this op takes no length, so they are only as
+ * large as the fi_ext_efa.h the caller compiled against and the version it
+ * negotiated at fi_getinfo() is what says which members they have. Zero only
+ * as far as that version's struct reaches, and report a value only into a
+ * member it defines: caps arrived in 2.7.
  *
  * @param ep_fid  pointer to endpoint fid
  * @param sq_attr pointer to send queue attributes
@@ -343,12 +362,20 @@ static int efa_domain_query_qp_wqs(struct fid_ep *ep_fid,
 	struct efa_base_ep *base_ep;
 	struct efadv_wq_attr qp_sq_attr = {0};
 	struct efadv_wq_attr qp_rq_attr = {0};
+	uint32_t api_version;
+	bool has_caps_field;
+	size_t attr_size;
 	int ret;
 
-	memset(sq_attr, 0, sizeof(*sq_attr));
-	memset(rq_attr, 0, sizeof(*rq_attr));
-
 	base_ep = container_of(ep_fid, struct efa_base_ep, util_ep.ep_fid);
+	api_version =
+		base_ep->domain->util_domain.fabric->fabric_fid.api_version;
+	has_caps_field = FI_VERSION_GE(api_version, FI_VERSION(2, 7));
+	attr_size = efa_wq_attr_size(api_version);
+
+	memset(sq_attr, 0, attr_size);
+	memset(rq_attr, 0, attr_size);
+
 	ret = efadv_query_qp_wqs(base_ep->qp->ibv_qp, &qp_sq_attr, &qp_rq_attr, sizeof(qp_sq_attr));
 	if (ret) {
 		EFA_WARN(FI_LOG_DOMAIN, "efadv_query_qp_wqs failed. err: %d\n", ret);
@@ -372,10 +399,21 @@ static int efa_domain_query_qp_wqs(struct fid_ep *ep_fid,
 	sq_attr->num_entries = qp_sq_attr.num_entries;
 	sq_attr->doorbell = qp_sq_attr.doorbell;
 	sq_attr->max_batch = qp_sq_attr.max_batch;
-	sq_attr->caps = 0;
+	if (has_caps_field) {
+		sq_attr->caps = 0;
 #if HAVE_EFADV_WQ_ATTR_CAPS
-	if (qp_sq_attr.caps & EFADV_WQ_CAPS_64_BIT_REQ_ID)
-		sq_attr->caps |= FI_EFA_WQ_CAPS_64_BIT_REQ_ID;
+		if (qp_sq_attr.caps & EFADV_WQ_CAPS_64_BIT_REQ_ID)
+			sq_attr->caps |= FI_EFA_WQ_CAPS_64_BIT_REQ_ID;
+#endif
+	}
+#if HAVE_EFADV_COMP_ACTION
+	/* Reported only for a send queue created with completion actions. */
+	if (FI_VERSION_GE(api_version, FI_VERSION(2, 8)) &&
+	    (qp_sq_attr.wqe_blocks & EFADV_WQE_BLOCK_COMP_ACTION_WITH_DATA)) {
+		sq_attr->wqe_blocks |= FI_EFA_WQE_BLOCK_COMP_ACTION_WITH_DATA;
+		sq_attr->comp_action_with_data_block_offset =
+			qp_sq_attr.comp_action_with_data_block_offset;
+	}
 #endif
 
 	rq_attr->buffer = qp_rq_attr.buffer;
@@ -383,7 +421,8 @@ static int efa_domain_query_qp_wqs(struct fid_ep *ep_fid,
 	rq_attr->num_entries = qp_rq_attr.num_entries;
 	rq_attr->doorbell = qp_rq_attr.doorbell;
 	rq_attr->max_batch = qp_rq_attr.max_batch;
-	rq_attr->caps = 0;
+	if (has_caps_field)
+		rq_attr->caps = 0;
 
 	return FI_SUCCESS;
 }
@@ -573,6 +612,11 @@ static uint64_t efa_domain_get_mr_lkey(struct fid_mr *mr)
 }
 
 
+/* Shared by the completion counter and the memory completion action paths,
+ * both of which describe a device-visible target with this struct. rdma-core
+ * always defines the completion action verbs after the counter ones, so
+ * HAVE_EFADV_COMP_ACTION implies HAVE_EFADV_CREATE_COMP_CNTR and only the
+ * latter is checked here. */
 #if HAVE_EFADV_CREATE_COMP_CNTR
 
 static inline int efa_domain_fi_to_efadv_memory_location(
@@ -684,10 +728,262 @@ static int efa_domain_cntr_open_ext(struct fid_domain *domain,
 #endif /* HAVE_EFADV_CREATE_COMP_CNTR */
 
 
+#if HAVE_EFADV_COMP_ACTION
+
+static int efa_comp_action_close(struct fid *fid)
+{
+	struct efa_comp_action *action =
+		container_of(fid, struct efa_comp_action, comp_action.fid);
+	int ret;
+
+	ret = efadv_destroy_comp_action(&action->efadv_action->comp_action);
+	if (ret)
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "efadv_destroy_comp_action failed: %d\n", ret);
+	free(action);
+	return ret ? -ret : FI_SUCCESS;
+}
+
+static struct fi_ops efa_comp_action_fi_ops = {
+	.size = sizeof(struct fi_ops),
+	.close = efa_comp_action_close,
+	.bind = fi_no_bind,
+	.control = fi_no_control,
+	.ops_open = fi_no_ops_open,
+};
+
+/*
+ * Translate a public memory modify type into the efadv comp_mem_modify_type.
+ * Returns 0 and sets *efadv_type on success, a negative fi errno otherwise.
+ */
+static int
+efa_domain_fi_to_efadv_mem_modify_type(enum fi_efa_mem_modify_type fi_type,
+				       uint16_t *efadv_type)
+{
+	switch (fi_type) {
+	case FI_EFA_MEM_COMP_ACTION_SET_INITIATOR_VAL:
+		*efadv_type = EFADV_MEM_COMP_ACTION_SET_INITIATOR_VAL;
+		return FI_SUCCESS;
+	default:
+		return -FI_EINVAL;
+	}
+}
+
+/*
+ * comp_mask, flags and reserved must be zero today. The device writes
+ * mem_modify_size bytes into a region of mem_size bytes at location. Only 1, 2 and
+ * 4 byte writes exist, the target must be aligned to the write, and a region
+ * larger than one write is not supported yet.
+ */
+static int
+efa_domain_check_mem_comp_action_attr(struct fi_efa_mem_comp_action_attr *attr)
+{
+	if (attr->comp_mask) {
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "Unsupported comp_mask 0x%" PRIx64
+			 " in fi_efa_mem_comp_action_attr\n",
+			 attr->comp_mask);
+		return -FI_EINVAL;
+	}
+
+	if (attr->flags) {
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "Unsupported flags 0x%x in fi_efa_mem_comp_action_attr\n",
+			 attr->flags);
+		return -FI_EINVAL;
+	}
+
+	if (memcmp(attr->reserved, (uint8_t[sizeof(attr->reserved)]){0},
+		   sizeof(attr->reserved))) {
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "Non-zero reserved bytes in fi_efa_mem_comp_action_attr\n");
+		return -FI_EINVAL;
+	}
+
+	if (attr->mem_modify_size != 1 && attr->mem_modify_size != 2 &&
+	    attr->mem_modify_size != 4) {
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "Unsupported memory completion action mem_modify_size %u, must be 1, 2 or 4\n",
+			 attr->mem_modify_size);
+		return -FI_EINVAL;
+	}
+
+	if (!attr->mem_size || attr->mem_size % attr->mem_modify_size) {
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "Memory completion action mem_size %" PRIu64
+			 " is not a non-zero multiple of mem_modify_size %u\n",
+			 attr->mem_size, attr->mem_modify_size);
+		return -FI_EINVAL;
+	}
+
+	if (attr->mem_size != attr->mem_modify_size) {
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "Memory completion action regions larger than one write "
+			 "(mem_size %" PRIu64 ", mem_modify_size %u) are not supported\n",
+			 attr->mem_size, attr->mem_modify_size);
+		return -FI_EOPNOTSUPP;
+	}
+
+	if (attr->location.type == FI_EFA_MEMORY_LOCATION_VA &&
+	    (uintptr_t) attr->location.ptr % attr->mem_modify_size) {
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "Memory completion action target %p is not aligned to mem_modify_size %u\n",
+			 attr->location.ptr, attr->mem_modify_size);
+		return -FI_EINVAL;
+	}
+
+	return FI_SUCCESS;
+}
+
+static int
+efa_domain_create_mem_comp_action(struct fid_domain *domain_fid,
+				  struct fi_efa_mem_comp_action_attr *attr,
+				  struct fid_efa_comp_action **action_fid)
+{
+	struct efadv_mem_comp_action_init_attr efa_attr = {0};
+	struct efa_comp_action *action;
+	struct efa_domain *domain;
+	int ret;
+
+	if (!attr || !action_fid)
+		return -FI_EINVAL;
+
+	if (!efa_device_support_comp_action())
+		return -FI_EOPNOTSUPP;
+
+	domain = container_of(domain_fid, struct efa_domain,
+			      util_domain.domain_fid);
+
+	ret = efa_domain_check_mem_comp_action_attr(attr);
+	if (ret)
+		return ret;
+
+	ret = efa_domain_fi_to_efadv_mem_modify_type(
+		attr->mem_modify_type, &efa_attr.comp_mem_modify_type);
+	if (ret) {
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "Unsupported memory completion action modify type %d\n",
+			 attr->mem_modify_type);
+		return ret;
+	}
+
+	ret = efa_domain_fi_to_efadv_memory_location(&attr->location,
+						     &efa_attr.comp_mem);
+	if (ret)
+		return ret;
+
+	efa_attr.pd = domain->ibv_pd;
+	efa_attr.mem_modify_size = attr->mem_modify_size;
+	efa_attr.mem_size = attr->mem_size;
+
+	action = calloc(1, sizeof(*action));
+	if (!action)
+		return -FI_ENOMEM;
+
+	action->efadv_action = efadv_create_mem_comp_action(
+		domain->device->ibv_ctx, &efa_attr, sizeof(efa_attr));
+	if (!action->efadv_action) {
+		ret = -errno;
+		EFA_WARN(FI_LOG_DOMAIN,
+			 "efadv_create_mem_comp_action failed: %d\n", ret);
+		free(action);
+		return ret;
+	}
+
+	action->comp_action.fid.fclass = FI_CLASS_UNSPEC;
+	action->comp_action.fid.ops = &efa_comp_action_fi_ops;
+	action->comp_action.action_id =
+		action->efadv_action->comp_action.action_id;
+
+	*action_fid = &action->comp_action;
+	return FI_SUCCESS;
+}
+
+static int
+efa_domain_query_max_comp_actions(struct fid_domain *domain_fid,
+				  uint32_t *max_comp_actions)
+{
+	struct efa_domain *domain;
+
+	if (!max_comp_actions)
+		return -FI_EINVAL;
+
+	domain = container_of(domain_fid, struct efa_domain,
+			      util_domain.domain_fid);
+
+	*max_comp_actions = efa_device_support_comp_action() ?
+		domain->device->efa_attr.max_comp_actions : 0;
+	return FI_SUCCESS;
+}
+
+/*
+ * Report the RDMA write completions the device can trigger a completion
+ * action on, translated from rdma-core's mask into the FI_EFA_COMP_ACTION_OP_*
+ * operations libfabric can attach an action to.
+ */
+static int
+efa_domain_query_comp_action_supp_ops(struct fid_domain *domain_fid,
+				      uint64_t *supp_ops)
+{
+	struct efa_domain *domain;
+	uint32_t efadv_ops;
+
+	if (!supp_ops)
+		return -FI_EINVAL;
+
+	domain = container_of(domain_fid, struct efa_domain,
+			      util_domain.domain_fid);
+
+	*supp_ops = 0;
+	if (!efa_device_support_comp_action())
+		return FI_SUCCESS;
+
+	efadv_ops = domain->device->efa_attr.comp_action_supp_ops;
+	if (efadv_ops & EFADV_DEVICE_ATTR_COMP_ACTION_SUPPORTED_OP_RDMA_WRITE)
+		*supp_ops |= FI_EFA_COMP_ACTION_OP_WRITE;
+	if (efadv_ops & EFADV_DEVICE_ATTR_COMP_ACTION_SUPPORTED_OP_REMOTE_RDMA_WRITE)
+		*supp_ops |= FI_EFA_COMP_ACTION_OP_REMOTE_WRITE;
+	if (efadv_ops &
+	    EFADV_DEVICE_ATTR_COMP_ACTION_SUPPORTED_OP_REMOTE_RDMA_WRITE_IMM)
+		*supp_ops |= FI_EFA_COMP_ACTION_OP_REMOTE_WRITE_CQ_DATA;
+	return FI_SUCCESS;
+}
+
+#else /* HAVE_EFADV_COMP_ACTION */
+
+static int
+efa_domain_create_mem_comp_action(struct fid_domain *domain_fid,
+				  struct fi_efa_mem_comp_action_attr *attr,
+				  struct fid_efa_comp_action **action_fid)
+{
+	return -FI_ENOSYS;
+}
+
+static int
+efa_domain_query_max_comp_actions(struct fid_domain *domain_fid,
+				  uint32_t *max_comp_actions)
+{
+	return -FI_ENOSYS;
+}
+
+static int
+efa_domain_query_comp_action_supp_ops(struct fid_domain *domain_fid,
+				      uint64_t *supp_ops)
+{
+	return -FI_ENOSYS;
+}
+
+#endif /* HAVE_EFADV_COMP_ACTION */
+
+static struct fi_efa_ops_comp_action efa_ops_comp_action = {
+	.create_mem_comp_action = efa_domain_create_mem_comp_action,
+	.query_max_comp_actions = efa_domain_query_max_comp_actions,
+	.query_comp_action_supp_ops = efa_domain_query_comp_action_supp_ops,
+};
+
 struct fi_efa_ops_domain efa_ops_domain = {
 	.query_mr = efa_domain_query_mr,
 };
-
 static struct fi_efa_ops_gda efa_ops_gda = {
 	.query_addr = efa_domain_query_addr,
 	.query_qp_wqs = efa_domain_query_qp_wqs,
@@ -700,7 +996,7 @@ static struct fi_efa_ops_gda efa_ops_gda = {
 /**
  * @brief Modify attributes of an enabled endpoint
  *
- * Only the efa-direct path is supported. On efa-rdm the QKEY doubles as the
+ * Only the efa-direct path is supported. On efa-proto the QKEY doubles as the
  * connection ID that is embedded in every packet header and cached by peers,
  * so it cannot be changed once the endpoint is enabled.
  *
@@ -806,8 +1102,16 @@ efa_domain_ops_open(struct fid *fid, const char *ops_name, uint64_t flags,
 			EFA_WARN(FI_LOG_DOMAIN, "Only efa direct supports FI_EFA_GDA_OPS\n");
 			return -FI_EOPNOTSUPP;
 		}
-
 		*ops = &efa_ops_gda;
+		return ret;
+	}
+	if (strcmp(ops_name, FI_EFA_COMP_ACTION_OPS) == 0) {
+		efa_domain = container_of(fid, struct efa_domain, util_domain.domain_fid.fid);
+		if (efa_domain->info_type != EFA_INFO_DIRECT) {
+			EFA_WARN(FI_LOG_DOMAIN, "Only efa direct supports FI_EFA_COMP_ACTION_OPS\n");
+			return -FI_EOPNOTSUPP;
+		}
+		*ops = &efa_ops_comp_action;
 		return ret;
 	}
 	if (strcmp(ops_name, FI_EFA_MODIFY_EP_OPS) == 0) {
@@ -816,7 +1120,6 @@ efa_domain_ops_open(struct fid *fid, const char *ops_name, uint64_t flags,
 			EFA_WARN(FI_LOG_DOMAIN, "Only efa direct supports FI_EFA_MODIFY_EP_OPS\n");
 			return -FI_EOPNOTSUPP;
 		}
-
 		*ops = &efa_ops_modify_ep;
 		return ret;
 	}

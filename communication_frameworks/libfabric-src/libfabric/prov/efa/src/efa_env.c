@@ -7,6 +7,7 @@
 #include "efa_prov_info.h"
 #include "efa_user_info.h"
 #include "ofi_hmem.h"
+#include "proto/efa_proto_proto.h"
 
 struct efa_env efa_env = {
 	.iface = "all",
@@ -14,11 +15,10 @@ struct efa_env efa_env = {
 	.tx_queue_size = 0,
 	.enable_shm_transfer = 1,
 	.use_zcpy_rx = 1,
-	.shm_av_size = 256,
-	.recvwin_size = EFA_RDM_PEER_DEFAULT_REORDER_BUFFER_SIZE,
+	.recvwin_size = EFA_PROTO_PEER_DEFAULT_REORDER_BUFFER_SIZE,
 	.ooo_pool_chunk_size = 64,
 	.unexp_pool_chunk_size = 1024,
-	.readcopy_pool_size = 256,
+	.readcopy_pool_size = 8192,
 	.atomrsp_pool_size = 1024,
 	.cq_size = 8192,
 	.max_memcpy_size = 4096,
@@ -30,20 +30,25 @@ struct efa_env efa_env = {
 	.rnr_backoff_initial_wait_time = 0, /* 0 is random wait time  */
 	.efa_cq_read_size = 50,
 	.shm_cq_read_size = 50,
-	.efa_max_gdrcopy_msg_size = 32768,
+	.efa_max_gdrcopy_from_hmem_size = 32768,
 	.efa_read_segment_size = 1073741824,
 	.efa_write_segment_size = 1073741824, /* need to confirm this constant. */
 	.host_id_file = "/sys/devices/virtual/dmi/id/board_asset_tag", /* Available on EC2 instances and containers */
+	.instance_type_file = "/sys/devices/virtual/dmi/id/product_name",
 	.use_sm2 = false,
 	.huge_page_setting = EFA_ENV_HUGE_PAGE_UNSPEC,
 	.use_unsolicited_write_recv = 1,
 	.internal_rx_refill_threshold = 8,
-	.rdm_txe_pool_size = EFA_RDM_TXE_POOL_SIZE_DEFAULT,
+	.rdm_txe_pool_size = EFA_PROTO_TXE_POOL_SIZE_DEFAULT,
 	.use_data_path_direct = true,
 	.implicit_av_size = 0,
 	.track_mr = 0,
+	.strict_mode = 0,
 	.use_hw_cntr = 1,
 	.use_sq_req_id_64_bit = 1,
+	.enable_comp_action = 0,
+	.rdm_force_send_proto = NULL,
+	.max_queued_copy = EFA_PROTO_MAX_QUEUED_COPY,
 };
 
 /**
@@ -63,6 +68,19 @@ static void efa_env_unregistered_param_get(void)
 	tmp = getenv("FI_EFA_USE_SQ_REQ_ID_64_BIT");
 	if (tmp)
 		efa_env.use_sq_req_id_64_bit = atoi(tmp);
+
+	tmp = getenv("FI_EFA_ENABLE_COMP_ACTION");
+	if (tmp)
+		efa_env.enable_comp_action = atoi(tmp);
+}
+
+static int efa_env_default_shm_av_size(void)
+{
+	long cores = ofi_sysconf(_SC_NPROCESSORS_ONLN);
+
+	if (cores <= 256)
+		return 256;
+	return (int) cores;
 }
 
 /* @brief Read and store the FI_EFA_* environment variables.
@@ -118,6 +136,7 @@ void efa_env_param_get(void)
 	fi_param_get_int(&efa_prov, "tx_queue_size", &efa_env.tx_queue_size);
 	fi_param_get_int(&efa_prov, "enable_shm_transfer", &efa_env.enable_shm_transfer);
 	fi_param_get_int(&efa_prov, "use_zcpy_rx", &efa_env.use_zcpy_rx);
+	efa_env.shm_av_size = efa_env_default_shm_av_size();
 	fi_param_get_int(&efa_prov, "shm_av_size", &efa_env.shm_av_size);
 	fi_param_get_int(&efa_prov, "recvwin_size", &efa_env.recvwin_size);
 	fi_param_get_int(&efa_prov, "readcopy_pool_size", &efa_env.readcopy_pool_size);
@@ -152,8 +171,8 @@ void efa_env_param_get(void)
 			 &efa_env.shm_cq_read_size);
 	fi_param_get_size_t(&efa_prov, "inter_read_segment_size",
 			    &efa_env.efa_read_segment_size);
-	fi_param_get_size_t(&efa_prov, "inter_max_gdrcopy_message_size",
-			    &efa_env.efa_max_gdrcopy_msg_size);
+	fi_param_get_size_t(&efa_prov, "inter_max_gdrcopy_from_hmem_size",
+			    &efa_env.efa_max_gdrcopy_from_hmem_size);
 	fi_param_get_bool(&efa_prov, "use_sm2", &efa_env.use_sm2);
 	fi_param_get_bool(&efa_prov, "use_unsolicited_write_recv", &efa_env.use_unsolicited_write_recv);
 
@@ -163,6 +182,35 @@ void efa_env_param_get(void)
 	}
 	fi_param_get_bool(&efa_prov, "use_data_path_direct", &efa_env.use_data_path_direct);
 	fi_param_get_bool(&efa_prov, "track_mr", &efa_env.track_mr);
+	fi_param_get_bool(&efa_prov, "strict_mode", &efa_env.strict_mode);
+
+	/*
+	 * MR tracking detects operations still referencing an MR when it is
+	 * closed, which is one of the undefined-behavior checks, so force it on
+	 * whenever strict mode is enabled.
+	 */
+	if (efa_env.strict_mode)
+		efa_env.track_mr = 1;
+
+	fi_param_get_str(&efa_prov, "rdm_force_send_proto",
+			 &efa_env.rdm_force_send_proto);
+	if (efa_env.rdm_force_send_proto && !*efa_env.rdm_force_send_proto)
+		efa_env.rdm_force_send_proto = NULL;
+
+	fi_param_get_size_t(&efa_prov, "max_queued_copy",
+			    &efa_env.max_queued_copy);
+	if (efa_env.max_queued_copy < 1) {
+		EFA_WARN(
+			FI_LOG_CORE,
+			"FI_EFA_MAX_QUEUED_COPY must be at least 1, using 1\n");
+		efa_env.max_queued_copy = 1;
+	} else if (efa_env.max_queued_copy > EFA_PROTO_MAX_QUEUED_COPY) {
+		EFA_WARN(
+			FI_LOG_CORE,
+			"FI_EFA_MAX_QUEUED_COPY must be at most %d, using %d\n",
+			EFA_PROTO_MAX_QUEUED_COPY, EFA_PROTO_MAX_QUEUED_COPY);
+		efa_env.max_queued_copy = EFA_PROTO_MAX_QUEUED_COPY;
+	}
 
 	efa_fork_support_request_initialize();
 	efa_env_unregistered_param_get();
@@ -185,11 +233,12 @@ void efa_env_define()
 	fi_param_define(&efa_prov, "use_zcpy_rx", FI_PARAM_INT,
 			"Enables the use of application's receive buffers in place of bounce-buffers when feasible. (Default: 1)");
 	fi_param_define(&efa_prov, "shm_av_size", FI_PARAM_INT,
-			"Defines the maximum number of entries in SHM provider's address vector (Default 128).");
+			"Defines the maximum number of entries in SHM provider's address vector. (Default: number of online CPUs, minimum 256)");
 	fi_param_define(&efa_prov, "recvwin_size", FI_PARAM_INT,
 			"Defines the size of sliding receive window. (Default: 16384)");
 	fi_param_define(&efa_prov, "readcopy_pool_size", FI_PARAM_INT,
-			"Defines the size of readcopy packet pool size. (Default: 256)");
+			"Defines the size of readcopy packet pool size. (Default: %d)",
+			efa_env.readcopy_pool_size);
 	fi_param_define(&efa_prov, "cq_size", FI_PARAM_INT,
 			"Define the size of completion queue. (Default: 8192)");
 	fi_param_define(&efa_prov, "mr_cache_enable", FI_PARAM_BOOL,
@@ -201,9 +250,9 @@ void efa_env_define()
 	fi_param_define(&efa_prov, "max_memcpy_size", FI_PARAM_SIZE_T,
 			"Threshold size switch between using memory copy into a pre-registered bounce buffer and memory registration on the user buffer. (Default: 4096)");
 	fi_param_define(&efa_prov, "tx_size", FI_PARAM_SIZE_T,
-			"Set the maximum number of transmit operations before the provider returns -FI_EAGAIN. For only the RDM endpoint, this parameter will cause transmit operations to be queued when this value is set higher than the default and the transmit queue is full.");
+			"Set the maximum number of outstanding work requests on the device send queue before the provider returns -FI_EAGAIN. The value is capped at the device maximum and only takes effect when tx_attr->size is not specified in the user-provided fi_info hints.");
 	fi_param_define(&efa_prov, "rx_size", FI_PARAM_SIZE_T,
-			"Set the maximum number of receive operations before the provider returns -FI_EAGAIN.");
+			"Set the maximum number of outstanding work requests on the device receive queue. The value is capped at the device maximum and only takes effect when rx_attr->size is not specified in the user-provided fi_info hints.");
 	fi_param_define(&efa_prov, "rx_copy_unexp", FI_PARAM_BOOL,
 			"Enables the use of a separate pool of bounce-buffers to copy unexpected messages out of the pre-posted receive buffers. (Default: 1)");
 	fi_param_define(&efa_prov, "rx_copy_ooo", FI_PARAM_BOOL,
@@ -216,14 +265,9 @@ void efa_env_define()
 			"Set the number of EFA completion entries to read for one loop for one iteration of the progress engine. (Default: 50)");
 	fi_param_define(&efa_prov, "shm_cq_read_size", FI_PARAM_SIZE_T,
 			"Set the number of SHM completion entries to read for one loop for one iteration of the progress engine. (Default: 50)");
-	fi_param_define(&efa_prov, "inter_max_medium_message_size", FI_PARAM_INT,
-			"The maximum message size for inter EFA medium message protocol (Default 65536).");
-	fi_param_define(&efa_prov, "inter_min_read_message_size", FI_PARAM_INT,
-			"The minimum message size in bytes for inter EFA read message protocol. If instance support RDMA read, messages whose size is larger than this value will be sent by read message protocol (Default 1048576).");
-	fi_param_define(&efa_prov, "inter_max_gdrcopy_message_size", FI_PARAM_INT,
-			"The maximum message size to use gdrcopy. If instance support gdrcopy, messages whose size is smaller than this value will be sent by eager/longcts protocol (Default 32768).");
-	fi_param_define(&efa_prov, "inter_min_read_write_size", FI_PARAM_INT,
-			"The minimum message size for inter EFA write to use read write protocol. If firmware support RDMA read, and FI_EFA_USE_DEVICE_RDMA is 1, write requests whose size is larger than this value will use the read write protocol (Default 65536). If the efa device supports RDMA write, device RDMA write will always be used.");
+	efa_proto_proto_define_bound_params();
+	fi_param_define(&efa_prov, "inter_max_gdrcopy_from_hmem_size", FI_PARAM_SIZE_T,
+			"The maximum message size for which data is copied out of device memory with gdrcopy when it is staged through bounce buffers. (Default 32768).");
 	fi_param_define(&efa_prov, "inter_read_segment_size", FI_PARAM_INT,
 			"Calls to RDMA read is segmented using this value.");
 	fi_param_define(&efa_prov, "fork_safe", FI_PARAM_BOOL,
@@ -243,7 +287,7 @@ void efa_env_define()
 			"The threshold that EFA provider will refill the internal rx pkt pool. (Default: %zu)", efa_env.internal_rx_refill_threshold);
 
 	fi_param_define(&efa_prov, "rdm_txe_pool_size", FI_PARAM_SIZE_T,
-			"Maximum number of concurrent efa-rdm tx operations. A value that cannot back the endpoint's tx size, or that exceeds what a txe id can index, is adjusted with a warning. (Default: %zu)",
+			"Maximum number of concurrent efa-proto tx operations. A value that cannot back the endpoint's tx size, or that exceeds what a txe id can index, is adjusted with a warning. (Default: %zu)",
 			efa_env.rdm_txe_pool_size);
 	fi_param_define(
 		&efa_prov, "use_data_path_direct", FI_PARAM_BOOL,
@@ -264,6 +308,25 @@ void efa_env_define()
 			"any outstanding operations still reference an MR when "
 			"it is closed. This is useful for debugging memory "
 			"registration issues. (Default: false)");
+	fi_param_define(
+		&efa_prov, "strict_mode", FI_PARAM_BOOL,
+		"Enable strict mode: detect application "
+		"usage the libfabric spec leaves undefined and return an error "
+		"instead of invoking the undefined behavior, which can "
+		"otherwise corrupt provider state or crash the process. "
+		"(Default: false)");
+	fi_param_define(
+		&efa_prov, "rdm_force_send_proto", FI_PARAM_STRING,
+		"Force the RDM send protocol of this name without applying its "
+		"normal size bounds. If the protocol cannot support an operation, "
+		"the normal selector fails instead of falling back. An unknown name "
+		"leaves the selector with no candidate. This debug option does not "
+		"affect emulated RMA operations. (Default: unset)");
+	fi_param_define(&efa_prov, "max_queued_copy", FI_PARAM_SIZE_T,
+			"The maximum number of rx pkts whose payload copies to "
+			"device memory are queued and done together. Must be "
+			"between 1 and %d. 1 disables batching. (Default: %zu)",
+			EFA_PROTO_MAX_QUEUED_COPY, efa_env.max_queued_copy);
 }
 
 

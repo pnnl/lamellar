@@ -12,7 +12,7 @@
 #include "ofi_util.h"
 #include "efa_av.h"
 #include "efa_thread_annotations.h"
-#include "rdm/efa_rdm_protocol.h"
+#include "proto/efa_proto_protocol.h"
 #include "efa_data_path_direct_structs.h"
 
 #define EFA_QP_DEFAULT_SERVICE_LEVEL 0
@@ -24,7 +24,7 @@
  * supplied by the application must stay below it. */
 #define EFA_QKEY_PRIVILEGED_MASK 0x80000000
 
-/* Default rnr_retry for efa-rdm ep.
+/* Default rnr_retry for efa-proto ep.
  * If first attempt to send a packet failed,
  * this value controls how many times firmware
  * retries the send before it report an RNR error
@@ -34,7 +34,7 @@
  * to
  *      EFA_RNR_INFINITY_RETRY (retry infinitely)
  */
-#define EFA_RDM_DEFAULT_RNR_RETRY	(3)
+#define EFA_PROTO_DEFAULT_RNR_RETRY	(3)
 /**
  * Infinite retry.
  * NOTICE: this is the default rnr_retry
@@ -54,11 +54,57 @@ struct efa_qp {
 	uint32_t qp_num;
 	uint32_t qkey;
 	bool data_path_direct_enabled;
+	uint16_t max_inline_send;
+	uint16_t max_inline_write;
 #if HAVE_EFA_DATA_PATH_DIRECT
 	struct efa_data_path_direct_qp data_path_direct_qp;
 #endif
 	bool unsolicited_write_recv_enabled;
 };
+
+/*
+ * Query the device's maximum inline data for a QP configuration. qp_flags and
+ * flags are the EFADV_INLINE_DATA_ATTR_* bits describing the QP whose inline
+ * size is queried: a QP that carries completion actions with data has a smaller
+ * inline region, because the action block occupies part of the WQE. Returns the
+ * max inline size (>= 0) or a negative errno (-FI_ENOSYS on builds without
+ * efadv completion-action support). Shared by QP creation (to clamp the
+ * requested inline size) and fi_getopt (to report the effective inline size).
+ *
+ * Defined in efa_base_ep.c so the efadv attr types stay confined to a TU
+ * compiled with the efa provider's rdma-core include path.
+ */
+int efa_query_max_inline_data(struct ibv_context *ctx, uint32_t flags);
+
+/**
+ * @brief Clamp an inline size to what the endpoint's QP can carry
+ *
+ * Completion actions put an action block in the send queue entry, which leaves
+ * less inline room than the device's inline_buf_size_ex. This queries the
+ * device's inline limit for the endpoint's QP configuration and returns the
+ * smaller of that and @p size, or @p size itself when the query is
+ * unavailable.
+ *
+ * @param[in] ep	efa base endpoint
+ * @param[in] size	inline size to clamp
+ * @return the clamped inline size in bytes
+ */
+size_t efa_base_ep_clamp_inline_size(struct efa_base_ep *ep, size_t size);
+
+#if HAVE_INLINE_BUF_SIZE_EX
+/*
+ * Query the device's maximum send-queue depth for a wide-WQE configuration.
+ * Wide WQEs consume more send-queue memory per entry, lowering the max depth.
+ * sq_depth_flags selects which wide-WQE feature(s) apply
+ * (EFADV_SQ_DEPTH_ATTR_INLINE_WRITE for large inline data,
+ * EFADV_SQ_DEPTH_ATTR_COMP_ACTION_WITH_DATA for actions); max_inline_data is the inline
+ * size the QP will use. Returns the max SQ depth (>= 0) or a negative errno.
+ * Shared by QP creation (to clamp max_send_wr) and fi_getopt (to report the
+ * effective tx size).
+ */
+int efa_query_max_sq_depth(struct ibv_context *ctx, uint32_t sq_depth_flags,
+			   uint32_t max_inline_data);
+#endif /* HAVE_INLINE_BUF_SIZE_EX */
 
 struct efa_av;
 
@@ -112,9 +158,14 @@ struct efa_base_ep {
 
 	bool use_unsolicited_write_recv;
 
+	/* Whether completion-action support is enabled on this endpoint
+	 * (via FI_OPT_EFA_COMP_ACTION). Must be set before the endpoint is
+	 * enabled because it governs QP send-queue allocation (wide WQEs). */
+	bool comp_action_enabled;
+
 	/* Pools and list for outstanding operation entries, one pool per
 	 * direction. Each endpoint type fills them with its own entry
-	 * type, efa_direct_ope for efa-direct and efa_rdm_ope for efa-rdm.
+	 * type, efa_direct_ope for efa-direct and efa_proto_ope for efa-proto.
 	 * Entries from both are linked via ope_list and used to warn on MR
 	 * close while an operation that still references the MR is in flight. */
 	struct ofi_bufpool *txe_pool;
@@ -138,13 +189,16 @@ int efa_base_ep_construct(struct efa_base_ep *base_ep,
 			  ofi_ep_progress_func progress,
 			  void *context);
 
+size_t efa_base_ep_get_max_sq_depth(struct efa_base_ep *base_ep);
+
 int efa_base_ep_getname(fid_t fid, void *addr, size_t *addrlen);
 
 int efa_ep_open(struct fid_domain *domain_fid, struct fi_info *user_info,
 		struct fid_ep **ep_fid, void *context);
 
 int efa_qp_create(struct efa_qp **qp, struct ibv_qp_init_attr_ex *init_attr_ex,
-		   uint32_t tclass, bool enable_unsolicited_write_recv);
+		   uint32_t tclass, bool enable_unsolicited_write_recv,
+		   bool comp_action_enabled);
 
 void efa_qp_destruct(struct efa_qp *qp);
 
@@ -199,9 +253,14 @@ static inline size_t efa_base_ep_get_rx_pool_size(struct efa_base_ep *base_ep)
 	return MIN(base_ep->domain->device->rdm_info->rx_attr->size, base_ep->info->rx_attr->size);
 }
 
+/*
+ * efa_base_ep_get_max_sq_depth() is the device-advertised depth, lowered for an
+ * efa-direct endpoint whose send queue entries are wide, so that the QP is created
+ * with that depth and fi_getopt(FI_OPT_TX_SIZE) reports the same one.
+ */
 static inline size_t efa_base_ep_get_tx_pool_size(struct efa_base_ep *base_ep)
 {
-	return MIN(base_ep->domain->device->rdm_info->tx_attr->size, base_ep->info->tx_attr->size);
+	return MIN(efa_base_ep_get_max_sq_depth(base_ep), base_ep->info->tx_attr->size);
 }
 
 #endif

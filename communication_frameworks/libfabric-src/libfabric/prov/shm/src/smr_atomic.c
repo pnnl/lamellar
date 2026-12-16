@@ -48,26 +48,96 @@ static void smr_generic_atomic_format(struct smr_cmd *cmd, uint8_t datatype,
 	cmd->hdr.atomic_op = atomic_op;
 }
 
-static void smr_format_inline_atomic(struct smr_cmd *cmd, struct ofi_mr **mr,
-				     const struct iovec *iov, size_t count)
+static inline int smr_atomic_check_supported(enum fi_datatype datatype,
+					      enum fi_op op, uint64_t flags)
 {
-	cmd->hdr.proto = smr_proto_inline;
-	cmd->hdr.tx_ctx = 0;
-	cmd->hdr.size = ofi_copy_from_mr_iov(cmd->data.msg, SMR_MSG_DATA_LEN,
-					     mr, iov, count, 0);
+	if (datatype == FI_INT128 || datatype == FI_UINT128) {
+		FI_WARN(&smr_prov, FI_LOG_EP_CTRL, "128-bit datatypes not supported\n");
+		return -FI_EOPNOTSUPP;
+	}
+
+	return ofi_atomic_valid(&smr_prov, datatype, op, flags);
 }
 
-static void smr_do_atomic_inline(
-			struct smr_ep *ep, struct smr_region *peer_smr,
-			int64_t tx_id, int64_t rx_id, uint32_t op,
-			uint8_t datatype, uint8_t atomic_op,
-			struct ofi_mr **desc, const struct iovec *iov,
-			size_t iov_count, size_t total_len, uint8_t smr_flags,
+static inline int smr_atomic_get_target_len(const struct fi_rma_ioc *rma_ioc,
+			  size_t rma_count, size_t datatype_size, uint32_t op, size_t *target_len)
+{
+	size_t max_count;
+	size_t max_size;
+	size_t total_count;
+	size_t i;
+
+	max_size = op == ofi_op_atomic_compare ? SIZE_MAX / 2 : SIZE_MAX;
+	max_count = max_size / datatype_size;
+	if (OFI_LIKELY(rma_count == 1)) {
+		total_count = rma_ioc[0].count;
+		if (OFI_UNLIKELY(total_count > max_count))
+			return -FI_EMSGSIZE;
+	} else {
+		total_count = 0;
+		for (i = 0; i < rma_count; i++) {
+			if (OFI_UNLIKELY(rma_ioc[i].count > max_count - total_count))
+				return -FI_EMSGSIZE;
+			total_count += rma_ioc[i].count;
+		}
+	}
+
+	*target_len = total_count * datatype_size;
+	return FI_SUCCESS;
+}
+
+static int smr_do_atomic_inline(
+			struct smr_ep *ep, int64_t tx_id, int64_t rx_id,
+			uint32_t op, uint64_t op_flags, uint8_t datatype,
+			uint8_t atomic_op, struct ofi_mr **desc,
+			const struct iovec *iov, size_t iov_count,
+			struct ofi_mr **res_desc, const struct iovec *resultv,
+			size_t result_count, struct ofi_mr **comp_desc,
+			const struct iovec *compv, size_t comp_count,
+			size_t size, void *context, uint8_t smr_flags,
 			struct smr_cmd *cmd)
 {
+	struct smr_pend_entry *pend = NULL;
+	ssize_t copied;
+
+	if (smr_flags & SMR_RETURN_CMD) {
+		pend = ofi_buf_alloc(ep->pend_pool);
+		if (!pend)
+			return -FI_ENOMEM;
+	}
+
 	smr_generic_format(cmd, tx_id, rx_id, op, 0, 0, smr_flags);
 	smr_generic_atomic_format(cmd, datatype, atomic_op);
-	smr_format_inline_atomic(cmd, desc, iov, iov_count);
+	cmd->hdr.proto = smr_proto_inline;
+	cmd->hdr.size = size;
+
+	if (atomic_op != FI_ATOMIC_READ) {
+		copied = ofi_copy_from_mr_iov(cmd->data.msg, size, desc, iov,
+					      iov_count, 0);
+		if (copied != (ssize_t) size) {
+			if (pend)
+				ofi_buf_free(pend);
+			return copied < 0 ? (int) copied : -FI_ETRUNC;
+		}
+	}
+	if (op == ofi_op_atomic_compare) {
+		copied = ofi_copy_from_mr_iov(cmd->data.msg + size, size,
+					      comp_desc, compv, comp_count, 0);
+		if (copied != (ssize_t) size) {
+			if (pend)
+				ofi_buf_free(pend);
+			return copied < 0 ? (int) copied : -FI_ETRUNC;
+		}
+	}
+
+	if (pend) {
+		cmd->hdr.tx_ctx = (uintptr_t) pend;
+		smr_format_tx_pend(pend, cmd, context, res_desc, resultv,
+				   result_count, op_flags);
+	} else {
+		cmd->hdr.tx_ctx = 0;
+	}
+	return FI_SUCCESS;
 }
 
 static void smr_format_inject_atomic(
@@ -75,7 +145,8 @@ static void smr_format_inject_atomic(
 			const struct iovec *iov, size_t count,
 			const struct iovec *resultv, size_t result_count,
 			struct ofi_mr **comp_desc, const struct iovec *compv,
-			size_t comp_count, struct smr_inject_buf *tx_buf)
+			size_t comp_count, size_t target_len,
+			struct smr_inject_buf *tx_buf)
 {
 	size_t comp_size;
 
@@ -88,8 +159,7 @@ static void smr_format_inject_atomic(
 		break;
 	case ofi_op_atomic_fetch:
 		if (cmd->hdr.atomic_op == FI_ATOMIC_READ)
-			cmd->hdr.size = ofi_total_iov_len(resultv,
-							  result_count);
+			cmd->hdr.size = target_len;
 		else
 			cmd->hdr.size = ofi_copy_from_mr_iov(
 						tx_buf->data, SMR_INJECT_SIZE,
@@ -126,8 +196,7 @@ static int smr_do_atomic_inject(
 	struct smr_pend_entry *pend;
 	struct smr_inject_buf *tx_buf;
 
-	if (op == ofi_op_atomic_compare || op == ofi_op_atomic_fetch) {
-		smr_flags |= SMR_RETURN_CMD;
+	if (smr_flags & SMR_RETURN_CMD) {
 		tx_buf = smr_get_inject_buf(ep->region);
 		cmd->hdr.proto_data = smr_get_offset(ep->region, tx_buf);
 	} else {
@@ -145,7 +214,7 @@ static int smr_do_atomic_inject(
 	smr_generic_atomic_format(cmd, datatype, atomic_op);
 	smr_format_inject_atomic(cmd, desc, iov, iov_count, resultv,
 				 result_count, comp_desc, compv, comp_count,
-				 tx_buf);
+				 total_len, tx_buf);
 
 	if (smr_flags & SMR_RETURN_CMD) {
 		pend = ofi_buf_alloc(ep->pend_pool);
@@ -160,19 +229,133 @@ static int smr_do_atomic_inject(
 	return FI_SUCCESS;
 }
 
+static ssize_t smr_copy_atomic_tx_sar(struct smr_ep *ep,
+				      struct smr_pend_entry *pend)
+{
+	struct smr_cmd *cmd = pend->cmd;
+	struct smr_sar_buf *sar_buf;
+	size_t chunk_cap, len;
+	ssize_t copied;
+
+	sar_buf = smr_freestack_get_entry_from_index(smr_sar_pool(ep->region),
+						     cmd->data.sar[0]);
+	if (pend->bytes_done < pend->tx_bytes_done) {
+		len = pend->tx_bytes_done - pend->bytes_done;
+		copied = ofi_copy_to_mr_iov(pend->mr, pend->iov,
+					    pend->iov_count, pend->bytes_done,
+					    sar_buf->buf, len);
+		if (copied != (ssize_t) len)
+			return copied < 0 ? copied : -FI_ETRUNC;
+		pend->bytes_done = pend->tx_bytes_done;
+	}
+
+	if (pend->tx_bytes_done == cmd->hdr.size)
+		return FI_SUCCESS;
+
+	chunk_cap = (cmd->hdr.op == ofi_op_atomic_compare) ?
+		    SMR_SAR_SIZE / 2 : SMR_SAR_SIZE;
+	len = MIN(cmd->hdr.size - pend->tx_bytes_done, chunk_cap);
+
+	if (cmd->hdr.atomic_op != FI_ATOMIC_READ) {
+		copied = ofi_copy_from_mr_iov(sar_buf->buf, len, pend->src_mr,
+					      pend->src_iov,
+					      pend->src_iov_count,
+					      pend->tx_bytes_done);
+		if (copied != (ssize_t) len)
+			return copied < 0 ? copied : -FI_ETRUNC;
+	}
+	if (cmd->hdr.op == ofi_op_atomic_compare) {
+		copied = ofi_copy_from_mr_iov(sar_buf->buf + SMR_SAR_SIZE / 2,
+					      len, pend->comp_mr,
+					      pend->comp_iov,
+					      pend->comp_iov_count,
+					      pend->tx_bytes_done);
+		if (copied != (ssize_t) len)
+			return copied < 0 ? copied : -FI_ETRUNC;
+	}
+
+	pend->tx_bytes_done += len;
+	if (cmd->hdr.op == ofi_op_atomic)
+		pend->bytes_done = pend->tx_bytes_done;
+
+	return FI_SUCCESS;
+}
+
+static int smr_do_atomic_sar(
+			struct smr_ep *ep, int64_t tx_id, int64_t rx_id,
+			uint32_t op, uint64_t op_flags, uint8_t datatype,
+			uint8_t atomic_op, struct ofi_mr **desc,
+			const struct iovec *iov, size_t iov_count,
+			struct ofi_mr **res_desc, const struct iovec *resultv,
+			size_t result_count, struct ofi_mr **comp_desc,
+			const struct iovec *compv, size_t comp_count,
+			size_t size, void *context, uint8_t smr_flags,
+			struct smr_cmd *cmd)
+{
+	struct smr_pend_entry *pend;
+	ssize_t ret;
+
+	if (smr_peer_data(ep->region)[tx_id].sar_status ||
+	    smr_freestack_isempty(smr_sar_pool(ep->region)))
+		return -FI_EAGAIN;
+
+	pend = ofi_buf_alloc(ep->pend_pool);
+	if (!pend)
+		return -FI_ENOMEM;
+
+	smr_generic_format(cmd, tx_id, rx_id, op, 0, 0, smr_flags);
+	smr_generic_atomic_format(cmd, datatype, atomic_op);
+	cmd->hdr.proto = smr_proto_sar;
+	cmd->hdr.size = size;
+	cmd->hdr.tx_ctx = (uintptr_t) pend;
+	cmd->data.buf_batch_size = 1;
+	cmd->data.sar[0] = smr_freestack_pop_by_index(smr_sar_pool(ep->region));
+
+	smr_format_tx_pend(pend, cmd, context, res_desc, resultv,
+			   result_count, op_flags);
+	pend->tx_bytes_done = 0;
+	pend->sar_copy_fn = &smr_copy_atomic_tx_sar;
+
+	memcpy(pend->src_iov, iov, sizeof(*iov) * iov_count);
+	pend->src_iov_count = iov_count;
+	if (desc)
+		memcpy(pend->src_mr, desc, sizeof(*desc) * iov_count);
+	else
+		memset(pend->src_mr, 0, sizeof(*desc) * iov_count);
+
+	memcpy(pend->comp_iov, compv, sizeof(*compv) * comp_count);
+	pend->comp_iov_count = comp_count;
+	if (comp_desc)
+		memcpy(pend->comp_mr, comp_desc,
+		       sizeof(*comp_desc) * comp_count);
+	else
+		memset(pend->comp_mr, 0, sizeof(*comp_desc) * comp_count);
+
+	ret = smr_copy_atomic_tx_sar(ep, pend);
+	if (ret) {
+		smr_return_sar_buf_by_index(ep->region, cmd->data.sar[0]);
+		ofi_buf_free(pend);
+		return (int) ret;
+	}
+
+	smr_peer_data(ep->region)[tx_id].sar_status = SMR_SAR_READY;
+	return FI_SUCCESS;
+}
+
 static int smr_select_atomic_proto(uint32_t op, uint64_t total_len,
 				   uint64_t op_flags, uint8_t *smr_flags)
 {
 	*smr_flags = 0;
 	assert(!(op_flags & FI_REMOTE_CQ_DATA));
 	if (op == ofi_op_atomic_compare || op == ofi_op_atomic_fetch ||
-	    op_flags & FI_DELIVERY_COMPLETE) {
+	    (op_flags & FI_DELIVERY_COMPLETE) || total_len > SMR_INJECT_SIZE)
 		*smr_flags |= SMR_RETURN_CMD;
-		return smr_proto_inject;
-	}
 
-	return total_len > SMR_MSG_DATA_LEN ? smr_proto_inject :
-					      smr_proto_inline;
+	if (total_len <= SMR_MSG_DATA_LEN)
+		return smr_proto_inline;
+	if (total_len <= SMR_INJECT_SIZE)
+		return smr_proto_inject;
+	return smr_proto_sar;
 }
 
 static ssize_t smr_generic_atomic(
@@ -194,7 +377,8 @@ static ssize_t smr_generic_atomic(
 	int64_t tx_id, rx_id, pos;
 	int proto;
 	ssize_t ret;
-	size_t total_len;
+	size_t size, total_len;
+	size_t datatype_size;
 	uint64_t atomic_flags;
 	uint8_t smr_flags;
 
@@ -203,10 +387,6 @@ static ssize_t smr_generic_atomic(
 	assert(compare_count <= SMR_IOV_LIMIT);
 	assert(rma_count <= SMR_IOV_LIMIT);
 
-	tx_id = smr_verify_peer(ep, addr);
-	if (tx_id < 0)
-		return -FI_EAGAIN;
-
 	if (op == ofi_op_atomic_fetch)
 		atomic_flags = FI_FETCH_ATOMIC;
 	else if (op == ofi_op_atomic_compare)
@@ -214,13 +394,31 @@ static ssize_t smr_generic_atomic(
 	else
 		atomic_flags = 0;
 
-	ret = ofi_atomic_valid(&smr_prov, datatype, atomic_op, atomic_flags);
+	ret = smr_atomic_check_supported(datatype, atomic_op, atomic_flags);
 	if (ret) {
 		FI_WARN(&smr_prov, FI_LOG_EP_CTRL,
 			"atomic operation not supported for datatype %d and "
 			"op %d\n", datatype, atomic_op);
 		return ret;
 	}
+
+	datatype_size = ofi_datatype_size(datatype);
+	ret = smr_atomic_get_target_len(rma_ioc, rma_count, datatype_size, op,
+					&size);
+	if (ret)
+		return ret;
+
+	/*
+	 * SAR reads the user buffers after posting, so FI_INJECT cannot
+	 * be honored beyond the inject buffer size.
+	 */
+	if ((op_flags & FI_INJECT) &&
+	    (op == ofi_op_atomic_compare ? size * 2 : size) > SMR_INJECT_SIZE)
+		return -FI_EMSGSIZE;
+
+	tx_id = smr_verify_peer(ep, addr);
+	if (tx_id < 0)
+		return -FI_EAGAIN;
 
 	rx_id = smr_peer_data(ep->region)[tx_id].id;
 	peer_smr = smr_peer_region(ep, tx_id);
@@ -237,25 +435,23 @@ static ssize_t smr_generic_atomic(
 		goto unlock;
 	}
 
-	total_len = ofi_datatype_size(datatype) * ofi_total_ioc_cnt(ioc, count);
-
+	total_len = size;
 	switch (op) {
 	case ofi_op_atomic_compare:
 		assert(compare_ioc);
 		ofi_ioc_to_iov(compare_ioc, compare_iov, compare_count,
-			       ofi_datatype_size(datatype));
+			       datatype_size);
 		total_len *= 2;
 		/* fall through */
 	case ofi_op_atomic_fetch:
 		assert(result_ioc);
 		ofi_ioc_to_iov(result_ioc, result_iov, result_count,
-			       ofi_datatype_size(datatype));
+			       datatype_size);
 		/* fall through */
 	case ofi_op_atomic:
 		if (atomic_op != FI_ATOMIC_READ) {
 			assert(ioc);
-			ofi_ioc_to_iov(ioc, iov, count,
-				       ofi_datatype_size(datatype));
+			ofi_ioc_to_iov(ioc, iov, count, datatype_size);
 		} else {
 			count = 0;
 		}
@@ -283,11 +479,15 @@ static ssize_t smr_generic_atomic(
 	}
 
 	if (proto == smr_proto_inline) {
-		smr_do_atomic_inline(ep, peer_smr, tx_id, rx_id, ofi_op_atomic,
-				     datatype, atomic_op,
-				     (struct ofi_mr **) desc, iov, count,
-				     total_len, smr_flags, cmd);
-	} else {
+		ret = smr_do_atomic_inline(ep, tx_id, rx_id, op, op_flags,
+					   datatype, atomic_op,
+					   (struct ofi_mr **) desc, iov, count,
+					   (struct ofi_mr **) result_desc,
+					   result_iov, result_count,
+					   (struct ofi_mr **) compare_desc,
+					   compare_iov, compare_count, size,
+					   context, smr_flags, cmd);
+	} else if (proto == smr_proto_inject) {
 		ret = smr_do_atomic_inject(ep, peer_smr, tx_id, rx_id, op,
 					   op_flags, datatype, atomic_op,
 					   (struct ofi_mr **) desc, iov, count,
@@ -296,11 +496,21 @@ static ssize_t smr_generic_atomic(
 					   (struct ofi_mr **) compare_desc,
 					   compare_iov, compare_count,
 					   total_len, context, smr_flags, cmd);
-		if (ret) {
+	} else {
+		ret = smr_do_atomic_sar(ep, tx_id, rx_id, op, op_flags,
+					datatype, atomic_op,
+					(struct ofi_mr **) desc, iov, count,
+					(struct ofi_mr **) result_desc,
+					result_iov, result_count,
+					(struct ofi_mr **) compare_desc,
+					compare_iov, compare_count, size,
+					context, smr_flags, cmd);
+	}
+	if (ret) {
+		if (smr_flags & SMR_RETURN_CMD)
 			smr_freestack_push(smr_cmd_stack(ep->region), cmd);
-			smr_cmd_queue_discard(ce, pos);
-			goto unlock;
-		}
+		smr_cmd_queue_discard(ce, pos);
+		goto unlock;
 	}
 
 	smr_format_rma_ioc(cmd, rma_ioc, rma_count);
@@ -392,21 +602,29 @@ static ssize_t smr_atomic_inject(
 	struct fi_rma_ioc rma_ioc;
 	int64_t id, peer_id, pos;
 	ssize_t ret;
+	size_t max_count;
 	size_t total_len;
+	size_t datatype_size;
 
 	ep = container_of(ep_fid, struct smr_ep, util_ep.ep_fid.fid);
 
-	id = smr_verify_peer(ep, dest_addr);
-	if (id < 0)
-		return -FI_EAGAIN;
-
-	ret = ofi_atomic_valid(&smr_prov, datatype, op, 0);
+	ret = smr_atomic_check_supported(datatype, op, 0);
 	if (ret) {
 		FI_WARN(&smr_prov, FI_LOG_EP_CTRL,
 			"atomic operation not supported for datatype %d and "
 			"op %d\n", datatype, op);
 		return ret;
 	}
+
+	datatype_size = ofi_datatype_size(datatype);
+	max_count = SMR_INJECT_SIZE / datatype_size;
+	if (OFI_UNLIKELY(count > max_count))
+		return -FI_EMSGSIZE;
+	total_len = count * datatype_size;
+
+	id = smr_verify_peer(ep, dest_addr);
+	if (id < 0)
+		return -FI_EAGAIN;
 
 	peer_id = smr_peer_data(ep->region)[id].id;
 	peer_smr = smr_peer_region(ep, id);
@@ -423,9 +641,6 @@ static ssize_t smr_atomic_inject(
 		goto unlock;
 	}
 
-	total_len = count * ofi_datatype_size(datatype);
-	assert(total_len <= SMR_INJECT_SIZE);
-
 	iov.iov_base = (void *) buf;
 	iov.iov_len = total_len;
 
@@ -434,9 +649,14 @@ static ssize_t smr_atomic_inject(
 	rma_ioc.key = key;
 
 	if (total_len <= SMR_MSG_DATA_LEN) {
-		smr_do_atomic_inline(ep, peer_smr, id, peer_id, ofi_op_atomic,
-				     datatype, op, NULL, &iov, 1, total_len,
-				     0, ce);
+		ret = smr_do_atomic_inline(ep, id, peer_id, ofi_op_atomic, 0,
+					   datatype, op, NULL, &iov, 1, NULL,
+					   NULL, 0, NULL, NULL, 0, total_len,
+					   NULL, 0, ce);
+		if (ret) {
+			smr_cmd_queue_discard(ce, pos);
+			goto unlock;
+		}
 	} else {
 		ret = smr_do_atomic_inject(ep, peer_smr, id, peer_id,
 					   ofi_op_atomic, 0, datatype, op, NULL,
@@ -487,7 +707,8 @@ static ssize_t smr_atomic_readwritev(
 	ep = container_of(ep_fid, struct smr_ep, util_ep.ep_fid.fid);
 
 	rma_iov.addr = addr;
-	rma_iov.count = ofi_total_ioc_cnt(iov, count);
+	rma_iov.count = op == FI_ATOMIC_READ ?
+				ofi_total_ioc_cnt(resultv, result_count) : ofi_total_ioc_cnt(iov, count);
 	rma_iov.key = key;
 
 	return smr_generic_atomic(ep, iov, desc, count, NULL, NULL, 0, resultv,
@@ -613,20 +834,13 @@ int smr_query_atomic(struct fid_domain *domain, enum fi_datatype datatype,
 		return -FI_EOPNOTSUPP;
 	}
 
-	if ((datatype == FI_INT128) || (datatype == FI_UINT128)) {
-		FI_WARN(&smr_prov, FI_LOG_EP_CTRL,
-			"128-bit datatypes not supported\n");
-		return -FI_EOPNOTSUPP;
-	}
-
-	ret = ofi_atomic_valid(&smr_prov, datatype, op, flags);
+	ret = smr_atomic_check_supported(datatype, op, flags);
 	if (ret || !attr)
 		return ret;
 
 	attr->size = ofi_datatype_size(datatype);
 
-	total_size = (flags & FI_COMPARE_ATOMIC) ? SMR_COMP_INJECT_SIZE :
-		      SMR_INJECT_SIZE;
+	total_size = (flags & FI_COMPARE_ATOMIC) ? SIZE_MAX / 2 : SIZE_MAX;
 	attr->count = total_size / attr->size;
 
 	return ret;

@@ -356,8 +356,49 @@ static inline const char *opx_hfi1_bth_opcode_to_string(uint16_t opcode)
 #define FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH     (0x40)
 #define FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH_ACK (0x50)
 #define FI_OPX_HFI_UD_OPCODE_RELIABILITY_NOOP	     (0x60)
+#define FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_REQUEST    (0x70)
+#define FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_FEEDBACK   (0x80)
 /* Add new UD Opcodes here, and increment LAST_INVALID accordingly */
-#define FI_OPX_HFI_UD_OPCODE_LAST_INVALID (0x70)
+#define FI_OPX_HFI_UD_OPCODE_LAST_INVALID (0x90)
+
+/*
+ * Dedicated generic controls partition service QW5 as value[0] 24, mode ID 8,
+ * generation 24, and control kind 8 bits. QW6 is value[1] 24, value[2] 24,
+ * flags 8, version 4, and reserved 4 bits.
+ *
+ * QW5/QW6 use the unified qw_16B[] indexing (the same convention as
+ * FI_OPX_HFI1_PACKET_PRIMARY_LID above): valid for both wire formats, with
+ * qw_16B[5]/[6] aliasing qw_9B[4]/[5] on 9B packets.
+ */
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW5_VALUE_0_SHIFT	(0)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW5_MODE_ID_SHIFT	(24)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW5_GENERATION_SHIFT (32)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW5_KIND_SHIFT	(56)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW5_VALUE_0_MASK	(0x0000000000FFFFFFull)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW5_MODE_ID_MASK	(0x00000000FF000000ull)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW5_GENERATION_MASK	(0x00FFFFFF00000000ull)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW5_KIND_MASK	(0xFF00000000000000ull)
+
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW6_VALUE_1_SHIFT  (0)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW6_VALUE_2_SHIFT  (24)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW6_FLAGS_SHIFT    (48)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW6_VERSION_SHIFT  (56)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW6_RESERVED_SHIFT (60)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW6_VALUE_1_MASK   (0x0000000000FFFFFFull)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW6_VALUE_2_MASK   (0x0000FFFFFF000000ull)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW6_FLAGS_MASK     (0x00FF000000000000ull)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW6_VERSION_MASK   (0x0F00000000000000ull)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_QW6_RESERVED_MASK  (0xF000000000000000ull)
+#define FI_OPX_HFI_UD_FLOW_CONTROL_VERSION	      (0x1)
+
+OPX_COMPILE_TIME_ASSERT((FI_OPX_HFI_UD_FLOW_CONTROL_QW5_VALUE_0_MASK | FI_OPX_HFI_UD_FLOW_CONTROL_QW5_MODE_ID_MASK |
+			 FI_OPX_HFI_UD_FLOW_CONTROL_QW5_GENERATION_MASK | FI_OPX_HFI_UD_FLOW_CONTROL_QW5_KIND_MASK) ==
+				UINT64_MAX,
+			"generic flow-control QW5 fields must partition 64 bits");
+OPX_COMPILE_TIME_ASSERT((FI_OPX_HFI_UD_FLOW_CONTROL_QW6_VALUE_1_MASK | FI_OPX_HFI_UD_FLOW_CONTROL_QW6_VALUE_2_MASK |
+			 FI_OPX_HFI_UD_FLOW_CONTROL_QW6_FLAGS_MASK | FI_OPX_HFI_UD_FLOW_CONTROL_QW6_VERSION_MASK |
+			 FI_OPX_HFI_UD_FLOW_CONTROL_QW6_RESERVED_MASK) == UINT64_MAX,
+			"generic flow-control QW6 fields must partition 64 bits");
 
 #define FI_OPX_HFI_UD_OPCODE_FIRST_INVALID_INDEX	   (FI_OPX_HFI_UD_OPCODE_FIRST_INVALID >> 4)
 #define FI_OPX_HFI_UD_OPCODE_RELIABILITY_PING_INDEX	   (FI_OPX_HFI_UD_OPCODE_RELIABILITY_PING >> 4)
@@ -366,6 +407,8 @@ static inline const char *opx_hfi1_bth_opcode_to_string(uint16_t opcode)
 #define FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH_INDEX	   (FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH >> 4)
 #define FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH_ACK_INDEX (FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH_ACK >> 4)
 #define FI_OPX_HFI_UD_OPCODE_RELIABILITY_NOOP_INDEX	   (FI_OPX_HFI_UD_OPCODE_RELIABILITY_NOOP >> 4)
+#define FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_REQUEST_INDEX	   (FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_REQUEST >> 4)
+#define FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_FEEDBACK_INDEX   (FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_FEEDBACK >> 4)
 
 static const char *FI_OPX_HFI_UD_OPCODE_STRINGS[] = {
 	[FI_OPX_HFI_UD_OPCODE_FIRST_INVALID_INDEX]	     = "INVALID UD OPCODE",
@@ -374,7 +417,9 @@ static const char *FI_OPX_HFI_UD_OPCODE_STRINGS[] = {
 	[FI_OPX_HFI_UD_OPCODE_RELIABILITY_NACK_INDEX]	     = "FI_OPX_HFI_UD_OPCODE_RELIABILITY_NACK",
 	[FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH_INDEX]     = "FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH",
 	[FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH_ACK_INDEX] = "FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH_ACK",
-	[FI_OPX_HFI_UD_OPCODE_RELIABILITY_NOOP_INDEX]	     = "FI_OPX_HFI_UD_OPCODE_RELIABILITY_NOOP"};
+	[FI_OPX_HFI_UD_OPCODE_RELIABILITY_NOOP_INDEX]	     = "FI_OPX_HFI_UD_OPCODE_RELIABILITY_NOOP",
+	[FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_REQUEST_INDEX]    = "FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_REQUEST",
+	[FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_FEEDBACK_INDEX]   = "FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_FEEDBACK"};
 
 static inline const char *opx_hfi1_ud_opcode_to_string(uint8_t opcode)
 {
@@ -1543,10 +1588,11 @@ union opx_hfi1_dput_iov {
 		uint64_t	   sbuf_device;
 		enum fi_hmem_iface rbuf_iface;
 		enum fi_hmem_iface sbuf_iface;
-		/* Origin-local source MR, echoed back to the origin in the CTS.
-		 * Meaningful only when the origin set it on a dma-buf send. */
-		uint64_t sbuf_dmabuf_mr;
-		uint64_t sbuf_handle;
+		/* Local struct fi_opx_mr carrying the exported dma-buf fd for sbuf
+		 * (echoed back to the origin in RZV CTS, or resolved locally by the
+		 * target on GET / atomic fetch). Zero when not dma-buf backed. */
+		uintptr_t sbuf_dmabuf_mr;
+		uint64_t  sbuf_handle;
 	};
 };
 
@@ -1589,6 +1635,54 @@ union opx_hfisvc_iov {
 } __attribute__((__packed__));
 
 #define OPX_MAX_HFISVC_IOVS (OPX_HFI1_MAX_PKT_SIZE / sizeof(union opx_hfisvc_iov))
+
+/*
+ * hfisvc rendezvous inline edge data. TID writes the destination only on a
+ * qword boundary, so sub-qword bytes at either end of an unaligned receive
+ * buffer arrive out of band here instead of being read by the kernel. The
+ * receiver consumes only what its own alignment requires.
+ */
+#define OPX_HFISVC_EDGE_HEAD_MAX (8)
+#define OPX_HFISVC_EDGE_TAIL_MAX (7)
+
+/* Largest head or tail the receiver can ask for. HEAD_MAX above is a slot
+ * size, not a bound: an 8-byte edge would mean an aligned destination, where
+ * no edge is placed at all. */
+#define OPX_HFISVC_EDGE_BYTES_MAX (7)
+
+union opx_hfisvc_edge {
+	uint64_t qws[2];
+	struct {
+		/* Head is left-justified, tail right-justified, and both are
+		 * 1..7 bytes: an 8-byte edge would mean an aligned destination,
+		 * where no edge is placed. head_bytes is sized 8 anyway so the
+		 * sender can fill it with one aligned qword store. */
+		uint8_t head_bytes[OPX_HFISVC_EDGE_HEAD_MAX];
+		uint8_t tail_bytes[OPX_HFISVC_EDGE_TAIL_MAX];
+		uint8_t unused;
+	};
+} __attribute__((__packed__, __aligned__(8)));
+
+static_assert(sizeof(union opx_hfisvc_edge) == 16, "union opx_hfisvc_edge must be exactly 2 qwords!");
+
+/*
+ * niov only ever carries 1 or 2, so the high bits are free. A flag rather than
+ * a new BTH opcode because the hfisvc opcode block is full: IS_HFISVC() is a
+ * mask test against 0xFC and all four of 0xFC..0xFF are taken.
+ */
+#define OPX_HFISVC_RTS_FLAG_INLINE_EDGE	    (0x80000000u)
+#define OPX_HFISVC_RTS_NIOV_MASK	    (~OPX_HFISVC_RTS_FLAG_INLINE_EDGE)
+#define OPX_HFISVC_RTS_GET_NIOV(niov_field) ((niov_field) & OPX_HFISVC_RTS_NIOV_MASK)
+#define OPX_HFISVC_RTS_HAS_EDGE(niov_field) (((niov_field) & OPX_HFISVC_RTS_FLAG_INLINE_EDGE) != 0)
+
+/* The edge rides after the last transmitted iov, not at a fixed struct offset:
+ * only `niov` iovs are on the wire. Sender, replay and receiver share this. */
+#define OPX_HFISVC_EDGE_QW_BASE(niov) ((size_t) (niov) * (sizeof(union opx_hfisvc_iov) >> 3))
+
+/* Only emitted for niov == 1, so slot 1 must exist and must fit the edge. */
+static_assert(OPX_MAX_HFISVC_IOVS >= 2, "hfisvc inline edge needs an iov slot after iovs[0]!");
+static_assert(sizeof(union opx_hfisvc_iov) >= sizeof(union opx_hfisvc_edge),
+	      "hfisvc inline edge must fit within one iov slot!");
 
 union opx_hfisvc_rma_iov {
 	uint64_t qws[6];
@@ -1673,7 +1767,7 @@ struct opx_payload_rzv_contig {
 	/* Origin-local source MR. The target echoes it back in the CTS so the
 	 * origin can recover the dma-buf descriptor it registered the send with.
 	 * Zero when the send is not dma-buf described. */
-	uint64_t src_dmabuf_mr;
+	uintptr_t src_dmabuf_mr;
 
 	/* ==== CACHE LINE 1 (WFR/9B only) ==== */
 	union {
@@ -1722,6 +1816,7 @@ union fi_opx_hfi1_packet_payload {
 		} ipc;
 
 		struct {
+			/* An edge, when present, overlays iovs[niov]. */
 			union opx_hfisvc_iov iovs[OPX_MAX_HFISVC_IOVS];
 		} hfisvc;
 	} rendezvous;

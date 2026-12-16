@@ -39,6 +39,7 @@
 #endif
 
 #include <rdma/fi_domain.h>
+#include <rdma/fi_xpu.h>
 #include <stdbool.h>
 #include "ofi_mr.h"
 
@@ -72,6 +73,12 @@ cudaError_t ofi_cudaHostUnregister(void *ptr);
 cudaError_t ofi_cudaMalloc(void **ptr, size_t size);
 cudaError_t ofi_cudaFree(void *ptr);
 CUresult ofi_cuDeviceGet(CUdevice *device, int ordinal);
+CUresult ofi_cuCtxGetCurrent(CUcontext *pctx);
+#if HAVE_CUDA_CTX_SYNC_MEMOPS
+CUresult ofi_cuDevicePrimaryCtxGetState(CUdevice dev, unsigned int *flags,
+					int *active);
+CUresult ofi_cuDevicePrimaryCtxSetFlags(CUdevice dev, unsigned int flags);
+#endif
 CUresult ofi_cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice dev);
 CUresult ofi_cuCtxDestroy(CUcontext ctx);
 CUresult ofi_cuMemAlloc(CUdeviceptr *dptr, size_t bytesize);
@@ -150,6 +157,13 @@ struct ofi_hmem_ops {
 	int (*get_dmabuf_fd)(const void *addr, uint64_t size, int *fd,
 			     uint64_t *offset);
 	int (*put_dmabuf_fd)(int fd);
+	int (*dev_alloc)(uint64_t device, uint64_t size, uint64_t alignment,
+			 uint64_t flags, void **addr, int *fd,
+			 uint64_t *offset);
+	int (*dev_import)(uint64_t device, void *host_addr, uint64_t size,
+			  int fd, uint64_t flags, void **dev_addr);
+	int (*dev_unimport)(uint64_t device, void *host_addr);
+	void (*dev_free)(uint64_t device, void *addr);
 };
 
 extern struct ofi_hmem_ops hmem_ops[];
@@ -220,6 +234,12 @@ int cuda_get_base_addr(const void *ptr, size_t len, void **base, size_t *size);
 bool cuda_is_ipc_enabled(void);
 int cuda_get_ipc_handle_size(size_t *size);
 bool cuda_is_gdrcopy_enabled(void);
+int cuda_dev_alloc(uint64_t device, uint64_t size, uint64_t alignment,
+		   uint64_t flags, void **addr, int *fd, uint64_t *offset);
+int cuda_dev_import(uint64_t device, void *host_addr, uint64_t size, int fd,
+		    uint64_t flags, void **dev_addr);
+int cuda_dev_unimport(uint64_t device, void *host_addr);
+void cuda_dev_free(uint64_t device, void *addr);
 bool cuda_is_dmabuf_supported(void);
 bool cuda_is_dmabuf_requested(void);
 int cuda_get_dmabuf_fd(const void *addr, uint64_t size, int *fd,
@@ -236,6 +256,18 @@ int cuda_gdrcopy_dev_register(const void *buf, size_t len, uint64_t *handle);
 int cuda_gdrcopy_dev_unregister(uint64_t handle);
 int cuda_set_sync_memops(void *ptr);
 
+int musa_copy_to_dev(uint64_t device, void *dev, const void *host, size_t size);
+int musa_copy_from_dev(uint64_t device, void *host, const void *dev, size_t size);
+int musa_hmem_init(void);
+int musa_hmem_cleanup(void);
+bool musa_is_addr_valid(const void *addr, uint64_t *device, uint64_t *flags);
+int musa_host_register(void *ptr, size_t size);
+int musa_host_unregister(void *ptr);
+int musa_get_base_addr(const void *ptr, size_t len, void **base, size_t *size);
+int musa_dev_alloc(uint64_t device, uint64_t size, uint64_t alignment,
+		   uint64_t flags, void **addr, int *fd, uint64_t *offset);
+void musa_dev_free(uint64_t device, void *addr);
+
 /*
  * ze handle is just an fd so we need a wrapper to contain extra fields for ipc
  * copies
@@ -243,11 +275,15 @@ int cuda_set_sync_memops(void *ptr);
  * open_fd	fd from pidfd_get_fd. Needed for closing extra fd and for
  * 		opening with open_handle
  * pid_fd	fd that references a pid used to open an fd across processes
+ * alloc_id	unique id of the allocation the handle was taken from. The fd
+ * 		can be reused for a new allocation at the same address, so the
+ * 		id is what tells a cached handle apart from a stale one
  */
 struct ze_pid_handle {
 	int get_fd;
 	int open_fd;
 	int pid_fd;
+	uint64_t alloc_id;
 };
 
 int ze_hmem_copy(uint64_t device, void *dst, const void *src, size_t size);
@@ -275,6 +311,12 @@ int ze_dev_reg_copy_from_hmem(uint64_t handle, void *dest, const void *src,
 int ze_hmem_get_dmabuf_fd(const void *addr, uint64_t size, int *fd,
 			  uint64_t *offset);
 bool ze_is_dmabuf_requested(void);
+int ze_dev_alloc(uint64_t device, uint64_t size, uint64_t alignment,
+		 uint64_t flags, void **addr, int *fd, uint64_t *offset);
+int ze_dev_import(uint64_t device, void *host_addr, uint64_t size, int fd,
+		  uint64_t flags, void **dev_addr);
+int ze_dev_unimport(uint64_t device, void *host_addr);
+void ze_dev_free(uint64_t device, void *addr);
 
 enum NEURON_OP {
 	NRT_TENSOR_ALLOCATE = 0,
@@ -401,6 +443,29 @@ static inline bool ofi_hmem_no_is_ipc_enabled(void)
 	return false;
 }
 
+static inline int ofi_hmem_no_dev_alloc(uint64_t device, uint64_t size,
+					uint64_t alignment, uint64_t flags,
+					void **addr, int *fd, uint64_t *offset)
+{
+	return -FI_ENOSYS;
+}
+
+static inline int ofi_hmem_no_dev_import(uint64_t device, void *host_addr,
+					 uint64_t size, int fd, uint64_t flags,
+					 void **dev_addr)
+{
+	return -FI_ENOSYS;
+}
+
+static inline int ofi_hmem_no_dev_unimport(uint64_t device, void *host_addr)
+{
+	return -FI_ENOSYS;
+}
+
+static inline void ofi_hmem_no_dev_free(uint64_t device, void *addr)
+{
+}
+
 static inline int ofi_hmem_no_get_dmabuf_fd(const void *addr, uint64_t size,
 					    int *fd, uint64_t *offset)
 {
@@ -516,5 +581,14 @@ int ofi_hmem_dev_reg_copy_from_hmem(enum fi_hmem_iface iface, uint64_t handle,
 int ofi_hmem_get_dmabuf_fd(enum fi_hmem_iface, const void *addr, uint64_t size,
 			   int *fd, uint64_t *offset);
 int ofi_hmem_put_dmabuf_fd(enum fi_hmem_iface iface, int fd);
+int ofi_hmem_dev_alloc(enum fi_hmem_iface iface, uint64_t device,
+		       uint64_t size, uint64_t alignment, uint64_t flags,
+		       void **addr, int *fd, uint64_t *offset);
+int ofi_hmem_dev_import(enum fi_hmem_iface iface, uint64_t device,
+			void *host_addr, uint64_t size, int fd, uint64_t flags,
+			void **dev_addr);
+int ofi_hmem_dev_unimport(enum fi_hmem_iface iface, uint64_t device,
+			  void *host_addr);
+void ofi_hmem_dev_free(enum fi_hmem_iface iface, uint64_t device, void *addr);
 bool ofi_hmem_is_dmabuf_env_var_enabled(enum fi_hmem_iface iface);
 #endif /* _OFI_HMEM_H_ */

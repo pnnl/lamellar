@@ -98,6 +98,8 @@ struct fi_opx_fabric {
 #ifdef OPX_HMEM
 	struct opx_hmem_fabric *hmem_fabric;
 #endif
+
+	struct fid_fabric *shm_fabric;
 };
 
 struct fi_opx_node {
@@ -115,9 +117,7 @@ struct fi_opx_domain {
 	struct fid_domain     domain_fid;
 	struct fi_opx_fabric *fabric;
 
-	enum fi_threading     threading;
 	enum fi_resource_mgmt resource_mgmt;
-	int		      mr_mode;
 	enum fi_progress      data_progress;
 
 	uuid_t unique_job_key;
@@ -144,6 +144,11 @@ struct fi_opx_domain {
 #ifdef OPX_HMEM
 	struct opx_hmem_domain *hmem_domain;
 #endif
+
+	struct util_domain util_domain;
+	struct fid_domain *shm_domain;
+	struct ofi_genlock srx_lock;
+	bool		   util_domain_initialized;
 
 #if HAVE_HFISVC
 	struct {
@@ -237,9 +242,14 @@ struct fi_opx_av {
 
 	struct fi_opx_ep   *ep_tx;
 	struct fi_opx_addr *table_addr; /* allocated buffer to free */
-	uint64_t	    rx_ctx_bits;
-	uint32_t	    table_count; /* table, not av, count */
-	uint32_t	    pad;	 /* explicit tail padding to 8-byte alignment (96 bytes) */
+	/* Parallel to table_addr and indexed by the same OPX fi_addr: holds the
+	 * shm-provider fi_addr for each node-local peer (FI_ADDR_NOTAVAIL when the
+	 * peer is not shm-reachable).  The TX path uses this as the forward map to
+	 * route node-local sends into the imported shm peer endpoint. */
+	fi_addr_t *shm_fi_addr;
+	uint64_t   rx_ctx_bits;
+	uint32_t   table_count; /* table, not av, count */
+	uint32_t   pad;		/* explicit tail padding to 8-byte alignment */
 };
 
 /**
@@ -271,6 +281,12 @@ struct fi_opx_av {
  * PENDING_CLOSE       : A request to deregister this MR with HFI service has been submitted, and we're waiting
  *                       for a completion from HFI service to let us know it's done.
  * CLOSED              : The MR has been fully deregisterd with HFI service, and may be closed/freed.
+ * OPEN_FAILED         : The HFI service MR-open completed with an error, so no MR handle or access_key was
+ *                       ever assigned and no MR-close is owed to HFI service. The application still owns the
+ *                       fid_mr, so the MR is left allocated (holding only its dma-buf fd) until the
+ *                       application calls fi_close(), which releases the fd and frees it exactly once.
+ *                       This is a terminal state (numerically > OPENED) so opx_mr_hfisvc_check_state()
+ *                       rejects further use with -FI_EFAULT instead of spinning -FI_EAGAIN.
  */
 enum opx_mr_hfisvc_state {
 	OPX_MR_HFISVC_STATE_NOT_REGISTERED	     = 0,
@@ -285,7 +301,8 @@ enum opx_mr_hfisvc_state {
 	OPX_MR_HFISVC_STATE_PENDING_KEY_DISABLE	     = (1 << 8),
 	OPX_MR_HFISVC_STATE_PENDING_DEREGISTER	     = (1 << 9),
 	OPX_MR_HFISVC_STATE_PENDING_CLOSE	     = (1 << 10),
-	OPX_MR_HFISVC_STATE_CLOSED		     = (1 << 11)
+	OPX_MR_HFISVC_STATE_CLOSED		     = (1 << 11),
+	OPX_MR_HFISVC_STATE_OPEN_FAILED		     = (1 << 12)
 };
 /*
  * Who owns opx_mr->dmabuf.fd, and therefore how it must be released.
@@ -345,7 +362,9 @@ struct fi_opx_mr {
 		};
 		enum opx_mr_hfisvc_state state;
 		uint32_t		 access_key;
-		uint32_t		 padding;
+		/* set when a queued MR command's doorbell was refused; the deferred work fn re-rings only */
+		uint8_t needs_doorbell;
+		uint8_t pad[3];
 	} hfisvc;
 	uint8_t		     hmem_unified;
 	uint8_t		     dmabuf_owner; /* enum opx_mr_dmabuf_owner */
@@ -355,7 +374,9 @@ struct fi_opx_mr {
 
 	/* == CACHE LINE 4 == */
 	UT_hash_handle hh; // 56 bytes
-	uint64_t       unused_cacheline4_qw;
+	/* Parallel shm-peer-domain registration; translates the OPX desc to an shm
+	 * desc for fi_peer offload. NULL when there is no shm peer. */
+	struct fid_mr *shm_mr;
 } __attribute__((__aligned__(FI_OPX_CACHE_LINE_SIZE))) __attribute__((__packed__));
 OPX_COMPILE_TIME_ASSERT(sizeof(struct fi_opx_mr) == (FI_OPX_CACHE_LINE_SIZE * 5),
 			"Size of fi_opx_mr should be 5 cachelines!");
@@ -366,10 +387,36 @@ OPX_COMPILE_TIME_ASSERT(offsetof(struct fi_opx_mr, dmabuf_fd) == offsetof(struct
 OPX_COMPILE_TIME_ASSERT(offsetof(struct fi_opx_mr, hh) == (FI_OPX_CACHE_LINE_SIZE * 4),
 			"Offset of fi_opx_mr->hh should start at cacheline 4!");
 
+/* An OPX descriptor is a struct fi_opx_mr* the shm peer cannot interpret;
+ * translate each to the parallel shm_mr's descriptor (NULL stays NULL). */
+static inline void opx_get_desc_for_shm(int count, void **desc, void **shm_desc)
+{
+	for (int i = 0; i < count; ++i) {
+		struct fi_opx_mr *opx_mr = (struct fi_opx_mr *) (desc ? desc[i] : NULL);
+		shm_desc[i]		 = (opx_mr && opx_mr->shm_mr) ? fi_mr_desc(opx_mr->shm_mr) : NULL;
+	}
+}
+
 static inline uint64_t opx_mr_dmabuf_local_offset(const struct fi_opx_mr *opx_mr, const void *buf)
 {
 	assert((uintptr_t) (buf) >= (uintptr_t) (opx_mr->dmabuf.base_addr));
 	return (uint64_t) ((uintptr_t) buf - (uintptr_t) opx_mr->dmabuf.base_addr);
+}
+
+/* Cached HMEM registrations keep the exported dma-buf on the shared region
+ * (mr_fid.mem_desc); uncached registrations point mem_desc at opx_mr itself. */
+static inline uintptr_t opx_mr_dmabuf_src(const struct fi_opx_mr *opx_mr)
+{
+#if defined(OPX_HMEM) && OPX_HAVE_DMABUF
+	if (!opx_mr) {
+		return 0;
+	}
+	const struct fi_opx_mr *hw_mr = (const struct fi_opx_mr *) opx_mr->mr_fid.mem_desc;
+	return (hw_mr && hw_mr->dmabuf.fd != OPX_SDMA_NO_DMABUF_FD) ? (uintptr_t) hw_mr : 0;
+#else
+	(void) opx_mr;
+	return 0;
+#endif
 }
 
 struct opx_domain_deferred_work {
@@ -526,6 +573,25 @@ void opx_domain_deferred_work_do(struct fi_opx_domain *opx_domain)
 			prev_item = work_item;
 			work_item = work_item->next;
 		}
+	}
+}
+
+/* Detach opx_mr from any deferred work items still queued for it without freeing or dequeuing them.
+ * A terminally failed MR-open leaves an orphaned deferred-open work item pointing at opx_mr; nulling
+ * its back-reference lets that work item self-retire (see opx_hfisvc_mr_deferred_open) so it can never
+ * dereference opx_mr after fi_close() frees it. Runs on the single-threaded per-domain poll path, so
+ * it is ordered against enqueue/drain of the same queue. */
+__OPX_FORCE_INLINE__
+void opx_domain_deferred_work_neutralize_mr(struct fi_opx_domain *opx_domain, struct fi_opx_mr *opx_mr)
+{
+	struct opx_domain_deferred_work *work_item =
+		(struct opx_domain_deferred_work *) opx_domain->deferred_work_queue.head;
+
+	while (work_item) {
+		if (work_item->opx_mr == opx_mr) {
+			work_item->opx_mr = NULL;
+		}
+		work_item = work_item->next;
 	}
 }
 

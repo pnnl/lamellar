@@ -1101,9 +1101,6 @@ OPX_INI
 		OPX_DEFAULT_JOB_KEY_STR);
 	fi_param_define(&fi_opx_provider, "force_cpuaffinity", FI_PARAM_BOOL,
 			"Causes the thread to bind itself to the cpu core it is running on. Defaults to FALSE.");
-	fi_param_define(
-		&fi_opx_provider, "hfisvc_rma_completion_timeout_sec", FI_PARAM_INT,
-		"Origin-side hfisvc one-sided RMA (GET) completion watchdog: seconds of no-forward-progress before a wedged GET is error-completed with FI_EIO instead of hanging. 0 disables the watchdog. Default 10.");
 	fi_param_define(&fi_opx_provider, "reliability_service_usec_max", FI_PARAM_INT,
 			"The number of microseconds between pings for un-acknowledged packets. Defaults to 500 usec.");
 	fi_param_define(
@@ -1231,6 +1228,9 @@ OPX_INI
 	fi_param_define(&fi_opx_provider, "link_down_wait_time_max_sec", FI_PARAM_INT,
 			"The maximum time in seconds to wait for a link to come back up. Default is %d\n",
 			OPX_LINK_DOWN_WAIT_TIME_MAX_SEC_DEFAULT);
+	fi_param_define(
+		&fi_opx_provider, "shm_use_peer", FI_PARAM_BOOL,
+		"Selects the intra-node transport. When FALSE (default) OPX uses its native shared-memory ring. When TRUE OPX routes node-local traffic through the fi_shm provider imported as a FI_PEER. Defaults to FALSE.");
 #ifdef OPX_HMEM
 	fi_param_define(
 		&fi_opx_provider, "dev_reg_send_threshold", FI_PARAM_INT,
@@ -1289,10 +1289,18 @@ OPX_INI
 			"transfers over HFISVC (0 or 1). Default: 1 on CN6000/CYR; "
 			"0 on CN5000/JKR; unsupported on WFR.");
 
+	fi_param_define(&fi_opx_provider, "hfisvc_inline_edge", FI_PARAM_BOOL,
+			"For unaligned HMEM transfers with HFISVC, carry the unaligned edge bytes inline in the RTS "
+			"(0 or 1).  Default: 0 (off).");
+
 	fi_param_define(
 		&fi_opx_provider, "rzv_striping_min_payload_bytes", FI_PARAM_INT,
 		"The minimum payload size in bytes for rendezvous transfers to use multi-HFI striping. Transfers below this threshold use a single rail. Default: %d.",
 		OPX_RZV_STRIPING_MIN_PAYLOAD_BYTES_DEFAULT);
+
+	fi_param_define(
+		&fi_opx_provider, "flow_control", FI_PARAM_STRING,
+		"Select flow control mode: none (default; no flow control) or rccc. Invalid or unavailable selections fail provider initialization.");
 
 	/* Track TID and HMEM domains so caches can be cleared on exit */
 	dlist_init(&fi_opx_global.tid_domain_list);

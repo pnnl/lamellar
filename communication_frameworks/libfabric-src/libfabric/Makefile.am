@@ -51,6 +51,7 @@ common_srcs =				\
 	src/hmem_ze.c			\
 	src/hmem_neuron.c		\
 	src/hmem_synapseai.c		\
+	src/hmem_musa.c			\
 	src/hmem_ipc_cache.c	        \
 	src/xpmem.c			\
 	src/xpmem_cache.c		\
@@ -235,7 +236,7 @@ src_libfabric_la_LIBADD =
 src_libfabric_la_DEPENDENCIES = libfabric.map
 
 if !EMBEDDED
-src_libfabric_la_LDFLAGS += -version-info 34:0:33
+src_libfabric_la_LDFLAGS += -version-info 35:0:34
 endif
 src_libfabric_la_LDFLAGS += -export-dynamic \
 			   $(libfabric_version_script)
@@ -253,6 +254,7 @@ rdmainclude_HEADERS += \
 	$(top_srcdir)/include/rdma/fi_tagged.h \
 	$(top_srcdir)/include/rdma/fi_trigger.h \
 	$(top_srcdir)/include/rdma/fi_profile.h \
+	$(top_srcdir)/include/rdma/fi_wr.h \
 	$(top_srcdir)/include/rdma/fi_xpu.h \
 	$(top_srcdir)/include/rdma/fi_xpu_device.h
 providersinclude_HEADERS += \
@@ -306,6 +308,7 @@ real_man_pages = \
         man/man3/fi_rma.3 \
         man/man3/fi_tagged.3 \
         man/man3/fi_trigger.3 \
+        man/man3/fi_wr.3 \
         man/man3/fi_xpu.3 \
         man/man3/fi_version.3 \
         man/man7/fabric.7 \

@@ -37,12 +37,11 @@ static inline ssize_t efa_rma_post_read(struct efa_base_ep *base_ep,
 					uint64_t flags)
 {
 	struct efa_domain *domain = base_ep->domain;
-	struct efa_mr *efa_mr;
-	struct efa_conn *conn;
+	struct efa_av_entry *entry;
 	size_t iov_count = msg->iov_count;
 	struct ibv_sge sge_list[2];  /* efa device support up to 2 iov */
 	uintptr_t wr_id;
-	int i, err = 0;
+	int err = 0;
 	size_t total_len;
 	struct efa_context *efa_ctx;
 	struct efa_direct_ope *direct_ope = NULL;
@@ -91,31 +90,27 @@ static inline ssize_t efa_rma_post_read(struct efa_base_ep *base_ep,
 		sge_list[0].lkey = domain->zero_byte_bounce_buf_mr->lkey;
 		iov_count = 1;
 	} else {
-		/* Prepare SGE list */
-		for (i = 0; i < msg->iov_count; ++i) {
-			sge_list[i].addr = (uint64_t)msg->msg_iov[i].iov_base;
-			sge_list[i].length = msg->msg_iov[i].iov_len;
-			if (OFI_UNLIKELY(!msg->desc || !msg->desc[i])) {
-				EFA_WARN(FI_LOG_EP_CTRL,
-					 "EFA direct requires FI_MR_LOCAL but "
-					 "application does not provide a valid desc\n");
-				err = -FI_EINVAL;
-				goto out_err;
-			}
-			efa_mr = (struct efa_mr *)msg->desc[i];
-			sge_list[i].lkey = efa_mr->lkey;
-		}
+		err = efa_msg_setup_sge_list(base_ep, msg->msg_iov, msg->desc,
+					     msg->iov_count, sge_list);
+		if (OFI_UNLIKELY(err))
+			goto out_err;
 	}
 
-	conn = efa_av_addr_to_conn(base_ep->av, msg->addr);
-	assert(conn && conn->ep_addr);
+	entry = efa_av_addr_to_entry(base_ep->av, msg->addr);
+	if (OFI_UNLIKELY(!entry)) {
+		EFA_WARN(FI_LOG_EP_DATA,
+			 "fi_read to fi_addr %lu which has no AV entry. Was it "
+			 "removed by fi_av_remove?\n", msg->addr);
+		err = -FI_EINVAL;
+		goto out_err;
+	}
 
 	/* Use consolidated RDMA read function */
 	/* ep->domain->info->tx_attr->rma_iov_limit is set to 1 */
 	err = efa_qp_post_read(base_ep->qp, sge_list, iov_count,
 			       msg->rma_iov[0].key, msg->rma_iov[0].addr,
 			       wr_id, flags,
-			       conn->ah, conn->ep_addr->qpn, conn->ep_addr->qkey);
+			       entry->ah, efa_av_entry_ep_addr(entry)->qpn, efa_av_entry_ep_addr(entry)->qkey);
 	if (OFI_UNLIKELY(err)) {
 		err = (err == ENOMEM) ? -FI_EAGAIN : -err;
 		goto out_err;
@@ -211,16 +206,20 @@ static inline ssize_t efa_rma_post_write(struct efa_base_ep *base_ep,
 					 uint64_t flags)
 {
 	struct efa_domain *domain = base_ep->domain;
-	struct efa_conn *conn;
+	struct efa_av_entry *entry;
 	size_t iov_count = msg->iov_count;
 	struct ibv_sge sge_list[2];  /* efa device support up to 2 iov */
 	struct ibv_data_buf inline_data_list[2];
 	uintptr_t wr_id;
-	bool use_inline, len_fits_inline, is_hmem;
+	bool use_inline;
 	int err = 0;
 	size_t total_len = ofi_total_iov_len(msg->msg_iov, msg->iov_count);
 	struct efa_context *efa_ctx;
 	struct efa_direct_ope *direct_ope = NULL;
+#if HAVE_EFADV_COMP_ACTION
+	struct efa_comp_action_wr sig = {0};
+#endif
+	const struct efa_comp_action_wr *sig_ptr = NULL;
 
 	efa_tracepoint(write_begin_msg_context, (size_t) msg->context, (size_t) msg->addr);
 	EFA_DBG(FI_LOG_EP_DATA,
@@ -228,6 +227,25 @@ static inline ssize_t efa_rma_post_write(struct efa_base_ep *base_ep,
 		total_len, msg->addr, (size_t) msg->context, flags);
 
 	ofi_genlock_lock(&base_ep->util_ep.lock);
+
+	if (flags & FI_EFA_EXTENDED_MSG) {
+#if HAVE_EFADV_COMP_ACTION
+		const struct fi_efa_msg_rma *emsg =
+			(const struct fi_efa_msg_rma *) msg;
+
+		err = efa_comp_action_wr_init(
+			base_ep, efa_comp_action_fields(emsg), flags, &sig);
+		if (err)
+			goto out_err;
+		sig_ptr = &sig;
+#else
+		EFA_WARN(FI_LOG_EP_DATA,
+			 "FI_EFA_EXTENDED_MSG used, but libfabric was built "
+			 "without completion action support\n");
+		err = -FI_EOPNOTSUPP;
+		goto out_err;
+#endif
+	}
 
 	/* Prepare work request ID */
 	if (base_ep->context_mode != USE_CONTEXT2) {
@@ -251,36 +269,11 @@ static inline ssize_t efa_rma_post_write(struct efa_base_ep *base_ep,
 		}
 	}
 
-	len_fits_inline = total_len <= base_ep->inject_rma_size;
-	is_hmem = false;
-	if (msg->desc) {
-		for (size_t i = 0; i < msg->iov_count; i++) {
-			if (efa_mr_is_hmem(msg->desc[i])) {
-				is_hmem = true;
-				break;
-			}
-		}
-	}
-	use_inline = len_fits_inline && !is_hmem;
-
-	if (!use_inline && (flags & FI_INJECT)) {
-		err = -FI_EOPNOTSUPP;
-		if (!len_fits_inline) {
-			EFA_WARN(FI_LOG_EP_DATA,
-				 "FI_INJECT is requested but message "
-				 "size of %zu exceeds inject_rma_size "
-				 "of %zu.\n", total_len,
-				 base_ep->inject_rma_size);
-			err = -FI_EINVAL;
-		} else {
-			assert(is_hmem);
-			EFA_WARN(FI_LOG_EP_DATA,
-				 "FI_INJECT is not supported for "
-				 "FI_HMEM memory.\n");
-			err = -FI_ENOSYS;
-		}
+	err = efa_msg_use_inline(msg->desc, msg->iov_count, total_len,
+				 base_ep->qp->max_inline_write, flags);
+	if (OFI_UNLIKELY(err < 0))
 		goto out_err;
-	}
+	use_inline = err;
 
 	/* Handle 0-byte write with bounce buffer */
 	if (total_len == 0) {
@@ -290,35 +283,32 @@ static inline ssize_t efa_rma_post_write(struct efa_base_ep *base_ep,
 		sge_list[0].lkey = domain->zero_byte_bounce_buf_mr->lkey;
 		iov_count = 1;
 	} else if (use_inline) {
-		for (size_t i = 0; i < msg->iov_count; i++) {
-			inline_data_list[i].addr = msg->msg_iov[i].iov_base;
-			inline_data_list[i].length = msg->msg_iov[i].iov_len;
-		}
+		efa_msg_setup_inline_data_list(base_ep, msg->msg_iov,
+					       msg->iov_count, inline_data_list);
 	} else {
-		/* Prepare SGE list */
-		for (size_t i = 0; i < msg->iov_count; ++i) {
-			sge_list[i].addr = (uint64_t)msg->msg_iov[i].iov_base;
-			sge_list[i].length = msg->msg_iov[i].iov_len;
-			if (OFI_UNLIKELY(!msg->desc || !msg->desc[i])) {
-				EFA_WARN(FI_LOG_EP_CTRL,
-					 "EFA direct requires FI_MR_LOCAL but "
-					 "application does not provide a valid desc\n");
-				err = -FI_EINVAL;
-				goto out_err;
-			}
-			sge_list[i].lkey = ((struct efa_mr *)msg->desc[i])->lkey;
-		}
+		err = efa_msg_setup_sge_list(base_ep, msg->msg_iov, msg->desc,
+					     msg->iov_count, sge_list);
+		if (OFI_UNLIKELY(err))
+			goto out_err;
 	}
 
-	conn = efa_av_addr_to_conn(base_ep->av, msg->addr);
-	assert(conn && conn->ep_addr);
+	entry = efa_av_addr_to_entry(base_ep->av, msg->addr);
+	if (OFI_UNLIKELY(!entry)) {
+		EFA_WARN(FI_LOG_EP_DATA,
+			 "fi_write to fi_addr %lu which has no AV entry. Was it "
+			 "removed by fi_av_remove?\n", msg->addr);
+		err = -FI_EINVAL;
+		goto out_err;
+	}
 
 	/* Use consolidated RDMA write function */
 	err = efa_qp_post_write(base_ep->qp, sge_list, iov_count,
 				inline_data_list, use_inline,
 				msg->rma_iov[0].key, msg->rma_iov[0].addr,
 				wr_id, msg->data, flags,
-				conn->ah, conn->ep_addr->qpn, conn->ep_addr->qkey);
+				entry->ah, efa_av_entry_ep_addr(entry)->qpn,
+				efa_av_entry_ep_addr(entry)->qkey,
+				sig_ptr);
 	if (OFI_UNLIKELY(err)) {
 		err = (err == ENOMEM) ? -FI_EAGAIN : -err;
 		goto out_err;

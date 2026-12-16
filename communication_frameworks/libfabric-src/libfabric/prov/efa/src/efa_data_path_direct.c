@@ -56,19 +56,21 @@
  * - Configuring doorbell register access
  *
  * @param efa_qp Pointer to the EFA queue pair to initialize
+ * @param wqlock Lock that serializes access to the send/recv work-queue wrid
+ *               translation table (wrid[]/wrid_idx_pool).
  * @return 0 on success, negative error code on failure
  *
  * @note This function requires that the underlying IBV queue pair has
  *       been successfully created before being called
  */
-int efa_data_path_direct_qp_initialize(struct efa_qp *efa_qp)
+int efa_data_path_direct_qp_initialize(struct efa_qp *efa_qp,
+				       struct ofi_genlock *wqlock)
 {
 	/**
 	 * Called during efa_base_ep_create_qp.
 	 * See also rdma-core/providers/efa/verbs.c: efa_setup_qp
 	 */
 	struct efa_data_path_direct_qp *direct_qp = &efa_qp->data_path_direct_qp;
-	struct efa_base_ep *base_ep = efa_qp->base_ep;
 
 	struct efadv_wq_attr sq_attr = {0}; /* Send queue attributes from hardware */
 	struct efadv_wq_attr rq_attr = {0}; /* Receive queue attributes from hardware */
@@ -92,13 +94,14 @@ int efa_data_path_direct_qp_initialize(struct efa_qp *efa_qp)
 	direct_qp->rq.wq.max_batch = rq_attr.max_batch;
 	/* Initialize receive work queue management structures */
 	efa_data_path_direct_wq_initialize(&direct_qp->rq.wq, rq_attr.num_entries,
-			   false, &base_ep->util_ep.lock);
+			   false, wqlock);
 
 	/* Configure send queue with hardware attributes */
 	direct_qp->sq.desc = sq_attr.buffer;          /* Hardware SQ buffer */
 	direct_qp->sq.wq.phase = 0;                   /* Initialize phase bit */
 	direct_qp->sq.wq.db = sq_attr.doorbell;       /* Hardware doorbell */
 	direct_qp->sq.num_wqe_pending = 0;            /* No pending WQEs initially */
+	direct_qp->sq.num_uncommitted_wqes = 0;        /* No uncommitted WQEs initially */
 
 	direct_qp->sq.wq.wqe_size = sq_attr.entry_size; /* Entry size */
 	direct_qp->sq.wq.max_batch = sq_attr.max_batch;
@@ -106,9 +109,20 @@ int efa_data_path_direct_qp_initialize(struct efa_qp *efa_qp)
 	sq_req_id_64_bit = !!(sq_attr.caps & EFADV_WQ_CAPS_64_BIT_REQ_ID) &&
 				efa_env.use_sq_req_id_64_bit;
 #endif
+#if HAVE_EFADV_COMP_ACTION
+	/*
+	 * Where in the WQE the completion-action block lives is the device's to
+	 * say, so take the queried offset rather than deriving it from the WQE
+	 * layout. It is reported only for an SQ created with
+	 * EFADV_WR_EX_WITH_COMP_ACTION_WITH_DATA, and is 0 otherwise.
+	 */
+	if (sq_attr.wqe_blocks & EFADV_WQE_BLOCK_COMP_ACTION_WITH_DATA)
+		direct_qp->sq.action_block_offset =
+			sq_attr.comp_action_with_data_block_offset;
+#endif
 	/* Initialize send work queue management structures */
 	efa_data_path_direct_wq_initialize(&direct_qp->sq.wq, sq_attr.num_entries,
-			   sq_req_id_64_bit, &base_ep->util_ep.lock);
+			   sq_req_id_64_bit, wqlock);
 
 	/* Mirror efa_qp_init_indices functionality - indices already initialized */
 
@@ -182,7 +196,7 @@ int efa_data_path_direct_cq_initialize(struct efa_ibv_cq *ibv_cq)
 	 *
 	 * In these cases, fall back to standard completion processing.
 	 */
-	if (!efa_env.use_data_path_direct || efa_device_use_sub_cq()) {
+	if (!efa_device_support_data_path_direct(&g_efa_selected_device_list[0])) {
 		/* Direct CQ not enabled - use standard completion processing */
 		return FI_SUCCESS;
 	}

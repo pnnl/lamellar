@@ -227,8 +227,10 @@ static_assert(OPX_HFI1_SDMA_DEFAULT_PKTS_TID <= OPX_HFI1_SDMA_MAX_PKTS_TID,
 #define OPX_HMEM_HFISVC_MIN_PAYLOAD_BYTES_DEFAULT (4096)
 #elif OPX_HMEM_BACKEND_ROCR
 #define OPX_HMEM_RZV_MIN_PAYLOAD_BYTES_DEFAULT	  (8192)
-#define OPX_HMEM_SDMA_MIN_PAYLOAD_BYTES_DEFAULT	  (512)
-#define OPX_HMEM_HFISVC_MIN_PAYLOAD_BYTES_DEFAULT (1048576)
+/* One past the device-registered send threshold, which is compared with <=,
+ * so the lengths that threshold covers reach the copy and not eager SDMA. */
+#define OPX_HMEM_SDMA_MIN_PAYLOAD_BYTES_DEFAULT	  (OPX_HMEM_DEV_REG_SEND_THRESHOLD_DEFAULT + 1)
+#define OPX_HMEM_HFISVC_MIN_PAYLOAD_BYTES_DEFAULT (16384)
 #endif
 
 #define OPX_HMEM_RZV_MIN_PAYLOAD_BYTES_MIN    (OPX_RZV_MIN_PAYLOAD_BYTES_MIN)
@@ -575,6 +577,11 @@ struct opx_hwcontext_ctrl {
 	uint64_t	   rx_hdrq_rhf_seq; /* rhf seq for the hw hdrq shared by all subctxts */
 	uint64_t	   hdrq_head;	    /* software copy of head */
 	uint64_t	   hfi_frozen_count;
+	/* Indexed by destination subctxt. forward_stall_count tracks consecutive
+	 * full-queue observations (reset on success); forward_drop_count is
+	 * incremented only once the retry budget below is exhausted. */
+	uint64_t forward_stall_count[HFI1_MAX_SHARED_CTXTS];
+	uint64_t forward_drop_count[HFI1_MAX_SHARED_CTXTS];
 } __attribute__((aligned(64)));
 
 /* Locking macros for shared PIO state when context sharing is in use. */

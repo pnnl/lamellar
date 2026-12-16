@@ -5,22 +5,23 @@
 #include <ofi_util.h>
 
 #include "efa.h"
-#include "rdm/efa_rdm_cq.h"
-#include "rdm/efa_rdm_pkt_type.h"
+#include "efa_wr.h"
+#include "proto/efa_proto_cq.h"
+#include "proto/efa_proto_pkt_type.h"
 
 #define EFA_FABRIC_PREFIX "EFA-"
 #define EFA_DOMAIN_CAPS (FI_LOCAL_COMM | FI_REMOTE_COMM)
 
-#define EFA_RDM_TX_CAPS (OFI_TX_MSG_CAPS)
-#define EFA_RDM_RX_CAPS (OFI_RX_MSG_CAPS | FI_SOURCE)
-#define EFA_RDM_CAPS (EFA_RDM_TX_CAPS | EFA_RDM_RX_CAPS | EFA_DOMAIN_CAPS)
+#define EFA_PROTO_TX_CAPS (OFI_TX_MSG_CAPS)
+#define EFA_PROTO_RX_CAPS (OFI_RX_MSG_CAPS | FI_SOURCE)
+#define EFA_PROTO_CAPS (EFA_PROTO_TX_CAPS | EFA_PROTO_RX_CAPS | EFA_DOMAIN_CAPS)
 
 #define EFA_DGRM_TX_CAPS (OFI_TX_MSG_CAPS)
 #define EFA_DGRM_RX_CAPS (OFI_RX_MSG_CAPS | FI_SOURCE)
 #define EFA_DGRM_CAPS (EFA_DGRM_TX_CAPS | EFA_DGRM_RX_CAPS | EFA_DOMAIN_CAPS)
 
 #define EFA_TX_OP_FLAGS (FI_TRANSMIT_COMPLETE)
-#define EFA_RDM_TX_OP_FLAGS (FI_INJECT | FI_COMPLETION | FI_TRANSMIT_COMPLETE | \
+#define EFA_PROTO_TX_OP_FLAGS (FI_INJECT | FI_COMPLETION | FI_TRANSMIT_COMPLETE | \
 							FI_DELIVERY_COMPLETE)
 
 #define EFA_MSG_ORDER (0)
@@ -160,6 +161,10 @@ void efa_prov_info_set_ep_attr(struct fi_info *prov_info,
 		/* ep_attr->max_msg_size is the maximum of both MSG and RMA operations */
 		if (prov_info->caps & FI_RMA)
 			prov_info->ep_attr->max_msg_size = MAX(device->ibv_port_attr.max_msg_sz, device->max_rdma_size);
+		if (efa_device_support_data_path_direct(device)) {
+			prov_info->ep_attr->max_tx_wr_size = efa_wr_tx_size();
+			prov_info->ep_attr->max_rx_wr_size = efa_wr_rx_size(device->efa_attr.max_rq_sge);
+		}
 	} else {
 		assert(ep_type == FI_EP_DGRAM);
 		prov_info->ep_attr->msg_prefix_size = 40;
@@ -191,8 +196,8 @@ const struct fi_rx_attr efa_dgrm_rx_attr = {
 /**
  * @brief default TX attributes for rdm end point
  */
-const struct fi_tx_attr efa_rdm_tx_attr = {
-	.caps			= EFA_RDM_TX_CAPS,
+const struct fi_tx_attr efa_proto_tx_attr = {
+	.caps			= EFA_PROTO_TX_CAPS,
 	.mode			= 0,
 	.op_flags		= EFA_TX_OP_FLAGS,
 	.msg_order		= EFA_MSG_ORDER,
@@ -203,8 +208,8 @@ const struct fi_tx_attr efa_rdm_tx_attr = {
 /**
  * @brief default RX attributes for rdm end point
  */
-const struct fi_rx_attr efa_rdm_rx_attr = {
-	.caps			= EFA_RDM_RX_CAPS,
+const struct fi_rx_attr efa_proto_rx_attr = {
+	.caps			= EFA_PROTO_RX_CAPS,
 	.msg_order		= EFA_MSG_ORDER,
 	.iov_limit		= 1
 };
@@ -221,10 +226,10 @@ void efa_prov_info_set_tx_rx_attr(struct fi_info *prov_info,
 				  enum fi_ep_type ep_type)
 {
 	if (ep_type == FI_EP_RDM) {
-		*prov_info->tx_attr	= efa_rdm_tx_attr;
-		*prov_info->rx_attr	= efa_rdm_rx_attr;
+		*prov_info->tx_attr	= efa_proto_tx_attr;
+		*prov_info->rx_attr	= efa_proto_rx_attr;
 
-		prov_info->tx_attr->op_flags |= EFA_RDM_TX_OP_FLAGS;
+		prov_info->tx_attr->op_flags |= EFA_PROTO_TX_OP_FLAGS;
 		prov_info->rx_attr->op_flags |= FI_COMPLETION;
 
 		/* If the device supports FI_RMA, also set tx_attr and rx_attr */
@@ -370,8 +375,15 @@ static int efa_prov_info_set_nic_attr(struct fi_info *prov_info, struct efa_devi
 	}
 
 	link_attr->mtu = device->ibv_port_attr.max_msg_sz;
-	link_attr->speed = ofi_vrb_speed(device->ibv_port_attr.active_speed,
-	                                 device->ibv_port_attr.active_width);
+
+	if (device->port_speed) {
+		/* convert from 100 Mb/s to bits/s */
+		link_attr->speed = device->port_speed * 100000000ULL;
+	}
+	else {
+		link_attr->speed = ofi_vrb_speed(device->ibv_port_attr.active_speed,
+										 device->ibv_port_attr.active_width);
+	}
 
 	switch (device->ibv_port_attr.state) {
 	case IBV_PORT_DOWN:
@@ -484,7 +496,7 @@ int efa_prov_info_alloc(struct fi_info **prov_info_ptr,
 		return -FI_ENOMEM;
 
 	if (ep_type == FI_EP_RDM) {
-		prov_info->caps	= EFA_RDM_CAPS;
+		prov_info->caps	= EFA_PROTO_CAPS;
 
 		/* Claim RMA support in the efa-direct path only if read, write
 		 * are all available.
@@ -544,16 +556,16 @@ err_free:
 }
 
 /**
- * @brief allocate an prov_info object that matches the functionality of EFA RDM endpoint
+ * @brief allocate an prov_info object that matches the functionality of EFA proto endpoint
  *
- * EFA RDM endpoint implemented multiple additional functionalities over rdma-core
+ * EFA proto endpoint implemented multiple additional functionalities over rdma-core
  * SRD QP. The added functionalities
  * include:
  *
  * tag matching, ordered send/receive, message segmentation,
  * emulated RMA/atomic emulation, multi recv.
  *
- * This function allocates a prov_info object the matches EFA RDM endpoint's functionality.
+ * This function allocates a prov_info object the matches EFA proto endpoint's functionality.
  *
  * Note that this info object is not to be confused the with rdm_info in struct efa_device.
  * That info object translates the rdma-core QP's capability to libfabric's info object.
@@ -563,12 +575,12 @@ err_free:
  * @return		0 on success
  * 			-FI_ENOMEM if memory allocation failed.
  */
-int efa_prov_info_alloc_for_rdm(struct fi_info **prov_info_rdm_ptr,
+int efa_prov_info_alloc_for_proto(struct fi_info **prov_info_rdm_ptr,
 				struct efa_device *device)
 {
-	uint64_t efa_rdm_added_tx_caps = FI_TAGGED | OFI_TX_RMA_CAPS | FI_ATOMIC;
+	uint64_t efa_proto_added_tx_caps = FI_TAGGED | OFI_TX_RMA_CAPS | FI_ATOMIC;
 
-	uint64_t efa_rdm_added_rx_caps = FI_TAGGED | OFI_RX_RMA_CAPS | FI_ATOMIC |
+	uint64_t efa_proto_added_rx_caps = FI_TAGGED | OFI_RX_RMA_CAPS | FI_ATOMIC |
 				     FI_SOURCE | FI_MULTI_RECV | FI_DIRECTED_RECV;
 
 	uint64_t efa_domain_caps = FI_LOCAL_COMM | FI_REMOTE_COMM;
@@ -583,29 +595,34 @@ int efa_prov_info_alloc_for_rdm(struct fi_info **prov_info_rdm_ptr,
 	if (!prov_info_rdm)
 		return -FI_ENOMEM;
 
-	prov_info_rdm->caps |= efa_rdm_added_tx_caps | efa_rdm_added_rx_caps | efa_domain_caps;
+	prov_info_rdm->caps |= efa_proto_added_tx_caps | efa_proto_added_rx_caps | efa_domain_caps;
 
 	/* RDM never uses FI_CONTEXT2; efa-direct opts in separately. Unset it. */
 	prov_info_rdm->mode &= ~FI_CONTEXT2;
 	prov_info_rdm->tx_attr->mode &= ~FI_CONTEXT2;
 	prov_info_rdm->rx_attr->mode &= ~FI_CONTEXT2;
 
+	/* A work request is a device queue entry, which the RDM protocols do
+	 * not post directly. Only efa-direct supports them. */
+	prov_info_rdm->ep_attr->max_tx_wr_size = 0;
+	prov_info_rdm->ep_attr->max_rx_wr_size = 0;
+
 	/* update domain_attr */
 	{
-		/* EFA RDM endpoint ensure thread safety by pthread lock */
+		/* EFA proto endpoint ensure thread safety by pthread lock */
 		prov_info_rdm->domain_attr->threading = FI_THREAD_SAFE;
-		/* EFA RDM endpoint handles Receiver Not Ready (RNR) events by queuing the send,
+		/* EFA proto endpoint handles Receiver Not Ready (RNR) events by queuing the send,
 		 * hence resource_mgmt is enabled.
 		 */
 		prov_info_rdm->domain_attr->resource_mgmt = FI_RM_ENABLED;
 		/*
 		 * The device endpoint requires a memory descriptor for any send/receive.
 		 * Therefore it set the FI_MR_LOCAL mode.
-		 * buffer. EFA RDM endpoint does not have this requirement, hence unset the flag
+		 * buffer. EFA proto endpoint does not have this requirement, hence unset the flag
 		 */
 		prov_info_rdm->domain_attr->mr_mode &= ~FI_MR_LOCAL;
 		/*
-		 * EFA RDM path requires manual progress for connection management
+		 * EFA proto path requires manual progress for connection management
 		 * and data transfers
 		 */
 		prov_info_rdm->domain_attr->control_progress = FI_PROGRESS_MANUAL;
@@ -618,19 +635,19 @@ int efa_prov_info_alloc_for_rdm(struct fi_info **prov_info_rdm_ptr,
 
 		prov_info_rdm->ep_attr->protocol = FI_PROTO_EFA;
 		prov_info_rdm->ep_attr->mem_tag_format = FI_TAG_GENERIC;
-		prov_info_rdm->ep_attr->protocol_version = EFA_RDM_PROTOCOL_VERSION;
+		prov_info_rdm->ep_attr->protocol_version = EFA_PROTO_PROTOCOL_VERSION;
 		/*
-		 * EFA RDM endpoint support message segmentation, hence increase the max_msg_size
+		 * EFA proto endpoint support message segmentation, hence increase the max_msg_size
 		 */
 		prov_info_rdm->ep_attr->max_msg_size = UINT64_MAX;
 
 		/*
-		 * EFA RDM endpoint implemented emulated atomic, hence set atomic size
+		 * EFA proto endpoint implemented emulated atomic, hence set atomic size
 		 */
 		max_atomic_size = device->ibv_port_attr.max_msg_sz
-					- sizeof(struct efa_rdm_rta_hdr)
+					- sizeof(struct efa_proto_rta_hdr)
 					- device->rdm_info->src_addrlen
-					- EFA_RDM_IOV_LIMIT * sizeof(struct fi_rma_iov);
+					- EFA_PROTO_IOV_LIMIT * sizeof(struct fi_rma_iov);
 		prov_info_rdm->ep_attr->max_order_raw_size = max_atomic_size;
 		prov_info_rdm->ep_attr->max_order_war_size = max_atomic_size;
 		prov_info_rdm->ep_attr->max_order_waw_size = max_atomic_size;
@@ -640,21 +657,21 @@ int efa_prov_info_alloc_for_rdm(struct fi_info **prov_info_rdm_ptr,
 	{
 		int min_pkt_size;
 		/*
-		 * EFA RDM endpoint supports ordered two-sided/atomic by putting messages by
+		 * EFA proto endpoint supports ordered two-sided/atomic by putting messages by
 		 * software reorder buffer, hence set tx_attr->message order accordingly.
 		 */
-		prov_info_rdm->tx_attr->caps |= efa_rdm_added_tx_caps;
+		prov_info_rdm->tx_attr->caps |= efa_proto_added_tx_caps;
 		prov_info_rdm->tx_attr->msg_order = FI_ORDER_SAS | FI_ORDER_ATOMIC_RAR | FI_ORDER_ATOMIC_RAW |
 						    FI_ORDER_ATOMIC_WAR | FI_ORDER_ATOMIC_WAW;
 
 		/*
-		 * EFA RDM endpoint supports injection by software emulation.
-		 * EFA RDM endpoint supports delivery complete by using DC capable protocols.
+		 * EFA proto endpoint supports injection by software emulation.
+		 * EFA proto endpoint supports delivery complete by using DC capable protocols.
 		 * Therefore changing the default op_flags
 		 */
-		prov_info_rdm->tx_attr->op_flags |= EFA_RDM_TX_OP_FLAGS;
+		prov_info_rdm->tx_attr->op_flags |= EFA_PROTO_TX_OP_FLAGS;
 
-		/* Here we calculate the max msg size for emulated injection of EFA RDM endpoint.
+		/* Here we calculate the max msg size for emulated injection of EFA proto endpoint.
 		 * The requirement for inject is: upon return, the user buffer can be reused immediately.
 		 *
 		 * For EFA, inject is implement as: construct a packet entry, copy user data to packet entry
@@ -662,36 +679,29 @@ int efa_prov_info_alloc_for_rdm(struct fi_info **prov_info_rdm_ptr,
 		 *    pkt_entry_size - maximum_header_size.
 		 */
 		if (efa_env.enable_shm_transfer)
-			min_pkt_size = MIN(device->ibv_port_attr.max_msg_sz - efa_rdm_pkt_type_get_max_hdr_size(),
+			min_pkt_size = MIN(device->ibv_port_attr.max_msg_sz - efa_proto_pkt_type_get_max_hdr_size(),
 					   SHM_MAX_INJECT_SIZE);
 		else
-			min_pkt_size = device->ibv_port_attr.max_msg_sz - efa_rdm_pkt_type_get_max_hdr_size();
+			min_pkt_size = device->ibv_port_attr.max_msg_sz - efa_proto_pkt_type_get_max_hdr_size();
 
-		if (min_pkt_size < efa_rdm_pkt_type_get_max_hdr_size()) {
+		if (min_pkt_size < efa_proto_pkt_type_get_max_hdr_size()) {
 			prov_info_rdm->tx_attr->inject_size = 0;
 		} else {
 			prov_info_rdm->tx_attr->inject_size = min_pkt_size;
 		}
 
 		/*
-		 * EFA RDM endpoint support multiple IOV by segmentation.
+		 * EFA proto endpoint support multiple IOV by segmentation.
 		 */
-		prov_info_rdm->tx_attr->iov_limit = EFA_RDM_IOV_LIMIT;
-
-		if (efa_env.tx_size > 0)
-			prov_info_rdm->tx_attr->size = efa_env.tx_size;
-
+		prov_info_rdm->tx_attr->iov_limit = EFA_PROTO_IOV_LIMIT;
 	}
 
 	{
-		prov_info_rdm->rx_attr->caps |= efa_rdm_added_rx_caps;
+		prov_info_rdm->rx_attr->caps |= efa_proto_added_rx_caps;
 		prov_info_rdm->rx_attr->msg_order = FI_ORDER_SAS | FI_ORDER_ATOMIC_RAR | FI_ORDER_ATOMIC_RAW |
 						    FI_ORDER_ATOMIC_WAR | FI_ORDER_ATOMIC_WAW;
 		prov_info_rdm->rx_attr->op_flags = FI_COMPLETION | FI_MULTI_RECV;
-		prov_info_rdm->rx_attr->iov_limit = EFA_RDM_IOV_LIMIT;
-
-		if (efa_env.rx_size > 0)
-			prov_info_rdm->rx_attr->size = efa_env.rx_size;
+		prov_info_rdm->rx_attr->iov_limit = EFA_PROTO_IOV_LIMIT;
 	}
 
 	EFA_HMEM_IFACE_FOREACH_NON_SYSTEM(iface) {
@@ -700,7 +710,7 @@ int efa_prov_info_alloc_for_rdm(struct fi_info **prov_info_rdm_ptr,
 			break;
 		}
 	}
-	/* EFA RDM can support HMEM even if p2p support is not available */
+	/* EFA proto can support HMEM even if p2p support is not available */
 	if (any_hmem_initialized) {
 		prov_info_rdm->caps |= FI_HMEM;
 		prov_info_rdm->tx_attr->caps |= FI_HMEM;

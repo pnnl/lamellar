@@ -1,37 +1,57 @@
 /* SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0-only */
 /* SPDX-FileCopyrightText: Copyright Amazon.com, Inc. or its affiliates. All rights reserved. */
 
+#include <ctype.h>
+
 #include "efa.h"
 #include "efa_hmem.h"
 #include "efa_mr.h"
-#include "rdm/efa_rdm_tracepoint.h"
-#include "rdm/efa_rdm_pkt_type.h"
+#include "proto/efa_proto_proto.h"
+#include "proto/efa_proto_tracepoint.h"
 
 struct efa_hmem_info g_efa_hmem_info[OFI_HMEM_MAX];
 
-// TODO double-check for ROCr
-#if HAVE_CUDA || HAVE_NEURON || HAVE_ROCR
-static size_t efa_max_eager_msg_size_with_largest_header() {
-	static bool computed = false;
-	static size_t size = 0;
+int efa_hmem_set_sync_memops(void *ptr, uint64_t device){
+#if HAVE_CUDA_CTX_SYNC_MEMOPS
+	CUresult cu_result;
+	CUdevice cu_device = (CUdevice) device;
+	unsigned int ctx_flags;
+	int active;
+	int ret;
 
-	if (!computed) {
-		assert(g_efa_selected_device_list);
-		size = g_efa_selected_device_list[0].ibv_port_attr.max_msg_sz - efa_rdm_pkt_type_get_max_hdr_size();
-		computed = true;
+	ret = cuda_set_sync_memops(ptr);
+	if (ret != -FI_EOPNOTSUPP)
+		return ret;
+
+	cu_result = ofi_cuDevicePrimaryCtxGetState(cu_device, &ctx_flags, &active);
+	if (cu_result != CUDA_SUCCESS) {
+		EFA_WARN(FI_LOG_MR,
+			 "Failed to get CUDA device %d primary context flags: %d\n",
+			 cu_device, (int) cu_result);
+		return -FI_EINVAL;
 	}
 
-	return size;
-}
+	if (ctx_flags & CU_CTX_SYNC_MEMOPS)
+		return FI_SUCCESS;
+
+	cu_result = ofi_cuDevicePrimaryCtxSetFlags(cu_device, ctx_flags | CU_CTX_SYNC_MEMOPS);
+	if (cu_result == CUDA_SUCCESS)
+		return FI_SUCCESS;
+
+	EFA_WARN(FI_LOG_MR,
+		 "Failed to set CUDA device %d primary context flag "
+		 "CU_CTX_SYNC_MEMOPS: %d\n",
+		 cu_device, (int) cu_result);
+	return -FI_EINVAL;
 #else
-static size_t efa_max_eager_msg_size_with_largest_header() {
-	return 0;
-}
+	(void) device;
+	return cuda_set_sync_memops(ptr);
 #endif
+}
 
 /**
- * @brief  Initialize the various protocol thresholds tracked in efa_hmem_info
- *         according to the given FI_HMEM interface.
+ * @brief  Initialize the runt size and the protocol bounds for the given
+ *         FI_HMEM interface.
  *
  * @param[in]      iface       The FI_HMEM interface to initialize
  *
@@ -40,188 +60,171 @@ static size_t efa_max_eager_msg_size_with_largest_header() {
 static int efa_hmem_info_init_protocol_thresholds(enum fi_hmem_iface iface)
 {
 	struct efa_hmem_info *info = &g_efa_hmem_info[iface];
+	enum fi_hmem_iface bounds_profile_iface = iface;
 	size_t tmp_value;
 
 	/* Fall back to FI_HMEM_SYSTEM initialization logic when p2p is
 	 * unavailable */
 	if (ofi_hmem_p2p_disabled() || !info->p2p_supported_by_device)
-		iface = FI_HMEM_SYSTEM;
+		bounds_profile_iface = FI_HMEM_SYSTEM;
 
-	switch (iface) {
+	switch (bounds_profile_iface) {
 	case FI_HMEM_SYSTEM:
 		/* We have not yet tested runting with system memory */
 		info->runt_size = 0;
-		info->max_medium_msg_size = EFA_DEFAULT_INTER_MAX_MEDIUM_MESSAGE_SIZE;
-		info->min_read_msg_size = EFA_DEFAULT_INTER_MIN_READ_MESSAGE_SIZE;
-		info->min_read_write_size = EFA_DEFAULT_INTER_MIN_READ_WRITE_SIZE;
 		fi_param_get_size_t(&efa_prov, "runt_size", &info->runt_size);
-		fi_param_get_size_t(&efa_prov, "inter_max_medium_message_size", &info->max_medium_msg_size);
-		fi_param_get_size_t(&efa_prov, "inter_min_read_message_size", &info->min_read_msg_size);
-		fi_param_get_size_t(&efa_prov, "inter_min_read_write_size", &info->min_read_write_size);
 		break;
 	case FI_HMEM_CUDA:
 	case FI_HMEM_ROCR:
 		info->runt_size = EFA_DEFAULT_RUNT_SIZE;
-		info->max_medium_msg_size = 0;
-		info->min_read_msg_size = efa_max_eager_msg_size_with_largest_header() + 1;
-		info->min_read_write_size = efa_max_eager_msg_size_with_largest_header() + 1;
 		fi_param_get_size_t(&efa_prov, "runt_size", &info->runt_size);
-		fi_param_get_size_t(&efa_prov, "inter_min_read_message_size", &info->min_read_msg_size);
-		fi_param_get_size_t(&efa_prov, "inter_min_read_write_size", &info->min_read_write_size);
-		if (-FI_ENODATA != fi_param_get(&efa_prov, "inter_max_medium_message_size", &tmp_value)) {
-			EFA_WARN(FI_LOG_CORE,
-			         "The environment variable FI_EFA_INTER_MAX_MEDIUM_MESSAGE_SIZE was set, "
-			         "but only eager and runting read protocols are supported for %s over EFA.\n",
-					 fi_tostr(&iface, FI_TYPE_HMEM_IFACE));
-		}
 		break;
 	case FI_HMEM_NEURON:
 		info->runt_size = EFA_NEURON_RUNT_SIZE;
-		info->max_medium_msg_size = 0;
-		info->min_read_msg_size = efa_max_eager_msg_size_with_largest_header() + 1;
-		info->min_read_write_size = efa_max_eager_msg_size_with_largest_header() + 1;
 		fi_param_get_size_t(&efa_prov, "runt_size", &info->runt_size);
-		fi_param_get_size_t(&efa_prov, "inter_min_read_message_size", &info->min_read_msg_size);
-		fi_param_get_size_t(&efa_prov, "inter_min_read_write_size", &info->min_read_write_size);
-		if (-FI_ENODATA != fi_param_get(&efa_prov, "inter_max_medium_message_size", &tmp_value)) {
-			EFA_WARN(FI_LOG_CORE,
-			         "The environment variable FI_EFA_INTER_MAX_MEDIUM_MESSAGE_SIZE was set, "
-			         "but EFA HMEM via Neuron API only supports eager and runting read protocols. "
-			         "The variable will not modify Neuron memory run config.\n");
-		}
 		break;
 	case FI_HMEM_SYNAPSEAI:
 		info->runt_size = 0;
-		info->max_medium_msg_size = 0;
-		info->min_read_msg_size = 1;
-		info->min_read_write_size = 1;
-		if (-FI_ENODATA != fi_param_get_size_t(&efa_prov, "inter_max_medium_message_size", &tmp_value) ||
-		    -FI_ENODATA != fi_param_get_size_t(&efa_prov, "inter_min_read_message_size", &tmp_value) ||
-		    -FI_ENODATA != fi_param_get_size_t(&efa_prov, "inter_min_read_write_size", &tmp_value) ||
-		    -FI_ENODATA != fi_param_get_size_t(&efa_prov, "runt_size", &tmp_value)) {
-			EFA_WARN(FI_LOG_CORE,
-			        "One or more of the following environment variable(s) were set: ["
-			        "FI_EFA_INTER_MAX_MEDIUM_MESSAGE_SIZE, "
-			        "FI_EFA_INTER_MIN_READ_MESSAGE_SIZE, "
-			        "FI_EFA_INTER_MIN_READ_WRITE_SIZE, "
-			        "FI_EFA_RUNT_SIZE"
-			        "], but EFA HMEM via Synapse only supports long read protocol. "
-			        "The variable(s) will not modify Synapse memory run config.\n");
-		}
+		if (-FI_ENODATA != fi_param_get_size_t(&efa_prov, "runt_size", &tmp_value))
+			EFA_WARN(FI_LOG_CORE, "FI_EFA_RUNT_SIZE is ignored for %s\n", fi_tostr(&iface, FI_TYPE_HMEM_IFACE));
 		break;
 	default:
 		break;
 	}
+
+	efa_proto_proto_init_bounds_for_iface(iface, bounds_profile_iface);
 	return 0;
 }
 
+/**
+ * @brief Check whether an EC2 instance type is known not to support GPUDirect
+ * RDMA
+ *
+ * @param[in]	instance_type	EC2 instance type, e.g. "p5.48xlarge"
+ *
+ * @return	true if the instance type is known not to support GPUDirect
+ *		RDMA, false otherwise (including unknown instance types)
+ */
+bool efa_instance_type_gdr_unsupported(const char *instance_type)
+{
+	/*
+	 * EC2 instance types with EFA and NVIDIA GPUs that do not support
+	 * GPUDirect RDMA. All other instance types are assumed to support it.
+	 * Users on an unlisted instance type without GPUDirect RDMA can set
+	 * FI_HMEM_DISABLE_P2P=1.
+	 *
+	 * Entries are exact instance types (no prefix matching), since support
+	 * can differ between sizes of the same family.
+	 */
+	static const char *const unsupported[] = {
+		"g4dn.12xlarge",
+		"g4dn.16xlarge",
+		"g4dn.8xlarge",
+		"g4dn.metal",
+		"g5.12xlarge",
+		"g5.16xlarge",
+		"g5.24xlarge",
+		"g5.48xlarge",
+		"g5.8xlarge",
+		"g6.12xlarge",
+		"g6.16xlarge",
+		"g6.24xlarge",
+		"g6.48xlarge",
+		"g6.8xlarge",
+		"g6e.12xlarge",
+		"g6e.16xlarge",
+		"g6e.24xlarge",
+		"g6e.48xlarge",
+		"g6e.8xlarge",
+		"g7e.8xlarge",
+		"gr6.8xlarge",
+		"p3dn.24xlarge",
+		"p5.4xlarge",
+	};
+	for (size_t i = 0; i < ARRAY_SIZE(unsupported); i++) {
+		if (!strcmp(instance_type, unsupported[i]))
+			return true;
+	}
+
+	return false;
+}
+
+#if HAVE_CUDA
+/**
+ * @brief Read the EC2 instance type from efa_env.instance_type_file
+ *
+ * @param[out]	buf	Buffer to store the NUL-terminated instance type
+ * @param[in]	len	Size of buf
+ *
+ * @return	0 on success, negative libfabric error code otherwise
+ */
+static int efa_hmem_get_instance_type(char *buf, size_t len)
+{
+	FILE *fp;
+	size_t n;
+	int ret = 0;
+
+	if (!efa_env.instance_type_file)
+		return -FI_ENOENT;
+
+	fp = fopen(efa_env.instance_type_file, "r");
+	if (!fp)
+		return -errno;
+
+	if (!fgets(buf, len, fp)) {
+		ret = -FI_ENODATA;
+		goto out;
+	}
+
+	n = strlen(buf);
+	while (n > 0 && isspace((unsigned char) buf[n - 1]))
+		buf[--n] = '\0';
+
+	if (!n)
+		ret = -FI_ENODATA;
+out:
+	fclose(fp);
+	return ret;
+}
+#endif /* HAVE_CUDA */
+
 static inline void efa_hmem_info_check_p2p_support_cuda(struct efa_hmem_info *info) {
 #if HAVE_CUDA
-	CUdevice cu_dev;
-	CUcontext cu_ctx;
-	CUresult cu_ret;
-	CUdeviceptr ptr = 0;
-	struct ibv_mr *ibv_mr;
-	struct ibv_pd *ibv_pd;
-	int ibv_access = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_READ;
-	size_t len = ofi_get_page_size() * 2;
+	char instance_type[64];
 	int ret;
-	int dmabuf_fd;
-	uint64_t dmabuf_offset;
 
-	cu_ret = ofi_cuDeviceGet(&cu_dev, 0);
-	if (cu_ret != CUDA_SUCCESS) {
-		info->initialized = false;
-		EFA_WARN(FI_LOG_CORE, "Failed to get CUDA device: %d\n", cu_ret);
-		return;
+	/*
+	 * Determine GPUDirect RDMA support from the instance type instead of
+	 * allocating and registering a CUDA buffer, so that fi_getinfo does
+	 * not initialize a CUDA context.
+	 */
+	ret = efa_hmem_get_instance_type(instance_type, sizeof instance_type);
+	if (ret) {
+		EFA_INFO(FI_LOG_CORE,
+			 "Unable to determine EC2 instance type from %s: %s. "
+			 "Assuming CUDA P2P support.\n",
+			 efa_env.instance_type_file, fi_strerror(-ret));
+		info->p2p_supported_by_device = true;
+	} else {
+		info->p2p_supported_by_device =
+			!efa_instance_type_gdr_unsupported(instance_type);
+		EFA_INFO(FI_LOG_CORE,
+			 info->p2p_supported_by_device ?
+				 "Assuming CUDA P2P support for instance type %s\n" :
+				 "Instance type %s is known not to support CUDA P2P\n",
+			 instance_type);
 	}
 
 	/*
-	 * Create a CUDA context explicitly. This is to prevent implicit ctx creation when
-	 * using the higher-level CUDA runtime functions (e.g., cudaMalloc). Managing the
-	 * ctx ourselves lets us make sure that we clean up properly to have minimal impact
-	 * on the system after we are done probing for p2p support.
-	*/
-	cu_ret = ofi_cuCtxCreate_v2(&cu_ctx, 0, cu_dev);
-	if (cu_ret != CUDA_SUCCESS) {
-		info->initialized = false;
-		EFA_WARN(FI_LOG_CORE, "Failed to create CUDA context: %d\n", cu_ret);
-		return;
-	}
-
-	cu_ret = ofi_cuMemAlloc(&ptr, len);
-	if (cu_ret != CUDA_SUCCESS) {
-		info->initialized = false;
-		EFA_WARN(FI_LOG_CORE, "Failed to allocate CUDA buffer: %d\n", cu_ret);
-		ofi_cuCtxDestroy(cu_ctx);
-		return;
-	}
-
-	ibv_pd = ibv_alloc_pd(g_efa_selected_device_list[0].ibv_ctx);
-	if (!ibv_pd) {
-		EFA_WARN(FI_LOG_CORE, "failed to allocate ibv_pd: %d\n", errno);
-		ofi_cuMemFree(ptr);
-		ofi_cuCtxDestroy(cu_ctx);
-		return;
-	}
-
-#if HAVE_EFA_DMABUF_MR
-	if (ofi_hmem_is_dmabuf_env_var_enabled(FI_HMEM_CUDA)) {
-		ret = ofi_hmem_get_dmabuf_fd(FI_HMEM_CUDA, (void *)ptr, len, &dmabuf_fd, &dmabuf_offset);
-		if (ret == FI_SUCCESS) {
-			ibv_mr = ibv_reg_dmabuf_mr(ibv_pd, dmabuf_offset,
-						   len, (uint64_t)ptr, dmabuf_fd, ibv_access);
-			(void)ofi_hmem_put_dmabuf_fd(FI_HMEM_CUDA, dmabuf_fd);
-			if (!ibv_mr) {
-				EFA_INFO(FI_LOG_CORE,
-					"Unable to register CUDA device buffer via dmabuf: %s. "
-					"Fall back to ibv_reg_mr\n", fi_strerror(-errno));
-				ibv_mr = ibv_reg_mr(ibv_pd, (void *)ptr, len, ibv_access);
-				info->dmabuf_supported_by_device = EFA_DMABUF_NOT_SUPPORTED;
-			} else {
-				info->dmabuf_supported_by_device = EFA_DMABUF_SUPPORTED;
-			}
-		} else {
-			EFA_INFO(FI_LOG_CORE,
-				"Unable to retrieve dmabuf fd of CUDA device buffer: %d. "
-				"Fall back to ibv_reg_mr\n", ret);
-			ibv_mr = ibv_reg_mr(ibv_pd, (void *)ptr, len, ibv_access);
-			info->dmabuf_supported_by_device = EFA_DMABUF_NOT_SUPPORTED;
-		}
-	} else {
-		EFA_INFO(FI_LOG_CORE, "FI_HMEM_CUDA_USE_DMABUF set to false. Not using DMABUF for CUDA.\n");
-		ibv_mr = ibv_reg_mr(ibv_pd, (void *)ptr, len, ibv_access);
+	 * dmabuf support is assumed rather than probed. If dmabuf registration
+	 * fails, efa_mr_reg_ibv_mr() falls back to ibv_reg_mr and marks dmabuf
+	 * as not supported.
+	 */
+	info->dmabuf_fallback_enabled = true;
+	if (!cuda_is_dmabuf_supported()) {
+		EFA_INFO(FI_LOG_CORE, "dmabuf is not supported for CUDA\n");
 		info->dmabuf_supported_by_device = EFA_DMABUF_NOT_SUPPORTED;
 	}
-#else
-	ibv_mr = ibv_reg_mr(ibv_pd, (void *)ptr, len, ibv_access);
-#endif
-
-	if (!ibv_mr) {
-		info->p2p_supported_by_device = false;
-		EFA_WARN(FI_LOG_CORE,
-			 "Failed to register CUDA buffer with the EFA device, FI_HMEM transfers that require peer to peer support will fail.\n");
-		ofi_cuMemFree(ptr);
-		(void) ibv_dealloc_pd(ibv_pd);
-		ofi_cuCtxDestroy(cu_ctx);
-		return;
-	}
-
-	ret = ibv_dereg_mr(ibv_mr);
-	ofi_cuMemFree(ptr);
-	(void) ibv_dealloc_pd(ibv_pd);
-	if (ret) {
-		EFA_WARN(FI_LOG_CORE,
-			 "Failed to deregister CUDA buffer: %s\n",
-			 fi_strerror(-ret));
-		ofi_cuCtxDestroy(cu_ctx);
-		return;
-	}
-
-	info->p2p_supported_by_device = true;
-	ofi_cuCtxDestroy(cu_ctx);
-	return;
-
 #endif
 	return;
 }
@@ -512,17 +515,17 @@ int efa_hmem_info_initialize()
  */
 int efa_copy_from_hmem(void *desc, void *dest, const void *src, size_t size)
 {
-	struct efa_rdm_mr *efa_rdm_mr = (struct efa_rdm_mr *)desc;
+	struct efa_proto_mr *efa_proto_mr = (struct efa_proto_mr *)desc;
 	enum fi_hmem_iface iface = FI_HMEM_SYSTEM;
 	uint64_t device = 0;
 	uint64_t flags = 0;
 	uint64_t hmem_data = 0;
 
-	if (efa_rdm_mr) {
-		iface = efa_rdm_mr->efa_mr.iface;
-		device = efa_rdm_mr->device;
-		flags = efa_rdm_mr->flags;
-		hmem_data = (uint64_t)efa_rdm_mr->hmem_data;
+	if (efa_proto_mr) {
+		iface = efa_proto_mr->efa_mr.iface;
+		device = efa_proto_mr->device;
+		flags = efa_proto_mr->flags;
+		hmem_data = (uint64_t)efa_proto_mr->hmem_data;
 	}
 
 	if (flags & OFI_HMEM_DATA_DEV_REG_HANDLE) {
@@ -530,14 +533,14 @@ int efa_copy_from_hmem(void *desc, void *dest, const void *src, size_t size)
 		/* TODO: Fine tune the max data size to switch from gdrcopy to cudaMemcpy */
 		case FI_HMEM_CUDA:
 		case FI_HMEM_ROCR:
-			efa_rdm_tracepoint(dev_reg_copy_from_hmem, iface, dest, src, size, hmem_data);
+			efa_proto_tracepoint(dev_reg_copy_from_hmem, iface, dest, src, size, hmem_data);
 			return ofi_hmem_dev_reg_copy_from_hmem(iface, hmem_data, dest, src, size);
 		default:
 			break;
 		}
 	}
 
-	efa_rdm_tracepoint(copy_from_hmem, iface, dest, src, size, device);
+	efa_proto_tracepoint(copy_from_hmem, iface, dest, src, size, device);
 	return ofi_copy_from_hmem(iface, device, dest, src, size);
 };
 
@@ -552,17 +555,17 @@ int efa_copy_from_hmem(void *desc, void *dest, const void *src, size_t size)
  */
 int efa_copy_to_hmem(void *desc, void *dest, const void *src, size_t size)
 {
-	struct efa_rdm_mr *efa_rdm_mr = (struct efa_rdm_mr *)desc;
+	struct efa_proto_mr *efa_proto_mr = (struct efa_proto_mr *)desc;
 	enum fi_hmem_iface iface = FI_HMEM_SYSTEM;
 	uint64_t device = 0;
 	uint64_t flags = 0;
 	uint64_t hmem_data = 0;
 
-	if (efa_rdm_mr) {
-		iface = efa_rdm_mr->efa_mr.iface;
-		device = efa_rdm_mr->device;
-		flags = efa_rdm_mr->flags;
-		hmem_data = (uint64_t)efa_rdm_mr->hmem_data;
+	if (efa_proto_mr) {
+		iface = efa_proto_mr->efa_mr.iface;
+		device = efa_proto_mr->device;
+		flags = efa_proto_mr->flags;
+		hmem_data = (uint64_t)efa_proto_mr->hmem_data;
 	}
 
 	if (flags & OFI_HMEM_DATA_DEV_REG_HANDLE) {
@@ -570,14 +573,14 @@ int efa_copy_to_hmem(void *desc, void *dest, const void *src, size_t size)
 		/* TODO: Fine tune the max data size to switch from gdrcopy to cudaMemcpy */
 		case FI_HMEM_CUDA:
 		case FI_HMEM_ROCR:
-			efa_rdm_tracepoint(dev_reg_copy_to_hmem, iface, dest, src, size, hmem_data);
+			efa_proto_tracepoint(dev_reg_copy_to_hmem, iface, dest, src, size, hmem_data);
 			return ofi_hmem_dev_reg_copy_to_hmem(iface, hmem_data, dest, src, size);
 		default:
 			break;
 		}
 	}
 
-	efa_rdm_tracepoint(copy_to_hmem, iface, dest, src, size, device);
+	efa_proto_tracepoint(copy_to_hmem, iface, dest, src, size, device);
 	return ofi_copy_to_hmem(iface, device, dest, src, size);
 };
 

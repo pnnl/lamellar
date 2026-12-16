@@ -4,7 +4,7 @@
  * Copyright (c) 2014 Intel Corporation, Inc. All rights reserved.
  * Copyright (c) 2016 Cisco Systems, Inc. All rights reserved.
  * Copyright (c) 2017 DataDirect Networks, Inc. All rights reserved.
- * Copyright (c) 2018-2024 Hewlett Packard Enterprise Development LP
+ * Copyright (c) 2018-2024,2026 Hewlett Packard Enterprise Development LP
  */
 
 #ifndef _CXIP_PROV_H_
@@ -47,6 +47,38 @@
 #include "libcxi/libcxi.h"
 #include "cxip_faults.h"
 #include "fi_cxi_ext.h"
+
+#if !defined(CXI_HAVE_TRIG_LCID) && !defined(CXI_HAVE_ALLOC_TRIG_CP)
+enum cxi_trig_cp {
+	TRIG_LCID,
+	NON_TRIG_LCID,
+	ANY_LCID,
+};
+#endif
+
+/* Declared by the uapi header only when libcxi has cxil_alloc_buf_cmdq();
+ * the forward declaration lets the pointer below exist either way.
+ */
+struct cxi_cq_alloc_opts_buf;
+
+struct cxip_libcxi_ops {
+	int (*alloc_trig_cp)(struct cxil_lni *lni, unsigned int vni,
+			     enum cxi_traffic_class tc,
+			     enum cxi_traffic_class_type tc_type,
+			     enum cxi_trig_cp cp_type,
+			     struct cxi_cp **cp);
+	int (*modify_cp)(struct cxil_lni *lni, struct cxi_cp *cp,
+			 unsigned int vni);
+	int (*svc_get_vni_range)(struct cxil_dev *dev, unsigned int svc_id,
+				 uint16_t *vni_min, uint16_t *vni_max);
+	int (*svc_get_netns)(struct cxil_dev *dev, unsigned int svc_id,
+			     unsigned int *netns);
+	int (*alloc_buf_cmdq)(struct cxil_lni *lni, struct cxi_eq *evtq,
+			      const struct cxi_cq_alloc_opts_buf *opts,
+			      struct cxi_cq **cmdq);
+};
+
+extern struct cxip_libcxi_ops cxip_libcxi_ops;
 
 #ifndef ARRAY_SIZE
 #define ARRAY_SIZE(x) (sizeof(x) / sizeof((x)[0]))
@@ -162,6 +194,16 @@
 
 #define CXIP_INJECT_SIZE		C_MAX_IDC_PAYLOAD_UNR
 
+/* Cassini request packets carry at most 2 KiB of payload. An RMA write of at
+ * most one packet is flushed once by hardware already, so the single-flush
+ * ordered path for FI_DELIVERY_COMPLETE writes (see cxip_rma.c) only applies
+ * to writes larger than FI_CXI_RMA_DC_SINGLE_FLUSH_THRESHOLD, and a threshold
+ * of one packet payload covers every multi-packet write. The path is opt-in:
+ * the default threshold of 0 disables it.
+ */
+#define CXIP_RMA_DC_SINGLE_FLUSH_PKT_LEN	2048
+#define CXIP_RMA_DC_SINGLE_FLUSH_THRESHOLD	0
+
 /* Max TX size of 16,384 translate to a 4MiB command queue buffer. */
 #define CXIP_MAX_TX_SIZE		16384U
 #define CXIP_DEFAULT_TX_SIZE		1024U
@@ -183,7 +225,7 @@
 #define CXIP_MINOR_VERSION		2
 #define CXIP_PROV_VERSION		FI_VERSION(CXIP_MAJOR_VERSION, \
 						   CXIP_MINOR_VERSION)
-#define CXIP_FI_VERSION			FI_VERSION(2, 7)
+#define CXIP_FI_VERSION			FI_VERSION(2, 8)
 #define CXIP_WIRE_PROTO_VERSION		1
 
 #define	CXIP_COLL_MAX_CONCUR		8
@@ -300,6 +342,7 @@ struct cxip_environment {
 	int disable_non_inject_msg_idc;
 	int disable_non_inject_rma_idc;
 	int disable_non_inject_amo_idc;
+	size_t rma_dc_single_flush_threshold;
 	int disable_host_register;
 	size_t oflow_buf_size;
 	size_t oflow_buf_min_posted;
@@ -777,6 +820,7 @@ struct cxip_lni {
 	/* Hardware communication profiles */
 	struct cxi_cp *hw_cps[MAX_HW_CPS];
 	int n_cps;
+	bool trig_cp_unsupported;
 
 	/* Software remapped communication profiles. */
 	struct dlist_entry remap_cps;
@@ -840,6 +884,10 @@ int cxip_cmdq_emit_idc_put(struct cxip_cmdq *cmdq,
 			   size_t len, uint64_t flags);
 int cxip_cmdq_emit_dma(struct cxip_cmdq *cmdq, struct c_full_dma_cmd *dma,
 		       uint64_t flags);
+int cxip_cmdq_emit_dma_flush_put(struct cxip_cmdq *cmdq,
+				 struct c_full_dma_cmd *dma,
+				 struct c_full_dma_cmd *flush_put,
+				 uint64_t flags);
 int cxip_cmdq_emic_idc_amo(struct cxip_cmdq *cmdq,
 			   const struct c_cstate_cmd *c_state,
 			   const struct c_idc_amo_cmd *amo, uint64_t flags,
@@ -859,6 +907,10 @@ int cxip_cmdq_emit_idc_msg(struct cxip_cmdq *cmdq,
 struct cxip_fabric {
 	struct util_fabric util_fabric;
 	ofi_atomic32_t ref;
+	/* Open EQs, under util_fabric.lock. An EQ close drops the EQ's util
+	 * fabric reference and this count under the same lock.
+	 */
+	int eq_cnt;
 };
 
 /*
@@ -1066,6 +1118,11 @@ int cxip_domain_emit_idc_put(struct cxip_domain *dom, uint16_t vni,
 int cxip_domain_emit_dma(struct cxip_domain *dom, uint16_t vni,
 			 enum cxi_traffic_class tc, struct c_full_dma_cmd *dma,
 			 uint64_t flags);
+int cxip_domain_emit_dma_flush_put(struct cxip_domain *dom, uint16_t vni,
+				   enum cxi_traffic_class tc,
+				   struct c_full_dma_cmd *dma,
+				   struct c_full_dma_cmd *flush_put,
+				   uint64_t flags);
 int cxip_domain_emit_idc_amo(struct cxip_domain *dom, uint16_t vni,
 			     enum cxi_traffic_class tc,
 			     const struct c_cstate_cmd *c_state,
@@ -1165,6 +1222,12 @@ struct cxip_req_rma {
 	struct cxip_cntr *cntr;
 	/* collectives leaf_rdma_get_callback context data */
 	struct cxip_coll_reduction *reduction;
+	/* Write issued as an unflushed data Put plus a zero-byte flushing Put
+	 * (Cassini 1 single-flush path): two initiator events complete it.
+	 */
+	bool flush_put;
+	uint8_t flush_put_events;
+	unsigned int flush_put_rc;
 };
 
 struct cxip_req_amo {
@@ -1511,6 +1574,11 @@ struct cxip_cq {
 	struct cxip_domain *domain;
 	unsigned int ack_batch_size;
 	struct dlist_entry dom_entry;
+
+	/* Original util CQ owner operations installed by ofi_cq_init().
+	 * CXI delegates error writes to this table.
+	 */
+	struct fi_ops_cq_owner *util_owner_ops;
 };
 
 static inline uint16_t cxip_evtq_eqn(struct cxip_evtq *evtq)
@@ -1722,6 +1790,7 @@ struct cxip_ep_coll_obj {
 	uint8_t *root_rdma_get_data_p;
 	/* root rdma get memory descriptor, for entire root src buffer */
 	struct cxip_md *root_rdma_get_md;
+	struct ofi_genlock prod_trace_lock;
 };
 
 /* Receive context state machine.
@@ -2466,6 +2535,12 @@ int cxip_txc_emit_dma(struct cxip_txc *txc, uint16_t vni,
 		      enum cxi_traffic_class_type tc_type,
 		      struct cxip_cntr *trig_cntr, size_t trig_thresh,
 		      struct c_full_dma_cmd *dma, uint64_t flags);
+int cxip_txc_emit_dma_flush_put(struct cxip_txc *txc, uint16_t vni,
+				enum cxi_traffic_class tc,
+				enum cxi_traffic_class_type tc_type,
+				struct c_full_dma_cmd *dma,
+				struct c_full_dma_cmd *flush_put,
+				uint64_t flags);
 int cxip_txc_emit_idc_amo(struct cxip_txc *txc, uint16_t vni,
 			  enum cxi_traffic_class tc,
 			  enum cxi_traffic_class_type tc_type,
@@ -2610,6 +2685,30 @@ struct cxip_ep_obj {
 	size_t tgq_size;
 	ofi_atomic32_t ref;
 	struct cxip_portals_table *ptable;
+
+	/* KI (GPU-initiated) endpoint hints supplied via
+	 * FI_OPT_CXI_SET_KI_EP_HINTS_1: the GPU-accessible TX/triggered
+	 * cmdq buffers (and their host/dmabuf placement) that the GPU
+	 * issues raw KI commands into directly.
+	 */
+	struct fi_cxi_ki_ep_hints ki_hints;
+
+	/* KI triggered command queue, whose ring memory is the
+	 * GPU-accessible buffer at ki_hints.trig_cmdq.buf; NULL if no
+	 * triggered buffer was supplied.
+	 */
+	struct cxip_cmdq *ki_trig_cmdq;
+
+	/*
+	 * Shared request that KI error completions are reported against.
+	 *
+	 * KI commands are built on the GPU, so no per-operation request
+	 * exists to carry completion state.  One request is allocated on
+	 * first use and stamped into every KI command as user_ptr, letting
+	 * the provider report an error completion.  It is freed when the
+	 * TXC event queue is torn down.
+	 */
+	struct cxip_req *ki_selective_completion_req;
 };
 
 int cxip_ep_obj_map(struct cxip_ep_obj *ep, const void *buf, unsigned long len,
@@ -2856,6 +2955,8 @@ extern void (*cxip_av_addr_out)(struct cxip_addr *addr_out,
 				struct cxip_addr *addr);
 int cxip_av_lookup_addr(struct cxip_av *av, fi_addr_t fi_addr,
 			struct cxip_addr *addr);
+int cxip_av_lookup_addr_checked(struct cxip_av *av, fi_addr_t fi_addr,
+				struct cxip_addr *addr);
 fi_addr_t cxip_av_lookup_fi_addr(struct cxip_av *av,
 				 const struct cxip_addr *addr);
 fi_addr_t cxip_av_lookup_auth_key_fi_addr(struct cxip_av *av, unsigned int vni);
@@ -3302,6 +3403,7 @@ int cxip_cmdq_alloc(struct cxip_lni *lni, struct cxi_eq *evtq,
 		    struct cxi_cq_alloc_opts *cq_opts, uint16_t vni,
 		    enum cxi_traffic_class tc,
 		    enum cxi_traffic_class_type tc_type,
+		    const struct fi_cxi_ki_cmdq_buf *ubuf,
 		    struct cxip_cmdq **cmdq);
 void cxip_cmdq_free(struct cxip_cmdq *cmdq);
 int cxip_cmdq_emit_c_state(struct cxip_cmdq *cmdq,
@@ -3340,6 +3442,7 @@ int cxip_domain(struct fid_fabric *fabric, struct fi_info *info,
 int cxip_fabric(struct fi_fabric_attr *attr, struct fid_fabric **fabric,
 		void *context);
 
+void cxip_fabric_put(struct cxip_fabric *fab);
 int cxip_endpoint(struct fid_domain *domain, struct fi_info *info,
 		  struct fid_ep **ep, void *context);
 
@@ -3425,6 +3528,7 @@ void cxip_ep_flush_trig_reqs(struct cxip_ep_obj *ep_obj);
 
 int cxip_cq_trywait(struct cxip_cq *cq);
 void cxip_cq_progress(struct cxip_cq *cq);
+int cxip_cq_enable_source(struct cxip_cq *cq);
 void cxip_util_cq_progress(struct util_cq *util_cq);
 int cxip_cq_open(struct fid_domain *domain, struct fi_cq_attr *attr,
 		 struct fid_cq **cq, void *context);

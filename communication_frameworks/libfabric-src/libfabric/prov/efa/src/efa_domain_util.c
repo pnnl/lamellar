@@ -9,12 +9,12 @@
 #include "efa_domain_util.h"
 
 /**
- * @brief Create the bufpool backing efa_mr/efa_rdm_mr instances on an
+ * @brief Create the bufpool backing efa_mr/efa_proto_mr instances on an
  * efa_domain.
  *
  * Caller passes the entry size: efa_domain_open passes
- * sizeof(struct efa_mr); efa_rdm_domain_open passes
- * sizeof(struct efa_rdm_mr). Pool is freed on close via the
+ * sizeof(struct efa_mr); efa_proto_domain_open passes
+ * sizeof(struct efa_proto_mr). Pool is freed on close via the
  * type-agnostic efa_mr_pool_destroy.
  *
  * @param[in,out] efa_domain  Domain whose pool will be created.
@@ -27,7 +27,7 @@ int efa_mr_pool_create(struct efa_domain *efa_domain, size_t entry_size)
 
 	ret = ofi_bufpool_create(&efa_domain->mr_pool,
 				 entry_size,
-				 EFA_RDM_BUFPOOL_ALIGNMENT, 0, 0, 0);
+				 EFA_PROTO_BUFPOOL_ALIGNMENT, 0, 0, 0);
 	if (ret) {
 		EFA_WARN(FI_LOG_DOMAIN, "mr_pool init failed! err: %d\n", ret);
 		return ret;
@@ -38,6 +38,11 @@ int efa_mr_pool_create(struct efa_domain *efa_domain, size_t entry_size)
 
 /**
  * @brief Destroy any MR bufpools created by efa_mr_pool_create.
+ *
+ * The caller must verify the domain is safe to close (no application MRs
+ * still open) before any teardown begins, so that this never destroys a
+ * pool with slots still checked out. See efa_domain_close /
+ * efa_proto_domain_close.
  *
  * @param[in,out] efa_domain  Domain whose pools will be destroyed.
  */
@@ -79,6 +84,7 @@ int efa_domain_init_base(struct efa_domain *efa_domain,
 		return err;
 
 	ofi_atomic_initialize64(&efa_domain->ibv_mr_reg_ct, 0);
+	ofi_atomic_initialize32(&efa_domain->xpu_ctx_cnt, 0);
 	ofi_atomic_initialize64(&efa_domain->ibv_mr_reg_sz, 0);
 
 	efa_domain->ah_map = NULL;

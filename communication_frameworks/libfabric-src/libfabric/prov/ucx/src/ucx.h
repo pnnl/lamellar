@@ -105,6 +105,7 @@ struct ucx_global_descriptor{
 	int enable_spawn;
 	int check_req_leak;
 	int single_thread;
+	int inject_fast_cmpl;
 };
 
 struct ucx_fabric {
@@ -311,6 +312,14 @@ int ucx_write_error_completion(struct util_cq *cq, void *context,
 	};
 
 	return ofi_cq_write_error(cq, &cqe);
+}
+
+static inline void ucx_ep_cntr_err(struct ucx_ep *ep, enum ofi_cntr_index index)
+{
+	struct util_cntr *cntr = ep->ep.cntrs[index];
+
+	if (cntr)
+		cntr->cntr_fid.ops->adderr(&cntr->cntr_fid, 1);
 }
 
 #ifdef __cplusplus

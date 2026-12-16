@@ -34,7 +34,10 @@
 #include "rdma/opx/fi_opx_atomic.h"
 #include "rdma/opx/fi_opx_endpoint.h"
 #include "rdma/opx/fi_opx_rma.h"
+#include "rdma/opx/opx_hfisvc_rma.h"
 #include "rdma/opx/fi_opx.h"
+#include "rdma/opx/opx_flow_control.h"
+#include "rdma/opx/opx_flow_control_specialization.h"
 #include "rdma/opx/opx_tracer.h"
 #include <ofi_enosys.h>
 #include <complex.h>
@@ -119,6 +122,46 @@ void fi_opx_atomic_op_internal(struct fi_opx_ep *opx_ep, const uint32_t opcode, 
 {
 	struct fi_opx_ep_tx *opx_tx = FI_OPX_EP_TX(opx_ep, opx_dst_addr);
 
+#if HAVE_HFISVC
+	/* hfisvc atomic fetch and compare-fetch for off-SHM SYSTEM at/above the SDMA floor. iov[1] carries the
+	 * pre-op result buffer; compare-fetch adds iov[2] for the compare operand pulled into target staging. */
+	const bool hfisvc_cmp_fetch = (opcode == FI_OPX_HFI_DPUT_OPCODE_ATOMIC_COMPARE_FETCH);
+	const bool hfisvc_fetch	    = (opcode == FI_OPX_HFI_DPUT_OPCODE_ATOMIC_FETCH);
+	/* the caller doubled buf_iov->len for compare-fetch to pack [swap|compare]; recover the single-operand len */
+	const uint64_t hfisvc_operand_len = hfisvc_cmp_fetch ? (buf_iov->len >> 1) : buf_iov->len;
+	if ((hfisvc_fetch || hfisvc_cmp_fetch) && !is_shm && opx_ep->use_hfisvc && cc != NULL &&
+	    !(tx_op_flags & FI_INJECT) && buf_iov->len <= OPX_HFISVC_ATOMIC_STAGING_MAX &&
+	    buf_iov->iface == FI_HMEM_SYSTEM && fetch_iov->iface == FI_HMEM_SYSTEM &&
+	    (!hfisvc_cmp_fetch || compare_iov->iface == FI_HMEM_SYSTEM) &&
+	    hfisvc_operand_len >= opx_ep_tx_hfisvc_min(opx_ep, opx_ep->tx, buf_iov->iface)) {
+		union fi_opx_hfi1_deferred_work *hfisvc_work =
+			(union fi_opx_hfi1_deferred_work *) ofi_buf_alloc(opx_tx->work_pending_pool);
+		assert(hfisvc_work != NULL);
+		struct opx_rma_op_iov hfisvc_iov[3] = {
+			{.remote_auth_key = key, .remote_offset = addr_offset, .hmem_iov = *buf_iov},
+			{.remote_auth_key = 0ul, .remote_offset = 0ul, .hmem_iov = *fetch_iov}};
+		hfisvc_iov[0].hmem_iov.len = hfisvc_operand_len;
+		size_t hfisvc_niov	   = 2ul;
+
+		/* each origin access-once window drains cc on completion, so account for the result push (and the
+		   compare pull for compare-fetch) or cc frees before the later completions land. */
+		cc->byte_counter += fetch_iov->len;
+		if (hfisvc_cmp_fetch) {
+			/* target re-indexes the compare operand at staging[op_len], so the swap and compare
+			   operands must be equal length or the receiver silently drops the RTS */
+			assert(compare_iov->len == hfisvc_operand_len);
+			hfisvc_iov[2].hmem_iov = *compare_iov;
+			cc->byte_counter += compare_iov->len;
+			hfisvc_niov = 3ul;
+		}
+		cc->initial_byte_count = cc->byte_counter;
+
+		opx_hfisvc_rma_invoke_send_rts(opx_ep, hfisvc_work, hfisvc_iov, hfisvc_niov, opx_dst_addr, 0ul, cc,
+					       opcode, dt, op, lock_required, reliability, hfi1_type);
+		return;
+	}
+#endif
+
 	if (tx_op_flags & FI_INJECT) {
 		assert((tx_op_flags & (FI_COMPLETION | FI_TRANSMIT_COMPLETE)) !=
 		       (FI_COMPLETION | FI_TRANSMIT_COMPLETE));
@@ -196,7 +239,9 @@ void fi_opx_atomic_op_internal(struct fi_opx_ep *opx_ep, const uint32_t opcode, 
 
 	fi_opx_ep_rx_poll(&opx_ep->ep_fid, 0, OPX_RELIABILITY, FI_OPX_HDRQ_MASK_RUNTIME, hfi1_type, ctx_sharing);
 
-	fi_opx_hfi1_dput_sdma_init(opx_ep, params, buf_iov->len, 0, 0, NULL, is_hmem, hfi1_type);
+	/* The atomic path never plumbs a source dma-buf MR, so no exported fd can reach
+	 * the SDMA meminfo here. */
+	fi_opx_hfi1_dput_sdma_init(opx_ep, params, buf_iov->len, 0, 0, NULL, is_hmem, hfi1_type, false);
 
 	int rc = params->work_elem.work_fn(work);
 	if (rc == FI_SUCCESS) {
@@ -267,9 +312,30 @@ size_t fi_opx_atomic_internal(struct fi_opx_ep *opx_ep, const void *buf, size_t 
 		opx_hmem_iov_init(fetch_vaddr, buf_len, NULL, &fetch_iov, &hmem_handle);
 
 		cc->cntr = opx_ep->read_cntr;
-		opx_readv_internal(opx_ep, &fetch_iov, 1, &hmem_handle, opx_dst_addr, &addr, &key, opx_tx->op_flags,
-				   opx_ep->rx->cq, opx_ep->read_cntr, cc, datatype, op, FI_OPX_HFI_DPUT_OPCODE_GET,
-				   lock_required, caps, reliability, hfi1_type);
+#if HAVE_HFISVC
+		/* FI_ATOMIC_READ is a plain GET into the result buffer; route it through hfisvc like fi_read. */
+		if (buf_len >= opx_ep_tx_hfisvc_min(opx_ep, opx_ep->tx, fetch_iov.iface) && opx_ep->use_hfisvc &&
+		    fetch_iov.iface == FI_HMEM_SYSTEM && !fi_opx_hfi1_tx_is_shm(opx_ep, opx_dst_addr)) {
+			FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rma_read_path.hfisvc);
+			struct opx_rma_op_iov		 hfisvc_iov = {.remote_auth_key = key,
+								       .remote_offset	= addr,
+								       .hmem_iov	= fetch_iov};
+			union fi_opx_hfi1_deferred_work *work =
+				(union fi_opx_hfi1_deferred_work *) ofi_buf_alloc(opx_tx->work_pending_pool);
+			assert(work != NULL);
+			opx_hfisvc_rma_invoke_send_rts(opx_ep, work, &hfisvc_iov, 1ul, opx_dst_addr, 0ul, cc,
+						       FI_OPX_HFI_DPUT_OPCODE_GET, FI_VOID, FI_NOOP, lock_required,
+						       reliability, hfi1_type);
+		} else
+#endif
+		{
+#if HAVE_HFISVC
+			FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rma_read_path.fallback_readv);
+#endif
+			opx_readv_internal(opx_ep, &fetch_iov, 1, &hmem_handle, opx_dst_addr, &addr, &key,
+					   opx_tx->op_flags, opx_ep->rx->cq, opx_ep->read_cntr, cc, datatype, op,
+					   FI_OPX_HFI_DPUT_OPCODE_GET, lock_required, caps, reliability, hfi1_type);
+		}
 		FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
 			     "===================================== ATOMIC READ (end)\n");
 		return count;
@@ -349,8 +415,8 @@ size_t fi_opx_atomic_internal(struct fi_opx_ep *opx_ep, const void *buf, size_t 
 	return count;
 }
 
-ssize_t fi_opx_atomic_generic(struct fid_ep *ep, const void *buf, size_t count, fi_addr_t dst_addr, uint64_t addr,
-			      uint64_t key, enum fi_datatype datatype, enum fi_op op, void *user_context,
+ssize_t fi_opx_atomic_generic(struct fid_ep *ep, const void *buf, size_t count, void *desc, fi_addr_t dst_addr,
+			      uint64_t addr, uint64_t key, enum fi_datatype datatype, enum fi_op op, void *user_context,
 			      const int lock_required, const uint64_t caps, const enum ofi_reliability_kind reliability,
 			      const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
 {
@@ -387,6 +453,32 @@ ssize_t fi_opx_atomic_generic(struct fid_ep *ep, const void *buf, size_t count, 
 	cc->cq		       = cq;
 	cc->context	       = context;
 	cc->hit_zero	       = fi_opx_hit_zero;
+
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, dst_addr, &shm_addr)) {
+		/* fi_opx_atomic_internal() would set cc->cntr on the native path; the
+		 * shm route bypasses it, so set it here (write op) so fi_opx_hit_zero()
+		 * increments the OPX write counter. */
+		/* fi_opx_atomic_internal() would set cc->cntr on the native path; the
+		 * shm route bypasses it, so set it here (write op) so fi_opx_hit_zero()
+		 * increments the OPX write counter. */
+		cc->cntr = opx_ep->write_cntr;
+		void *shm_desc[1];
+		opx_get_desc_for_shm(1, &desc, shm_desc);
+		const struct fi_ioc	   msg_iov = {.addr = (void *) buf, .count = count};
+		const struct fi_rma_ioc	   rma_iov = {.addr = addr, .count = count, .key = key};
+		const struct fi_msg_atomic m	   = {.msg_iov	     = &msg_iov,
+						      .desc	     = desc ? shm_desc : NULL,
+						      .iov_count     = 1,
+						      .addr	     = shm_addr,
+						      .rma_iov	     = &rma_iov,
+						      .rma_iov_count = 1,
+						      .datatype	     = datatype,
+						      .op	     = op,
+						      .context	     = cc,
+						      .data	     = 0};
+		return opx_ep->shm_ep->atomic->writemsg(opx_ep->shm_ep, &m, opx_tx->op_flags | FI_COMPLETION);
+	}
 
 	size_t xfer __attribute__((unused));
 	xfer = fi_opx_atomic_internal(opx_ep, buf, count, opx_addr, addr, key, datatype, op, cc, 0, NULL, 0, NULL,
@@ -447,6 +539,26 @@ ssize_t fi_opx_atomic_writemsg_generic(struct fid_ep *ep, const struct fi_msg_at
 	cc->cq	     = cq;
 	cc->context  = context;
 	cc->hit_zero = fi_opx_hit_zero;
+
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, msg->addr, &shm_addr)) {
+		cc->cntr = opx_ep->write_cntr;
+		void *shm_desc[FI_OPX_IOV_LIMIT];
+		if (msg->desc) {
+			opx_get_desc_for_shm((int) msg->iov_count, msg->desc, shm_desc);
+		}
+		const struct fi_msg_atomic m = {.msg_iov       = msg->msg_iov,
+						.desc	       = msg->desc ? shm_desc : NULL,
+						.iov_count     = msg->iov_count,
+						.addr	       = shm_addr,
+						.rma_iov       = msg->rma_iov,
+						.rma_iov_count = msg->rma_iov_count,
+						.datatype      = datatype,
+						.op	       = op,
+						.context       = cc,
+						.data	       = msg->data};
+		return opx_ep->shm_ep->atomic->writemsg(opx_ep->shm_ep, &m, flags | FI_COMPLETION);
+	}
 
 	const size_t dtsize = sizeofdt(datatype);
 
@@ -557,6 +669,27 @@ ssize_t fi_opx_atomic_readwritemsg_generic(struct fid_ep *ep, const struct fi_ms
 	cc->cq		       = cq;
 	cc->context	       = context;
 	cc->hit_zero	       = fi_opx_hit_zero;
+
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, msg->addr, &shm_addr)) {
+		cc->cntr = opx_ep->read_cntr;
+		void *shm_desc[FI_OPX_IOV_LIMIT];
+		if (msg->desc) {
+			opx_get_desc_for_shm((int) msg->iov_count, msg->desc, shm_desc);
+		}
+		const struct fi_msg_atomic m = {.msg_iov       = msg->msg_iov,
+						.desc	       = msg->desc ? shm_desc : NULL,
+						.iov_count     = msg->iov_count,
+						.addr	       = shm_addr,
+						.rma_iov       = msg->rma_iov,
+						.rma_iov_count = msg->rma_iov_count,
+						.datatype      = datatype,
+						.op	       = op,
+						.context       = cc,
+						.data	       = msg->data};
+		return opx_ep->shm_ep->atomic->readwritemsg(opx_ep->shm_ep, &m, resultv, NULL, result_count,
+							    flags | FI_COMPLETION);
+	}
 
 	if (op != FI_ATOMIC_READ) { /* likely */
 
@@ -718,6 +851,27 @@ ssize_t fi_opx_atomic_compwritemsg_generic(struct fid_ep *ep, const struct fi_ms
 	cc->context	       = context;
 	cc->hit_zero	       = fi_opx_hit_zero;
 
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, msg->addr, &shm_addr)) {
+		cc->cntr = opx_ep->read_cntr;
+		void *shm_desc[FI_OPX_IOV_LIMIT];
+		if (msg->desc) {
+			opx_get_desc_for_shm((int) msg->iov_count, msg->desc, shm_desc);
+		}
+		const struct fi_msg_atomic m = {.msg_iov       = msg->msg_iov,
+						.desc	       = msg->desc ? shm_desc : NULL,
+						.iov_count     = msg->iov_count,
+						.addr	       = shm_addr,
+						.rma_iov       = msg->rma_iov,
+						.rma_iov_count = msg->rma_iov_count,
+						.datatype      = datatype,
+						.op	       = op,
+						.context       = cc,
+						.data	       = msg->data};
+		return opx_ep->shm_ep->atomic->compwritemsg(opx_ep->shm_ep, &m, comparev, NULL, compare_count, resultv,
+							    NULL, result_count, flags | FI_COMPLETION);
+	}
+
 	while (msg_iov_dtcount != 0 && rma_iov_dtcount != 0 && rst_iov_dtcount != 0 && cmp_iov_dtcount != 0) {
 		const size_t count_requested = MIN4(msg_iov_dtcount, rma_iov_dtcount, rst_iov_dtcount, cmp_iov_dtcount);
 
@@ -816,6 +970,42 @@ ssize_t fi_opx_fetch_compare_atomic_generic(struct fid_ep *ep, const void *buf, 
 	cc->context	       = context;
 	cc->hit_zero	       = fi_opx_hit_zero;
 
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, dest_addr, &shm_addr)) {
+		cc->cntr = opx_ep->read_cntr;
+		/* Translate the OPX HMEM descriptors to shm-peer descriptors so the shm/sm2
+		 * peer sees the operand iface (a GPU operand would otherwise look like host
+		 * memory to the peer and silently corrupt). opx_get_desc_for_shm is NULL-safe. */
+		void *shm_desc[1];
+		void *shm_compare_desc[1];
+		void *shm_result_desc[1];
+		opx_get_desc_for_shm(1, &desc, shm_desc);
+		opx_get_desc_for_shm(1, &compare_desc, shm_compare_desc);
+		opx_get_desc_for_shm(1, &result_desc, shm_result_desc);
+		const struct fi_ioc	   msg_iov = {.addr = (void *) buf, .count = count};
+		const struct fi_rma_ioc	   rma_iov = {.addr = addr, .count = count, .key = key};
+		struct fi_ioc		   resultv = {.addr = result, .count = count};
+		const struct fi_msg_atomic m	   = {.msg_iov	     = &msg_iov,
+						      .desc	     = desc ? shm_desc : NULL,
+						      .iov_count     = 1,
+						      .addr	     = shm_addr,
+						      .rma_iov	     = &rma_iov,
+						      .rma_iov_count = 1,
+						      .datatype	     = datatype,
+						      .op	     = op,
+						      .context	     = cc,
+						      .data	     = 0};
+		if (compare) {
+			const struct fi_ioc comparev = {.addr = (void *) compare, .count = count};
+			return opx_ep->shm_ep->atomic->compwritemsg(
+				opx_ep->shm_ep, &m, &comparev, compare_desc ? shm_compare_desc : NULL, 1, &resultv,
+				result_desc ? shm_result_desc : NULL, 1, opx_tx->op_flags | FI_COMPLETION);
+		}
+		return opx_ep->shm_ep->atomic->readwritemsg(opx_ep->shm_ep, &m, &resultv,
+							    result_desc ? shm_result_desc : NULL, 1,
+							    opx_tx->op_flags | FI_COMPLETION);
+	}
+
 	size_t xfer __attribute__((unused));
 	xfer = fi_opx_atomic_internal(opx_ep, buf, count, opx_addr, addr, key, datatype, op, cc, 1, result,
 				      compare != NULL, compare, opx_tx->op_flags, lock_required, caps, reliability,
@@ -883,13 +1073,44 @@ ssize_t fi_opx_inject_atomic_generic(struct fid_ep *ep, const void *buf, size_t 
 	cc->hit_zero	       = fi_opx_hit_zero;
 	cc->cntr	       = opx_ep->write_cntr;
 
-	FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
-		     "===================================== ATOMIC INJECT WRITE (begin)\n");
-
 	struct fi_opx_hmem_iov iov;
 	uint64_t	       handle;
 	const uint64_t	       is_hmem =
 		(const uint64_t) opx_hmem_iov_init(buf, count * sizeofdt(datatype), NULL, &iov, &handle);
+
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, dest_addr, &shm_addr)) {
+		/* fi_inject_atomic carries no descriptor, so the shm/sm2 peer cannot learn the
+		 * operand iface. Stage a device (GPU) operand into a host bounce buffer and hand
+		 * that to the peer; the peer copies it out synchronously before writemsg returns,
+		 * so the stack buffer is safe. Host operands are passed through untouched. */
+		const size_t operand_len = count * sizeofdt(datatype);
+		uint8_t	     hmem_buf[FI_OPX_HFI1_PACKET_IMM];
+		const void  *shm_buf = buf;
+		if (is_hmem) {
+			assert(operand_len <= sizeof(hmem_buf));
+			OPX_HMEM_COPY_FROM(hmem_buf, buf, operand_len, handle, OPX_HMEM_DEV_REG_THRESHOLD_NOT_SET,
+					   iov.iface, iov.device);
+			shm_buf = hmem_buf;
+		}
+		const struct fi_ioc	   msg_iov = {.addr = (void *) shm_buf, .count = count};
+		const struct fi_rma_ioc	   rma_iov = {.addr = addr, .count = count, .key = key};
+		const struct fi_msg_atomic m	   = {.msg_iov	     = &msg_iov,
+						      .desc	     = NULL,
+						      .iov_count     = 1,
+						      .addr	     = shm_addr,
+						      .rma_iov	     = &rma_iov,
+						      .rma_iov_count = 1,
+						      .datatype	     = datatype,
+						      .op	     = op,
+						      .context	     = cc,
+						      .data	     = 0};
+		return opx_ep->shm_ep->atomic->writemsg(opx_ep->shm_ep, &m,
+							opx_tx->op_flags | FI_INJECT | FI_COMPLETION);
+	}
+
+	FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
+		     "===================================== ATOMIC INJECT WRITE (begin)\n");
 
 	opx_write_internal(opx_ep, &iov, 1, OPX_NO_REMOTE_CQ_DATA, opx_dst_addr, addr, key, cc, datatype, op,
 			   opx_tx->op_flags | FI_INJECT, is_hmem, handle, lock_required, caps, reliability, hfi1_type);
@@ -917,39 +1138,39 @@ ssize_t fi_opx_atomic(struct fid_ep *ep, const void *buf, size_t count, void *de
 	/* Non-inlined functions should just use the runtime HFI1 type check, no optimizations */
 	if (OPX_IS_CTX_SHARING_ENABLED) {
 		if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
-			rc = fi_opx_atomic_generic(ep, buf, count, dst_addr, addr, key, datatype, op, context,
+			rc = fi_opx_atomic_generic(ep, buf, count, desc, dst_addr, addr, key, datatype, op, context,
 						   FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY,
 						   OPX_HFI1_WFR, OPX_CTX_SHARING_ON);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
-			rc = fi_opx_atomic_generic(ep, buf, count, dst_addr, addr, key, datatype, op, context,
+			rc = fi_opx_atomic_generic(ep, buf, count, desc, dst_addr, addr, key, datatype, op, context,
 						   FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY,
 						   OPX_HFI1_MIXED_9B, OPX_CTX_SHARING_ON);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
-			rc = fi_opx_atomic_generic(ep, buf, count, dst_addr, addr, key, datatype, op, context,
+			rc = fi_opx_atomic_generic(ep, buf, count, desc, dst_addr, addr, key, datatype, op, context,
 						   FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY,
 						   OPX_HFI1_JKR, OPX_CTX_SHARING_ON);
 		} else {
 			assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
-			rc = fi_opx_atomic_generic(ep, buf, count, dst_addr, addr, key, datatype, op, context,
+			rc = fi_opx_atomic_generic(ep, buf, count, desc, dst_addr, addr, key, datatype, op, context,
 						   FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY,
 						   OPX_HFI1_CYR, OPX_CTX_SHARING_ON);
 		}
 	} else {
 		if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
-			rc = fi_opx_atomic_generic(ep, buf, count, dst_addr, addr, key, datatype, op, context,
+			rc = fi_opx_atomic_generic(ep, buf, count, desc, dst_addr, addr, key, datatype, op, context,
 						   FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY,
 						   OPX_HFI1_WFR, OPX_CTX_SHARING_OFF);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
-			rc = fi_opx_atomic_generic(ep, buf, count, dst_addr, addr, key, datatype, op, context,
+			rc = fi_opx_atomic_generic(ep, buf, count, desc, dst_addr, addr, key, datatype, op, context,
 						   FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY,
 						   OPX_HFI1_MIXED_9B, OPX_CTX_SHARING_OFF);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
-			rc = fi_opx_atomic_generic(ep, buf, count, dst_addr, addr, key, datatype, op, context,
+			rc = fi_opx_atomic_generic(ep, buf, count, desc, dst_addr, addr, key, datatype, op, context,
 						   FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY,
 						   OPX_HFI1_JKR, OPX_CTX_SHARING_OFF);
 		} else {
 			assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
-			rc = fi_opx_atomic_generic(ep, buf, count, dst_addr, addr, key, datatype, op, context,
+			rc = fi_opx_atomic_generic(ep, buf, count, desc, dst_addr, addr, key, datatype, op, context,
 						   FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY,
 						   OPX_HFI1_CYR, OPX_CTX_SHARING_OFF);
 		}
@@ -1477,7 +1698,17 @@ err:
 	return -errno;
 }
 
-int fi_opx_enable_atomic_ops(struct fid_ep *ep)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+
+#define FI_OPX_ATOMIC_SPECIALIZATION_FUNCTIONS(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL) \
+	FI_OPX_ATOMIC_SPECIALIZED_FUNC(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL)
+
+OPX_FLOW_CONTROL_ATOMIC_SPECIALIZATION_CATALOG(FI_OPX_ATOMIC_SPECIALIZATION_FUNCTIONS)
+
+#pragma GCC diagnostic pop
+
+int __attribute__((cold)) fi_opx_enable_atomic_ops(struct fid_ep *ep)
 {
 	struct fi_opx_ep *opx_ep;
 	opx_ep = container_of(ep, struct fi_opx_ep, ep_fid);
@@ -1490,29 +1721,22 @@ int fi_opx_enable_atomic_ops(struct fid_ep *ep)
 		/* atomic ops not enabled on this endpoint */
 		return 0;
 	}
-	/* fill in atomic formats */
+
+	const enum opx_flow_control_mode flow_control_mode = opx_ep->flow_control_mode;
+	if (flow_control_mode != OPX_FLOW_CONTROL_MODE_NONE && flow_control_mode != OPX_FLOW_CONTROL_MODE_RCCC) {
+		return -FI_EOPNOTSUPP;
+	}
 
 	return 0;
 err:
 	errno = FI_EINVAL;
 	return -errno;
-	return 0;
 }
 
 int fi_opx_finalize_atomic_ops(struct fid_ep *ep)
 {
 	return 0;
 }
-
-FI_OPX_ATOMIC_SPECIALIZED_FUNC(OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_ON)
-FI_OPX_ATOMIC_SPECIALIZED_FUNC(OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B, OPX_CTX_SHARING_ON)
-FI_OPX_ATOMIC_SPECIALIZED_FUNC(OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_ON)
-FI_OPX_ATOMIC_SPECIALIZED_FUNC(OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_ON)
-
-FI_OPX_ATOMIC_SPECIALIZED_FUNC(OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_OFF)
-FI_OPX_ATOMIC_SPECIALIZED_FUNC(OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B, OPX_CTX_SHARING_OFF)
-FI_OPX_ATOMIC_SPECIALIZED_FUNC(OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_OFF)
-FI_OPX_ATOMIC_SPECIALIZED_FUNC(OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_OFF)
 
 ssize_t fi_opx_atomic_FABRIC_DIRECT(struct fid_ep *ep, const void *buf, size_t count, void *desc, fi_addr_t dest_addr,
 				    uint64_t addr, uint64_t key, enum fi_datatype datatype, enum fi_op op,
@@ -1523,41 +1747,49 @@ ssize_t fi_opx_atomic_FABRIC_DIRECT(struct fid_ep *ep, const void *buf, size_t c
 	if (OPX_IS_CTX_SHARING_ENABLED) {
 		if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_ON,
+								   NONE)(ep, buf, count, desc, dest_addr, addr, key,
+									 datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
-				atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B,
-				OPX_CTX_SHARING_ON)(ep, buf, count, desc, dest_addr, addr, key, datatype, op, context);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(atomic, OPX_LOCK, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_MIXED_9B,
+								   OPX_CTX_SHARING_ON, NONE)(
+				ep, buf, count, desc, dest_addr, addr, key, datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_ON,
+								   NONE)(ep, buf, count, desc, dest_addr, addr, key,
+									 datatype, op, context);
 		} else {
 			assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_ON,
+								   NONE)(ep, buf, count, desc, dest_addr, addr, key,
+									 datatype, op, context);
 		}
 
 	} else {
 		if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_OFF,
+								   NONE)(ep, buf, count, desc, dest_addr, addr, key,
+									 datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
-				atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B,
-				OPX_CTX_SHARING_OFF)(ep, buf, count, desc, dest_addr, addr, key, datatype, op, context);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(atomic, OPX_LOCK, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_MIXED_9B,
+								   OPX_CTX_SHARING_OFF, NONE)(
+				ep, buf, count, desc, dest_addr, addr, key, datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_OFF,
+								   NONE)(ep, buf, count, desc, dest_addr, addr, key,
+									 datatype, op, context);
 		} else {
 			assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_OFF,
+								   NONE)(ep, buf, count, desc, dest_addr, addr, key,
+									 datatype, op, context);
 		}
 	}
 
@@ -1572,41 +1804,41 @@ ssize_t fi_opx_inject_atomic_FABRIC_DIRECT(struct fid_ep *ep, const void *buf, s
 
 	if (OPX_IS_CTX_SHARING_ENABLED) {
 		if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(inject_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, dest_addr, addr, key, datatype, op);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				inject_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR,
+				OPX_CTX_SHARING_ON, NONE)(ep, buf, count, dest_addr, addr, key, datatype, op);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
 				inject_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B,
-				OPX_CTX_SHARING_ON)(ep, buf, count, dest_addr, addr, key, datatype, op);
+				OPX_CTX_SHARING_ON, NONE)(ep, buf, count, dest_addr, addr, key, datatype, op);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(inject_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, dest_addr, addr, key, datatype, op);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				inject_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR,
+				OPX_CTX_SHARING_ON, NONE)(ep, buf, count, dest_addr, addr, key, datatype, op);
 		} else {
 			assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(inject_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, dest_addr, addr, key, datatype, op);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				inject_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR,
+				OPX_CTX_SHARING_ON, NONE)(ep, buf, count, dest_addr, addr, key, datatype, op);
 		}
 	} else {
 		if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(inject_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, dest_addr, addr, key, datatype, op);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				inject_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR,
+				OPX_CTX_SHARING_OFF, NONE)(ep, buf, count, dest_addr, addr, key, datatype, op);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
 				inject_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B,
-				OPX_CTX_SHARING_OFF)(ep, buf, count, dest_addr, addr, key, datatype, op);
+				OPX_CTX_SHARING_OFF, NONE)(ep, buf, count, dest_addr, addr, key, datatype, op);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(inject_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, dest_addr, addr, key, datatype, op);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				inject_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR,
+				OPX_CTX_SHARING_OFF, NONE)(ep, buf, count, dest_addr, addr, key, datatype, op);
 		} else {
 			assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(inject_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, dest_addr, addr, key, datatype, op);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				inject_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR,
+				OPX_CTX_SHARING_OFF, NONE)(ep, buf, count, dest_addr, addr, key, datatype, op);
 		}
 	}
 
@@ -1623,42 +1855,48 @@ ssize_t fi_opx_fetch_atomic_FABRIC_DIRECT(struct fid_ep *ep, const void *buf, si
 	if (OPX_IS_CTX_SHARING_ENABLED) {
 		if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(fetch_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, desc, result, result_desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_ON,
+								   NONE)(ep, buf, count, desc, result, result_desc,
+									 dest_addr, addr, key, datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(fetch_atomic, OPX_LOCK, 0x0018000000000000ull,
 								   OPX_RELIABILITY, OPX_HFI1_MIXED_9B,
-								   OPX_CTX_SHARING_ON)(
+								   OPX_CTX_SHARING_ON, NONE)(
 				ep, buf, count, desc, result, result_desc, dest_addr, addr, key, datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(fetch_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, desc, result, result_desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_ON,
+								   NONE)(ep, buf, count, desc, result, result_desc,
+									 dest_addr, addr, key, datatype, op, context);
 		} else {
 			assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(fetch_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, desc, result, result_desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_ON,
+								   NONE)(ep, buf, count, desc, result, result_desc,
+									 dest_addr, addr, key, datatype, op, context);
 		}
 	} else {
 		if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(fetch_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, desc, result, result_desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_OFF,
+								   NONE)(ep, buf, count, desc, result, result_desc,
+									 dest_addr, addr, key, datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(fetch_atomic, OPX_LOCK, 0x0018000000000000ull,
 								   OPX_RELIABILITY, OPX_HFI1_MIXED_9B,
-								   OPX_CTX_SHARING_OFF)(
+								   OPX_CTX_SHARING_OFF, NONE)(
 				ep, buf, count, desc, result, result_desc, dest_addr, addr, key, datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(fetch_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, desc, result, result_desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_OFF,
+								   NONE)(ep, buf, count, desc, result, result_desc,
+									 dest_addr, addr, key, datatype, op, context);
 		} else {
 			assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(fetch_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, desc, result, result_desc, dest_addr, addr, key, datatype, op, context);
+								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_OFF,
+								   NONE)(ep, buf, count, desc, result, result_desc,
+									 dest_addr, addr, key, datatype, op, context);
 		}
 	}
 }
@@ -1673,49 +1911,49 @@ ssize_t fi_opx_compare_atomic_FABRIC_DIRECT(struct fid_ep *ep, const void *buf, 
 
 	if (OPX_IS_CTX_SHARING_ENABLED) {
 		if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(compare_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, desc, compare, compare_desc, result, result_desc, dest_addr, addr, key,
-				datatype, op, context);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				compare_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR,
+				OPX_CTX_SHARING_ON, NONE)(ep, buf, count, desc, compare, compare_desc, result,
+							  result_desc, dest_addr, addr, key, datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
 				compare_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B,
-				OPX_CTX_SHARING_ON)(ep, buf, count, desc, compare, compare_desc, result, result_desc,
-						    dest_addr, addr, key, datatype, op, context);
+				OPX_CTX_SHARING_ON, NONE)(ep, buf, count, desc, compare, compare_desc, result,
+							  result_desc, dest_addr, addr, key, datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(compare_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, desc, compare, compare_desc, result, result_desc, dest_addr, addr, key,
-				datatype, op, context);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				compare_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR,
+				OPX_CTX_SHARING_ON, NONE)(ep, buf, count, desc, compare, compare_desc, result,
+							  result_desc, dest_addr, addr, key, datatype, op, context);
 		} else {
 			assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(compare_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_ON)(
-				ep, buf, count, desc, compare, compare_desc, result, result_desc, dest_addr, addr, key,
-				datatype, op, context);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				compare_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR,
+				OPX_CTX_SHARING_ON, NONE)(ep, buf, count, desc, compare, compare_desc, result,
+							  result_desc, dest_addr, addr, key, datatype, op, context);
 		}
 	} else {
 		if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(compare_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_WFR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, desc, compare, compare_desc, result, result_desc, dest_addr, addr, key,
-				datatype, op, context);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				compare_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR,
+				OPX_CTX_SHARING_OFF, NONE)(ep, buf, count, desc, compare, compare_desc, result,
+							   result_desc, dest_addr, addr, key, datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
 				compare_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B,
-				OPX_CTX_SHARING_OFF)(ep, buf, count, desc, compare, compare_desc, result, result_desc,
-						     dest_addr, addr, key, datatype, op, context);
+				OPX_CTX_SHARING_OFF, NONE)(ep, buf, count, desc, compare, compare_desc, result,
+							   result_desc, dest_addr, addr, key, datatype, op, context);
 		} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(compare_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_JKR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, desc, compare, compare_desc, result, result_desc, dest_addr, addr, key,
-				datatype, op, context);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				compare_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR,
+				OPX_CTX_SHARING_OFF, NONE)(ep, buf, count, desc, compare, compare_desc, result,
+							   result_desc, dest_addr, addr, key, datatype, op, context);
 		} else {
 			assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
-			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(compare_atomic, OPX_LOCK, 0x0018000000000000ull,
-								   OPX_RELIABILITY, OPX_HFI1_CYR, OPX_CTX_SHARING_OFF)(
-				ep, buf, count, desc, compare, compare_desc, result, result_desc, dest_addr, addr, key,
-				datatype, op, context);
+			return FI_OPX_ATOMIC_SPECIALIZED_FUNC_NAME(
+				compare_atomic, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR,
+				OPX_CTX_SHARING_OFF, NONE)(ep, buf, count, desc, compare, compare_desc, result,
+							   result_desc, dest_addr, addr, key, datatype, op, context);
 		}
 	}
 }

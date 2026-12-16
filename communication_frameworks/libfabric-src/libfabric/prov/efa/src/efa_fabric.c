@@ -21,8 +21,8 @@
 #include "efa_cq.h"
 #include "efa_domain.h"
 #include "efa_fabric_util.h"
-#include "rdm/efa_rdm_domain.h"
-#include "rdm/efa_rdm_fabric.h"
+#include "proto/efa_proto_domain.h"
+#include "proto/efa_proto_fabric.h"
 #include "efa_prov_info.h"
 
 static int efa_fabric_close(fid_t fid)
@@ -61,7 +61,7 @@ static int efa_trywait(struct fid_fabric *fabric, struct fid **fids, int count)
  * Feature strings advertised by the efa-direct fabric.
  *
  * Features are runtime-discoverable flags whose answer may differ
- * between efa-direct and efa (efa-rdm) because the two fabrics
+ * between efa-direct and efa (efa-proto) because the two fabrics
  * exercise different code paths. A string absent from this list
  * returns false.
  *
@@ -106,7 +106,7 @@ static struct fi_ops_fabric efa_ops_fabric_direct = {
 	.size = sizeof(struct fi_ops_fabric),
 	.domain = efa_domain_open,
 	.passive_ep = fi_no_passive_ep,
-	.eq_open = ofi_eq_create,
+	.eq_open = efa_eq_open,
 	.wait_open = ofi_wait_fd_open,
 	.trywait = efa_trywait
 };
@@ -147,5 +147,5 @@ int efa_fabric(struct fi_fabric_attr *attr, struct fid_fabric **fabric_fid,
 	if (attr->name &&
 	    strcasecmp(attr->name, EFA_DIRECT_FABRIC_NAME) == 0)
 		return efa_fabric_open_base(attr, fabric_fid, context);
-	return efa_rdm_fabric_open(attr, fabric_fid, context);
+	return efa_proto_fabric_open(attr, fabric_fid, context);
 }

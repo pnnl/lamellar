@@ -9,11 +9,11 @@
 /**
  * @brief Run the shared base-domain initialization steps.
  *
- * Used by both efa_domain_open (efa-direct, dgram) and efa_rdm_domain_open
- * (efa-rdm) for setup that doesn't depend on which extended struct embeds
+ * Used by both efa_domain_open (efa-direct, dgram) and efa_proto_domain_open
+ * (efa-proto) for setup that doesn't depend on which extended struct embeds
  * the base efa_domain.
  *
- * Caller must allocate efa_domain, initialize srx_lock, and validate the
+ * Caller must allocate efa_domain and validate the
  * info type before calling. After this returns 0 the caller installs
  * path-specific ops tables, runs path-specific init, and then calls
  * efa_domain_finalize_base.
@@ -33,8 +33,8 @@ int efa_domain_init_base(struct efa_domain *efa_domain,
  * @brief Create the bufpool backing MR allocations on an efa_domain.
  *
  * Each path passes its own entry size: efa_domain_open uses
- * sizeof(struct efa_mr) (efa-direct, dgram); efa_rdm_domain_open uses
- * sizeof(struct efa_rdm_mr) (efa-rdm). The pool is destroyed in
+ * sizeof(struct efa_mr) (efa-direct, dgram); efa_proto_domain_open uses
+ * sizeof(struct efa_proto_mr) (efa-proto). The pool is destroyed in
  * efa_domain_destruct via the type-agnostic efa_mr_pool_destroy.
  *
  * @return 0 on success, negative errno on failure.

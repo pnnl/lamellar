@@ -2029,7 +2029,8 @@ int opx_hfi1_rx_rzv_rts_send_cts_shm(union fi_opx_hfi1_deferred_work *work)
 	struct fi_opx_hfi1_rx_rzv_rts_params *params	  = &work->rx_rzv_rts;
 	struct fi_opx_ep		     *opx_ep	  = params->opx_ep;
 	const uint64_t			      lrh_dlid_9B = params->lrh_dlid;
-	const uint64_t bth_subctxt_rx			  = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
+
+	const uint64_t bth_subctxt_rx = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
 
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV, SHM -- RENDEZVOUS RTS (begin)\n");
@@ -2149,11 +2150,12 @@ int opx_hfi1_rx_rzv_rts_send_cts_shm_16B(union fi_opx_hfi1_deferred_work *work)
 
 int opx_hfi1_rx_rzv_rts_send_cts(union fi_opx_hfi1_deferred_work *work)
 {
-	struct fi_opx_hfi1_rx_rzv_rts_params *params	  = &work->rx_rzv_rts;
-	struct fi_opx_ep		     *opx_ep	  = params->opx_ep;
-	struct fi_opx_ep_tx		     *opx_tx	  = opx_ep->tx_contexts[params->tx_index];
-	const uint64_t			      lrh_dlid_9B = params->lrh_dlid;
-	const uint64_t			      bth_rx	  = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
+	struct fi_opx_hfi1_rx_rzv_rts_params *params		= &work->rx_rzv_rts;
+	struct fi_opx_ep		     *opx_ep		= params->opx_ep;
+	struct fi_opx_ep_tx		     *opx_tx		= opx_ep->tx_contexts[params->tx_index];
+	const enum opx_flow_control_mode      flow_control_mode = opx_ep->flow_control_mode;
+	const uint64_t			      lrh_dlid_9B	= params->lrh_dlid;
+	const uint64_t			      bth_rx = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
 
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV, HFI -- RENDEZVOUS %s RTS (begin) (params=%p rzv_comp=%p context=%p)\n",
@@ -2199,21 +2201,23 @@ int opx_hfi1_rx_rzv_rts_send_cts(union fi_opx_hfi1_deferred_work *work)
 
 	struct fi_opx_reliability_tx_replay *replay;
 	struct fi_opx_reliability_tx_flow   *flow;
+	void				    *reservation_record = NULL;
 	int64_t				     psn;
 
 	/* Use primary plane LID for slid to match RX-side flow key encoding */
 	psn = fi_opx_reliability_get_replay(&opx_ep->ep_fid, opx_ep->reli_service,
 					    opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid, params->slid,
 					    params->origin_rx, params->tx_index, &flow, &replay, params->reliability,
-					    OPX_SW_HFI1_TYPE(opx_ep->domain));
+					    OPX_SW_HFI1_TYPE(opx_ep->domain), flow_control_mode, &reservation_record);
 	if (OFI_UNLIKELY(psn == -1)) {
+		fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 		FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 		       "===================================== RECV, HFI -- RENDEZVOUS %s RTS (EAGAIN psn/replay) (params=%p rzv_comp=%p context=%p)\n",
 		       params->tid_info.npairs ? "EXPECTED TID" : "EAGER", params, params->rzv_comp,
 		       params->rzv_comp->context);
 		OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 		OPX_TRACE_TX_END_EAGAIN(OPX_TRACE_EVENT_TX_RZV_CTS, (uint64_t) params->rzv_comp, 0);
-		return -FI_EAGAIN;
+		return fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 	}
 	replay->tx_index = params->tx_index;
 
@@ -2268,7 +2272,8 @@ int opx_hfi1_rx_rzv_rts_send_cts(union fi_opx_hfi1_deferred_work *work)
 	OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 
 	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, params->reliability,
-							     OPX_SW_HFI1_TYPE(opx_ep->domain));
+							     OPX_SW_HFI1_TYPE(opx_ep->domain), flow_control_mode,
+							     opx_ep, reservation_record);
 	OPX_TRACE_TX_END_SUCCESS(OPX_TRACE_EVENT_TX_RZV_CTS, (uint64_t) params->rzv_comp, 0);
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV, HFI -- RENDEZVOUS %s RTS (end) (params=%p rzv_comp=%p context=%p)\n",
@@ -2278,11 +2283,12 @@ int opx_hfi1_rx_rzv_rts_send_cts(union fi_opx_hfi1_deferred_work *work)
 
 int opx_hfi1_rx_rzv_rts_send_cts_16B(union fi_opx_hfi1_deferred_work *work)
 {
-	struct fi_opx_hfi1_rx_rzv_rts_params *params	   = &work->rx_rzv_rts;
-	struct fi_opx_ep		     *opx_ep	   = params->opx_ep;
-	struct fi_opx_ep_tx		     *opx_tx	   = opx_ep->tx_contexts[params->tx_index];
-	const uint64_t			      lrh_dlid_16B = params->lrh_dlid;
-	const uint64_t			      bth_rx	   = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
+	struct fi_opx_hfi1_rx_rzv_rts_params *params		= &work->rx_rzv_rts;
+	struct fi_opx_ep		     *opx_ep		= params->opx_ep;
+	struct fi_opx_ep_tx		     *opx_tx		= opx_ep->tx_contexts[params->tx_index];
+	const enum opx_flow_control_mode      flow_control_mode = opx_ep->flow_control_mode;
+	const uint64_t			      lrh_dlid_16B	= params->lrh_dlid;
+	const uint64_t			      bth_rx = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
 
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV 16B, HFI -- RENDEZVOUS %s RTS (begin) (params=%p rzv_comp=%p context=%p)\n",
@@ -2328,21 +2334,23 @@ int opx_hfi1_rx_rzv_rts_send_cts_16B(union fi_opx_hfi1_deferred_work *work)
 
 	struct fi_opx_reliability_tx_replay *replay;
 	struct fi_opx_reliability_tx_flow   *flow;
+	void				    *reservation_record = NULL;
 	int64_t				     psn;
 
 	/* Use primary plane LID for slid to match RX-side flow key encoding */
 	psn = fi_opx_reliability_get_replay(&opx_ep->ep_fid, opx_ep->reli_service,
 					    opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid, params->slid,
 					    params->origin_rx, params->tx_index, &flow, &replay, params->reliability,
-					    OPX_SW_HFI1_TYPE(opx_ep->domain));
+					    OPX_SW_HFI1_TYPE(opx_ep->domain), flow_control_mode, &reservation_record);
 	if (OFI_UNLIKELY(psn == -1)) {
+		fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 		FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 		       "===================================== RECV, HFI -- RENDEZVOUS %s RTS (EAGAIN psn/replay) (params=%p rzv_comp=%p context=%p)\n",
 		       params->tid_info.npairs ? "EXPECTED TID" : "EAGER", params, params->rzv_comp,
 		       params->rzv_comp->context);
 		OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 		OPX_TRACE_TX_END_EAGAIN(OPX_TRACE_EVENT_TX_RZV_CTS, (uint64_t) params->rzv_comp, 0);
-		return -FI_EAGAIN;
+		return fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 	}
 	replay->tx_index = params->tx_index;
 
@@ -2411,7 +2419,8 @@ int opx_hfi1_rx_rzv_rts_send_cts_16B(union fi_opx_hfi1_deferred_work *work)
 	OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 
 	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, params->reliability,
-							     OPX_HFI1_JKR);
+							     OPX_HFI1_JKR, flow_control_mode, opx_ep,
+							     reservation_record);
 	OPX_TRACE_TX_END_SUCCESS(OPX_TRACE_EVENT_TX_RZV_CTS, (uint64_t) params->rzv_comp, 0);
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV, HFI -- RENDEZVOUS %s RTS (end) (params=%p rzv_comp=%p context=%p)\n",
@@ -2430,8 +2439,12 @@ int opx_hfi1_rx_rzv_rts_tid_eligible(struct fi_opx_ep *opx_ep, struct fi_opx_hfi
 	    (params->dput_iov[0].bytes < opx_tx->tid_min_payload_bytes) ||
 	    (opcode != FI_OPX_HFI_DPUT_OPCODE_RZV && opcode != FI_OPX_HFI_DPUT_OPCODE_RZV_NONCONTIG) ||
 	    is_hmem_unified ||
+	    /* have_dmabuf_fd is assumed true here: the source MR's exported dma-buf fd
+	     * is not knowable at RTS time (resolved on the sender at CTS). The
+	     * HFI1_CAP_DMABUF gate still forces PIO on a dma-buf-incapable driver, and
+	     * the authoritative fd-gated decision is remade at CTS. */
 	    !fi_opx_hfi1_sdma_use_sdma(opx_ep, params->dput_iov[0].bytes, opcode, params->dput_iov[0].sbuf_iface,
-				       OPX_SHM_FALSE)) {
+				       OPX_SHM_FALSE, true)) {
 		FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.expected_receive.rts_tid_ineligible);
 		return 0;
 	}
@@ -2587,6 +2600,7 @@ union fi_opx_hfi1_deferred_work *opx_hfi1_rx_rzv_rts_tid_prep_cts(union fi_opx_h
 		cts_params			     = &cts_work->rx_rzv_rts;
 		cts_params->rzv_comp		     = rzv_comp;
 		cts_params->rzv_comp->context	     = params->rzv_comp->context;
+
 	} else {
 		cts_work   = work;
 		cts_params = params;
@@ -2803,6 +2817,10 @@ int opx_hfi1_rx_rzv_rts_tid_setup(union fi_opx_hfi1_deferred_work *work)
 
 	union fi_opx_hfi1_deferred_work *cts_work =
 		opx_hfi1_rx_rzv_rts_tid_prep_cts(work, params, &tid_addr_block, cur_addr_range_tid_len, last_cts);
+	if (OFI_UNLIKELY(cts_work == NULL)) {
+		opx_deregister_entries_for_rzv(params->opx_ep, tid_addr_block.entries, tid_addr_block.entry_count);
+		return opx_hfi1_rx_rzv_rts_tid_fallback(work, params);
+	}
 
 	if (last_cts) {
 		assert(cts_work == work);
@@ -3041,11 +3059,12 @@ int opx_hfi1_rx_rzv_rts_send_etrunc_shm_16B(union fi_opx_hfi1_deferred_work *wor
 
 int opx_hfi1_rx_rzv_rts_send_etrunc(union fi_opx_hfi1_deferred_work *work)
 {
-	struct fi_opx_hfi1_rx_rzv_rts_params *params	  = &work->rx_rzv_rts;
-	struct fi_opx_ep		     *opx_ep	  = params->opx_ep;
-	struct fi_opx_ep_tx		     *opx_tx	  = opx_ep->tx_contexts[params->tx_index];
-	const uint64_t			      lrh_dlid_9B = params->lrh_dlid;
-	const uint64_t			      bth_rx	  = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
+	struct fi_opx_hfi1_rx_rzv_rts_params *params		= &work->rx_rzv_rts;
+	struct fi_opx_ep		     *opx_ep		= params->opx_ep;
+	struct fi_opx_ep_tx		     *opx_tx		= opx_ep->tx_contexts[params->tx_index];
+	const enum opx_flow_control_mode      flow_control_mode = opx_ep->flow_control_mode;
+	const uint64_t			      lrh_dlid_9B	= params->lrh_dlid;
+	const uint64_t			      bth_rx = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
 
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV, HFI -- RENDEZVOUS EAGER RTS ETRUNC (begin)\n");
@@ -3073,17 +3092,19 @@ int opx_hfi1_rx_rzv_rts_send_etrunc(union fi_opx_hfi1_deferred_work *work)
 
 	struct fi_opx_reliability_tx_replay *replay;
 	struct fi_opx_reliability_tx_flow   *flow;
+	void				    *reservation_record = NULL;
 	int64_t				     psn;
 
 	psn = fi_opx_reliability_get_replay(&opx_ep->ep_fid, opx_ep->reli_service,
 					    opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid, params->slid,
 					    params->origin_rx, params->tx_index, &flow, &replay, params->reliability,
-					    OPX_SW_HFI1_TYPE(opx_ep->domain));
+					    OPX_SW_HFI1_TYPE(opx_ep->domain), flow_control_mode, &reservation_record);
 	if (OFI_UNLIKELY(psn == -1)) {
+		fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 		FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 		       "===================================== RECV, HFI -- RENDEZVOUS EAGER RTS ETRUNC (EAGAIN psn/replay)\n");
 		OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
-		return -FI_EAGAIN;
+		return fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 	}
 	replay->tx_index = params->tx_index;
 
@@ -3114,7 +3135,8 @@ int opx_hfi1_rx_rzv_rts_send_etrunc(union fi_opx_hfi1_deferred_work *work)
 	OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 
 	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, params->reliability,
-							     OPX_SW_HFI1_TYPE(opx_ep->domain));
+							     OPX_SW_HFI1_TYPE(opx_ep->domain), flow_control_mode,
+							     opx_ep, reservation_record);
 
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV, HFI -- RENDEZVOUS EAGER RTS ETRUNC (end)");
@@ -3124,11 +3146,12 @@ int opx_hfi1_rx_rzv_rts_send_etrunc(union fi_opx_hfi1_deferred_work *work)
 
 int opx_hfi1_rx_rzv_rts_send_etrunc_16B(union fi_opx_hfi1_deferred_work *work)
 {
-	struct fi_opx_hfi1_rx_rzv_rts_params *params	   = &work->rx_rzv_rts;
-	struct fi_opx_ep		     *opx_ep	   = params->opx_ep;
-	struct fi_opx_ep_tx		     *opx_tx	   = opx_ep->tx_contexts[params->tx_index];
-	const uint64_t			      lrh_dlid_16B = params->lrh_dlid;
-	const uint64_t			      bth_rx	   = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
+	struct fi_opx_hfi1_rx_rzv_rts_params *params		= &work->rx_rzv_rts;
+	struct fi_opx_ep		     *opx_ep		= params->opx_ep;
+	struct fi_opx_ep_tx		     *opx_tx		= opx_ep->tx_contexts[params->tx_index];
+	const enum opx_flow_control_mode      flow_control_mode = opx_ep->flow_control_mode;
+	const uint64_t			      lrh_dlid_16B	= params->lrh_dlid;
+	const uint64_t			      bth_rx = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
 
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV, HFI -- RENDEZVOUS EAGER RTS ETRUNC (begin)\n");
@@ -3159,17 +3182,19 @@ int opx_hfi1_rx_rzv_rts_send_etrunc_16B(union fi_opx_hfi1_deferred_work *work)
 
 	struct fi_opx_reliability_tx_replay *replay;
 	struct fi_opx_reliability_tx_flow   *flow;
+	void				    *reservation_record = NULL;
 	int64_t				     psn;
 
 	psn = fi_opx_reliability_get_replay(&opx_ep->ep_fid, opx_ep->reli_service,
 					    opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid, params->slid,
 					    params->origin_rx, params->tx_index, &flow, &replay, params->reliability,
-					    OPX_SW_HFI1_TYPE(opx_ep->domain));
+					    OPX_SW_HFI1_TYPE(opx_ep->domain), flow_control_mode, &reservation_record);
 	if (OFI_UNLIKELY(psn == -1)) {
+		fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 		FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 		       "===================================== RECV, HFI -- RENDEZVOUS EAGER RTS ETRUNC (EAGAIN psn/replay)\n");
 		OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
-		return -FI_EAGAIN;
+		return fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 	}
 	replay->tx_index = params->tx_index;
 
@@ -3210,8 +3235,10 @@ int opx_hfi1_rx_rzv_rts_send_etrunc_16B(union fi_opx_hfi1_deferred_work *work)
 	opx_tx->pio_state->qw0 = pio_state.qw0;
 
 	OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
+
 	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, params->reliability,
-							     OPX_SW_HFI1_TYPE(opx_ep->domain));
+							     OPX_SW_HFI1_TYPE(opx_ep->domain), flow_control_mode,
+							     opx_ep, reservation_record);
 
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV, HFI -- RENDEZVOUS EAGER RTS ETRUNC (end)");
@@ -3312,7 +3339,7 @@ void fi_opx_hfi1_rx_rzv_rts(struct fi_opx_ep *opx_ep, const union opx_hfi1_packe
 			    uintptr_t origin_byte_counter_vaddr, struct opx_context *const target_context,
 			    const uintptr_t dst_vaddr, const enum fi_hmem_iface dst_iface, const uint64_t dst_device,
 			    const uint64_t immediate_data, const uint64_t immediate_end_bytes,
-			    const struct fi_opx_hmem_iov *src_iovs, const uint64_t src_dmabuf_mr, uint8_t opcode,
+			    const struct fi_opx_hmem_iov *src_iovs, const uintptr_t src_dmabuf_mr, uint8_t opcode,
 			    const unsigned is_shm, const enum ofi_reliability_kind reliability,
 			    const uint32_t u32_extended_rx, const enum opx_hfi1_type hfi1_type)
 {
@@ -3439,8 +3466,7 @@ void fi_opx_hfi1_rx_rzv_rts(struct fi_opx_ep *opx_ep, const union opx_hfi1_packe
 #ifdef OPX_HMEM
 	/* The region is reachable here, but not from TID registration. */
 	if (target_context->flags & FI_OPX_CQ_CONTEXT_DMABUF_HMEM) {
-		const struct fi_opx_mr *dst_mr =
-			((struct fi_opx_hmem_info *) target_context->hmem_info_qws)->dmabuf.opx_mr;
+		const struct fi_opx_mr *dst_mr = ((struct fi_opx_hmem_info *) target_context->hmem_info_qws)->opx_mr;
 		if (dst_mr && dst_mr->dmabuf.fd != OPX_SDMA_NO_DMABUF_FD) {
 			params->dmabuf_fd   = dst_mr->dmabuf.fd;
 			params->dmabuf_base = (uint64_t) dst_mr->dmabuf.base_addr;
@@ -3848,7 +3874,8 @@ int opx_hfi1_rx_rma_rts_send_cts(union fi_opx_hfi1_deferred_work *work)
 	const uint64_t			lrh_dlid = params->lrh_dlid;
 	const uint64_t			bth_rx	 = ((uint64_t) params->origin_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
 
-	const enum opx_hfi1_type hfi1_type = OPX_SW_HFI1_TYPE(opx_ep->domain);
+	const enum opx_hfi1_type	 hfi1_type	   = OPX_SW_HFI1_TYPE(opx_ep->domain);
+	const enum opx_flow_control_mode flow_control_mode = opx_ep->flow_control_mode;
 
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV, HFI -- RMA RTS (begin) (params=%p rma_req=%p context=%p)\n",
@@ -3884,19 +3911,21 @@ int opx_hfi1_rx_rma_rts_send_cts(union fi_opx_hfi1_deferred_work *work)
 
 	struct fi_opx_reliability_tx_replay *replay;
 	struct fi_opx_reliability_tx_flow   *flow;
+	void				    *reservation_record = NULL;
 	int64_t				     psn;
 
 	psn = fi_opx_reliability_get_replay(&opx_ep->ep_fid, opx_ep->reli_service,
 					    opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid, params->slid,
 					    params->origin_rx, params->tx_index, &flow, &replay, params->reliability,
-					    OPX_SW_HFI1_TYPE(opx_ep->domain));
+					    OPX_SW_HFI1_TYPE(opx_ep->domain), flow_control_mode, &reservation_record);
 	if (OFI_UNLIKELY(psn == -1)) {
+		fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 		OPX_TRACE_TX_END_EAGAIN(OPX_TRACE_EVENT_TX_RZV_CTS, (uint64_t) params->rma_req, 0);
 		FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 		       "===================================== RECV, HFI -- RMA RTS (EAGAIN psn/replay) (params=%p rzv_comp=%p context=%p)\n",
 		       params, params->rma_req, params->rma_req->context);
 		OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
-		return -FI_EAGAIN;
+		return fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 	}
 	replay->tx_index = params->tx_index;
 
@@ -3980,7 +4009,7 @@ int opx_hfi1_rx_rma_rts_send_cts(union fi_opx_hfi1_deferred_work *work)
 	fi_opx_reliability_service_do_replay(opx_ep, opx_ep->reli_service, replay);
 	OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, params->reliability,
-							     hfi1_type);
+							     hfi1_type, flow_control_mode, opx_ep, reservation_record);
 	OPX_TRACE_TX_END_SUCCESS(OPX_TRACE_EVENT_TX_RZV_CTS, (uint64_t) params->rma_req, 0);
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== RECV, HFI -- RMA RTS (end) (params=%p rma_req=%p context=%p)\n",
@@ -4112,6 +4141,8 @@ int opx_hfi1_tx_rma_rts(union fi_opx_hfi1_deferred_work *work)
 	const uint64_t			lrh_dlid = params->lrh_dlid;
 	const uint64_t			bth_rx	 = ((uint64_t) params->dest_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
 
+	const enum opx_flow_control_mode flow_control_mode = opx_ep->flow_control_mode;
+
 	FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 	       "===================================== SEND, HFI -- RMA RTS (begin) (params=%p origin_rma_req=%p cc=%p)\n",
 	       params, params->origin_rma_req, params->origin_rma_req->cc);
@@ -4151,19 +4182,21 @@ int opx_hfi1_tx_rma_rts(union fi_opx_hfi1_deferred_work *work)
 
 	struct fi_opx_reliability_tx_replay *replay;
 	struct fi_opx_reliability_tx_flow   *flow;
+	void				    *reservation_record = NULL;
 	int64_t				     psn;
 
 	psn = fi_opx_reliability_get_replay(&opx_ep->ep_fid, opx_ep->reli_service,
 					    opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid, params->slid,
 					    params->dest_rx, params->tx_index, &flow, &replay, params->reliability,
-					    OPX_SW_HFI1_TYPE(opx_ep->domain));
+					    OPX_SW_HFI1_TYPE(opx_ep->domain), flow_control_mode, &reservation_record);
 	if (OFI_UNLIKELY(psn == -1)) {
+		fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 		FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 		       "===================================== SEND, HFI -- RMA RTS (EAGAIN psn/replay) (params=%p origin_rma_req=%p cc=%p) opcode=%d\n",
 		       params, params->origin_rma_req, params->origin_rma_req->cc, params->opcode);
 		OPX_TRACE_TX_END_EAGAIN(OPX_TRACE_EVENT_TX_RMA_RTS, 0, 0);
 		OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
-		return -FI_EAGAIN;
+		return fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 	}
 	replay->tx_index = params->tx_index;
 
@@ -4259,13 +4292,16 @@ int opx_hfi1_tx_rma_rts(union fi_opx_hfi1_deferred_work *work)
 	OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 	if (hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B)) {
 		fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay,
-								     params->reliability, OPX_HFI1_WFR);
+								     params->reliability, OPX_HFI1_WFR,
+								     flow_control_mode, opx_ep, reservation_record);
 	} else if (hfi1_type & OPX_HFI1_JKR) {
 		fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay,
-								     params->reliability, OPX_HFI1_JKR);
+								     params->reliability, OPX_HFI1_JKR,
+								     flow_control_mode, opx_ep, reservation_record);
 	} else {
 		fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay,
-								     params->reliability, OPX_HFI1_CYR);
+								     params->reliability, OPX_HFI1_CYR,
+								     flow_control_mode, opx_ep, reservation_record);
 	}
 
 	OPX_TRACE_TX_END_SUCCESS(OPX_TRACE_EVENT_TX_RMA_RTS, 0, 0);
@@ -4369,6 +4405,39 @@ int opx_hfi1_tx_rma_rts_shm(union fi_opx_hfi1_deferred_work *work)
 	return FI_SUCCESS;
 }
 
+/* Returns the total packet count for the unsent iov range, or 0 when the
+ * range is malformed (an empty residual) or the count overflows 32 bits.
+ * Unused until the RCCC send/receive hookup change wires the caller. */
+__OPX_FORCE_INLINE__ __attribute__((unused)) uint32_t opx_hfi1_dput_packet_count(
+	const union opx_hfi1_dput_iov *iov, const uint32_t niov, const uint32_t cur_iov, const uint64_t bytes_sent,
+	const uint64_t max_bytes_per_packet, const enum opx_hfi1_type hfi1_type)
+{
+	const uint64_t framing_bytes = (hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B)) ? 0u : 16u;
+	uint64_t       packet_count  = 0u;
+
+	assert(iov != NULL);
+	assert(niov != 0u);
+	assert(cur_iov < niov);
+	assert(max_bytes_per_packet > framing_bytes);
+	assert(bytes_sent < iov[cur_iov].bytes);
+
+	const uint64_t payload_bytes_per_packet = max_bytes_per_packet - framing_bytes;
+	for (uint32_t index = cur_iov; index < niov; ++index) {
+		const uint64_t sent_in_iov = index == cur_iov ? bytes_sent : 0u;
+		const uint64_t residual	   = iov[index].bytes - sent_in_iov;
+
+		if (residual == 0u) {
+			return 0u;
+		}
+		packet_count += residual / payload_bytes_per_packet + ((residual % payload_bytes_per_packet) != 0u);
+		if (packet_count > UINT32_MAX) {
+			return 0u;
+		}
+	}
+
+	return (uint32_t) packet_count;
+}
+
 __OPX_FORCE_INLINE__
 int fi_opx_hfi1_do_dput(union fi_opx_hfi1_deferred_work *work, const enum opx_hfi1_type hfi1_type)
 {
@@ -4423,6 +4492,32 @@ int fi_opx_hfi1_do_dput(union fi_opx_hfi1_deferred_work *work, const enum opx_hf
 		max_bytes_per_packet = OPX_HFI1_PKT_SIZE;
 	} else {
 		max_bytes_per_packet = opx_tx->pio_flow_eager_tx_bytes;
+	}
+
+	const enum opx_flow_control_mode flow_control_mode = opx_ep->flow_control_mode;
+	/* Every dput opcode that reaches this function (RZV family, PUT,
+	 * PUT_CQ, GET, atomics) binds an RCCC record through the gated hooks
+	 * below, so all of them ride governed replay acquisition.  Actual SHM
+	 * transport bypasses the reliability service entirely (no PSN, no RX
+	 * counting), so it stays ungoverned. */
+	const enum opx_flow_control_mode dput_replay_mode =
+		(flow_control_mode == OPX_FLOW_CONTROL_MODE_RCCC && !is_shm) ? flow_control_mode :
+									       OPX_FLOW_CONTROL_MODE_NONE;
+	const bool selected_dput_rccc = dput_replay_mode == OPX_FLOW_CONTROL_MODE_RCCC;
+	if (selected_dput_rccc) {
+		/* Atomic fetch packets carry payload_bytes_for_iovec of fetch
+		 * metadata in every packet, shrinking the per-packet payload
+		 * the demand estimate divides by. */
+		const uint32_t requested_packets =
+			opx_hfi1_dput_packet_count(dput_iov, niov, params->cur_iov, params->bytes_sent,
+						   max_bytes_per_packet - params->payload_bytes_for_iovec, hfi1_type);
+		if (OFI_UNLIKELY(requested_packets == 0u)) {
+			return -FI_EAGAIN;
+		}
+		if (opx_flow_control_rccc_tx_eager_admit(opx_ep, params->slid, subctxt_rx, params->tx_index,
+							 requested_packets) != OPX_FLOW_CONTROL_OK) {
+			return -FI_EAGAIN;
+		}
 	}
 
 	assert(((opcode == FI_OPX_HFI_DPUT_OPCODE_ATOMIC_FETCH ||
@@ -4546,15 +4641,18 @@ int fi_opx_hfi1_do_dput(union fi_opx_hfi1_deferred_work *work, const enum opx_hf
 
 				struct fi_opx_reliability_tx_replay *replay;
 				struct fi_opx_reliability_tx_flow   *flow;
+				void				    *reservation_record = NULL;
 				int64_t				     psn;
 
 				psn = fi_opx_reliability_get_replay(&opx_ep->ep_fid, opx_ep->reli_service,
 								    opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
 								    params->slid, subctxt_rx, params->tx_index, &flow,
-								    &replay, reliability, hfi1_type);
+								    &replay, reliability, hfi1_type, dput_replay_mode,
+								    &reservation_record);
 				if (OFI_UNLIKELY(psn == -1)) {
+					fi_opx_reliability_cancel_record(dput_replay_mode, opx_ep, &reservation_record);
 					OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
-					return -FI_EAGAIN;
+					return fi_opx_reliability_tx_admission_error(dput_replay_mode, &flow);
 				}
 				replay->tx_index = params->tx_index;
 
@@ -4624,7 +4722,7 @@ int fi_opx_hfi1_do_dput(union fi_opx_hfi1_deferred_work *work, const enum opx_hf
 						}
 						fi_opx_reliability_service_replay_register_with_update(
 							opx_ep->reli_service, flow, replay, cc, bytes_sent, reliability,
-							OPX_HFI1_WFR);
+							OPX_HFI1_WFR, dput_replay_mode, opx_ep, reservation_record);
 					} else if (hfi1_type & OPX_HFI1_JKR) {
 						if (bytes_to_send == bytes_sent) {
 							replay->scb.scb_16B.hdr.qw_16B[3] |=
@@ -4634,7 +4732,7 @@ int fi_opx_hfi1_do_dput(union fi_opx_hfi1_deferred_work *work, const enum opx_hf
 						}
 						fi_opx_reliability_service_replay_register_with_update(
 							opx_ep->reli_service, flow, replay, cc, bytes_sent, reliability,
-							OPX_HFI1_JKR);
+							OPX_HFI1_JKR, dput_replay_mode, opx_ep, reservation_record);
 					} else {
 						if (bytes_to_send == bytes_sent) {
 							replay->scb.scb_16B.hdr.qw_16B[3] |=
@@ -4644,7 +4742,7 @@ int fi_opx_hfi1_do_dput(union fi_opx_hfi1_deferred_work *work, const enum opx_hf
 						}
 						fi_opx_reliability_service_replay_register_with_update(
 							opx_ep->reli_service, flow, replay, cc, bytes_sent, reliability,
-							OPX_HFI1_CYR);
+							OPX_HFI1_CYR, dput_replay_mode, opx_ep, reservation_record);
 					}
 
 					fi_opx_reliability_service_do_replay(opx_ep, opx_ep->reli_service, replay);
@@ -4654,13 +4752,16 @@ int fi_opx_hfi1_do_dput(union fi_opx_hfi1_deferred_work *work, const enum opx_hf
 
 					if (hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B)) {
 						fi_opx_reliability_service_replay_register_no_update(
-							opx_ep->reli_service, flow, replay, reliability, OPX_HFI1_WFR);
+							opx_ep->reli_service, flow, replay, reliability, OPX_HFI1_WFR,
+							dput_replay_mode, opx_ep, reservation_record);
 					} else if (hfi1_type & OPX_HFI1_JKR) {
 						fi_opx_reliability_service_replay_register_no_update(
-							opx_ep->reli_service, flow, replay, reliability, OPX_HFI1_JKR);
+							opx_ep->reli_service, flow, replay, reliability, OPX_HFI1_JKR,
+							dput_replay_mode, opx_ep, reservation_record);
 					} else {
 						fi_opx_reliability_service_replay_register_no_update(
-							opx_ep->reli_service, flow, replay, reliability, OPX_HFI1_CYR);
+							opx_ep->reli_service, flow, replay, reliability, OPX_HFI1_CYR,
+							dput_replay_mode, opx_ep, reservation_record);
 					}
 				}
 				OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
@@ -4777,6 +4878,18 @@ int fi_opx_hfi1_do_dput_sdma(union fi_opx_hfi1_deferred_work *work, const enum o
 	uint64_t			     dt64		       = params->dt;
 	uint32_t			     opcode		       = params->opcode;
 	const enum ofi_reliability_kind	     reliability	       = params->reliability;
+	/* Every dput opcode that reaches this function binds RCCC records
+	 * through opx_hfi1_sdma_register_replays (record binding and the
+	 * completion counter are independent replay fields), so all opcodes
+	 * ride governed PSN admission. */
+	const enum opx_flow_control_mode	 sdma_admission_mode = opx_ep->flow_control_mode;
+	const enum opx_flow_control_packet_class sdma_packet_class =
+		(opcode == FI_OPX_HFI_DPUT_OPCODE_RZV || opcode == FI_OPX_HFI_DPUT_OPCODE_RZV_NONCONTIG) ?
+			OPX_FLOW_CONTROL_PACKET_RENDEZVOUS :
+			((opcode == FI_OPX_HFI_DPUT_OPCODE_ATOMIC_FETCH ||
+			  opcode == FI_OPX_HFI_DPUT_OPCODE_ATOMIC_COMPARE_FETCH) ?
+				 OPX_FLOW_CONTROL_PACKET_ATOMIC :
+				 OPX_FLOW_CONTROL_PACKET_RMA);
 	/* use the slid from the lrh header of the incoming packet
 	 * as the dlid for the lrh header of the outgoing packet */
 
@@ -4892,20 +5005,44 @@ int fi_opx_hfi1_do_dput_sdma(union fi_opx_hfi1_deferred_work *work, const enum o
 				params->sdma_we->use_bounce_buf ? OPX_SDMA_MAX_PKTS_BOUNCE_BUF : opx_tx->sdma_max_pkts;
 			packet_count = MIN(packet_count, max_pkts_per_req);
 
-			/* Use primary plane LID for slid to match get_replay flow key encoding */
-			int32_t psns_avail = fi_opx_reliability_tx_available_psns(
+			void	     *reservation_record = NULL;
+			const int32_t psns_avail	 = fi_opx_reliability_tx_available_psns(
 				&opx_ep->ep_fid, opx_ep->reli_service, opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
 				params->slid, params->origin_rx, params->tx_index, &params->sdma_we->flow, packet_count,
-				max_eager_bytes);
+				max_eager_bytes, sdma_admission_mode, sdma_packet_class, &reservation_record);
 
-			if (psns_avail < (int64_t) packet_count) {
+			if (sdma_admission_mode == OPX_FLOW_CONTROL_MODE_RCCC) {
+				if (psns_avail > 0) {
+					packet_count = MIN(packet_count, (uint64_t) psns_avail);
+				} else {
+					FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.sdma.eagain_psn);
+					FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
+					       "%p:===================================== SEND DPUT SDMA, !PSN FI_EAGAIN\n",
+					       params);
+					OPX_TRACE_SDMA_END_EAGAIN(OPX_TRACE_EVENT_SDMA_DPUT,
+								  (uint64_t) target_byte_counter_vaddr, 0);
+					return fi_opx_reliability_tx_admission_error(sdma_admission_mode,
+										     &params->sdma_we->flow);
+				}
+			} else if (psns_avail < (int64_t) packet_count) {
 				FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.sdma.eagain_psn);
 				FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 				       "%p:===================================== SEND DPUT SDMA, !PSN FI_EAGAIN\n",
 				       params);
 				OPX_TRACE_SDMA_END_EAGAIN(OPX_TRACE_EVENT_SDMA_DPUT,
 							  (uint64_t) target_byte_counter_vaddr, 0);
-				return -FI_EAGAIN;
+				return fi_opx_reliability_tx_admission_error(sdma_admission_mode,
+									     &params->sdma_we->flow);
+			}
+
+			struct opx_sdma_request *request = NULL;
+			if (reservation_record != NULL) {
+				request = opx_hfi1_sdma_request_allocate(opx_ep, params->tx_index);
+				if (OFI_UNLIKELY(request == NULL)) {
+					opx_flow_control_tx_cancel_RCCC(opx_ep, reservation_record);
+					reservation_record = NULL;
+					return -FI_EAGAIN;
+				}
 			}
 
 			uint8_t *sbuf_tmp;
@@ -5028,8 +5165,16 @@ int fi_opx_hfi1_do_dput_sdma(union fi_opx_hfi1_deferred_work *work, const enum o
 				sbuf += bytes_sent;
 			}
 
-			// Must be we had trouble getting a replay buffer
-			if (OFI_UNLIKELY(params->sdma_we->num_packets == 0)) {
+			const uint32_t staged_packets = params->sdma_we->num_packets;
+			if (OFI_UNLIKELY(staged_packets == 0)) {
+				if (request != NULL) {
+					OPX_BUF_FREE(request);
+					request = NULL;
+				}
+				if (reservation_record != NULL) {
+					opx_flow_control_tx_cancel_RCCC(opx_ep, reservation_record);
+					reservation_record = NULL;
+				}
 				FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.sdma.eagain_replay);
 				FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 				       "%p:===================================== SEND DPUT SDMA, !REPLAY FI_EAGAIN\n",
@@ -5038,8 +5183,14 @@ int fi_opx_hfi1_do_dput_sdma(union fi_opx_hfi1_deferred_work *work, const enum o
 							  (uint64_t) target_byte_counter_vaddr, 0);
 				return -FI_EAGAIN;
 			}
+			if (OFI_UNLIKELY(staged_packets < packet_count) && reservation_record != NULL) {
+				opx_flow_control_tx_reduce_reservation_RCCC(opx_ep, reservation_record, staged_packets);
+			}
 
-			if (hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B)) {
+			if (reservation_record != NULL) {
+				opx_hfi1_sdma_flush_rccc(opx_ep, params->sdma_we, &params->sdma_reqs, request,
+							 reservation_record, reliability, hfi1_type);
+			} else if (hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B)) {
 				opx_hfi1_sdma_flush(opx_ep, params->sdma_we, &params->sdma_reqs, 0, /* do not use tid */
 						    NULL, 0, 0, 0, 0, reliability, OPX_HFI1_WFR);
 			} else {
@@ -5119,6 +5270,7 @@ int fi_opx_hfi1_do_dput_sdma_tid(union fi_opx_hfi1_deferred_work *work, const en
 	uint64_t			     dt64		       = params->dt;
 	uint32_t			     opcode		       = params->opcode;
 	const enum ofi_reliability_kind	     reliability	       = params->reliability;
+	const enum opx_flow_control_mode     tid_sdma_admission_mode   = opx_ep->flow_control_mode;
 	/* use the slid from the lrh header of the incoming packet
 	 * as the dlid for the lrh header of the outgoing packet */
 	const uint64_t lrh_dlid	      = params->lrh_dlid;
@@ -5252,19 +5404,37 @@ int fi_opx_hfi1_do_dput_sdma_tid(union fi_opx_hfi1_deferred_work *work, const en
 				packet_count = (bytes_to_send + (OPX_HFI1_TID_PAGESIZE - 1)) / OPX_HFI1_TID_PAGESIZE;
 				packet_count = MIN(packet_count, max_pkts_per_req);
 			}
-			/* Use primary plane LID for slid to match get_replay flow key encoding */
-			int32_t psns_avail = fi_opx_reliability_tx_available_psns(
-				&opx_ep->ep_fid, opx_ep->reli_service, opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
-				params->slid, params->origin_rx, params->tx_index, &params->sdma_we->flow, packet_count,
-				max_dput_bytes);
+			/* RCCC admission may first shrink the reservation to the positive
+			 * credit window.  Generation clipping can then shorten this writev;
+			 * the existing staged-packet reduction returns that suffix. */
+			const uint32_t original_packet_count = (uint32_t) packet_count;
+			void	      *reservation_record    = NULL;
+			const int32_t  psns_avail	     = fi_opx_reliability_tx_available_psns(
+				    &opx_ep->ep_fid, opx_ep->reli_service, opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
+				    params->slid, params->origin_rx, params->tx_index, &params->sdma_we->flow,
+				    original_packet_count, max_dput_bytes, tid_sdma_admission_mode,
+				    OPX_FLOW_CONTROL_PACKET_RENDEZVOUS, &reservation_record);
 
-			if (psns_avail < (int64_t) packet_count) {
+			if (tid_sdma_admission_mode == OPX_FLOW_CONTROL_MODE_RCCC) {
+				if (psns_avail > 0) {
+					packet_count = MIN(packet_count, (uint64_t) psns_avail);
+				} else {
+					FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.sdma.eagain_psn);
+					FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
+					       "%p:===================================== SEND DPUT SDMA TID, !PSN FI_EAGAIN\n",
+					       params);
+					OPX_TRACE_SDMA_END_EAGAIN(OPX_TRACE_EVENT_SDMA_DPUT, psns_avail, packet_count);
+					return fi_opx_reliability_tx_admission_error(tid_sdma_admission_mode,
+										     &params->sdma_we->flow);
+				}
+			} else if (psns_avail < (int64_t) original_packet_count) {
 				FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.sdma.eagain_psn);
 				FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 				       "%p:===================================== SEND DPUT SDMA TID, !PSN FI_EAGAIN\n",
 				       params);
 				OPX_TRACE_SDMA_END_EAGAIN(OPX_TRACE_EVENT_SDMA_DPUT, psns_avail, packet_count);
-				return -FI_EAGAIN;
+				return fi_opx_reliability_tx_admission_error(tid_sdma_admission_mode,
+									     &params->sdma_we->flow);
 			}
 #ifndef OPX_RELIABILITY_TEST /* defining this will force reliability replay of some packets */
 			{
@@ -5288,6 +5458,15 @@ int fi_opx_hfi1_do_dput_sdma_tid(union fi_opx_hfi1_deferred_work *work, const en
 				}
 			}
 #endif
+			struct opx_sdma_request *request = NULL;
+			if (reservation_record != NULL) {
+				request = opx_hfi1_sdma_request_allocate(opx_ep, params->tx_index);
+				if (OFI_UNLIKELY(request == NULL)) {
+					opx_flow_control_tx_cancel_RCCC(opx_ep, reservation_record);
+					reservation_record = NULL;
+					return -FI_EAGAIN;
+				}
+			}
 			/* TID cannot add padding and has aligned buffers
 			 * appropriately.  Assert that. Bounce buffers
 			 * are used when not DC or fetch, not for "padding".
@@ -5444,8 +5623,19 @@ int fi_opx_hfi1_do_dput_sdma_tid(union fi_opx_hfi1_deferred_work *work, const en
 				sbuf += bytes_sent;
 			}
 
-			// Must be we had trouble getting a replay buffer
-			if (OFI_UNLIKELY(params->sdma_we->num_packets == 0)) {
+			const uint32_t staged_packets = params->sdma_we->num_packets;
+			if (OFI_UNLIKELY(staged_packets == 0)) {
+				tididx		   = prev_tididx;
+				tidbytes_consumed  = prev_tidbytes_consumed;
+				tidbytes_remaining = prev_tidbytes_remaining;
+				if (request != NULL) {
+					OPX_BUF_FREE(request);
+					request = NULL;
+				}
+				if (reservation_record != NULL) {
+					opx_flow_control_tx_cancel_RCCC(opx_ep, reservation_record);
+					reservation_record = NULL;
+				}
 				FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.sdma.eagain_replay);
 				FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 				       "%p:===================================== SEND DPUT SDMA TID, !REPLAY FI_EAGAIN\n",
@@ -5453,8 +5643,15 @@ int fi_opx_hfi1_do_dput_sdma_tid(union fi_opx_hfi1_deferred_work *work, const en
 				OPX_TRACE_SDMA_END_EAGAIN(OPX_TRACE_EVENT_SDMA_DPUT, 3, 0);
 				return -FI_EAGAIN;
 			}
+			if (OFI_UNLIKELY(staged_packets < (uint32_t) psns_avail) && reservation_record != NULL) {
+				opx_flow_control_tx_reduce_reservation_RCCC(opx_ep, reservation_record, staged_packets);
+			}
 
-			if (hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B)) {
+			if (reservation_record != NULL) {
+				opx_hfi1_sdma_flush_tid_rccc(opx_ep, params->sdma_we, &params->sdma_reqs, request,
+							     reservation_record, &params->tid_iov, starting_tid_idx,
+							     tididx, tidOMshift, tidoffset, reliability, hfi1_type);
+			} else if (hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B)) {
 				opx_hfi1_sdma_flush(opx_ep, params->sdma_we, &params->sdma_reqs, 1, /* use tid */
 						    &params->tid_iov, starting_tid_idx, tididx, tidOMshift, tidoffset,
 						    reliability, OPX_HFI1_WFR);
@@ -5643,21 +5840,33 @@ fi_opx_hfi1_rx_rzv_cts(struct fi_opx_ep *opx_ep, const union opx_hfi1_packet_hdr
 	assert((ntidpairs == 0) || (niov == 1));
 	assert(origin_byte_counter == NULL || iov_total_bytes <= *origin_byte_counter);
 
-	fi_opx_hfi1_dput_sdma_init(opx_ep, params, iov_total_bytes, tidoffset, ntidpairs, tidpairs, is_hmem, hfi1_type);
+	bool have_dmabuf_fd = false;
+#if defined(OPX_HMEM) && OPX_HAVE_DMABUF
+	int	  dmabuf_fd   = OPX_SDMA_NO_DMABUF_FD;
+	uintptr_t dmabuf_base = 0;
+	{
+		const struct fi_opx_mr *src_mr = (const struct fi_opx_mr *) dput_iov[0].sbuf_dmabuf_mr;
+		if (src_mr && src_mr->dmabuf.fd != OPX_SDMA_NO_DMABUF_FD) {
+			dmabuf_fd      = src_mr->dmabuf.fd;
+			dmabuf_base    = (uintptr_t) src_mr->dmabuf.base_addr;
+			have_dmabuf_fd = true;
+		}
+	}
+#endif
+
+	fi_opx_hfi1_dput_sdma_init(opx_ep, params, iov_total_bytes, tidoffset, ntidpairs, tidpairs, is_hmem, hfi1_type,
+				   have_dmabuf_fd);
 
 	/*
-	 * The send-side descriptor is gone by the time the CTS arrives, so look
-	 * the source MR up from the address, iface and device echoed back in it.
-	 * After dput_sdma_init(): only the SDMA path releases this reference.
+	 * Snapshot the source dma-buf fd and base address here before any
+	 * work-queue deferral so deferred SDMA work never dereferences a raw
+	 * struct fi_opx_mr pointer after the caller returns.
 	 */
 #if defined(OPX_HMEM) && OPX_HAVE_DMABUF
 	if (dput_iov[0].sbuf_iface != FI_HMEM_SYSTEM && (opx_ep->hfi->runtime_flags & HFI1_CAP_DMABUF) &&
-	    params->work_elem.work_type == OPX_WORK_TYPE_SDMA && !is_shm) {
-		struct fi_opx_mr *src_mr = (struct fi_opx_mr *) (uintptr_t) dput_iov[0].sbuf_dmabuf_mr;
-
-		if (src_mr && src_mr->dmabuf.fd != OPX_SDMA_NO_DMABUF_FD) {
-			params->dmabuf_src_mr = src_mr;
-		}
+	    params->work_elem.work_type == OPX_WORK_TYPE_SDMA && !is_shm && have_dmabuf_fd) {
+		params->dmabuf_fd   = dmabuf_fd;
+		params->dmabuf_base = dmabuf_base;
 	}
 #endif
 
@@ -5729,7 +5938,10 @@ ssize_t	 opx_hfi1_tx_sendv_rzv(struct fid_ep *ep, const struct iovec *iov, size_
 
 	struct fi_opx_ep    *opx_ep = container_of(ep, struct fi_opx_ep, ep_fid);
 	struct fi_opx_ep_tx *opx_tx = FI_OPX_EP_TX(opx_ep, dest_addr);
-	const uint64_t	     bth_rx = ((uint64_t) dest_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
+
+	const enum opx_flow_control_mode flow_control_mode = opx_ep->flow_control_mode;
+
+	const uint64_t bth_rx = ((uint64_t) dest_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
 	assert(niov <= MIN(FI_OPX_MAX_DPUT_IOV, FI_OPX_MAX_HMEM_IOV));
 
 	FI_OPX_DEBUG_COUNTERS_DECLARE_TMP(hmem_non_system);
@@ -5939,21 +6151,23 @@ ssize_t	 opx_hfi1_tx_sendv_rzv(struct fid_ep *ep, const struct iovec *iov, size_
 
 	struct fi_opx_reliability_tx_replay *replay;
 	struct fi_opx_reliability_tx_flow   *flow;
+	void				    *reservation_record = NULL;
 	int64_t				     psn;
 
 	psn = fi_opx_reliability_get_replay(
 		&opx_ep->ep_fid, opx_ep->reli_service, opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
 		dest_addr.planes[OPX_PRIMARY_PLANE].lid, dest_addr.planes[OPX_PRIMARY_PLANE].hfi1_subctxt_rx,
-		dest_addr.tx_index, &flow, &replay, reliability, hfi1_type);
+		dest_addr.tx_index, &flow, &replay, reliability, hfi1_type, flow_control_mode, &reservation_record);
 	if (OFI_UNLIKELY(psn == -1)) {
 		if (OFI_LIKELY(do_cq_completion)) {
 			OPX_BUF_FREE(context);
 		}
+		fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 		FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA, "FI_EAGAIN\n");
 		opx_tx->pio_state->qw0 = pio_state.qw0;
 		OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 		OPX_TRACE_TX_END_EAGAIN(OPX_TRACE_EVENT_TX_RZV_RTS, total_len, tag);
-		return -FI_EAGAIN;
+		return fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 	}
 	replay->tx_index = dest_addr.tx_index;
 
@@ -6091,8 +6305,8 @@ ssize_t	 opx_hfi1_tx_sendv_rzv(struct fid_ep *ep, const struct iovec *iov, size_
 	opx_tx->pio_state->qw0 = pio_state.qw0;
 	OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 
-	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, reliability,
-							     hfi1_type);
+	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, reliability, hfi1_type,
+							     flow_control_mode, opx_ep, reservation_record);
 
 	if (OFI_LIKELY(do_cq_completion)) {
 		fi_opx_ep_tx_cq_completion_rzv(opx_tx, context, total_len, lock_required, tag, caps);
@@ -6108,8 +6322,8 @@ ssize_t opx_hfi1_tx_rzv_rts_hfisvc(struct fi_opx_ep *opx_ep, const void *buf, co
 				   const uint32_t data, uint64_t bth_rx, uint64_t lrh_dlid,
 				   const uint64_t do_cq_completion, void *user_context, struct fi_opx_addr addr,
 				   const uint64_t caps, const enum fi_hmem_iface src_iface,
-				   const uint64_t src_device_id, struct fi_opx_mr *opx_mr, uint64_t tx_op_flags,
-				   const bool ctx_sharing, const enum opx_hfi1_type hfi1_type)
+				   const uint64_t src_device_id, const uint64_t src_handle, struct fi_opx_mr *opx_mr,
+				   uint64_t tx_op_flags, const bool ctx_sharing, const enum opx_hfi1_type hfi1_type)
 {
 #if HAVE_HFISVC
 	FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
@@ -6125,14 +6339,33 @@ ssize_t opx_hfi1_tx_rzv_rts_hfisvc(struct fi_opx_ep *opx_ep, const void *buf, co
 					  1 :
 					  0;
 
-	uint32_t			     access_key	  = (uint32_t) -1;
-	uint32_t			     access_key_1 = (uint32_t) -1;
-	struct opx_hfisvc_xfer_completion   *rzv_comp	  = NULL;
-	struct opx_hfisvc_xfer_completion   *rzv_comp_1	  = NULL;
-	struct opx_context		    *context	  = NULL;
-	struct fi_opx_reliability_tx_replay *replay	  = NULL;
-	struct fi_opx_reliability_tx_flow   *flow	  = NULL;
-	ssize_t				     rc		  = FI_SUCCESS;
+	/* Decided ahead of the credit preflight: on 16B the edge needs a third
+	 * SCB. The source reads happen later, past the failure paths. */
+#if HAVE_HFISVC_DMABUF
+	/* The receiver only places the edge when a non-empty aligned interior
+	 * remains (head + tail + 8 <= xfer_len). Alignment is a property of the
+	 * receiver's buffer, so gate on the worst case here: head and tail are
+	 * each at most 7, never 8, since an 8-byte edge means an aligned
+	 * destination and no edge at all. */
+	bool has_edge =
+		(opx_ep->use_hfisvc_inline_edge && opx_mr && opx_mr->dmabuf.fd != -1 && src_iface != FI_HMEM_SYSTEM &&
+		 xfer_len >= (OPX_HFISVC_EDGE_BYTES_MAX + OPX_HFISVC_EDGE_BYTES_MAX + 8));
+#else
+	const bool has_edge = false;
+#endif
+	assert(!(has_edge && do_stripe));
+
+	uint32_t			     access_key		= (uint32_t) -1;
+	uint32_t			     access_key_1	= (uint32_t) -1;
+	struct opx_hfisvc_xfer_completion   *rzv_comp		= NULL;
+	struct opx_hfisvc_xfer_completion   *rzv_comp_1		= NULL;
+	struct opx_context		    *context		= NULL;
+	struct fi_opx_reliability_tx_replay *replay		= NULL;
+	struct fi_opx_reliability_tx_flow   *flow		= NULL;
+	void				    *reservation_record = NULL;
+	ssize_t				     rc			= FI_SUCCESS;
+
+	const enum opx_flow_control_mode flow_control_mode = opx_ep->flow_control_mode;
 
 	OPX_SHD_CTX_PIO_LOCK(ctx_sharing, tx);
 	union fi_opx_hfi1_pio_state pio_state = *tx->pio_state;
@@ -6209,8 +6442,10 @@ ssize_t opx_hfi1_tx_rzv_rts_hfisvc(struct fi_opx_ep *opx_ep, const void *buf, co
 		rzv_comp_1->opx_ep = opx_ep;
 	}
 
+	/* 1 for RTS header, 1 for rendezvous metadata, 1 more if striping, and
+	 * 1 more for the edge on 16B, which has only one free payload qword. */
 	const uint16_t credits_needed =
-		2 + do_stripe; /* 1 for RTS header, 1 for rendezvous metadata, 1 more if striping */
+		2 + do_stripe + ((has_edge && (hfi1_type & (OPX_HFI1_JKR | OPX_HFI1_CYR))) ? 1 : 0);
 
 	uint16_t credits_available = FI_OPX_HFI1_AVAILABLE_CREDITS(pio_state, &tx->force_credit_return, credits_needed);
 	if (OFI_UNLIKELY(credits_available < credits_needed)) {
@@ -6251,11 +6486,11 @@ ssize_t opx_hfi1_tx_rzv_rts_hfisvc(struct fi_opx_ep *opx_ep, const void *buf, co
 	int64_t psn = fi_opx_reliability_get_replay(
 		&opx_ep->ep_fid, opx_ep->reli_service, opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
 		addr.planes[OPX_PRIMARY_PLANE].lid, addr.planes[OPX_PRIMARY_PLANE].hfi1_subctxt_rx, addr.tx_index,
-		&flow, &replay, OFI_RELIABILITY_KIND_ONLOAD, hfi1_type);
+		&flow, &replay, OFI_RELIABILITY_KIND_ONLOAD, hfi1_type, flow_control_mode, &reservation_record);
 	if (OFI_UNLIKELY(psn == -1)) {
 		OPX_HFISVC_DEBUG_LOG("EAGAIN (PSN)\n");
 		FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rzv_send_rts.eagain_psn);
-		rc = -FI_EAGAIN;
+		rc = fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 		goto err;
 	}
 	replay->tx_index = addr.tx_index;
@@ -6420,9 +6655,48 @@ ssize_t opx_hfi1_tx_rzv_rts_hfisvc(struct fi_opx_ep *opx_ep, const void *buf, co
 		hfisvc_iovs[0].sender_lid     = OPX_LID_PLANE_KEY(opx_ep->domain, tx->hfi->lid, 0);
 		hfisvc_iovs[0].rzv_comp_vaddr = (uintptr_t) rzv_comp;
 	}
+
+	/* Read through the device-registered host aperture already mapped. The
+	 * receiver takes only what its alignment needs; ship the full slot. */
+	union opx_hfisvc_edge edge	 = {0};
+	uint32_t	      niov_field = niov;
+#if HAVE_HFISVC_DMABUF
+	if (has_edge) {
+		uint8_t *hmem_buf = opx_ep_hmem_copy_buf(opx_ep);
+		/* On failure drop the edge rather than ship uninitialized stack
+		 * bytes; the kernel then latches them the slow way. */
+		int hrc = opx_copy_from_hmem(src_iface, src_device_id, src_handle, hmem_buf, buf,
+					     OPX_HFISVC_EDGE_HEAD_MAX, OPX_HMEM_DEV_REG_SEND_THRESHOLD);
+		if (OFI_LIKELY(hrc == FI_SUCCESS)) {
+			edge.qws[0] = *((const uint64_t *) hmem_buf);
+
+			hrc = opx_copy_from_hmem(src_iface, src_device_id, src_handle, hmem_buf,
+						 (const void *) ((uintptr_t) buf + xfer_len - OPX_HFISVC_EDGE_TAIL_MAX),
+						 OPX_HFISVC_EDGE_TAIL_MAX, OPX_HMEM_DEV_REG_SEND_THRESHOLD);
+			if (OFI_LIKELY(hrc == FI_SUCCESS)) {
+				/* Tail HMEM copy is only 7 bytes; the 8th byte lands in
+				 * edge.unused with scratch contents. Harmless -- the
+				 * receiver never reads past tail_bytes[TAIL_MAX - tail]. */
+				edge.qws[1] = *((const uint64_t *) hmem_buf);
+			}
+		}
+
+		if (OFI_UNLIKELY(hrc != FI_SUCCESS)) {
+			FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rzv_send_rts.inline_edge_error);
+			has_edge = false;
+		} else {
+			niov_field |= OPX_HFISVC_RTS_FLAG_INLINE_EDGE;
+			FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rzv_send_rts.inline_edge);
+		}
+	}
+#endif
+	assert(has_edge == OPX_HFISVC_RTS_HAS_EDGE(niov_field));
+
 	assert(!(hfi1_type & OPX_HFI1_WFR));
 	if (hfi1_type & (OPX_HFI1_JKR | OPX_HFI1_CYR)) {
-		const uint64_t pbc_dws = 2 + 30 + (do_stripe << 4);
+		/* +4 dws for the 2 edge qwords: the length counts payload bytes,
+		 * not SCBs. */
+		const uint64_t pbc_dws = 2 + 30 + (do_stripe << 4) + (has_edge ? 4 : 0);
 		const uint16_t lrh_qws = (pbc_dws - 2) >> 1;
 		const uint64_t opcode =
 			(uint64_t) ((caps & FI_MSG) ? ((tx_op_flags & FI_REMOTE_CQ_DATA) ?
@@ -6432,7 +6706,7 @@ ssize_t opx_hfi1_tx_rzv_rts_hfisvc(struct fi_opx_ep *opx_ep, const void *buf, co
 							       FI_OPX_HFI_BTH_OPCODE_TAG_RZV_RTS_HFISVC_CQ :
 							       FI_OPX_HFI_BTH_OPCODE_TAG_RZV_RTS_HFISVC));
 		const uint64_t niov_client_key =
-			((uint64_t) niov << 32) | (uint64_t) opx_ep->domain->hfisvc.ctxs[plane_idx].client_key;
+			((uint64_t) niov_field << 32) | (uint64_t) opx_ep->domain->hfisvc.ctxs[plane_idx].client_key;
 
 		const uint64_t		 pbc_dlid = OPX_PBC_DLID(addr.planes[OPX_PRIMARY_PLANE].lid, hfi1_type);
 		volatile uint64_t *const scb	  = FI_OPX_HFI1_PIO_SCB_HEAD(tx->pio_scb_sop_first, pio_state);
@@ -6458,9 +6732,13 @@ ssize_t opx_hfi1_tx_rzv_rts_hfisvc(struct fi_opx_ep *opx_ep, const void *buf, co
 
 		volatile uint64_t *scb_payload = FI_OPX_HFI1_PIO_SCB_HEAD(tx->pio_scb_first, pio_state);
 
+		/* 16B spends payload qword 0 on the tag, leaving one free qword
+		 * after iov0: the edge takes it and spills qws[1] to the next
+		 * SCB, otherwise it carries iov1 for the striped case. */
 		opx_cacheline_copy_qw_vol(opx_ep->domain, scb_payload, &replay->scb.qws[8], tag, hfisvc_iovs[0].qws[0],
 					  hfisvc_iovs[0].qws[1], hfisvc_iovs[0].qws[2], hfisvc_iovs[0].qws[3],
-					  hfisvc_iovs[0].qws[4], hfisvc_iovs[0].qws[5], hfisvc_iovs[1].qws[0]);
+					  hfisvc_iovs[0].qws[4], hfisvc_iovs[0].qws[5],
+					  has_edge ? edge.qws[0] : hfisvc_iovs[1].qws[0]);
 
 		FI_OPX_HFI1_CONSUME_SINGLE_CREDIT(pio_state);
 
@@ -6471,10 +6749,21 @@ ssize_t opx_hfi1_tx_rzv_rts_hfisvc(struct fi_opx_ep *opx_ep, const void *buf, co
 						   hfisvc_iovs[1].qws[5], OPX_JKR_16B_PAD_QWORD, OPX_JKR_16B_PAD_QWORD,
 						   OPX_JKR_16B_PAD_QWORD);
 			FI_OPX_HFI1_CONSUME_SINGLE_CREDIT(pio_state);
+		} else if (has_edge) {
+			/* Spill: only edge.qws[1] remains. Accounted for in
+			 * credits_needed above. */
+			volatile uint64_t *scb_edge = FI_OPX_HFI1_PIO_SCB_HEAD(tx->pio_scb_first, pio_state);
+			opx_cacheline_store_qw_vol(opx_ep->domain, scb_edge, edge.qws[1], OPX_JKR_16B_PAD_QWORD,
+						   OPX_JKR_16B_PAD_QWORD, OPX_JKR_16B_PAD_QWORD, OPX_JKR_16B_PAD_QWORD,
+						   OPX_JKR_16B_PAD_QWORD, OPX_JKR_16B_PAD_QWORD, OPX_JKR_16B_PAD_QWORD);
+			FI_OPX_HFI1_CONSUME_SINGLE_CREDIT(pio_state);
 		}
 	} else {
 		assert(hfi1_type & OPX_HFI1_MIXED_9B);
-		const uint64_t pbc_dws	= 2 + 30 - 2 - 2 + (do_stripe << 4);
+		const uint64_t pbc_dws = 2 +		   /* 1st SCB: pbc */
+					 14 +		   /* 1st SCB: 56 bytes of 9B packet header */
+					 16 +		   /* 2nd SCB: 64 bytes of payload */
+					 (do_stripe << 4); /* 3rd SCB: 64 more bytes if striping is on */
 		const uint16_t lrh_dws	= __cpu_to_be16(pbc_dws - 2 + 1);
 		const uint64_t pbc_dlid = OPX_PBC_DLID(addr.planes[0].lid, hfi1_type);
 		const uint64_t opcode =
@@ -6485,26 +6774,30 @@ ssize_t opx_hfi1_tx_rzv_rts_hfisvc(struct fi_opx_ep *opx_ep, const void *buf, co
 							       FI_OPX_HFI_BTH_OPCODE_TAG_RZV_RTS_HFISVC_CQ :
 							       FI_OPX_HFI_BTH_OPCODE_TAG_RZV_RTS_HFISVC));
 		const uint64_t niov_client_key =
-			((uint64_t) niov << 32) | (uint64_t) opx_ep->domain->hfisvc.ctxs[plane_idx].client_key;
+			((uint64_t) niov_field << 32) | (uint64_t) opx_ep->domain->hfisvc.ctxs[plane_idx].client_key;
 
 		volatile uint64_t *const scb = FI_OPX_HFI1_PIO_SCB_HEAD(tx->pio_scb_sop_first, pio_state);
-		opx_cacheline_copy_qw_vol(
-			opx_ep->domain, scb, replay->scb.qws,
-			tx->rzv_9B.qw0 | OPX_PBC_LEN(pbc_dws, hfi1_type) | tx->force_credit_return | pbc_dlid |
-				OPX_PBC_LOOPBACK(opx_ep->domain, pbc_dlid, hfi1_type, addr.tx_index),
-			tx->rzv_9B.hdr.qw_9B[0] | lrh_dlid | ((uint64_t) lrh_dws << 32),
-			tx->rzv_9B.hdr.qw_9B[1] | bth_rx | opcode,
-			tx->rzv_9B.hdr.qw_9B[2] | psn | FI_OPX_PKT_TX_INDEX_TO_QW3(addr.tx_index),
-			tx->rzv_9B.hdr.qw_9B[3] | (((uint64_t) data) << 32), niov_client_key, xfer_len, tag);
+		opx_cacheline_copy_qw_vol(opx_ep->domain, scb, replay->scb.qws,
+					  tx->rzv_9B.qw0 | OPX_PBC_LEN(pbc_dws, hfi1_type) |
+						  OPX_PBC_CR(tx->force_credit_return, OPX_HFI1_MIXED_9B) | pbc_dlid |
+						  OPX_PBC_LOOPBACK(opx_ep->domain, pbc_dlid, hfi1_type, addr.tx_index),
+					  tx->rzv_9B.hdr.qw_9B[0] | lrh_dlid | ((uint64_t) lrh_dws << 32),
+					  tx->rzv_9B.hdr.qw_9B[1] | bth_rx | opcode,
+					  tx->rzv_9B.hdr.qw_9B[2] | psn | FI_OPX_PKT_TX_INDEX_TO_QW3(addr.tx_index),
+					  tx->rzv_9B.hdr.qw_9B[3] | (((uint64_t) data) << 32), niov_client_key,
+					  xfer_len, tag);
 
 		FI_OPX_HFI1_CONSUME_SINGLE_CREDIT(pio_state);
 
 		volatile uint64_t *scb_payload = FI_OPX_HFI1_PIO_SCB_HEAD(tx->pio_scb_first, pio_state);
 
-		opx_cacheline_copy_qw_vol(opx_ep->domain, scb_payload, &replay->scb.qws[8], hfisvc_iovs[0].qws[0],
-					  hfisvc_iovs[0].qws[1], hfisvc_iovs[0].qws[2], hfisvc_iovs[0].qws[3],
-					  hfisvc_iovs[0].qws[4], hfisvc_iovs[0].qws[5], hfisvc_iovs[1].qws[0],
-					  hfisvc_iovs[1].qws[1]);
+		/* iov0 occupies qwords 0..5; the last two slots carry either the
+		 * edge or the head of iov1, never both -- has_edge implies
+		 * niov == 1. No extra SCB and no extra credit on this format. */
+		opx_cacheline_copy_qw_vol(
+			opx_ep->domain, scb_payload, &replay->scb.qws[8], hfisvc_iovs[0].qws[0], hfisvc_iovs[0].qws[1],
+			hfisvc_iovs[0].qws[2], hfisvc_iovs[0].qws[3], hfisvc_iovs[0].qws[4], hfisvc_iovs[0].qws[5],
+			has_edge ? edge.qws[0] : hfisvc_iovs[1].qws[0], has_edge ? edge.qws[1] : hfisvc_iovs[1].qws[1]);
 
 		FI_OPX_HFI1_CONSUME_SINGLE_CREDIT(pio_state);
 
@@ -6529,8 +6822,17 @@ ssize_t opx_hfi1_tx_rzv_rts_hfisvc(struct fi_opx_ep *opx_ep, const void *buf, co
 		}
 	}
 
+	/* The replay must mirror the wire payload, or a retransmit would still
+	 * advertise the flag and the receiver would read stale bytes. */
+	if (has_edge) {
+		const size_t edge_qw_base = OPX_HFISVC_EDGE_QW_BASE(niov);
+		payload[edge_qw_base]	  = edge.qws[0];
+		payload[edge_qw_base + 1] = edge.qws[1];
+	}
+
 	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay,
-							     OFI_RELIABILITY_KIND_ONLOAD, hfi1_type);
+							     OFI_RELIABILITY_KIND_ONLOAD, hfi1_type, flow_control_mode,
+							     opx_ep, reservation_record);
 
 	tx->pio_state->qw0 = pio_state.qw0;
 	FI_OPX_HFI1_CHECK_CREDITS_FOR_ERROR(tx->pio_credits_addr);
@@ -6548,6 +6850,7 @@ err:
 	tx->pio_state->qw0 = pio_state.qw0;
 	OPX_SHD_CTX_PIO_UNLOCK(ctx_sharing, tx);
 
+	fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 	if (replay) {
 		assert(flow != NULL);
 		assert(psn >= 0 && psn <= MAX_PSN);
@@ -6600,6 +6903,8 @@ ssize_t opx_hfi1_tx_send_rzv(struct fid_ep *ep, const void *buf, size_t len, str
 	struct fi_opx_ep    *opx_ep = container_of(ep, struct fi_opx_ep, ep_fid);
 	struct fi_opx_ep_tx *opx_tx = FI_OPX_EP_TX(opx_ep, dest_addr);
 
+	const enum opx_flow_control_mode flow_control_mode = opx_ep->flow_control_mode;
+
 	const uint64_t is_shm = fi_opx_hfi1_tx_is_shm(opx_ep, dest_addr);
 
 	const uint64_t bth_rx	   = ((uint64_t) dest_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
@@ -6615,8 +6920,8 @@ ssize_t opx_hfi1_tx_send_rzv(struct fid_ep *ep, const void *buf, size_t len, str
 	    !(caps & FI_MSG) && len >= opx_ep_tx_hfisvc_min(opx_ep, opx_tx, src_iface)) {
 		OPX_HFISVC_DEBUG_LOG("Sending RZV RTS HFI SVC\n");
 		return opx_hfi1_tx_rzv_rts_hfisvc(opx_ep, buf, len, tag, data, bth_rx, lrh_dlid_9B, do_cq_completion,
-						  user_context, dest_addr, caps, src_iface, src_device_id, opx_mr,
-						  tx_op_flags, ctx_sharing, hfi1_type);
+						  user_context, dest_addr, caps, src_iface, src_device_id, src_handle,
+						  opx_mr, tx_op_flags, ctx_sharing, hfi1_type);
 	}
 #endif
 	OPX_HFISVC_DEBUG_LOG("Sending RZV RTS NORMAL\n");
@@ -6813,9 +7118,9 @@ ssize_t opx_hfi1_tx_send_rzv(struct fid_ep *ep, const void *buf, size_t len, str
 		if (immediate_total) {
 			uint8_t *sbuf;
 			if (src_iface != FI_HMEM_SYSTEM) {
-				opx_copy_from_hmem(src_iface, src_device_id, src_handle, opx_ep->hmem_copy_buf, buf,
-						   immediate_total, OPX_HMEM_DEV_REG_SEND_THRESHOLD);
-				sbuf = opx_ep->hmem_copy_buf;
+				sbuf = opx_ep_hmem_copy_buf(opx_ep);
+				opx_copy_from_hmem(src_iface, src_device_id, src_handle, sbuf, buf, immediate_total,
+						   OPX_HMEM_DEV_REG_SEND_THRESHOLD);
 			} else {
 				sbuf = (uint8_t *) buf;
 			}
@@ -6905,22 +7210,24 @@ ssize_t opx_hfi1_tx_send_rzv(struct fid_ep *ep, const void *buf, size_t len, str
 
 	struct fi_opx_reliability_tx_replay *replay;
 	struct fi_opx_reliability_tx_flow   *flow;
+	void				    *reservation_record = NULL;
 	int64_t				     psn;
 
 	psn = fi_opx_reliability_get_replay(
 		&opx_ep->ep_fid, opx_ep->reli_service, opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
 		dest_addr.planes[OPX_PRIMARY_PLANE].lid, dest_addr.planes[OPX_PRIMARY_PLANE].hfi1_subctxt_rx,
-		dest_addr.tx_index, &flow, &replay, reliability, hfi1_type);
+		dest_addr.tx_index, &flow, &replay, reliability, hfi1_type, flow_control_mode, &reservation_record);
 
 	if (OFI_UNLIKELY(psn == -1)) {
 		if (OFI_LIKELY(do_cq_completion)) {
 			OPX_BUF_FREE(context);
 		}
+		fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 		FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA, "FI_EAGAIN\n");
 		opx_tx->pio_state->qw0 = pio_state.qw0;
 		OPX_TRACE_TX_END_EAGAIN(OPX_TRACE_EVENT_TX_RZV_RTS, len, tag);
 		OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
-		return -FI_EAGAIN;
+		return fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 	}
 
 	replay->tx_index = dest_addr.tx_index;
@@ -6932,9 +7239,10 @@ ssize_t opx_hfi1_tx_send_rzv(struct fid_ep *ep, const void *buf, size_t len, str
 	if (immediate_tail) {
 		uint8_t *buf_tail_bytes = ((uint8_t *) buf + len) - OPX_IMMEDIATE_TAIL_BYTE_COUNT;
 		if (src_iface != FI_HMEM_SYSTEM) {
-			opx_copy_from_hmem(src_iface, src_device_id, src_handle, opx_ep->hmem_copy_buf, buf_tail_bytes,
+			uint8_t *hmem_buf = opx_ep_hmem_copy_buf(opx_ep);
+			opx_copy_from_hmem(src_iface, src_device_id, src_handle, hmem_buf, buf_tail_bytes,
 					   OPX_IMMEDIATE_TAIL_BYTE_COUNT, OPX_HMEM_DEV_REG_SEND_THRESHOLD);
-			buf_tail_bytes = opx_ep->hmem_copy_buf;
+			buf_tail_bytes = hmem_buf;
 		}
 
 		for (int i = 0; i < OPX_IMMEDIATE_TAIL_BYTE_COUNT; ++i) {
@@ -7007,9 +7315,9 @@ ssize_t opx_hfi1_tx_send_rzv(struct fid_ep *ep, const void *buf, size_t len, str
 
 	uint8_t *sbuf;
 	if (src_iface != FI_HMEM_SYSTEM && immediate_total) {
-		opx_copy_from_hmem(src_iface, src_device_id, src_handle, opx_ep->hmem_copy_buf, buf, immediate_total,
+		sbuf = opx_ep_hmem_copy_buf(opx_ep);
+		opx_copy_from_hmem(src_iface, src_device_id, src_handle, sbuf, buf, immediate_total,
 				   OPX_HMEM_DEV_REG_SEND_THRESHOLD);
-		sbuf = opx_ep->hmem_copy_buf;
 	} else {
 		sbuf = (uint8_t *) buf;
 	}
@@ -7072,8 +7380,8 @@ ssize_t opx_hfi1_tx_send_rzv(struct fid_ep *ep, const void *buf, size_t len, str
 	opx_tx->pio_state->qw0 = pio_state.qw0;
 	OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 
-	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, reliability,
-							     hfi1_type);
+	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, reliability, hfi1_type,
+							     flow_control_mode, opx_ep, reservation_record);
 
 	if (OFI_LIKELY(do_cq_completion)) {
 		fi_opx_ep_tx_cq_completion_rzv(opx_ep->tx, context, len, lock_required, tag, caps);
@@ -7104,6 +7412,8 @@ ssize_t opx_hfi1_tx_send_rzv_16B(struct fid_ep *ep, const void *buf, size_t len,
 	struct fi_opx_ep    *opx_ep = container_of(ep, struct fi_opx_ep, ep_fid);
 	struct fi_opx_ep_tx *opx_tx = FI_OPX_EP_TX(opx_ep, dest_addr);
 
+	const enum opx_flow_control_mode flow_control_mode = opx_ep->flow_control_mode;
+
 	const uint64_t is_shm = fi_opx_hfi1_tx_is_shm(opx_ep, dest_addr);
 
 	const uint64_t bth_rx	    = ((uint64_t) dest_rx) << OPX_BTH_SUBCTXT_RX_SHIFT;
@@ -7119,8 +7429,8 @@ ssize_t opx_hfi1_tx_send_rzv_16B(struct fid_ep *ep, const void *buf, size_t len,
 	    !(caps & FI_MSG) && len >= opx_ep_tx_hfisvc_min(opx_ep, opx_tx, src_iface)) {
 		OPX_HFISVC_DEBUG_LOG("Sending RZV RTS HFI SVC\n");
 		return opx_hfi1_tx_rzv_rts_hfisvc(opx_ep, buf, len, tag, data, bth_rx, lrh_dlid_16B, do_cq_completion,
-						  user_context, dest_addr, caps, src_iface, src_device_id, opx_mr,
-						  tx_op_flags, ctx_sharing, hfi1_type);
+						  user_context, dest_addr, caps, src_iface, src_device_id, src_handle,
+						  opx_mr, tx_op_flags, ctx_sharing, hfi1_type);
 	}
 #endif
 	OPX_HFISVC_DEBUG_LOG("Sending RZV RTS NORMAL\n");
@@ -7347,9 +7657,9 @@ ssize_t opx_hfi1_tx_send_rzv_16B(struct fid_ep *ep, const void *buf, size_t len,
 		if (immediate_total) {
 			uint8_t *sbuf;
 			if (src_iface != FI_HMEM_SYSTEM) {
-				opx_copy_from_hmem(src_iface, src_device_id, src_handle, opx_ep->hmem_copy_buf, buf,
-						   immediate_total, OPX_HMEM_DEV_REG_SEND_THRESHOLD);
-				sbuf = opx_ep->hmem_copy_buf;
+				sbuf = opx_ep_hmem_copy_buf(opx_ep);
+				opx_copy_from_hmem(src_iface, src_device_id, src_handle, sbuf, buf, immediate_total,
+						   OPX_HMEM_DEV_REG_SEND_THRESHOLD);
 			} else {
 				sbuf = (uint8_t *) buf;
 			}
@@ -7436,20 +7746,22 @@ ssize_t opx_hfi1_tx_send_rzv_16B(struct fid_ep *ep, const void *buf, size_t len,
 
 	struct fi_opx_reliability_tx_replay *replay;
 	struct fi_opx_reliability_tx_flow   *flow;
+	void				    *reservation_record = NULL;
 	int64_t				     psn;
 
 	psn = fi_opx_reliability_get_replay(
 		&opx_ep->ep_fid, opx_ep->reli_service, opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
 		dest_addr.planes[OPX_PRIMARY_PLANE].lid, dest_addr.planes[OPX_PRIMARY_PLANE].hfi1_subctxt_rx,
-		dest_addr.tx_index, &flow, &replay, reliability, hfi1_type);
+		dest_addr.tx_index, &flow, &replay, reliability, hfi1_type, flow_control_mode, &reservation_record);
 	if (OFI_UNLIKELY(psn == -1)) {
 		if (OFI_LIKELY(do_cq_completion)) {
 			OPX_BUF_FREE(context);
 		}
+		fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 		opx_tx->pio_state->qw0 = pio_state.qw0;
 		OPX_TRACE_TX_END_EAGAIN(OPX_TRACE_EVENT_TX_RZV_RTS, len, tag);
 		OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
-		return -FI_EAGAIN;
+		return fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 	}
 
 	replay->tx_index = dest_addr.tx_index;
@@ -7461,9 +7773,10 @@ ssize_t opx_hfi1_tx_send_rzv_16B(struct fid_ep *ep, const void *buf, size_t len,
 	if (immediate_tail) {
 		uint8_t *buf_tail_bytes = ((uint8_t *) buf + len) - OPX_IMMEDIATE_TAIL_BYTE_COUNT;
 		if (src_iface != FI_HMEM_SYSTEM) {
-			opx_copy_from_hmem(src_iface, src_device_id, src_handle, opx_ep->hmem_copy_buf, buf_tail_bytes,
+			uint8_t *hmem_buf = opx_ep_hmem_copy_buf(opx_ep);
+			opx_copy_from_hmem(src_iface, src_device_id, src_handle, hmem_buf, buf_tail_bytes,
 					   OPX_IMMEDIATE_TAIL_BYTE_COUNT, OPX_HMEM_DEV_REG_SEND_THRESHOLD);
-			buf_tail_bytes = opx_ep->hmem_copy_buf;
+			buf_tail_bytes = hmem_buf;
 		}
 
 		for (int i = 0; i < OPX_IMMEDIATE_TAIL_BYTE_COUNT; ++i) {
@@ -7552,9 +7865,9 @@ ssize_t opx_hfi1_tx_send_rzv_16B(struct fid_ep *ep, const void *buf, size_t len,
 
 	uint8_t *sbuf;
 	if (src_iface != FI_HMEM_SYSTEM && immediate_total) {
-		opx_copy_from_hmem(src_iface, src_device_id, src_handle, opx_ep->hmem_copy_buf, buf, immediate_total,
+		sbuf = opx_ep_hmem_copy_buf(opx_ep);
+		opx_copy_from_hmem(src_iface, src_device_id, src_handle, sbuf, buf, immediate_total,
 				   OPX_HMEM_DEV_REG_SEND_THRESHOLD);
-		sbuf = opx_ep->hmem_copy_buf;
 	} else {
 		sbuf = (uint8_t *) buf;
 	}
@@ -7655,8 +7968,8 @@ ssize_t opx_hfi1_tx_send_rzv_16B(struct fid_ep *ep, const void *buf, size_t len,
 	opx_tx->pio_state->qw0 = pio_state.qw0;
 	OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 
-	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, reliability,
-							     hfi1_type);
+	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, reliability, hfi1_type,
+							     flow_control_mode, opx_ep, reservation_record);
 
 	if (OFI_LIKELY(do_cq_completion)) {
 		fi_opx_ep_tx_cq_completion_rzv(opx_tx, context, len, lock_required, tag, caps);

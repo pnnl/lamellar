@@ -41,6 +41,7 @@ rxm_ep_rma_reg_iov(struct rxm_ep *rxm_ep, const struct iovec *msg_iov,
 {
 	size_t i, ret, page_size;
 	struct iovec reg_iov[RXM_IOV_LIMIT];
+	struct fid_mr *msg_mr[RXM_IOV_LIMIT];
 
 	assert(iov_count <= RXM_IOV_LIMIT);
 
@@ -61,19 +62,20 @@ rxm_ep_rma_reg_iov(struct rxm_ep *rxm_ep, const struct iovec *msg_iov,
 						msg_iov[i].iov_len, page_size);
 		}
 
-		ret = rxm_msg_mr_regv(rxm_ep, reg_iov, iov_count, SIZE_MAX,
-				      access, rma_buf->rma.mr);
+		ret = rxm_msg_mr_regv(rxm_ep, reg_iov, desc, iov_count,
+				      SIZE_MAX, access, rma_buf->rma.mr,
+				      msg_mr);
 
 		if (ret)
-			ret = rxm_msg_mr_regv(rxm_ep, msg_iov, iov_count,
+			ret = rxm_msg_mr_regv(rxm_ep, msg_iov, desc, iov_count,
 					      SIZE_MAX, access,
-					      rma_buf->rma.mr);
+					      rma_buf->rma.mr, msg_mr);
 
 		if (OFI_UNLIKELY(ret))
 			return ret;
 
 		for (i = 0; i < iov_count; i++)
-			desc_storage[i] = fi_mr_desc(rma_buf->rma.mr[i]);
+			desc_storage[i] = fi_mr_desc(msg_mr[i]);
 		rma_buf->rma.count = (uint8_t) iov_count;
 	} else {
 		for (i = 0; i < iov_count; i++)
@@ -81,6 +83,73 @@ rxm_ep_rma_reg_iov(struct rxm_ep *rxm_ep, const struct iovec *msg_iov,
 				fi_mr_desc(((struct rxm_mr *) desc[i])->msg_mr);
 	}
 	return FI_SUCCESS;
+}
+
+/* An inline write does not need its local buffer registered. */
+static bool
+rxm_ep_rma_write_is_inline(struct rxm_ep *rxm_ep, const struct fi_msg_rma *msg)
+{
+	uint64_t device;
+	size_t len;
+
+	if (!rxm_ep->msg_mr_local || rxm_ep->rdm_mr_local)
+		return false;
+
+	len = ofi_total_iov_len(msg->msg_iov, msg->iov_count);
+	return len <= rxm_ep->inject_limit &&
+	       rxm_iov_desc_to_hmem_iface_dev(msg->msg_iov, msg->desc,
+					      msg->iov_count, &device) == FI_HMEM_SYSTEM;
+}
+
+static bool
+rxm_ep_rma_can_bounce(struct rxm_ep *rxm_ep, const struct fi_msg_rma *msg,
+		      size_t len, size_t bounce_size)
+{
+	uint64_t device;
+
+	return len && len <= bounce_size &&
+	       rxm_ep->msg_mr_local && !rxm_ep->rdm_mr_local &&
+	       rxm_iov_desc_to_hmem_iface_dev(msg->msg_iov, msg->desc,
+					      msg->iov_count, &device) == FI_HMEM_SYSTEM;
+}
+
+/* Point the read at pkt.data, which is already registered, and keep the user
+ * iov for rxm_finish_rma() to copy into. */
+static void
+rxm_ep_format_bounce_read(struct rxm_tx_buf *rma_buf, struct fi_msg_rma *msg,
+			  struct iovec *bounce_iov, size_t len)
+{
+	assert(msg->iov_count <= RXM_IOV_LIMIT);
+	memcpy(rma_buf->rma.iov, msg->msg_iov,
+	       sizeof(*msg->msg_iov) * msg->iov_count);
+	rma_buf->rma.iov_count = (uint8_t) msg->iov_count;
+	rma_buf->pkt.hdr.size = len;
+
+	bounce_iov->iov_base = &rma_buf->pkt.data;
+	bounce_iov->iov_len = len;
+	msg->msg_iov = bounce_iov;
+	msg->desc = &rma_buf->hdr.desc;
+	msg->iov_count = 1;
+}
+
+/* Copy the write into pkt.data, which is already registered, and send it from
+ * there.  rma.iov_count stays 0, so rxm_finish_rma() copies nothing back. */
+static void
+rxm_ep_format_bounce_write(struct rxm_tx_buf *rma_buf, struct fi_msg_rma *msg,
+			   struct iovec *bounce_iov, size_t len)
+{
+	size_t copied __attribute__((unused));
+
+	copied = ofi_copy_from_iov(&rma_buf->pkt.data, len, msg->msg_iov,
+				   msg->iov_count, 0);
+	assert(copied == len);
+	rma_buf->pkt.hdr.size = len;
+
+	bounce_iov->iov_base = &rma_buf->pkt.data;
+	bounce_iov->iov_len = len;
+	msg->msg_iov = bounce_iov;
+	msg->desc = &rma_buf->hdr.desc;
+	msg->iov_count = 1;
 }
 
 static ssize_t
@@ -93,6 +162,9 @@ rxm_ep_rma_common(struct rxm_ep *rxm_ep, const struct fi_msg_rma *msg,
 	struct fi_msg_rma msg_rma = *msg;
 	struct rxm_conn *rxm_conn;
 	void *mr_desc[RXM_IOV_LIMIT] = { 0 };
+	struct iovec bounce_iov;
+	uint64_t msg_flags;
+	size_t len;
 	ssize_t ret;
 
 	assert(msg->rma_iov_count <= rxm_ep->rxm_info->tx_attr->rma_iov_limit);
@@ -113,17 +185,40 @@ rxm_ep_rma_common(struct rxm_ep *rxm_ep, const struct fi_msg_rma *msg,
 	rma_buf->pkt.ctrl_hdr.type = rxm_ctrl_eager;
 	rma_buf->app_context = msg->context;
 	rma_buf->flags = flags;
+	rma_buf->rma.count = 0;
+	rma_buf->rma.iov_count = 0;
+	msg_flags = flags;
 
-	ret = rxm_ep_rma_reg_iov(rxm_ep, msg_rma.msg_iov, msg_rma.desc, mr_desc,
-				 msg_rma.iov_count,
-				 comp_flags & (FI_WRITE | FI_READ), rma_buf);
-	if (OFI_UNLIKELY(ret))
-		goto release;
+	len = ofi_total_iov_len(msg_rma.msg_iov, msg_rma.iov_count);
+	if ((comp_flags & FI_WRITE) &&
+	    rxm_ep_rma_write_is_inline(rxm_ep, &msg_rma)) {
+		/* rma_buf->flags keeps the caller's flags, so the write still
+		 * completes as a normal write in rxm_finish_rma() */
+		msg_rma.desc = NULL;
+		msg_flags |= FI_INJECT;
+	} else if ((comp_flags & FI_WRITE) &&
+		   rxm_ep_rma_can_bounce(rxm_ep, &msg_rma, len,
+					 rxm_rma_write_bounce_size)) {
+		/* the caller's flags are kept, so this completes as the write
+		 * it is, but the buffer is reusable on return */
+		rxm_ep_format_bounce_write(rma_buf, &msg_rma, &bounce_iov, len);
+	} else if ((comp_flags & FI_READ) &&
+		   rxm_ep_rma_can_bounce(rxm_ep, &msg_rma, len,
+					 rxm_rma_read_bounce_size)) {
+		rxm_ep_format_bounce_read(rma_buf, &msg_rma, &bounce_iov, len);
+	} else {
+		ret = rxm_ep_rma_reg_iov(rxm_ep, msg_rma.msg_iov, msg_rma.desc,
+					 mr_desc, msg_rma.iov_count,
+					 comp_flags & (FI_WRITE | FI_READ),
+					 rma_buf);
+		if (OFI_UNLIKELY(ret))
+			goto release;
 
-	msg_rma.desc = mr_desc;
+		msg_rma.desc = mr_desc;
+	}
 	msg_rma.context = rma_buf;
 
-	ret = rma_msg(rxm_conn_msg_ep(rxm_conn, NULL), &msg_rma, flags);
+	ret = rma_msg(rxm_conn_msg_ep(rxm_conn, NULL), &msg_rma, msg_flags);
 	if (!ret)
 		goto unlock;
 

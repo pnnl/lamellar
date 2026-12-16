@@ -186,20 +186,12 @@ extern struct vrb_gl_data {
 	int	def_rx_iov_limit;
 	int	def_inline_size;
 	int	min_rnr_timer;
+	int	retry_count;
 	int	cqread_bunch_size;
 	int	use_odp;
 	char	*iface;
 	int	gid_idx;
 	char	*device_name;
-
-	struct {
-		int	buffer_num;
-		int	buffer_size;
-		int	rndv_seg_size;
-		int	thread_timeout;
-		char	*eager_send_opcode;
-		char	*cm_thread_affinity;
-	} rdm;
 
 	struct {
 		int	use_name_server;
@@ -306,10 +298,14 @@ struct vrb_eq_entry {
 	struct dlist_entry	item;
 	uint32_t		event;
 	size_t			len;
+	/* The event is copied here by value, len bytes. eq_entry and
+	 * cm_entry give typed access to that copy. The entry is allocated
+	 * with offsetof(struct vrb_eq_entry, data) + len bytes, so only the
+	 * first len bytes of the union are valid. */
 	union {
-		struct fi_eq_entry 	*eq_entry;
-		struct fi_eq_cm_entry	*cm_entry;
-		uint8_t 		data[0];
+		struct fi_eq_entry	eq_entry;
+		struct fi_eq_cm_entry	cm_entry;
+		uint8_t			data[0];
 	};
 };
 

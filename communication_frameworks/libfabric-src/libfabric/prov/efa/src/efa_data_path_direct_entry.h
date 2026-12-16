@@ -63,13 +63,10 @@ static inline int efa_data_path_direct_post_recv(struct efa_qp *qp,
 						 struct ibv_recv_wr **bad)
 {
 	/* see rdma-core/providers/efa/verbs.c: efa_post_recv */
-	uintptr_t addr;
 	struct efa_io_rx_desc *rx_buf;
 	struct efa_data_path_direct_wq *wq = &qp->data_path_direct_qp.rq.wq;
-	uint32_t rq_desc_offset;
 	uint32_t i;
 	uint16_t req_id;
-	uint32_t lkey_ctrl = 0;
 	int err = 0;
 
 	while (wr) {
@@ -82,32 +79,13 @@ static inline int efa_data_path_direct_post_recv(struct efa_qp *qp,
 		req_id = efa_wq_get_dev_req_id(wq, wr->wr_id);
 		wq->wqe_posted++;
 
-		/* Default init of the rx buffer */
-		EFA_SET(&lkey_ctrl, EFA_IO_RX_DESC_FIRST, 1);
-		EFA_SET(&lkey_ctrl, EFA_IO_RX_DESC_LAST, 0);
-
 		for (i = 0; i < wr->num_sge; i++) {
-			rq_desc_offset = (wq->pc & wq->desc_mask) * sizeof(*rx_buf);
-			rx_buf = (struct efa_io_rx_desc *)(qp->data_path_direct_qp.rq.buf +
-							   rq_desc_offset);
-			rx_buf->req_id = req_id;
-			rx_buf->lkey_ctrl = lkey_ctrl;
-			/* Set last indication if need) */
-			if (i == wr->num_sge - 1)
-				EFA_SET(&rx_buf->lkey_ctrl, EFA_IO_RX_DESC_LAST, 1);
-
-			addr = wr->sg_list[i].addr;
-
-			/* Set RX buffer desc from SGE */
-			rx_buf->length = MIN(wr->sg_list[i].length, UINT16_MAX);
-			EFA_SET(&rx_buf->lkey_ctrl, EFA_IO_RX_DESC_LKEY,
-			wr->sg_list[i].lkey);
-			rx_buf->buf_addr_lo = addr;
-			rx_buf->buf_addr_hi = (uint64_t)addr >> 32;
-			/* Wrap rx descriptor index */
-			wq->pc++;
-			if (!(wq->pc & wq->desc_mask))
-				wq->phase++;
+			rx_buf = efa_rq_claim_next_desc(&qp->data_path_direct_qp.rq);
+			efa_set_rx_buf(rx_buf, wr->sg_list[i].addr,
+				       wr->sg_list[i].lkey,
+				       wr->sg_list[i].length, i == 0,
+				       i == wr->num_sge - 1);
+			rx_buf->req_id = i ? 0 : req_id;
 		}
 #if HAVE_LTTNG
 		efa_data_path_direct_tracepoint_post_recv(qp, wr);
@@ -157,6 +135,29 @@ efa_data_path_direct_is_valid_wrid_qp_gen(struct efa_io_cdesc_common *cqe,
 }
 
 /**
+ * @brief Check, without the CQ lock, whether the device CQ has no new entry
+ *
+ * Peeks at the next CQE's phase bit without consuming it. The poller
+ * updates consumed_cnt and phase under ep_list_lock, so a concurrent CQ
+ * drain (EP close) can make these reads stale. A stale result only delays
+ * or wastes one read, and the peek never touches qp_table or a QP.
+ *
+ * @param ibv_cq Pointer to the IBV completion queue
+ * @return true if the next CQE is not yet written by the device
+ */
+static inline EFA_TSAN_IGNORE_RACY_READS bool
+efa_data_path_direct_cq_is_empty_unlocked(struct efa_ibv_cq *ibv_cq)
+{
+	struct efa_data_path_direct_cq *dpd = &ibv_cq->data_path_direct;
+	uint16_t consumed_cnt = __atomic_load_n(&dpd->consumed_cnt, __ATOMIC_RELAXED);
+	int phase = __atomic_load_n(&dpd->phase, __ATOMIC_RELAXED);
+	struct efa_io_cdesc_common *cqe =
+		EFA_DEVICE_CQ_GET_CQE(dpd, consumed_cnt & dpd->qmask);
+
+	return !EFA_CQE_IS_PENDING(cqe, phase);
+}
+
+/**
  * @brief Start polling for completion queue entries
  *
  * Initiates completion queue polling by retrieving the next available
@@ -186,6 +187,9 @@ static inline int efa_data_path_direct_start_poll(struct efa_ibv_cq *ibv_cq,
 	if (!data_path_direct->cur_cqe)
 		return ENOENT;
 
+	/* The entry is consumed even if it is dropped below */
+	data_path_direct->cc++;
+
 	qpn = data_path_direct->cur_cqe->qp_num;
 	data_path_direct->cur_qp =
 		efa_domain->device->qp_table[qpn & efa_domain->device->qp_table_sz_m1];
@@ -200,7 +204,6 @@ static inline int efa_data_path_direct_start_poll(struct efa_ibv_cq *ibv_cq,
 	}
 
 	efa_data_path_direct_process_ex_cqe(ibv_cq, data_path_direct->cur_qp);
-	data_path_direct->cc++;
 	return 0;
 }
 
@@ -233,14 +236,40 @@ efa_data_path_direct_wc_read_opcode(struct efa_ibv_cq *ibv_cq)
 	return IBV_WC_RECV;
 }
 
-static inline int efa_data_path_direct_next_poll(struct efa_ibv_cq *ibv_cq)
+/**
+ * @brief Finalize the current CQE and poll the next one
+ *
+ * @param ibv_cq Pointer to the IBV completion queue
+ * @param wqlock_held Whether the caller already holds cur_wq->wqlock
+ */
+static inline int efa_data_path_direct_next_poll_common(struct efa_ibv_cq *ibv_cq,
+							bool wqlock_held)
 {
 	struct efa_io_cdesc_common *cqe = ibv_cq->data_path_direct.cur_cqe;
 	assert(cqe);
 
-	if (ibv_cq->data_path_direct.cur_wq)
-		efa_wq_cqe_finalize(ibv_cq->data_path_direct.cur_wq, cqe);
+	if (ibv_cq->data_path_direct.cur_wq) {
+		if (wqlock_held)
+			efa_wq_cqe_finalize_unsafe(ibv_cq->data_path_direct.cur_wq, cqe);
+		else
+			efa_wq_cqe_finalize(ibv_cq->data_path_direct.cur_wq, cqe);
+	}
 	return efa_data_path_direct_start_poll(ibv_cq, NULL);
+}
+
+static inline int efa_data_path_direct_next_poll(struct efa_ibv_cq *ibv_cq)
+{
+	return efa_data_path_direct_next_poll_common(ibv_cq, false);
+}
+
+/**
+ * @brief efa_data_path_direct_next_poll for callers already holding the wqlock
+ *
+ * @param ibv_cq Pointer to the IBV completion queue
+ */
+static inline int efa_data_path_direct_next_poll_unsafe(struct efa_ibv_cq *ibv_cq)
+{
+	return efa_data_path_direct_next_poll_common(ibv_cq, true);
 }
 
 #if HAVE_EFADV_CQ_ATTR_DB
@@ -258,18 +287,44 @@ efa_update_cq_doorbell(struct efa_data_path_direct_cq *data_path_direct,
 }
 #endif /* HAVE_EFADV_CQ_ATTR_DB */
 
-static inline void efa_data_path_direct_end_poll(struct efa_ibv_cq *ibv_cq)
+/**
+ * @brief Finalize the current CQE and ring the CQ doorbell
+ *
+ * @param ibv_cq Pointer to the IBV completion queue
+ * @param wqlock_held Whether the caller already holds cur_wq->wqlock
+ */
+static inline void efa_data_path_direct_end_poll_common(struct efa_ibv_cq *ibv_cq,
+							bool wqlock_held)
 {
 	struct efa_io_cdesc_common *cqe = ibv_cq->data_path_direct.cur_cqe;
 
 	if (cqe) {
-		if (ibv_cq->data_path_direct.cur_wq)
-			efa_wq_cqe_finalize(ibv_cq->data_path_direct.cur_wq, cqe);
+		if (ibv_cq->data_path_direct.cur_wq) {
+			if (wqlock_held)
+				efa_wq_cqe_finalize_unsafe(ibv_cq->data_path_direct.cur_wq, cqe);
+			else
+				efa_wq_cqe_finalize(ibv_cq->data_path_direct.cur_wq, cqe);
+		}
 #if HAVE_EFADV_CQ_ATTR_DB
 		if (ibv_cq->data_path_direct.db)
 			efa_update_cq_doorbell(&ibv_cq->data_path_direct, false);
 #endif
 	}
+}
+
+static inline void efa_data_path_direct_end_poll(struct efa_ibv_cq *ibv_cq)
+{
+	efa_data_path_direct_end_poll_common(ibv_cq, false);
+}
+
+/**
+ * @brief efa_data_path_direct_end_poll for callers already holding the wqlock
+ *
+ * @param ibv_cq Pointer to the IBV completion queue
+ */
+static inline void efa_data_path_direct_end_poll_unsafe(struct efa_ibv_cq *ibv_cq)
+{
+	efa_data_path_direct_end_poll_common(ibv_cq, true);
 }
 
 static inline uint32_t efa_data_path_direct_wc_read_vendor_err(struct efa_ibv_cq *ibv_cq)
@@ -435,17 +490,7 @@ static inline int efa_data_path_direct_post_send(
 		return err;
 	}
 
-	/* This means we are starting from fresh after a db ring so we need a barrier */
-	if (!sq->num_wqe_pending)
-		mmio_wc_start();
-
-	/* when reaching the sq max_batch, ring the db */
-	if (sq->num_wqe_pending == sq->wq.max_batch) {
-		efa_data_path_direct_send_wr_ring_db(sq);
-		/* we will prepare more WQE after db ring, so we need a barrier */
-		mmio_wc_start();
-	}
-
+	efa_data_path_direct_tx_prepare_sq_for_new_wqe(sq);
 	/* Build metadata in local stack variable */
 	efa_data_path_direct_set_ud_addr(meta_desc, ah, qpn, qkey);
 	efa_set_sq_comp_wrid(meta_desc, &sq->wq, wr_id);
@@ -468,8 +513,7 @@ static inline int efa_data_path_direct_post_send(
 	efa_data_path_direct_send_wr_post(qp, sq, &local_wqe);
 
 	/* Update queue state */
-	efa_sq_advance_post_idx(sq);
-	sq->num_wqe_pending++;
+	efa_data_path_direct_tx_wqe_posted(sq);
 
 	if (!(flags & FI_MORE))
 		efa_data_path_direct_send_wr_ring_db(sq);
@@ -503,7 +547,7 @@ static inline int efa_data_path_direct_post_read(
 		uint32_t qkey)
 {
 	struct efa_data_path_direct_sq *sq = &qp->data_path_direct_qp.sq;
-	struct efa_io_tx_wqe local_wqe = {0};
+	struct efa_io_tx_wqe_128 local_wqe = {0};
 	struct efa_io_tx_meta_desc *meta_desc = &local_wqe.meta;
 	struct efa_io_remote_mem_addr *remote_mem = &local_wqe.data.rdma_req.remote_mem;
 	int err;
@@ -526,16 +570,7 @@ static inline int efa_data_path_direct_post_read(
 		return EINVAL;
 	}
 
-	/* This means we are starting from fresh after a db ring so we need a barrier */
-	if (!sq->num_wqe_pending)
-		mmio_wc_start();
-
-	/* when reaching the sq max_batch, ring the db */
-	if (sq->num_wqe_pending == sq->wq.max_batch) {
-		efa_data_path_direct_send_wr_ring_db(sq);
-		/* we will prepare more WQE after db ring, so we need a barrier */
-		mmio_wc_start();
-	}
+	efa_data_path_direct_tx_prepare_sq_for_new_wqe(sq);
 
 	/* Build metadata in local stack variable */
 	efa_data_path_direct_set_ud_addr(meta_desc, ah, qpn, qkey);
@@ -554,8 +589,7 @@ static inline int efa_data_path_direct_post_read(
 	efa_data_path_direct_send_wr_post(qp, sq, &local_wqe);
 
 	/* Update queue state */
-	efa_sq_advance_post_idx(sq);
-	sq->num_wqe_pending++;
+	efa_data_path_direct_tx_wqe_posted(sq);
 
 	/* Ring doorbell if required */
 	if (!(flags & FI_MORE))
@@ -592,7 +626,8 @@ efa_data_path_direct_post_write(
 		uint64_t flags,
 		struct efa_ah *ah,
 		uint32_t qpn,
-		uint32_t qkey)
+		uint32_t qkey,
+		const struct efa_comp_action_wr *sig)
 {
 	struct efa_data_path_direct_sq *sq = &qp->data_path_direct_qp.sq;
 	struct efa_io_tx_wqe_128 local_wqe = {0};
@@ -619,25 +654,7 @@ efa_data_path_direct_post_write(
 		return err;
 	}
 
-	/* Validate SGE count for RDMA operations */
-	if (OFI_UNLIKELY(sge_count > EFA_IO_TX_DESC_NUM_RDMA_BUFS)) {
-		EFA_WARN(FI_LOG_EP_DATA, "EFA device doesn't support > %d iov for rdma operations\n", EFA_IO_TX_DESC_NUM_RDMA_BUFS);
-		/* ring db for earlier wqes if there is any */
-		if (sq->num_wqe_pending)
-			efa_data_path_direct_send_wr_ring_db(sq);
-		return EINVAL;
-	}
-
-	/* This means we are starting from fresh after a db ring so we need a barrier */
-	if (!sq->num_wqe_pending)
-		mmio_wc_start();
-
-	/* when reaching the sq max_batch, ring the db */
-	if (sq->num_wqe_pending == sq->wq.max_batch) {
-		efa_data_path_direct_send_wr_ring_db(sq);
-		/* we will prepare more WQE after db ring, so we need a barrier */
-		mmio_wc_start();
-	}
+	efa_data_path_direct_tx_prepare_sq_for_new_wqe(sq);
 
 	/* Build metadata in local stack variable */
 	efa_data_path_direct_set_ud_addr(meta_desc, ah, qpn, qkey);
@@ -645,10 +662,8 @@ efa_data_path_direct_post_write(
 
 	/* Set common control flags for RDMA WRITE */
 	efa_set_common_ctrl_flags(meta_desc, sq, EFA_IO_RDMA_WRITE);
-	if (flags & FI_REMOTE_CQ_DATA) {
+	if (flags & FI_REMOTE_CQ_DATA)
 		efa_send_wr_set_imm_data(meta_desc, data);
-	}
-
 
 	if (flags & FI_EFA_WR_HIGH_PPS)
 		efa_send_wr_set_processing_hint_high_pps(meta_desc);
@@ -658,21 +673,21 @@ efa_data_path_direct_post_write(
 
 	if (use_inline) {
 		assert(sge_count == 1);
-		memcpy(local_wqe.data.rdma_req.inline_data,
-		       inline_data_list[0].addr, inline_data_list[0].length);
-		remote_mem->length = inline_data_list[0].length;
-		EFA_SET(&meta_desc->ctrl1, EFA_IO_TX_META_DESC_INLINE_MSG, 1);
-		meta_desc->length = inline_data_list[0].length;
+		efa_data_path_direct_set_rdma_inline_data(&local_wqe,
+							  inline_data_list[0].addr,
+							  inline_data_list[0].length);
 	} else {
 		remote_mem->length = efa_sge_total_bytes(sge_list, sge_count);
 		efa_data_path_direct_set_sgl(local_wqe.data.rdma_req.local_mem, meta_desc, sge_list, sge_count);
 	}
 
+	if (sig && sig->feature_bits)
+		efa_data_path_direct_set_comp_actions(&local_wqe, sq, sig);
+
 	efa_data_path_direct_send_wr_post(qp, sq, &local_wqe);
 
 	/* Update queue state */
-	efa_sq_advance_post_idx(sq);
-	sq->num_wqe_pending++;
+	efa_data_path_direct_tx_wqe_posted(sq);
 
 	/* Ring doorbell if required */
 	if (!(flags & FI_MORE))

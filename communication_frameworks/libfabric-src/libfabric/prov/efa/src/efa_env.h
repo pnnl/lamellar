@@ -38,7 +38,7 @@ struct efa_env {
 	int rnr_backoff_initial_wait_time; /* unit is us */
 	size_t efa_cq_read_size;
 	size_t shm_cq_read_size;
-	size_t efa_max_gdrcopy_msg_size;
+	size_t efa_max_gdrcopy_from_hmem_size;
 	size_t efa_read_segment_size;
 	size_t efa_write_segment_size;
 	/**
@@ -58,6 +58,11 @@ struct efa_env {
 	 * is malformatted, the program should proceed with a default host id, e.g. 0.
 	 */
 	char *host_id_file;
+	/**
+	 * The absolute path to a file that contains the EC2 instance type,
+	 * e.g. "p5.48xlarge".
+	 */
+	char *instance_type_file;
 	int use_sm2;
 	enum efa_env_huge_page_setting huge_page_setting;
 	int use_unsolicited_write_recv;
@@ -67,7 +72,7 @@ struct efa_env {
 	 * the refill will be skipped.
 	 */
 	size_t internal_rx_refill_threshold;
-	/* Cap on the efa-rdm txe pool, see FI_EFA_RDM_TXE_POOL_SIZE. */
+	/* Cap on the efa-proto txe pool, see FI_EFA_RDM_TXE_POOL_SIZE. */
 	size_t rdm_txe_pool_size;
 	int use_data_path_direct;
 	/**
@@ -81,8 +86,21 @@ struct efa_env {
 	 * operations still reference an MR when it is closed.
 	 */
 	int track_mr;
+	int strict_mode;
 	int use_hw_cntr;
 	int use_sq_req_id_64_bit;
+	/**
+	 * Enable completion actions (FI_EFA_ENABLE_COMP_ACTION, default 0).
+	 * Left off while the rdma-core and firmware interfaces are still
+	 * changing; when 0 the provider reports no completion action support.
+	 */
+	int enable_comp_action;
+	/**
+	 * Name of the RDM send protocol to try first, as set by
+	 * FI_EFA_RDM_FORCE_SEND_PROTO, or NULL for normal selection.
+	 */
+	char *rdm_force_send_proto;
+	size_t max_queued_copy;
 };
 
 extern struct efa_env efa_env;
@@ -92,7 +110,7 @@ extern struct efa_env efa_env;
  *
  * @return true  - FI_EFA_USE_DEVICE_RDMA is defined in the environment
  * @return false - otherwise.
- * @related efa_rdm_get_use_device_rdma
+ * @related efa_proto_get_use_device_rdma
  */
 static inline bool efa_env_has_use_device_rdma() {
 	int ret, param_val;

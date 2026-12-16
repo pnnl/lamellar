@@ -29,8 +29,13 @@
  */
 
 #include <rdma/fi_xpu.h>
+#include <rdma/fi_trigger.h>
 
-#if defined(__CUDACC__) || (defined(__HIP_DEVICE_COMPILE__) && __HIP_DEVICE_COMPILE__)
+typedef void *fi_wr;
+struct fi_wr_attr;
+struct fi_rma_iov;
+
+#if defined(__CUDACC__) || defined(__HIPCC__)
   #define FI_XPU_FUNC __device__ static inline
 #elif defined(__SYCL_DEVICE_ONLY__)
   #define FI_XPU_FUNC static inline
@@ -55,7 +60,7 @@
 FI_XPU_FUNC int
 fi_xpu_write(struct fid_xpu_ep *ep, const void *buf, size_t len, void *desc,
 	     uint64_t data, void *dest_addr, uint64_t addr, uint64_t key,
-	     void *context, uint64_t flags, int scope)
+	     void *context, uint64_t flags, int scope, int sharing_mode)
 {
 	switch (ep->fid.prov_id) {
 	default:
@@ -66,7 +71,7 @@ fi_xpu_write(struct fid_xpu_ep *ep, const void *buf, size_t len, void *desc,
 FI_XPU_FUNC int
 fi_xpu_read(struct fid_xpu_ep *ep, void *buf, size_t len, void *desc,
 	    void *src_addr, uint64_t addr, uint64_t key,
-	    void *context, uint64_t flags, int scope)
+	    void *context, uint64_t flags, int scope, int sharing_mode)
 {
 	switch (ep->fid.prov_id) {
 	default:
@@ -78,7 +83,7 @@ fi_xpu_read(struct fid_xpu_ep *ep, void *buf, size_t len, void *desc,
 FI_XPU_FUNC int
 fi_xpu_send(struct fid_xpu_ep *ep, const void *buf, size_t len, void *desc,
 	    uint64_t data, void *dest_addr, void *context,
-	    uint64_t flags, int scope)
+	    uint64_t flags, int scope, int sharing_mode)
 {
 	switch (ep->fid.prov_id) {
 	default:
@@ -88,7 +93,8 @@ fi_xpu_send(struct fid_xpu_ep *ep, const void *buf, size_t len, void *desc,
 
 FI_XPU_FUNC int
 fi_xpu_recv(struct fid_xpu_ep *ep, void *buf, size_t len, void *desc,
-	    void *src_addr, void *context, uint64_t flags, int scope)
+	    void *src_addr, void *context, uint64_t flags,
+	    int scope, int sharing_mode)
 {
 	switch (ep->fid.prov_id) {
 	default:
@@ -100,7 +106,7 @@ fi_xpu_recv(struct fid_xpu_ep *ep, void *buf, size_t len, void *desc,
 FI_XPU_FUNC int
 fi_xpu_tsend(struct fid_xpu_ep *ep, const void *buf, size_t len, void *desc,
 	     uint64_t data, void *dest_addr, uint64_t tag, void *context,
-	     uint64_t flags, int scope)
+	     uint64_t flags, int scope, int sharing_mode)
 {
 	switch (ep->fid.prov_id) {
 	default:
@@ -111,7 +117,7 @@ fi_xpu_tsend(struct fid_xpu_ep *ep, const void *buf, size_t len, void *desc,
 FI_XPU_FUNC int
 fi_xpu_trecv(struct fid_xpu_ep *ep, void *buf, size_t len, void *desc,
 	     void *src_addr, uint64_t tag, uint64_t ignore, void *context,
-	     uint64_t flags, int scope)
+	     uint64_t flags, int scope, int sharing_mode)
 {
 	switch (ep->fid.prov_id) {
 	default:
@@ -124,7 +130,7 @@ FI_XPU_FUNC int
 fi_xpu_atomic(struct fid_xpu_ep *ep, const void *buf, size_t count, void *desc,
 	      void *dest_addr, uint64_t addr, uint64_t key,
 	      int datatype, int op, void *context,
-	      uint64_t flags, int scope)
+	      uint64_t flags, int scope, int sharing_mode)
 {
 	switch (ep->fid.prov_id) {
 	default:
@@ -137,7 +143,7 @@ fi_xpu_fetch_atomic(struct fid_xpu_ep *ep, const void *buf, size_t count,
 		    void *desc, void *result, void *result_desc,
 		    void *dest_addr, uint64_t addr, uint64_t key,
 		    int datatype, int op, void *context,
-		    uint64_t flags, int scope)
+		    uint64_t flags, int scope, int sharing_mode)
 {
 	switch (ep->fid.prov_id) {
 	default:
@@ -151,7 +157,151 @@ fi_xpu_compare_atomic(struct fid_xpu_ep *ep, const void *buf, size_t count,
 		      void *result, void *result_desc,
 		      void *dest_addr, uint64_t addr, uint64_t key,
 		      int datatype, int op, void *context,
-		      uint64_t flags, int scope)
+		      uint64_t flags, int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+
+/*
+ * Work Request (WR) operations.
+ */
+FI_XPU_FUNC int
+fi_xpu_wr_prepare(struct fid_xpu_ep *ep, const struct fi_wr_attr *attr,
+		  fi_wr wr, size_t *wr_len, int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_wr_queue_tx(struct fid_xpu_ep *ep, const fi_wr wr,
+		   void *context, int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_wr_queue_recv(struct fid_xpu_ep *ep, const fi_wr wr,
+		     void *context, int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_wr_queue_trecv(struct fid_xpu_ep *ep, const fi_wr wr,
+		      void *context, int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_tx_flush(struct fid_xpu_ep *ep, uint64_t flags,
+		int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_recv_flush(struct fid_xpu_ep *ep, uint64_t flags,
+		  int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_trecv_flush(struct fid_xpu_ep *ep, uint64_t flags,
+		   int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+/* xpu_addr references fi_xpu_ctx_attr::av_addr_size bytes. */
+FI_XPU_FUNC int
+fi_xpu_wr_modify_addr(struct fid_xpu_ep *ep, fi_wr wr,
+		      enum fi_op_type op_type, const void *xpu_addr,
+		      int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+/* desc references count * fi_xpu_ctx_attr::mr_desc_size bytes. */
+FI_XPU_FUNC int
+fi_xpu_wr_modify_iov(struct fid_xpu_ep *ep, fi_wr wr,
+		     enum fi_op_type op_type, const struct iovec *iov,
+		     const void *desc, size_t count,
+		     int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_wr_modify_rma_iov(struct fid_xpu_ep *ep, fi_wr wr,
+			 enum fi_op_type op_type,
+			 const struct fi_rma_iov *rma_iov, size_t count,
+			 int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_wr_modify_tag(struct fid_xpu_ep *ep, fi_wr wr,
+		     enum fi_op_type op_type, uint64_t tag, uint64_t ignore,
+		     int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_wr_modify_data(struct fid_xpu_ep *ep, fi_wr wr,
+		      enum fi_op_type op_type, uint64_t data,
+		      int scope, int sharing_mode)
+{
+	switch (ep->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_wr_modify_flags(struct fid_xpu_ep *ep, fi_wr wr,
+		       enum fi_op_type op_type, uint64_t flags,
+		       int scope, int sharing_mode)
 {
 	switch (ep->fid.prov_id) {
 	default:
@@ -161,7 +311,7 @@ fi_xpu_compare_atomic(struct fid_xpu_ep *ep, const void *buf, size_t count,
 
 
 FI_XPU_FUNC uint64_t
-fi_xpu_cntr_read(struct fid_xpu_cntr *cntr, int scope)
+fi_xpu_cntr_read(struct fid_xpu_cntr *cntr, int scope, int sharing_mode)
 {
 	switch (cntr->fid.prov_id) {
 	default:
@@ -170,7 +320,7 @@ fi_xpu_cntr_read(struct fid_xpu_cntr *cntr, int scope)
 }
 
 FI_XPU_FUNC uint64_t
-fi_xpu_cntr_readerr(struct fid_xpu_cntr *cntr, int scope)
+fi_xpu_cntr_readerr(struct fid_xpu_cntr *cntr, int scope, int sharing_mode)
 {
 	switch (cntr->fid.prov_id) {
 	default:
@@ -178,18 +328,9 @@ fi_xpu_cntr_readerr(struct fid_xpu_cntr *cntr, int scope)
 	}
 }
 
-FI_XPU_FUNC void
+FI_XPU_FUNC int
 fi_xpu_cntr_wait(struct fid_xpu_cntr *cntr, uint64_t threshold, int timeout,
-		 int scope)
-{
-	switch (cntr->fid.prov_id) {
-	default:
-		return;
-	}
-}
-
-FI_XPU_FUNC int
-fi_xpu_cntr_add(struct fid_xpu_cntr *cntr, uint64_t value, int scope)
+		 int scope, int sharing_mode)
 {
 	switch (cntr->fid.prov_id) {
 	default:
@@ -198,7 +339,8 @@ fi_xpu_cntr_add(struct fid_xpu_cntr *cntr, uint64_t value, int scope)
 }
 
 FI_XPU_FUNC int
-fi_xpu_cntr_set(struct fid_xpu_cntr *cntr, uint64_t value, int scope)
+fi_xpu_cntr_add(struct fid_xpu_cntr *cntr, uint64_t value,
+		int scope, int sharing_mode)
 {
 	switch (cntr->fid.prov_id) {
 	default:
@@ -207,7 +349,8 @@ fi_xpu_cntr_set(struct fid_xpu_cntr *cntr, uint64_t value, int scope)
 }
 
 FI_XPU_FUNC int
-fi_xpu_cntr_adderr(struct fid_xpu_cntr *cntr, uint64_t value, int scope)
+fi_xpu_cntr_set(struct fid_xpu_cntr *cntr, uint64_t value,
+		int scope, int sharing_mode)
 {
 	switch (cntr->fid.prov_id) {
 	default:
@@ -216,7 +359,18 @@ fi_xpu_cntr_adderr(struct fid_xpu_cntr *cntr, uint64_t value, int scope)
 }
 
 FI_XPU_FUNC int
-fi_xpu_cntr_seterr(struct fid_xpu_cntr *cntr, uint64_t value, int scope)
+fi_xpu_cntr_adderr(struct fid_xpu_cntr *cntr, uint64_t value,
+		   int scope, int sharing_mode)
+{
+	switch (cntr->fid.prov_id) {
+	default:
+		return -FI_ENOSYS;
+	}
+}
+
+FI_XPU_FUNC int
+fi_xpu_cntr_seterr(struct fid_xpu_cntr *cntr, uint64_t value,
+		   int scope, int sharing_mode)
 {
 	switch (cntr->fid.prov_id) {
 	default:
@@ -226,7 +380,8 @@ fi_xpu_cntr_seterr(struct fid_xpu_cntr *cntr, uint64_t value, int scope)
 
 
 FI_XPU_FUNC int64_t
-fi_xpu_cq_read(struct fid_xpu_cq *cq, void *buf, size_t count, int scope)
+fi_xpu_cq_read(struct fid_xpu_cq *cq, void *buf, size_t count,
+	       int scope, int sharing_mode)
 {
 	switch (cq->fid.prov_id) {
 	default:
@@ -236,7 +391,7 @@ fi_xpu_cq_read(struct fid_xpu_cq *cq, void *buf, size_t count, int scope)
 
 FI_XPU_FUNC int64_t
 fi_xpu_cq_readfrom(struct fid_xpu_cq *cq, void *buf, size_t count,
-		   void *src_addr, int scope)
+		   void *src_addr, int scope, int sharing_mode)
 {
 	switch (cq->fid.prov_id) {
 	default:
@@ -245,7 +400,8 @@ fi_xpu_cq_readfrom(struct fid_xpu_cq *cq, void *buf, size_t count,
 }
 
 FI_XPU_FUNC int64_t
-fi_xpu_cq_readerr(struct fid_xpu_cq *cq, void *buf, uint64_t flags, int scope)
+fi_xpu_cq_readerr(struct fid_xpu_cq *cq, void *buf, uint64_t flags,
+		  int scope, int sharing_mode)
 {
 	switch (cq->fid.prov_id) {
 	default:
@@ -255,7 +411,7 @@ fi_xpu_cq_readerr(struct fid_xpu_cq *cq, void *buf, uint64_t flags, int scope)
 
 FI_XPU_FUNC int64_t
 fi_xpu_cq_sread(struct fid_xpu_cq *cq, void *buf, size_t count,
-		uint64_t threshold, int scope)
+		uint64_t threshold, int scope, int sharing_mode)
 {
 	switch (cq->fid.prov_id) {
 	default:
@@ -265,7 +421,8 @@ fi_xpu_cq_sread(struct fid_xpu_cq *cq, void *buf, size_t count,
 
 FI_XPU_FUNC int64_t
 fi_xpu_cq_sreadfrom(struct fid_xpu_cq *cq, void *buf, size_t count,
-		    void *src_addr, uint64_t threshold, int scope)
+		    void *src_addr, uint64_t threshold,
+		    int scope, int sharing_mode)
 {
 	switch (cq->fid.prov_id) {
 	default:

@@ -59,14 +59,11 @@ enum opx_hmem_return_code {
 #endif
 
 struct fi_opx_hmem_info {
-	union {
-		struct {
-			uint64_t device;
-		} gpu;
-		struct {
-			struct fi_opx_mr *opx_mr;
-		} dmabuf;
-	};
+	/* The posted receive's registration.  Native receive copies derive the
+	 * device id on demand via opx_hmem_get_attr_device(); the shm-peer owner
+	 * path needs the MR pointer to translate the descriptor for the peer (see
+	 * opx_srx_set_hmem_desc). */
+	struct fi_opx_mr  *opx_mr;
 	uint64_t	   hmem_dev_reg_handle;
 	enum fi_hmem_iface iface;
 	uint8_t		   is_unified;
@@ -148,12 +145,16 @@ enum fi_hmem_iface opx_hmem_get_mr_iface(const struct fi_opx_mr *desc, uint64_t 
 {
 #ifdef OPX_HMEM
 	if (desc && !desc->hmem_unified) {
-		*device = opx_hmem_get_attr_device(desc->attr.iface, &desc->attr);
+		if (device) {
+			*device = opx_hmem_get_attr_device(desc->attr.iface, &desc->attr);
+		}
 		*handle = (uint64_t) desc->attr.hmem_data;
 		return desc->attr.iface;
 	}
 #endif
-	*device = 0ul;
+	if (device) {
+		*device = 0ul;
+	}
 	*handle = OPX_HMEM_NO_HANDLE;
 	return FI_HMEM_SYSTEM;
 }
@@ -206,6 +207,7 @@ int opx_copy_to_hmem(enum fi_hmem_iface iface, uint64_t device, uint64_t hmem_ha
 #endif
 
 	default:
+		assert(iface > FI_HMEM_SYSTEM && iface < OFI_HMEM_MAX);
 		OPX_TRACE_HMEM_BEGIN(OPX_TRACE_EVENT_HMEM_OFI_COPY_TO, len, 0);
 		ret = ofi_copy_to_hmem(iface, device, dest, src, len);
 		OPX_TRACE_HMEM_END_SUCCESS(OPX_TRACE_EVENT_HMEM_OFI_COPY_TO, len, 0);
@@ -264,6 +266,7 @@ int opx_copy_from_hmem(enum fi_hmem_iface iface, uint64_t device, uint64_t hmem_
 #endif
 
 	default:
+		assert(iface > FI_HMEM_SYSTEM && iface < OFI_HMEM_MAX);
 		OPX_TRACE_HMEM_BEGIN(OPX_TRACE_EVENT_HMEM_OFI_COPY_FROM, len, 0);
 		ret = ofi_copy_from_hmem(iface, device, dest, src, len);
 		OPX_TRACE_HMEM_END_SUCCESS(OPX_TRACE_EVENT_HMEM_OFI_COPY_FROM, len, 0);
@@ -362,6 +365,23 @@ static const unsigned OPX_HMEM_OFI_MEM_TYPE[] = {
 		}                                                                                         \
 	} while (0)
 
+/* Same as OPX_HMEM_ATOMIC_DISPATCH, but the device-memory bounce buffer is caller-supplied
+ * (bounce_buf, capacity) instead of a fixed OPX_HFI1_MAX_PKT_SIZE stack array, for callers whose
+ * len can exceed that size (e.g. the hfisvc atomic apply path, capped at OPX_HFISVC_ATOMIC_STAGING_MAX). */
+#define OPX_HMEM_ATOMIC_DISPATCH_SIZED(src, dst, len, dt, op, dst_iface, dst_device, bounce_buf, capacity)  \
+	do {                                                                                                \
+		if (dst_iface == FI_HMEM_SYSTEM) {                                                          \
+			fi_opx_rx_atomic_dispatch(src, dst, len, dt, op);                                   \
+		} else {                                                                                    \
+			assert((len) <= (capacity));                                                        \
+			opx_copy_from_hmem(dst_iface, dst_device, OPX_HMEM_NO_HANDLE, bounce_buf, dst, len, \
+					   OPX_HMEM_DEV_REG_THRESHOLD_NOT_SET);                             \
+			fi_opx_rx_atomic_dispatch(src, bounce_buf, len, dt, op);                            \
+			opx_copy_to_hmem(dst_iface, dst_device, OPX_HMEM_NO_HANDLE, dst, bounce_buf, len,   \
+					 OPX_HMEM_DEV_REG_THRESHOLD_NOT_SET);                               \
+		}                                                                                           \
+	} while (0)
+
 #else
 
 #define OPX_HMEM_COPY_FROM(dst, src, len, handle, threshold, src_iface, src_device) \
@@ -379,6 +399,14 @@ static const unsigned OPX_HMEM_OFI_MEM_TYPE[] = {
 #define OPX_HMEM_ATOMIC_DISPATCH(src, dst, len, dt, op, dst_iface, dst_device) \
 	do {                                                                   \
 		fi_opx_rx_atomic_dispatch(src, dst, len, dt, op);              \
+	} while (0)
+
+#define OPX_HMEM_ATOMIC_DISPATCH_SIZED(src, dst, len, dt, op, dst_iface, dst_device, bounce_buf, capacity) \
+	do {                                                                                               \
+		(void) dst_iface;                                                                          \
+		(void) bounce_buf;                                                                         \
+		(void) capacity;                                                                           \
+		fi_opx_rx_atomic_dispatch(src, dst, len, dt, op);                                          \
 	} while (0)
 
 #endif // OPX_HMEM

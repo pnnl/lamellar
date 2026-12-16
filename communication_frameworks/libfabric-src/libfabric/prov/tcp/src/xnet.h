@@ -290,6 +290,7 @@ struct xnet_event {
 	struct slist_entry list_entry;
 	struct xnet_rdm *rdm;
 	uint32_t event;
+	size_t len;
 	struct fi_eq_cm_entry cm_entry;
 };
 
@@ -379,7 +380,6 @@ struct xnet_progress {
 
 	struct xnet_uring	tx_uring;
 	struct xnet_uring	rx_uring;
-	ofi_io_uring_cqe_t	**cqes;
 
 	struct ofi_sockapi	sockapi;
 

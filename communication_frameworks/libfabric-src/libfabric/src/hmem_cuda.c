@@ -56,6 +56,14 @@
 CUresult CUDAAPI cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice dev);
 
 /*
+ * Explicitly declare cuDevicePrimaryCtxSetFlags_v2 so its dynamic symbol name
+ * is stable regardless of the cuDevicePrimaryCtxSetFlags macro definition in
+ * the CUDA headers.
+ */
+CUresult CUDAAPI cuDevicePrimaryCtxSetFlags_v2(CUdevice dev,
+					       unsigned int flags);
+
+/*
  * Convenience higher-order macros for enumerating CUDA driver/runtime and
  * NVML API function names
  */
@@ -65,6 +73,14 @@ CUresult CUDAAPI cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice de
   _(cuMemGetHandleForAddressRange)
 #else
 #define CUDA_DRIVER_DMABUF_FUNCS_DEF(_)
+#endif
+
+#if HAVE_CUDA_CTX_SYNC_MEMOPS
+#define CUDA_DRIVER_OPTIONAL_FUNCS_DEF(_) \
+	_(cuDevicePrimaryCtxGetState) \
+	_(cuDevicePrimaryCtxSetFlags_v2)
+#else
+#define CUDA_DRIVER_OPTIONAL_FUNCS_DEF(_)
 #endif
 
 #define CUDA_DRIVER_FUNCS_DEF(_)	\
@@ -77,10 +93,14 @@ CUresult CUDAAPI cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice de
 	_(cuMemGetAddressRange)		\
 	_(cuDeviceGetAttribute)		\
 	_(cuDeviceGet)			\
+	_(cuCtxGetCurrent)		\
 	_(cuCtxCreate_v2)		\
 	_(cuCtxDestroy)			\
 	_(cuMemAlloc)			\
 	_(cuMemFree)			\
+	_(cuMemHostRegister)		\
+	_(cuMemHostUnregister)		\
+	_(cuMemHostGetDevicePointer)	\
 	_(cuStreamCreate)		\
 	_(cuStreamDestroy)		\
 	_(cuStreamSynchronize)		\
@@ -173,10 +193,23 @@ static struct {
 	CUresult (*cuDeviceGetAttribute)(int* pi,
 					 CUdevice_attribute attrib, CUdevice dev);
 	CUresult (*cuDeviceGet)(CUdevice* device, int ordinal);
+	CUresult (*cuCtxGetCurrent)(CUcontext *pctx);
+#if HAVE_CUDA_CTX_SYNC_MEMOPS
+	CUresult (*cuDevicePrimaryCtxGetState)(CUdevice dev,
+					       unsigned int *flags,
+					       int *active);
+	CUresult (*cuDevicePrimaryCtxSetFlags_v2)(CUdevice dev,
+						  unsigned int flags);
+#endif
 	CUresult (*cuCtxCreate_v2)(CUcontext *pctx, unsigned int flags, CUdevice dev);
 	CUresult (*cuCtxDestroy)(CUcontext ctx);
 	CUresult (*cuMemAlloc)(CUdeviceptr *dptr, size_t bytesize);
 	CUresult (*cuMemFree)(CUdeviceptr dptr);
+	CUresult (*cuMemHostRegister)(void *p, size_t byte_size,
+				      unsigned int flags);
+	CUresult (*cuMemHostUnregister)(void *p);
+	CUresult (*cuMemHostGetDevicePointer)(CUdeviceptr *pdptr, void *p,
+					      unsigned int flags);
 	cudaError_t (*cudaHostRegister)(void *ptr, size_t size,
 					unsigned int flags);
 	cudaError_t (*cudaHostUnregister)(void *ptr);
@@ -209,6 +242,7 @@ static struct {
 #define CUDA_OPS_INIT(sym) .sym = sym,
 = {
 	CUDA_DRIVER_FUNCS_DEF(CUDA_OPS_INIT)
+	CUDA_DRIVER_OPTIONAL_FUNCS_DEF(CUDA_OPS_INIT)
 	CUDA_RUNTIME_FUNCS_DEF(CUDA_OPS_INIT)
 	NVML_FUNCS_DEF(CUDA_OPS_INIT)
 }
@@ -294,7 +328,8 @@ CUresult ofi_cuPointerGetAttributes(unsigned int num_attributes,
  * the data consistency for CUDA IPC.
  *
  * @param ptr the cuda ptr
- * @return int 0 on success, -FI_EINVAL on failure.
+ * @return int 0 on success, -FI_EOPNOTSUPP when the pointer attribute is
+ * unsupported, or -FI_EINVAL on other failures.
  */
 int cuda_set_sync_memops(void *ptr)
 {
@@ -308,6 +343,9 @@ int cuda_set_sync_memops(void *ptr)
 					(CUdeviceptr) ptr);
 	if (cu_result == CUDA_SUCCESS)
 		return FI_SUCCESS;
+
+	if (cu_result == CUDA_ERROR_NOT_SUPPORTED)
+		return -FI_EOPNOTSUPP;
 
 	ofi_cuGetErrorName(cu_result, &cu_error_name);
 	ofi_cuGetErrorString(cu_result, &cu_error_str);
@@ -380,6 +418,30 @@ CUresult ofi_cuCtxCreate_v2(CUcontext *pctx, unsigned int flags, CUdevice dev)
 {
 	return cuda_ops.cuCtxCreate_v2(pctx, flags, dev);
 }
+
+CUresult ofi_cuCtxGetCurrent(CUcontext *pctx)
+{
+	return cuda_ops.cuCtxGetCurrent(pctx);
+}
+
+#if HAVE_CUDA_CTX_SYNC_MEMOPS
+CUresult ofi_cuDevicePrimaryCtxGetState(CUdevice dev, unsigned int *flags,
+					int *active)
+{
+	if (!cuda_ops.cuDevicePrimaryCtxGetState)
+		return CUDA_ERROR_NOT_SUPPORTED;
+
+	return cuda_ops.cuDevicePrimaryCtxGetState(dev, flags, active);
+}
+
+CUresult ofi_cuDevicePrimaryCtxSetFlags(CUdevice dev, unsigned int flags)
+{
+	if (!cuda_ops.cuDevicePrimaryCtxSetFlags_v2)
+		return CUDA_ERROR_NOT_SUPPORTED;
+
+	return cuda_ops.cuDevicePrimaryCtxSetFlags_v2(dev, flags);
+}
+#endif
 
 CUresult ofi_cuCtxDestroy(CUcontext ctx)
 {
@@ -600,6 +662,15 @@ int cuda_get_base_addr(const void *ptr, size_t len, void **base, size_t *size)
 #define CUDA_RUNTIME_FUNCS_DLOPEN(sym) CUDA_FUNCS_DLOPEN(runtime, sym)
 #define NVML_LIB_FUNCS_DLOPEN(sym) CUDA_FUNCS_DLOPEN(nvml, sym)
 
+#define CUDA_DRIVER_OPTIONAL_FUNCS_DLOPEN(sym)			\
+	do {							\
+		cuda_ops.sym = dlsym(cuda_attr.driver_handle, #sym);	\
+		if (!cuda_ops.sym)				\
+			FI_INFO(&core_prov, FI_LOG_CORE,		\
+				"Optional CUDA symbol " #sym		\
+				" is unavailable\n");			\
+	} while (0);
+
 static int cuda_hmem_dl_init(void)
 {
 #if ENABLE_CUDA_DLOPEN
@@ -627,6 +698,7 @@ static int cuda_hmem_dl_init(void)
 	}
 
 	CUDA_DRIVER_FUNCS_DEF(CUDA_DRIVER_FUNCS_DLOPEN)
+	CUDA_DRIVER_OPTIONAL_FUNCS_DEF(CUDA_DRIVER_OPTIONAL_FUNCS_DLOPEN)
 	CUDA_RUNTIME_FUNCS_DEF(CUDA_RUNTIME_FUNCS_DLOPEN)
 	if (cuda_attr.nvml_handle) {
 		NVML_FUNCS_DEF(NVML_LIB_FUNCS_DLOPEN)
@@ -837,7 +909,6 @@ int cuda_get_dmabuf_fd(const void *addr, uint64_t size, int *fd,
 
 	size_t aligned_size;
 	size_t host_page_size = ofi_get_page_size();
-	unsigned long long flags;
 
 	if (!cuda_is_dmabuf_supported())
 		return -FI_EOPNOTSUPP;
@@ -854,26 +925,11 @@ int cuda_get_dmabuf_fd(const void *addr, uint64_t size, int *fd,
 	aligned_size = (uintptr_t) ofi_get_page_end((void *) ((uintptr_t) addr + size - 1),
 						    host_page_size) - (uintptr_t) aligned_ptr + 1;
 
-	flags = 0;
-#if HAVE_CUDA_DMABUF_MAPPING_TYPE_PCIE
-	flags = CU_MEM_RANGE_FLAG_DMA_BUF_MAPPING_TYPE_PCIE;
-# endif /* HAVE_CUDA_DMABUF_MAPPING_TYPE_PCIE */
 	cuda_ret = cuda_ops.cuMemGetHandleForAddressRange(
 						(void *)fd,
 						aligned_ptr, aligned_size,
 						CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
-						flags);
-
-	if ((cuda_ret == CUDA_ERROR_INVALID_VALUE || cuda_ret == CUDA_ERROR_NOT_SUPPORTED) && flags != 0) {
-		FI_INFO(&core_prov, FI_LOG_CORE,
-			"cuMemGetHandleForAddressRange failed with flags: %llu, "
-			"invalid argument. Retrying with no flags.\n", flags);
-		cuda_ret = cuda_ops.cuMemGetHandleForAddressRange(
-						(void *) fd,
-						aligned_ptr, aligned_size,
-						CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD,
 						0);
-	}
 
 	if (cuda_ret != CUDA_SUCCESS) {
 		CUDA_DRIVER_LOG_ERR(cuda_ret, "cuMemGetHandleForAddressRange");
@@ -990,7 +1046,7 @@ bool cuda_is_addr_valid(const void *addr, uint64_t *device, uint64_t *flags)
 	CUresult cuda_ret;
 	unsigned int mem_type;
 	unsigned int is_managed;
-	uint64_t device_ord;
+	int device_ord;
 
 	/* Each pointer in 'data' needs to have the same array index
 		as the corresponding attribute in 'cuda_attributes' */
@@ -1091,6 +1147,112 @@ bool cuda_is_ipc_enabled(void)
 int cuda_get_ipc_handle_size(size_t *size)
 {
 	*size = sizeof(cudaIpcMemHandle_t);
+	return FI_SUCCESS;
+}
+
+/*
+ * alignment is not passed on: cudaMalloc aligns to at least the device texture
+ * alignment, 256 bytes on every device CUDA supports, which covers every
+ * alignment libfabric asks a device allocation for.
+ */
+int cuda_dev_alloc(uint64_t device, uint64_t size, uint64_t alignment,
+		   uint64_t flags, void **addr, int *fd, uint64_t *offset)
+{
+	cudaError_t cuda_ret;
+	int ret;
+
+	if (flags & FI_XPU_ALLOC_DMABUF && (!fd || !offset)) {
+		FI_WARN(&core_prov, FI_LOG_CORE,
+			"A dmabuf allocation needs somewhere to return the "
+			"fd and offset\n");
+		return -FI_EINVAL;
+	}
+
+	if (fd)
+		*fd = -1;
+	if (offset)
+		*offset = 0;
+
+	cuda_ret = ofi_cudaMalloc(addr, size);
+	if (cuda_ret != cudaSuccess) {
+		FI_WARN(&core_prov, FI_LOG_CORE,
+			"cudaMalloc failed: %s:%s\n",
+			ofi_cudaGetErrorName(cuda_ret),
+			ofi_cudaGetErrorString(cuda_ret));
+		return -FI_ENOMEM;
+	}
+
+	if (flags & FI_XPU_ALLOC_DMABUF) {
+		ret = cuda_get_dmabuf_fd(*addr, size, fd, offset);
+		if (ret) {
+			FI_WARN(&core_prov, FI_LOG_CORE,
+				"Failed to export a dmabuf fd for a device "
+				"allocation: %d\n", ret);
+			ofi_cudaFree(*addr);
+			*addr = NULL;
+			return ret;
+		}
+	}
+
+	return FI_SUCCESS;
+}
+
+void cuda_dev_free(uint64_t device, void *addr)
+{
+	ofi_cudaFree(addr);
+}
+
+int cuda_dev_import(uint64_t device, void *host_addr, uint64_t size, int fd,
+		    uint64_t flags, void **dev_addr)
+{
+	CUresult cu_ret;
+	unsigned int reg_flags = 0;
+	CUdeviceptr dev_ptr = 0;
+
+	OFI_UNUSED(fd);
+
+	if (flags & FI_XPU_IMPORT_DMABUF)
+		FI_INFO(&core_prov, FI_LOG_CORE,
+			"cuda_dev_import: ignore FI_XPU_IMPORT_DMABUF\n");
+
+	if (flags & FI_XPU_IMPORT_IOMEMORY)
+		reg_flags |= CU_MEMHOSTREGISTER_IOMEMORY;
+
+	if (flags & FI_XPU_IMPORT_DEVICEMAP)
+		reg_flags |= CU_MEMHOSTREGISTER_DEVICEMAP;
+
+	cu_ret = cuda_ops.cuMemHostRegister(host_addr, size, reg_flags);
+	if (cu_ret != CUDA_SUCCESS &&
+	    cu_ret != CUDA_ERROR_HOST_MEMORY_ALREADY_REGISTERED) {
+		CUDA_DRIVER_LOG_ERR(cu_ret, "cuMemHostRegister");
+		FI_WARN(&core_prov, FI_LOG_CORE,
+			"cuMemHostRegister failed: addr=%p size=%zu "
+			"reg_flags=%#x\n", host_addr, (size_t) size,
+			reg_flags);
+		return -FI_EIO;
+	}
+
+	cu_ret = cuda_ops.cuMemHostGetDevicePointer(&dev_ptr, host_addr, 0);
+	if (cu_ret != CUDA_SUCCESS) {
+		CUDA_DRIVER_LOG_ERR(cu_ret, "cuMemHostGetDevicePointer");
+		cuda_ops.cuMemHostUnregister(host_addr);
+		return -FI_EIO;
+	}
+
+	*dev_addr = (void *) dev_ptr;
+	return FI_SUCCESS;
+}
+
+int cuda_dev_unimport(uint64_t device, void *host_addr)
+{
+	CUresult cu_ret;
+
+	cu_ret = cuda_ops.cuMemHostUnregister(host_addr);
+	if (cu_ret != CUDA_SUCCESS) {
+		CUDA_DRIVER_LOG_ERR(cu_ret, "cuMemHostUnregister");
+		return -FI_EIO;
+	}
+
 	return FI_SUCCESS;
 }
 
@@ -1400,6 +1562,27 @@ bool cuda_is_ipc_enabled(void)
 }
 
 int cuda_get_ipc_handle_size(size_t *size)
+{
+	return -FI_ENOSYS;
+}
+
+int cuda_dev_alloc(uint64_t device, uint64_t size, uint64_t alignment,
+		   uint64_t flags, void **addr, int *fd, uint64_t *offset)
+{
+	return -FI_ENOSYS;
+}
+
+void cuda_dev_free(uint64_t device, void *addr)
+{
+}
+
+int cuda_dev_import(uint64_t device, void *host_addr, uint64_t size, int fd,
+		    uint64_t flags, void **dev_addr)
+{
+	return -FI_ENOSYS;
+}
+
+int cuda_dev_unimport(uint64_t device, void *host_addr)
 {
 	return -FI_ENOSYS;
 }

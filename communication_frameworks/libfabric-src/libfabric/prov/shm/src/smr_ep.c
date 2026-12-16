@@ -30,6 +30,8 @@
  * SOFTWARE.
  */
 
+#include <stddef.h>
+
 #include "smr.h"
 #include "smr_dsa.h"
 #include "smr_signal.h"
@@ -203,7 +205,7 @@ int64_t smr_verify_peer(struct smr_ep *ep, fi_addr_t fi_addr)
 	int ret;
 
 	id = smr_addr_lookup(ep->util_ep.av, fi_addr);
-	assert(id < SMR_MAX_PEERS);
+	assert(id < smr_max_peers);
 	if (id < 0)
 		return -1;
 
@@ -335,7 +337,8 @@ static int smr_format_sar(struct smr_ep *ep, struct smr_cmd *cmd,
 	int i, ret;
 
 	if (ep->region->max_sar_buf_per_peer == 0 ||
-	    smr_peer_data(ep->region)[cmd->hdr.tx_id].sar_status)
+	    smr_peer_data(ep->region)[cmd->hdr.tx_id].sar_status ||
+	    !smr_freestack_avail(smr_sar_pool(ep->region)))
 		return -FI_EAGAIN;
 
 	cmd->data.buf_batch_size = MIN3(
@@ -796,10 +799,35 @@ static void smr_ep_map_all_peers(struct smr_ep *ep)
 	int64_t i;
 
 	ofi_genlock_lock(&ep->util_ep.av->lock);
-	for (i = 0; i < SMR_MAX_PEERS; i++)
+	for (i = 0; i < smr_max_peers; i++)
 		smr_map_to_endpoint(ep, i);
 
 	ofi_genlock_unlock(&ep->util_ep.av->lock);
+}
+
+static void smr_ep_init_owner_lock(struct smr_ep *ep)
+{
+	const struct fi_ops_srx_owner *ops =
+		ep->srx ? ep->srx->owner_ops : NULL;
+	void *lock_ctx;
+
+	ep->owner_lock_ctx = NULL;
+	ep->owner_lock = NULL;
+	ep->owner_unlock = NULL;
+
+	if (!ops ||
+	    ops->size < offsetof(struct fi_ops_srx_owner, unlock) +
+			sizeof(ops->unlock) ||
+	    !ops->get_lock_ctx || !ops->lock || !ops->unlock)
+		return;
+
+	lock_ctx = ops->get_lock_ctx(ep->srx);
+	if (!lock_ctx)
+		return;
+
+	ep->owner_lock_ctx = lock_ctx;
+	ep->owner_lock = ops->lock;
+	ep->owner_unlock = ops->unlock;
 }
 
 static int smr_ep_ctrl(struct fid *fid, int command, void *arg)
@@ -820,6 +848,9 @@ static int smr_ep_ctrl(struct fid *fid, int command, void *arg)
 			return -FI_ENOCQ;
 		if (!ep->util_ep.av)
 			return -FI_ENOAV;
+
+		if (ep->srx)
+			smr_ep_init_owner_lock(ep);
 
 		attr.rx_count = ep->rx_size;
 		attr.tx_count = ep->tx_size;
@@ -886,6 +917,7 @@ create_shm:
 			ep->util_ep.ep_fid.msg = &smr_no_recv_msg_ops;
 			ep->util_ep.ep_fid.tagged = &smr_no_recv_tag_ops;
 		}
+
 		smr_ep_map_all_peers(ep);
 
 		if (smr_env.use_dsa_sar)
@@ -1022,6 +1054,10 @@ int smr_endpoint(struct fid_domain *domain, struct fi_info *info,
 
 	ep->util_ep.ep_fid.msg = &smr_msg_ops;
 	ep->util_ep.ep_fid.tagged = &smr_tag_ops;
+
+	ep->owner_lock_ctx = NULL;
+	ep->owner_lock = NULL;
+	ep->owner_unlock = NULL;
 
 	ret = smr_create_pools(ep, info);
 	if (ret)

@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0-only
  *
  * Copyright (c) 2014 Intel Corporation. All rights reserved.
- * Copyright (c) 2019-2023 Hewlett Packard Enterprise Development LP
+ * Copyright (c) 2019-2023,2026 Hewlett Packard Enterprise Development LP
  */
 
 /* CXI TX Context Management */
@@ -431,6 +431,13 @@ void cxip_txc_disable(struct cxip_txc *txc)
 	}
 
 	cxip_ep_cmdq_put(txc->ep_obj, true);
+
+	/*
+	 * The KI error completion request lives in tx_evtq's request pool and is
+	 * freed with it; clear the pointer so it cannot be reused after the pool
+	 * is freed.
+	 */
+	txc->ep_obj->ki_selective_completion_req = NULL;
 	cxip_evtq_fini(&txc->tx_evtq);
 }
 
@@ -465,17 +472,28 @@ static bool cxip_txc_can_emit_op(struct cxip_txc *txc,
 {
 	if (cxip_evtq_saturated(&txc->tx_evtq)) {
 		TXC_WARN(txc, "TX HW EQ saturated\n");
-		return false;
+		goto defer;
 	}
 
 	/* If taking a successful completion, limit outstanding operations */
 	if (!event_success_disabled &&
 	    (cxip_txc_otx_reqs_get(txc) >= txc->attr.size)) {
 		TXC_WARN(txc, "TXC attr size saturated\n");
-		return false;
+		goto defer;
 	}
 
 	return true;
+
+defer:
+	/* Commands queued with FI_MORE have not been rung. The resources
+	 * this operation is waiting for are released only by their
+	 * completions, so ring the queue before deferring (the command-queue
+	 * full path already does the same to prevent an FI_MORE deadlock).
+	 */
+	if (txc->tx_cmdq)
+		cxi_cq_ring(txc->tx_cmdq->dev_cmdq);
+
+	return false;
 }
 
 int cxip_txc_emit_idc_put(struct cxip_txc *txc, uint16_t vni,
@@ -585,6 +603,64 @@ int cxip_txc_emit_dma(struct cxip_txc *txc, uint16_t vni,
 
 	if (!dma->event_success_disable)
 		cxip_txc_otx_reqs_inc(txc);
+
+	return FI_SUCCESS;
+}
+
+/*
+ * cxip_txc_emit_dma_flush_put() - Emit an unflushed DMA Put and its
+ * trailing zero-byte flushing Put (see cxip_cmdq_emit_dma_flush_put()).
+ *
+ * The caller provides unrestricted commands and the ordered traffic class
+ * type. The pair always generates success events and consumes one
+ * outstanding-request slot, which the request tracking both events frees.
+ */
+int cxip_txc_emit_dma_flush_put(struct cxip_txc *txc, uint16_t vni,
+				enum cxi_traffic_class tc,
+				enum cxi_traffic_class_type tc_type,
+				struct c_full_dma_cmd *dma,
+				struct c_full_dma_cmd *flush_put,
+				uint64_t flags)
+{
+	int ret;
+
+	if (!cxip_txc_can_emit_op(txc, false))
+		return -FI_EAGAIN;
+
+	if (txc->ep_obj->av_auth_key) {
+		ret = cxip_domain_emit_dma_flush_put(txc->domain, vni, tc, dma,
+						     flush_put, flags);
+		if (ret)
+			TXC_WARN(txc,
+				 "Failed to emit domain dma + flush put: %d\n",
+				 ret);
+		else
+			cxip_txc_otx_reqs_inc(txc);
+
+		return ret;
+	}
+
+	/* Ensure correct traffic class is used. */
+	ret = cxip_cmdq_cp_set(txc->tx_cmdq, vni, tc, tc_type);
+	if (ret) {
+		TXC_WARN(txc, "Failed to set traffic class: %d:%s\n", ret,
+			 fi_strerror(-ret));
+		return ret;
+	}
+
+	ret = cxip_cmdq_emit_dma_flush_put(txc->tx_cmdq, dma, flush_put,
+					   flags);
+	if (ret) {
+		TXC_WARN(txc, "Failed to emit dma + flush put: %d:%s\n", ret,
+			 fi_strerror(-ret));
+		return ret;
+	}
+
+	/* Kick the command queue. */
+	cxip_txq_ring(txc->tx_cmdq, !!(flags & FI_MORE),
+		      cxip_txc_otx_reqs_get(txc));
+
+	cxip_txc_otx_reqs_inc(txc);
 
 	return FI_SUCCESS;
 }

@@ -43,10 +43,7 @@ struct efa_hmem_info {
 	bool dmabuf_fallback_enabled;
 	enum efa_dmabuf_support dmabuf_supported_by_device;	/* do we support dmabuf with this device */
 
-	size_t max_medium_msg_size;
 	size_t runt_size;
-	size_t min_read_msg_size;
-	size_t min_read_write_size;
 };
 
 #define DMABUF_IS_SUPPORTED(info) \
@@ -61,8 +58,11 @@ struct efa_hmem_info {
 
 extern struct efa_hmem_info	g_efa_hmem_info[OFI_HMEM_MAX];
 
+bool efa_instance_type_gdr_unsupported(const char *instance_type);
+
 int efa_hmem_validate_p2p_opt(enum fi_hmem_iface iface, int p2p_opt, uint32_t api_version);
 int efa_hmem_info_initialize();
+int efa_hmem_set_sync_memops(void *ptr, uint64_t device);
 int efa_copy_from_hmem(void *desc, void *dest, const void *src, size_t size);
 int efa_copy_to_hmem(void *desc, void *dest, const void *src, size_t size);
 ssize_t efa_copy_from_hmem_iov(void **desc, char *buff, size_t buff_size, const struct iovec *hmem_iov, size_t iov_count);

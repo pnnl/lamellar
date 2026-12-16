@@ -91,6 +91,20 @@ static int smr_progress_return_entry(struct smr_ep *ep, struct smr_cmd *cmd,
 	int ret = FI_SUCCESS;
 
 	switch (cmd->hdr.proto) {
+	case smr_proto_inline:
+		if (cmd->hdr.op != ofi_op_atomic &&
+		    !(cmd->hdr.smr_flags & SMR_OP_ERROR)) {
+			hmem_copy_ret = ofi_copy_to_mr_iov(pend->mr, pend->iov,
+							   pend->iov_count, 0,
+							   cmd->data.msg,
+							   cmd->hdr.size);
+			if (hmem_copy_ret != cmd->hdr.size) {
+				cmd->hdr.smr_flags |= SMR_OP_ERROR;
+				ret = hmem_copy_ret < 0 ?
+				      (int) hmem_copy_ret : -FI_ETRUNC;
+			}
+		}
+		break;
 	case smr_proto_iov:
 		break;
 	case smr_proto_ipc:
@@ -102,13 +116,18 @@ static int smr_progress_return_entry(struct smr_ep *ep, struct smr_cmd *cmd,
 			return -FI_EIO;
 		}
 
-		if (cmd->hdr.op == ofi_op_read_req) {
+		if (cmd->hdr.op == ofi_op_read_req ||
+		    cmd->hdr.op == ofi_op_atomic_fetch ||
+		    cmd->hdr.op == ofi_op_atomic_compare) {
 			ret = pend->sar_copy_fn(ep, pend);
 			if (ret == -FI_EBUSY)
 				return -FI_EAGAIN;
 
-			if (ret && ret != -FI_EBUSY)
-				return ret;
+			if (ret) {
+				cmd->hdr.smr_flags |= SMR_OP_ERROR;
+				smr_free_sar_bufs(ep, cmd, pend);
+				return -FI_EIO;
+			}
 
 			if (pend->bytes_done == cmd->hdr.size) {
 				smr_free_sar_bufs(ep, cmd, pend);
@@ -135,27 +154,32 @@ static int smr_progress_return_entry(struct smr_ep *ep, struct smr_cmd *cmd,
 		return -FI_EAGAIN;
 	case smr_proto_inject:
 		assert(pend);
-		if (pend->bytes_done != cmd->hdr.size &&
-			cmd->hdr.op != ofi_op_atomic) {
+		if (cmd->hdr.op == ofi_op_read_req ||
+		    cmd->hdr.op == ofi_op_atomic ||
+		    cmd->hdr.op == ofi_op_atomic_fetch ||
+		    cmd->hdr.op == ofi_op_atomic_compare) {
 			tx_buf = smr_get_ptr(ep->region, cmd->hdr.proto_data);
-			src = cmd->hdr.op == ofi_op_atomic_compare ?
-				tx_buf->buf : tx_buf->data;
-			hmem_copy_ret  = ofi_copy_to_mr_iov(
-						pend->mr, pend->iov,
-						pend->iov_count,
-						0, src, cmd->hdr.size);
+			if (pend->bytes_done != cmd->hdr.size &&
+			    cmd->hdr.op != ofi_op_atomic) {
+				src = cmd->hdr.op == ofi_op_atomic_compare ?
+					tx_buf->buf : tx_buf->data;
+				hmem_copy_ret  = ofi_copy_to_mr_iov(
+							pend->mr, pend->iov,
+							pend->iov_count,
+							0, src, cmd->hdr.size);
 
-			if (hmem_copy_ret < 0) {
-				FI_WARN(&smr_prov, FI_LOG_EP_CTRL,
-					"RMA read/fetch failed "
-					"with code %d\n",
-					(int)(-hmem_copy_ret));
-				ret = hmem_copy_ret;
-			} else if (hmem_copy_ret != cmd->hdr.size) {
-				FI_WARN(&smr_prov, FI_LOG_EP_CTRL,
-					"Incomplete rma read/fetch "
-					"buffer copied\n");
-				ret = -FI_ETRUNC;
+				if (hmem_copy_ret < 0) {
+					FI_WARN(&smr_prov, FI_LOG_EP_CTRL,
+						"RMA read/fetch failed "
+						"with code %d\n",
+						(int)(-hmem_copy_ret));
+					ret = hmem_copy_ret;
+				} else if (hmem_copy_ret != cmd->hdr.size) {
+					FI_WARN(&smr_prov, FI_LOG_EP_CTRL,
+						"Incomplete rma read/fetch "
+						"buffer copied\n");
+					ret = -FI_ETRUNC;
+				}
 			}
 			smr_return_inject_buf(ep->region, tx_buf);
 		}
@@ -284,7 +308,8 @@ static ssize_t smr_progress_iov(struct smr_ep *ep, struct smr_cmd *cmd,
 
 	xpmem = &smr_peer_data(ep->region)[cmd->hdr.rx_id].xpmem;
 
-	ret = ofi_shm_p2p_copy(ep->p2p_type, iov, iov_count, cmd->data.iov,
+	ret = ofi_shm_p2p_copy(xpmem->avail ? FI_SHM_P2P_XPMEM : FI_SHM_P2P_CMA,
+			       iov, iov_count, cmd->data.iov,
 			       cmd->data.iov_count, cmd->hdr.size,
 			       peer_smr->pid, cmd->hdr.op == ofi_op_read_req,
 			       xpmem);
@@ -518,14 +543,14 @@ static int smr_ipc_async_copy(struct smr_ep *ep, struct smr_cmd *cmd,
 	return FI_SUCCESS;
 
 fail:
+	cmd->hdr.rx_ctx = 0;
 	ofi_buf_free(ipc_entry);
 	return ret;
 }
 
-static ssize_t smr_progress_ipc(struct smr_ep *ep, struct smr_cmd *cmd,
-				struct fi_peer_rx_entry *rx_entry,
-				struct ofi_mr **mr, struct iovec *iov,
-				size_t iov_count)
+static ssize_t smr_ipc_copy(struct smr_ep *ep, struct smr_cmd *cmd,
+			    struct fi_peer_rx_entry *rx_entry,
+			    struct iovec *iov, size_t iov_count, bool async)
 {
 	void *ptr;
 	int ret;
@@ -548,8 +573,7 @@ static ssize_t smr_progress_ipc(struct smr_ep *ep, struct smr_cmd *cmd,
 	ptr = (char *) (uintptr_t) mr_entry->info.mapped_addr +
 		(uintptr_t) cmd->data.ipc_info.offset;
 
-	if (ofi_hmem_async_copy_enabled(cmd->data.ipc_info.iface) &&
-	    !(cmd->hdr.smr_flags & SMR_BUFFER_RECV)) {
+	if (async) {
 		ret = smr_ipc_async_copy(ep, cmd, rx_entry, mr_entry, iov,
 					 iov_count, ptr);
 		if (ret)
@@ -581,6 +605,16 @@ out:
 	return ret;
 }
 
+static ssize_t smr_progress_ipc(struct smr_ep *ep, struct smr_cmd *cmd,
+				struct fi_peer_rx_entry *rx_entry,
+				struct ofi_mr **mr, struct iovec *iov,
+				size_t iov_count)
+{
+	return smr_ipc_copy(ep, cmd, rx_entry, iov, iov_count,
+			    ofi_hmem_async_copy_enabled(
+					cmd->data.ipc_info.iface));
+}
+
 typedef ssize_t (*smr_progress_func)(
 	struct smr_ep *ep, struct smr_cmd *cmd,
 	struct fi_peer_rx_entry *rx_entry, struct ofi_mr **mr,
@@ -604,8 +638,8 @@ static void smr_do_atomic(struct smr_cmd *cmd, void *src, struct ofi_mr *dst_mr,
 	int ret;
 
 	if (dst_mr && dst_mr->iface != FI_HMEM_SYSTEM) {
-		ret = ofi_copy_to_hmem(dst_mr->iface, dst_mr->device, tmp_dst,
-				       dst, cnt * ofi_datatype_size(datatype));
+		ret = ofi_copy_from_hmem(dst_mr->iface, dst_mr->device, tmp_dst,
+					 dst, cnt * ofi_datatype_size(datatype));
 		if (ret)
 			FI_WARN(&smr_prov, FI_LOG_EP_DATA,
 				"Error copying from device to host buffer\n");
@@ -618,12 +652,17 @@ static void smr_do_atomic(struct smr_cmd *cmd, void *src, struct ofi_mr *dst_mr,
 		ofi_atomic_swap_handler(op, datatype, cpy_dst, src, cmp,
 					tmp_result, cnt);
 		memcpy(src, tmp_result, cnt * ofi_datatype_size(datatype));
-	} else if (cmd->hdr.op == ofi_op_atomic_fetch ||
+	} else if (cmd->hdr.op == ofi_op_atomic_fetch &&
 		   ofi_atomic_isreadwrite_op(op)) {
-		ofi_atomic_readwrite_handler(op, datatype, cpy_dst, src,
-					     tmp_result, cnt);
-		memcpy(src, op == FI_ATOMIC_READ ? cpy_dst : tmp_result,
-		       cnt * ofi_datatype_size(datatype));
+		if (op == FI_ATOMIC_READ) {
+			ofi_atomic_readwrite_handler(op, datatype, cpy_dst,
+						     NULL, src, cnt);
+		} else {
+			ofi_atomic_readwrite_handler(op, datatype, cpy_dst, src,
+						     tmp_result, cnt);
+			memcpy(src, tmp_result,
+			       cnt * ofi_datatype_size(datatype));
+		}
 	} else if (ofi_atomic_iswrite_op(op)) {
 		ofi_atomic_write_handler(op, datatype, cpy_dst, src, cnt);
 	} else {
@@ -631,7 +670,7 @@ static void smr_do_atomic(struct smr_cmd *cmd, void *src, struct ofi_mr *dst_mr,
 			"invalid atomic operation\n");
 	}
 
-	if (cpy_dst != dst) {
+	if (cpy_dst != dst && op != FI_ATOMIC_READ) {
 		ret = ofi_copy_to_hmem(dst_mr->iface, dst_mr->device, dst,
 				cpy_dst, cnt * ofi_datatype_size(datatype));
 		if (ret)
@@ -646,13 +685,13 @@ static int smr_progress_inline_atomic(struct smr_cmd *cmd, struct ofi_mr **mr,
 {
 	int i;
 	uint8_t *src = cmd->data.msg;
-
-	assert(cmd->hdr.op == ofi_op_atomic);
+	uint8_t *comp = (cmd->hdr.op == ofi_op_atomic_compare) ?
+			src + cmd->hdr.size : NULL;
 
 	for (i = *len = 0; i < ioc_count && *len < cmd->hdr.size; i++) {
-		smr_do_atomic(cmd, &src[*len], mr[i], ioc[i].addr, NULL,
-			      cmd->hdr.datatype, cmd->hdr.atomic_op,
-			      ioc[i].count);
+		smr_do_atomic(cmd, &src[*len], mr[i], ioc[i].addr,
+			      comp ? &comp[*len] : NULL, cmd->hdr.datatype,
+			      cmd->hdr.atomic_op, ioc[i].count);
 		*len += ioc[i].count * ofi_datatype_size(cmd->hdr.datatype);
 	}
 
@@ -672,8 +711,7 @@ static int smr_progress_inject_atomic(struct smr_cmd *cmd, struct ofi_mr **mr,
 	uint8_t *src, *comp;
 	int i;
 
-	if (cmd->hdr.op == ofi_op_atomic_compare ||
-	    cmd->hdr.op == ofi_op_atomic_fetch)
+	if (cmd->hdr.smr_flags & SMR_RETURN_CMD)
 		tx_buf = smr_get_ptr(smr_peer_region(ep, cmd->hdr.rx_id),
 				     cmd->hdr.proto_data);
 	else
@@ -697,8 +735,7 @@ static int smr_progress_inject_atomic(struct smr_cmd *cmd, struct ofi_mr **mr,
 		*len += ioc[i].count * ofi_datatype_size(cmd->hdr.datatype);
 	}
 
-	if (cmd->hdr.op != ofi_op_atomic_compare &&
-	    cmd->hdr.op != ofi_op_atomic_fetch)
+	if (!(cmd->hdr.smr_flags & SMR_RETURN_CMD))
 		smr_return_inject_buf(ep->region, tx_buf);
 
 	if (*len != cmd->hdr.size) {
@@ -707,6 +744,90 @@ static int smr_progress_inject_atomic(struct smr_cmd *cmd, struct ofi_mr **mr,
 	}
 
 	return FI_SUCCESS;
+}
+
+static ssize_t smr_copy_atomic_rx_sar(struct smr_ep *ep,
+				      struct smr_pend_entry *pend)
+{
+	struct smr_cmd *cmd = pend->cmd;
+	struct smr_region *peer_smr = smr_peer_region(ep, cmd->hdr.rx_id);
+	struct smr_sar_buf *sar_buf;
+	size_t dt_size = ofi_datatype_size(cmd->hdr.datatype);
+	size_t chunk_cap = (cmd->hdr.op == ofi_op_atomic_compare) ?
+			   SMR_SAR_SIZE / 2 : SMR_SAR_SIZE;
+	size_t chunk_len = MIN(cmd->hdr.size - pend->bytes_done, chunk_cap);
+	size_t copied = 0, skip = pend->bytes_done, len, step;
+	uint8_t *src, *comp;
+	size_t i;
+
+	if (OFI_UNLIKELY(!dt_size))
+		return -FI_EINVAL;
+
+	sar_buf = smr_freestack_get_entry_from_index(smr_sar_pool(peer_smr),
+						     cmd->data.sar[0]);
+	src = (uint8_t *) sar_buf->buf;
+	comp = (cmd->hdr.op == ofi_op_atomic_compare) ?
+	       src + SMR_SAR_SIZE / 2 : NULL;
+
+	for (i = 0; i < pend->iov_count && copied < chunk_len; i++) {
+		if (skip >= pend->iov[i].iov_len) {
+			skip -= pend->iov[i].iov_len;
+			continue;
+		}
+		len = MIN(pend->iov[i].iov_len - skip, chunk_len - copied);
+		while (len) {
+			step = MIN(len, SMR_INJECT_SIZE);
+			smr_do_atomic(cmd, src + copied, pend->mr[i],
+				      (char *) pend->iov[i].iov_base + skip,
+				      comp ? comp + copied : NULL,
+				      cmd->hdr.datatype, cmd->hdr.atomic_op,
+				      step / dt_size);
+			copied += step;
+			skip += step;
+			len -= step;
+		}
+		skip = 0;
+	}
+
+	pend->bytes_done += copied;
+	if (copied != chunk_len)
+		return -FI_ETRUNC;
+
+	return FI_SUCCESS;
+}
+
+static int smr_progress_sar_atomic(struct smr_ep *ep, struct smr_cmd *cmd,
+				   struct ofi_mr **mr, struct fi_ioc *ioc,
+				   size_t ioc_count, size_t *total_len)
+{
+	struct smr_pend_entry *pend;
+	struct iovec sar_iov[SMR_IOV_LIMIT];
+	size_t dt_size = ofi_datatype_size(cmd->hdr.datatype);
+	ssize_t ret;
+
+	if (!dt_size)
+		return -FI_EINVAL;
+
+	ofi_ioc_to_iov(ioc, sar_iov, ioc_count, dt_size);
+	(void) ofi_truncate_iov(sar_iov, &ioc_count, cmd->hdr.size);
+
+	pend = ofi_buf_alloc(ep->pend_pool);
+	if (!pend)
+		return -FI_ENOMEM;
+
+	cmd->hdr.rx_ctx = (uintptr_t) pend;
+	smr_init_rx_pend(pend, cmd, NULL, mr, sar_iov, ioc_count);
+	pend->sar_copy_fn = &smr_copy_atomic_rx_sar;
+
+	ret = smr_try_copy_rx_sar(ep, pend);
+	if (pend->bytes_done == cmd->hdr.size) {
+		*total_len = pend->bytes_done;
+		cmd->hdr.rx_ctx = 0;
+		ofi_buf_free(pend);
+		ret = FI_SUCCESS;
+	}
+
+	return (int) ret;
 }
 
 static int smr_start_common(struct smr_ep *ep, struct smr_cmd *cmd,
@@ -876,9 +997,8 @@ static void smr_progress_connreq(struct smr_ep *ep, struct smr_cmd *cmd)
 	smr_peer_data(ep->region)[idx].local_region = (uintptr_t) peer_smr;
 
 	assert(ep->map->num_peers > 0);
-	ep->region->max_sar_buf_per_peer = MIN(
-		SMR_BUF_BATCH_MAX,
-		SMR_MAX_PEERS / ep->map->num_peers);
+	ep->region->max_sar_buf_per_peer =
+		smr_sar_bufs_per_peer(ep->map->num_peers);
 
 	//set last to indicate to peer that setup is complete
 	smr_peer_data(peer_smr)[cmd->hdr.tx_id].id = idx;
@@ -1059,7 +1179,10 @@ static int smr_unexp_ipc(struct smr_ep *ep, struct smr_cmd_ctx *cmd_ctx,
 		cmd_ctx->cmd->hdr.size = MIN(total_size - bytes, SMR_SAR_SIZE);
 		cmd_ctx->cmd->data.ipc_info.offset = cmd->data.ipc_info.offset + bytes;
 
-		ret = smr_progress_ipc(ep, cmd_ctx->cmd, NULL, NULL, &iov, 1);
+		/* Stage synchronously so the cmd can be returned to the sender
+		 * before the receive is posted.
+		 */
+		ret = smr_ipc_copy(ep, cmd_ctx->cmd, NULL, &iov, 1, false);
 		if (ret) {
 			ofi_buf_free(buf);
 			goto out;
@@ -1271,6 +1394,9 @@ static int smr_progress_cmd_atomic(struct smr_ep *ep, struct smr_cmd *cmd)
 	size_t ioc_count, dt_size, total_len = 0;
 	int err = 0, ret = 0;
 
+	if (cmd->hdr.rx_ctx)
+		return smr_progress_pending(ep, cmd);
+
 	domain = container_of(ep->util_ep.domain, struct smr_domain,
 			      util_domain);
 
@@ -1305,11 +1431,18 @@ static int smr_progress_cmd_atomic(struct smr_ep *ep, struct smr_cmd *cmd)
 		err = smr_progress_inject_atomic(cmd, mr, ioc, ioc_count,
 						 &total_len, ep);
 		break;
+	case smr_proto_sar:
+		err = smr_progress_sar_atomic(ep, cmd, mr, ioc, ioc_count,
+					      &total_len);
+		break;
 	default:
 		FI_WARN(&smr_prov, FI_LOG_EP_CTRL,
 			"unidentified operation type\n");
 		err = -FI_EINVAL;
 	}
+
+	if (cmd->hdr.rx_ctx)
+		goto out;
 
 	if (err) {
 		cmd->hdr.smr_flags |= SMR_OP_ERROR;
@@ -1506,18 +1639,28 @@ void smr_ep_progress(struct util_ep *util_ep)
 	if (!ep->region)
 		return;
 
-	/* ep->util_ep.lock is used to serialize the message/tag matching.
-	 * We keep the lock until the matching is complete. This will
-	 * ensure that commands are matched in the order they are
-	 * received, if there are multiple progress threads.
+	/* Serialize message/tag matching and shm's tx-completion path.
+	 * Locks are held until matching is complete so that commands are
+	 * matched in the order they were received, even if there are
+	 * multiple progress threads.
 	 *
-	 * This lock should be low cost because it's only used by this
-	 * single process. It is also optimized to be a noop if
-	 * multi-threading is disabled.
+	 * Standalone shm owns its SRX, and that SRX's lock is util_ep.lock,
+	 * so util_ep.lock alone covers both matching and tx completions.
+	 * No owner lock is cached in this case, to avoid double-locking.
 	 *
-	 * Other processes are free to post on the queue without the need
-	 * for locking the queue.
+	 * When shm is a peer, owner_lock is the owner's SRX lock, resolved
+	 * once at FI_ENABLE via owner_ops->get_lock_ctx(). It must be taken
+	 * before util_ep.lock because owner ops called during matching may
+	 * assert it is held. Owners that don't provide lock callbacks must
+	 * serialize peer progress themselves (see fi_peer.3).
+	 *
+	 * These locks are local to this process, and util_ep.lock is a no-op
+	 * when multi-threading is disabled. Other processes post to the
+	 * command queue without taking either lock.
 	 */
+	if (ep->owner_lock)
+		ep->owner_lock(ep->owner_lock_ctx);
+
 	ofi_genlock_lock(&ep->util_ep.lock);
 
 	if (smr_env.use_dsa_sar)
@@ -1535,4 +1678,7 @@ void smr_ep_progress(struct util_ep *util_ep)
 	ep->smr_progress_async(ep);
 
 	ofi_genlock_unlock(&ep->util_ep.lock);
+
+	if (ep->owner_unlock)
+		ep->owner_unlock(ep->owner_lock_ctx);
 }

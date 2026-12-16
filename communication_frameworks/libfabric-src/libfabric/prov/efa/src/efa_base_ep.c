@@ -2,15 +2,142 @@
 /* SPDX-FileCopyrightText: Copyright Amazon.com, Inc. or its affiliates. All rights reserved. */
 
 #include <sys/time.h>
-#ifndef _WIN32
-#include <sys/random.h>
-#endif
 #include "efa.h"
 #include "efa_av.h"
 #include "efa_cq.h"
 #include "efa_cntr.h"
-#include "rdm/efa_rdm_protocol.h"
+#include "proto/efa_proto_protocol.h"
 #include "efa_data_path_direct.h"
+
+int efa_query_max_inline_data(struct ibv_context *ctx, uint32_t flags)
+{
+#if HAVE_EFADV_COMP_ACTION
+	struct efadv_inline_data_attr attr = {0};
+
+	attr.flags = flags;
+
+	return efadv_get_max_inline_data(ctx, &attr, sizeof(attr));
+#else
+	return -FI_ENOSYS;
+#endif
+}
+
+size_t efa_base_ep_clamp_inline_size(struct efa_base_ep *ep, size_t size)
+{
+	uint32_t flags = 0;
+	int ret;
+
+#if HAVE_EFADV_COMP_ACTION
+	if (ep->comp_action_enabled)
+		flags |= EFADV_INLINE_DATA_ATTR_COMP_ACTION_WITH_DATA;
+#endif
+
+	ret = efa_query_max_inline_data(ep->domain->device->ibv_ctx, flags);
+	if (ret < 0)
+		return size;
+
+	return MIN((size_t) ret, size);
+}
+
+#if HAVE_INLINE_BUF_SIZE_EX
+int efa_query_max_sq_depth(struct ibv_context *ctx, uint32_t sq_depth_flags,
+			   uint32_t max_inline_data)
+{
+	struct efadv_sq_depth_attr attr = {0};
+
+	/*
+	 * Minimal SGE values (1) are always valid; the depth limit reflects the
+	 * wide WQE size (driven by sq_depth_flags), not the SGE count.
+	 */
+	attr.flags = sq_depth_flags;
+	attr.max_send_sge = 1;
+	attr.max_rdma_sge = 1;
+	attr.max_inline_data = max_inline_data;
+
+	return efadv_get_max_sq_depth(ctx, &attr, sizeof(attr));
+}
+#endif /* HAVE_INLINE_BUF_SIZE_EX */
+
+/**
+ * @brief The inline data size the endpoint's QP is created with
+ *
+ * Only efa-direct carries inject data in the send queue entry, so only there does
+ * the endpoint's inject size become the QP's inline data size. The efa fabric
+ * injects through its own protocol and leaves the QP at the device's regular
+ * inline buffer size, as does the DGRAM endpoint.
+ *
+ * The QP always gets at least the device's inline buffer size, so small
+ * transfers go inline even without FI_CONTEXT2, where the inject size is 0
+ * because the provider cannot honor FI_INJECT. A larger inject size in the
+ * info, including one the application raised before opening the endpoint,
+ * gets a QP with that much inline room.
+ */
+static size_t efa_base_ep_get_max_inline_data(struct efa_base_ep *ep)
+{
+	size_t inline_buf_size = ep->domain->device->efa_attr.inline_buf_size;
+
+	if (!EFA_INFO_TYPE_IS_DIRECT(ep->info))
+		return inline_buf_size;
+
+	return efa_base_ep_clamp_inline_size(
+		ep, MAX(ep->info->tx_attr->inject_size, inline_buf_size));
+}
+
+/**
+ * @brief The maximum send queue depth the device allows this endpoint
+ *
+ * That is the device-advertised max send queue limit, lowered when the endpoint's
+ * send queue entries are wide. A wide entry consumes more send queue memory, so
+ * fewer of them fit. An entry is wide when it carries more inline data than the
+ * device's regular inline buffer size, which only efa-direct does, or when
+ * completion-action is enabled, whose per-WR action feature blocks require the
+ * wide WQE format whatever the inline size.
+ *
+ * Whether an entry is wide follows from its inline data size and whether actions are
+ * enabled. Whether the device supports RDMA write does not enter into it: that only
+ * decides whether inline RMA write is available, not how much send queue memory an
+ * entry occupies.
+ *
+ * The device-advertised limit is also the answer whenever the wide depth cannot be
+ * established: on a build without the required efadv support, or when the device
+ * cannot be queried.
+ */
+size_t efa_base_ep_get_max_sq_depth(struct efa_base_ep *ep)
+{
+	size_t device_tx_limit = ep->domain->device->rdm_info->tx_attr->size;
+#if HAVE_INLINE_BUF_SIZE_EX
+	size_t max_inline_data;
+	uint32_t sq_depth_flags = 0;
+	int max_sq_depth;
+
+	if (!EFA_INFO_TYPE_IS_DIRECT(ep->info))
+		return device_tx_limit;
+
+	max_inline_data = efa_base_ep_get_max_inline_data(ep);
+	if (max_inline_data > ep->domain->device->efa_attr.inline_buf_size)
+		sq_depth_flags |= EFADV_SQ_DEPTH_ATTR_INLINE_WRITE;
+
+#if HAVE_EFADV_COMP_ACTION
+	if (ep->comp_action_enabled)
+		sq_depth_flags |= EFADV_SQ_DEPTH_ATTR_COMP_ACTION_WITH_DATA;
+#endif
+
+	max_sq_depth = efa_query_max_sq_depth(ep->domain->device->ibv_ctx,
+					      sq_depth_flags, max_inline_data);
+	if (max_sq_depth < 0) {
+		EFA_WARN(FI_LOG_EP_CTRL,
+			 "efadv_get_max_sq_depth failed (%d); reporting the "
+			 "device-advertised max send queue limit for the inline "
+			 "data size %zu\n", max_sq_depth, max_inline_data);
+		return device_tx_limit;
+	}
+
+	/* A wide entry can only lower the depth; MIN is used for safety. */
+	return MIN((size_t) max_sq_depth, device_tx_limit);
+#else
+	return device_tx_limit;
+#endif
+}
 
 int efa_base_ep_bind_av(struct efa_base_ep *base_ep, struct efa_av *av)
 {
@@ -29,32 +156,6 @@ int efa_base_ep_bind_av(struct efa_base_ep *base_ep, struct efa_av *av)
 	return 0;
 }
 
-static inline void efa_base_ep_lock_cq(struct efa_base_ep *base_ep)
-{
-	struct efa_cq *tx_cq, *rx_cq;
-
-	tx_cq = efa_base_ep_get_tx_cq(base_ep);
-	rx_cq = efa_base_ep_get_rx_cq(base_ep);
-
-	if (rx_cq)
-		ofi_genlock_lock(&rx_cq->util_cq.ep_list_lock);
-	if (tx_cq && tx_cq != rx_cq)
-		ofi_genlock_lock(&tx_cq->util_cq.ep_list_lock);
-}
-
-static inline void efa_base_ep_unlock_cq(struct efa_base_ep *base_ep)
-{
-	struct efa_cq *tx_cq, *rx_cq;
-
-	tx_cq = efa_base_ep_get_tx_cq(base_ep);
-	rx_cq = efa_base_ep_get_rx_cq(base_ep);
-
-	if (tx_cq && tx_cq != rx_cq)
-		ofi_genlock_unlock(&tx_cq->util_cq.ep_list_lock);
-	if (rx_cq)
-		ofi_genlock_unlock(&rx_cq->util_cq.ep_list_lock);
-}
-
 int efa_base_ep_destruct_qp(struct efa_base_ep *base_ep)
 {
 	/*
@@ -66,14 +167,15 @@ int efa_base_ep_destruct_qp(struct efa_base_ep *base_ep)
 	 * Lock ordering: device lock -> CQ locks -> QP operations
 	 */
 	EFA_GENLOCK_LOCK(&base_ep->domain->device->qp_table_lock, efa_qp_table_lock_sym);
-	efa_base_ep_lock_cq(base_ep);
+	efa_cq_lock_ep_list(base_ep);
 	efa_base_ep_destruct_qp_unsafe(base_ep);
-	efa_base_ep_unlock_cq(base_ep);
+	efa_cq_unlock_ep_list(base_ep);
 	EFA_GENLOCK_UNLOCK(&base_ep->domain->device->qp_table_lock, efa_qp_table_lock_sym);
 	return 0;
 }
 
 int efa_base_ep_destruct_qp_unsafe(struct efa_base_ep *base_ep)
+	OFI_TSA_REQUIRES(efa_qp_table_lock_sym, efa_cq_ep_list_lock_sym)
 {
 	struct efa_domain *domain;
 	struct efa_qp *qp = base_ep->qp;
@@ -85,22 +187,27 @@ int efa_base_ep_destruct_qp_unsafe(struct efa_base_ep *base_ep)
 	tx_cq = efa_base_ep_get_tx_cq(base_ep);
 	rx_cq = efa_base_ep_get_rx_cq(base_ep);
 
-	assert(!tx_cq || ofi_genlock_held(&tx_cq->util_cq.ep_list_lock));
-	assert(!rx_cq || ofi_genlock_held(&rx_cq->util_cq.ep_list_lock));
-	assert(ofi_genlock_held(&base_ep->domain->device->qp_table_lock));
+	assert(!tx_cq || EFA_GENLOCK_HELD(&tx_cq->util_cq.ep_list_lock,
+					  efa_cq_ep_list_lock_sym));
+	assert(!rx_cq || EFA_GENLOCK_HELD(&rx_cq->util_cq.ep_list_lock,
+					  efa_cq_ep_list_lock_sym));
+	assert(EFA_GENLOCK_HELD(&base_ep->domain->device->qp_table_lock,
+				efa_qp_table_lock_sym));
 
-	if (qp) {
-		domain = qp->base_ep->domain;
-		qp_num = qp->qp_num;
-		efa_cq_invalidate_cur_wq(tx_cq, qp);
-		if (rx_cq != tx_cq)
-			efa_cq_invalidate_cur_wq(rx_cq, qp);
-		efa_qp_destruct(qp);
-		qp_table_slot = &domain->device->qp_table[qp_num & domain->device->qp_table_sz_m1];
-		assert(!*qp_table_slot || *qp_table_slot == qp);
-		*qp_table_slot = NULL;
-		base_ep->qp = NULL;
-	}
+	if (!qp)
+		return 0;
+
+	domain = qp->base_ep->domain;
+	qp_num = qp->qp_num;
+	efa_cq_invalidate_cur_wq(tx_cq, qp);
+	if (rx_cq != tx_cq)
+		efa_cq_invalidate_cur_wq(rx_cq, qp);
+	efa_qp_destruct(qp);
+	qp_table_slot = &domain->device->qp_table[qp_num & domain->device->qp_table_sz_m1];
+	assert(!*qp_table_slot || *qp_table_slot == qp);
+	*qp_table_slot = NULL;
+	base_ep->qp = NULL;
+	base_ep->efa_qp_enabled = false;
 
 	/* Drain the CQ after destroying the QP
 	 *
@@ -142,17 +249,15 @@ int efa_base_ep_destruct(struct efa_base_ep *base_ep)
 {
 	int err;
 
-	if (efa_env.track_mr && base_ep->efa_qp_enabled) {
+	if (efa_env.track_mr) {
 		ofi_genlock_lock(&base_ep->domain->util_domain.lock);
-		dlist_remove(&base_ep->base_ep_entry);
+		dlist_remove_init(&base_ep->base_ep_entry);
 		ofi_genlock_unlock(&base_ep->domain->util_domain.lock);
 	}
 
 	/* We need to free the util_ep first to avoid race conditions
 	 * with other threads progressing the cq. */
 	efa_base_ep_close_util_ep(base_ep);
-
-	fi_freeinfo(base_ep->info);
 
 	err = efa_base_ep_destruct_qp(base_ep);
 
@@ -161,41 +266,6 @@ int efa_base_ep_destruct(struct efa_base_ep *base_ep)
 
 	return err;
 }
-
-#ifdef _WIN32
-static int efa_read_random(struct efa_device *device, uint32_t *val)
-{
-   return rand_s(val);
-}
-#else
-static int efa_read_random(struct efa_device *device, uint32_t *val)
-{
-	/*
-	 * GRND_INSECURE  is the best option
-	 * for non-blocking random number generation.
-	 * See:
-	 * https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=75551dbf112c992bc6c99a972990b3f272247e23
-	 * https://lwn.net/Articles/884875/
-	 *
-	 * However, GRND_INSECURE is only available on kernels 5.10+
-	 * So we first try getrandom with GRND_NONBLOCK and we read directly
-	 * from /dev/urandom if getrandom fails with EAGAIN or ENOSYS
-	 */
-	if (getrandom(val, sizeof(*val), GRND_NONBLOCK) == sizeof(*val))
-		return 0;
-
-	if (errno != EAGAIN && errno != ENOSYS)
-		return -FI_EIO;
-
-	assert(ofi_genlock_held(&device->qp_table_lock));
-
-	if (device->urandom_fd >= 0 &&
-	    read(device->urandom_fd, val, sizeof(*val)) == sizeof(*val))
-		return 0;
-
-	return -FI_EIO;
-}
-#endif
 
 /**
  * @brief Generate a random QKEY for a QP
@@ -211,7 +281,7 @@ static uint32_t efa_generate_qkey(struct efa_device *device)
 {
 	uint32_t val;
 
-	if (efa_read_random(device, &val)) {
+	if (efa_device_read_random(device, &val, sizeof(val))) {
 		struct timeval tv;
 
 		EFA_WARN(FI_LOG_EP_CTRL, "Failed to generate random QKEY. Falling back to pid and timestamp.\n");
@@ -279,16 +349,20 @@ static int efa_base_ep_modify_qp_rst2rts(struct efa_base_ep *base_ep,
  * @param init_attr_ex ibv_qp_init_attr_ex
  * @param tclass traffic class (QoS) of the qp
  * @param use_unsolicited_write_recv whether to use unsolicited write recv in the qp
+ * @param comp_action_enabled whether the qp carries completion actions
  * @return int 0 on success, negative integer on failure
  */
 int efa_qp_create(struct efa_qp **qp, struct ibv_qp_init_attr_ex *init_attr_ex,
-		   uint32_t tclass, bool use_unsolicited_write_recv)
+		   uint32_t tclass, bool use_unsolicited_write_recv,
+		   bool comp_action_enabled)
 {
 	struct efadv_qp_init_attr efa_attr = { 0 };
 
 	*qp = calloc(1, sizeof(struct efa_qp));
 	if (!*qp)
 		return -FI_ENOMEM;
+
+	(*qp)->max_inline_send = init_attr_ex->cap.max_inline_data;
 
 	init_attr_ex->comp_mask = IBV_QP_INIT_ATTR_PD | IBV_QP_INIT_ATTR_SEND_OPS_FLAGS;
 	init_attr_ex->send_ops_flags |= IBV_QP_EX_WITH_SEND | IBV_QP_EX_WITH_SEND_WITH_IMM;
@@ -312,8 +386,10 @@ int efa_qp_create(struct efa_qp **qp, struct ibv_qp_init_attr_ex *init_attr_ex,
 #if HAVE_INLINE_BUF_SIZE_EX
 		if (init_attr_ex->cap.max_inline_data >
 		    g_efa_selected_device_list[0].efa_attr.inline_buf_size &&
-		    efa_device_support_rdma_write())
+		    efa_device_support_rdma_write()) {
 			efa_attr.flags |= EFADV_QP_FLAGS_INLINE_WRITE;
+			(*qp)->max_inline_write = (*qp)->max_inline_send;
+		}
 #endif
 		efa_attr.driver_qp_type = EFADV_QP_DRIVER_TYPE_SRD;
 #if HAVE_EFADV_SL
@@ -323,6 +399,12 @@ int efa_qp_create(struct efa_qp **qp, struct ibv_qp_init_attr_ex *init_attr_ex,
 #endif
 #if HAVE_EFADV_WR_PROCESSING_HINTS
 		efa_attr.wr_flags |= EFADV_WR_EX_WITH_PROCESSING_HINTS;
+#endif
+#if HAVE_EFADV_COMP_ACTION
+		if (comp_action_enabled) {
+			efa_attr.wr_flags |= EFADV_WR_EX_WITH_COMP_ACTION;
+			efa_attr.wr_flags |= EFADV_WR_EX_WITH_COMP_ACTION_WITH_DATA;
+		}
 #endif
 		(*qp)->ibv_qp = efadv_create_qp_ex(
 			init_attr_ex->pd->context, init_attr_ex, &efa_attr,
@@ -390,9 +472,7 @@ void efa_base_ep_construct_ibv_qp_init_attr_ex(struct efa_base_ep *ep,
 	attr_ex->cap.max_send_sge = device_info->tx_attr->iov_limit;
 	attr_ex->cap.max_recv_wr = efa_base_ep_get_rx_pool_size(ep);
 	attr_ex->cap.max_recv_sge = device_info->rx_attr->iov_limit;
-	attr_ex->cap.max_inline_data = EFA_INFO_TYPE_IS_DIRECT(ep->info) ?
-		ep->info->tx_attr->inject_size :
-		ep->domain->device->efa_attr.inline_buf_size;
+	attr_ex->cap.max_inline_data = efa_base_ep_get_max_inline_data(ep);
 
 	EFA_INFO(FI_LOG_EP_CTRL,
 		 "QP cap max_send_wr=%u max_recv_wr=%u max_send_sge=%u "
@@ -419,7 +499,7 @@ void efa_base_ep_construct_ibv_qp_init_attr_ex(struct efa_base_ep *ep,
 static int efa_base_ep_create_qp(struct efa_base_ep *base_ep,
 				  struct efa_ibv_cq *tx_cq,
 				  struct efa_ibv_cq *rx_cq)
-	OFI_TSA_REQUIRES(efa_qp_table_lock_sym)
+	OFI_TSA_REQUIRES(efa_qp_table_lock_sym, efa_cq_ep_list_lock_sym)
 {
 	int ret;
 	struct ibv_qp_init_attr_ex attr_ex = {0};
@@ -436,10 +516,10 @@ static int efa_base_ep_create_qp(struct efa_base_ep *base_ep,
 	/*
 	 * Unsolicited write recv requires hardware support
 	 * (unsolicited_write_recv_enabled) and that the endpoint opted into it
-	 * (use_unsolicited_write_recv, true by default, cleared by efa-rdm via
+	 * (use_unsolicited_write_recv, true by default, cleared by efa-proto via
 	 * FI_OPT_EFA_USE_UNSOLICITED_WRITE_RECV). It must also be disabled when
 	 * the user intends to post rx buffers for cq data (FI_RX_CQ_DATA); the
-	 * efa-rdm full protocol does not set FI_RX_CQ_DATA in its mode.
+	 * efa-proto full protocol does not set FI_RX_CQ_DATA in its mode.
 	 */
 	use_unsolicited_write_recv = tx_cq->unsolicited_write_recv_enabled &&
 				     base_ep->use_unsolicited_write_recv &&
@@ -484,7 +564,8 @@ static int efa_base_ep_create_qp(struct efa_base_ep *base_ep,
 	}
 
 	ret = efa_qp_create(&base_ep->qp, &attr_ex, tclass,
-			    use_unsolicited_write_recv);
+			    use_unsolicited_write_recv,
+			    base_ep->comp_action_enabled);
 	if (ret)
 		return ret;
 
@@ -493,7 +574,15 @@ static int efa_base_ep_create_qp(struct efa_base_ep *base_ep,
 	assert(tx_cq->data_path_direct_enabled ==
 	       rx_cq->data_path_direct_enabled);
 	if (tx_cq->data_path_direct_enabled) {
-		ret = efa_data_path_direct_qp_initialize(base_ep->qp);
+		struct ofi_genlock *wqlock;
+		if (EFA_INFO_TYPE_IS_RDM(base_ep->info)) {
+			struct efa_proto_ep *efa_proto_ep = container_of(
+				base_ep, struct efa_proto_ep, base_ep);
+			wqlock = &efa_proto_ep->srx_lock;
+		} else {
+			wqlock = &base_ep->util_ep.lock;
+		}
+		ret = efa_data_path_direct_qp_initialize(base_ep->qp, wqlock);
 		if (ret) {
 			efa_base_ep_destruct_qp_unsafe(base_ep);
 			return ret;
@@ -564,12 +653,16 @@ static int efa_base_ep_attach_comp_cntrs(struct efa_base_ep *base_ep,
 
 static
 int efa_base_ep_enable_qp(struct efa_base_ep *base_ep, struct efa_qp *qp)
-	OFI_TSA_REQUIRES(efa_qp_table_lock_sym)
+	OFI_TSA_REQUIRES(efa_qp_table_lock_sym, efa_cq_ep_list_lock_sym)
 {
 	int err;
 
-	assert(!efa_base_ep_get_tx_cq(base_ep) || ofi_genlock_held(&efa_base_ep_get_tx_cq(base_ep)->util_cq.ep_list_lock));
-	assert(!efa_base_ep_get_rx_cq(base_ep) || ofi_genlock_held(&efa_base_ep_get_rx_cq(base_ep)->util_cq.ep_list_lock));
+	assert(!efa_base_ep_get_tx_cq(base_ep) ||
+	       EFA_GENLOCK_HELD(&efa_base_ep_get_tx_cq(base_ep)->util_cq.ep_list_lock,
+				efa_cq_ep_list_lock_sym));
+	assert(!efa_base_ep_get_rx_cq(base_ep) ||
+	       EFA_GENLOCK_HELD(&efa_base_ep_get_rx_cq(base_ep)->util_cq.ep_list_lock,
+				efa_cq_ep_list_lock_sym));
 
 #if HAVE_EFADV_CREATE_COMP_CNTR
 	/* Attach hw counters while QP is in RESET state */
@@ -624,7 +717,7 @@ void efa_qp_destruct(struct efa_qp *qp)
 }
 
 int efa_base_ep_enable(struct efa_base_ep *base_ep)
-	OFI_TSA_REQUIRES(efa_qp_table_lock_sym)
+	OFI_TSA_REQUIRES(efa_qp_table_lock_sym, efa_cq_ep_list_lock_sym)
 {
 	int err;
 
@@ -656,7 +749,7 @@ int efa_base_ep_enable(struct efa_base_ep *base_ep)
  *
  * Inject sizes are based on HW capabilities, gating capabilities, and
  * the endpoint type. Only RDM uses wide-wqe; for the non-direct
- * RDM path, efa_rdm_ep_construct() overwrites these values after this
+ * RDM path, efa_proto_ep_construct() overwrites these values after this
  * function returns.
  *
  * @param[in]  ep_type              endpoint type (FI_EP_DGRAM or FI_EP_RDM)
@@ -679,7 +772,7 @@ static void efa_base_ep_get_inject_sizes(enum fi_ep_type ep_type,
 		return;
 	}
 
-	/* efa-direct sizes; efa_rdm_ep_construct() overwrites these for the
+	/* efa-direct sizes; efa_proto_ep_construct() overwrites these for the
 	 * non-direct RDM path. RMA inject is only available when wide WQE
 	 * is being used and the device supports RDMA write. */
 	if (inject_size_hint > attr->inline_buf_size && efa_device_support_rdma_write())
@@ -706,13 +799,7 @@ int efa_base_ep_construct(struct efa_base_ep *base_ep,
 		return err;
 
 	base_ep->util_ep_initialized = true;
-	base_ep->info = fi_dupinfo(info);
-	if (!base_ep->info) {
-		EFA_WARN(FI_LOG_EP_CTRL, "fi_dupinfo() failed for base_ep->info!\n");
-		ofi_endpoint_close(&base_ep->util_ep);
-		base_ep->util_ep_initialized = false;
-		return -FI_ENOMEM;
-	}
+	base_ep->info = info;
 
 	base_ep->context_mode = (base_ep->info->mode & FI_CONTEXT2) ?
 		USE_CONTEXT2 : NO_CONTEXT;
@@ -723,7 +810,6 @@ int efa_base_ep_construct(struct efa_base_ep *base_ep,
 	base_ep->efa_recv_wr_vec = calloc(sizeof(struct efa_recv_wr), efa_base_ep_get_rx_pool_size(base_ep));
 	if (!base_ep->efa_recv_wr_vec) {
 		EFA_WARN(FI_LOG_EP_CTRL, "cannot alloc memory for base_ep->efa_recv_wr_vec!\n");
-		fi_freeinfo(base_ep->info);
 		base_ep->info = NULL;
 		ofi_endpoint_close(&base_ep->util_ep);
 		base_ep->util_ep_initialized = false;
@@ -746,6 +832,7 @@ int efa_base_ep_construct(struct efa_base_ep *base_ep,
 	base_ep->txe_pool = NULL;
 	base_ep->rxe_pool = NULL;
 	dlist_init(&base_ep->ope_list);
+	dlist_init(&base_ep->base_ep_entry);
 	return 0;
 }
 
@@ -879,11 +966,11 @@ const char *efa_base_ep_raw_addr_str(struct efa_base_ep *base_ep, char *buf, siz
 struct efa_ep_addr *efa_base_ep_get_peer_raw_addr(struct efa_base_ep *base_ep, fi_addr_t addr)
 {
 	struct efa_av *efa_av;
-	struct efa_conn *efa_conn;
+	struct efa_av_entry *efa_av_entry;
 
 	efa_av = base_ep->av;
-	efa_conn = efa_av_addr_to_conn(efa_av, addr);
-	return efa_conn ? efa_conn->ep_addr : NULL;
+	efa_av_entry = efa_av_addr_to_entry(efa_av, addr);
+	return efa_av_entry ? efa_av_entry_ep_addr(efa_av_entry) : NULL;
 }
 
 /**
@@ -939,7 +1026,9 @@ int efa_base_ep_check_qp_in_order_aligned_128_bytes(struct efa_base_ep *ep,
 	/* Create a dummy qp for query only */
 	efa_base_ep_construct_ibv_qp_init_attr_ex(ep, &attr_ex, ibv_cq.ibv_cq_ex, ibv_cq.ibv_cq_ex);
 
-	ret = efa_qp_create(&qp, &attr_ex, FI_TC_UNSPEC, ibv_cq.unsolicited_write_recv_enabled);
+	ret = efa_qp_create(&qp, &attr_ex, FI_TC_UNSPEC,
+			    ibv_cq.unsolicited_write_recv_enabled,
+			    ep->comp_action_enabled);
 	if (ret)
 		goto out;
 
@@ -1086,7 +1175,7 @@ int efa_base_ep_create_and_enable_qp(struct efa_base_ep *ep)
 	 * Lock ordering: device lock -> CQ locks -> QP operations
 	 */
 	EFA_GENLOCK_LOCK(&ep->domain->device->qp_table_lock, efa_qp_table_lock_sym);
-	efa_base_ep_lock_cq(ep);
+	efa_cq_lock_ep_list(ep);
 	err = efa_base_ep_create_qp(ep, &scq->ibv_cq, &rcq->ibv_cq);
 	if (err)
 		goto out;
@@ -1094,7 +1183,7 @@ int efa_base_ep_create_and_enable_qp(struct efa_base_ep *ep)
 	err = efa_base_ep_enable(ep);
 
 out:
-	efa_base_ep_unlock_cq(ep);
+	efa_cq_unlock_ep_list(ep);
 	EFA_GENLOCK_UNLOCK(&ep->domain->device->qp_table_lock, efa_qp_table_lock_sym);
 	return err;
 }

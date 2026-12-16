@@ -6,11 +6,37 @@
 #include "efa.h"
 #include "efa_av.h"
 #include "efa_cq.h"
+#include "efa_wr.h"
 
 #include <infiniband/efadv.h>
 
 extern struct fi_ops_msg efa_msg_ops;
 extern struct fi_ops_rma efa_rma_ops;
+
+/**
+ * @brief Lower the endpoint's inject sizes to what the device accepts
+ *
+ * The action block shares the send queue entry with the inline payload, so an
+ * endpoint with actions enabled has less inline room than it was configured
+ * for. Bring the configured sizes down to the device's limit, otherwise the
+ * data path would inline past the end of the WQE.
+ *
+ * @param[in,out] ep	efa base endpoint
+ */
+static void efa_ep_clamp_inject_sizes(struct efa_base_ep *ep)
+{
+	size_t msg_size = ep->inject_msg_size;
+	size_t rma_size = ep->inject_rma_size;
+
+	ep->inject_msg_size = efa_base_ep_clamp_inline_size(ep, msg_size);
+	ep->inject_rma_size = efa_base_ep_clamp_inline_size(ep, rma_size);
+
+	if (ep->inject_msg_size != msg_size || ep->inject_rma_size != rma_size)
+		EFA_INFO(FI_LOG_EP_CTRL,
+			 "Lowered the inject sizes to the device's inline "
+			 "limit: msg %zu -> %zu, rma %zu -> %zu\n", msg_size,
+			 ep->inject_msg_size, rma_size, ep->inject_rma_size);
+}
 
 static int efa_ep_getopt(fid_t fid, int level, int optname,
 			 void *optval, size_t *optlen)
@@ -58,6 +84,22 @@ static int efa_ep_getopt(fid_t fid, int level, int optname,
 		if (*optlen < sizeof (size_t))
 			return -FI_ETOOSMALL;
 		*(size_t *) optval = ep->inject_rma_size;
+		*optlen = sizeof (size_t);
+		break;
+	/*
+	 * These are the depths the endpoint's queues are created with, see
+	 * efa_base_ep_construct_ibv_qp_init_attr_ex().
+	 */
+	case FI_OPT_TX_SIZE:
+		if (*optlen < sizeof (size_t))
+			return -FI_ETOOSMALL;
+		*(size_t *) optval = efa_base_ep_get_tx_pool_size(ep);
+		*optlen = sizeof (size_t);
+		break;
+	case FI_OPT_RX_SIZE:
+		if (*optlen < sizeof (size_t))
+			return -FI_ETOOSMALL;
+		*(size_t *) optval = efa_base_ep_get_rx_pool_size(ep);
 		*optlen = sizeof (size_t);
 		break;
 	/* Emulated read/write is NOT used for efa direct ep */
@@ -132,7 +174,7 @@ static int efa_ep_setopt(fid_t fid, int level, int optname, const void *optval, 
 		EFA_EP_SETOPT_THRESHOLD(MAX_RMA_SIZE, ep->max_rma_size, (size_t) ep->domain->device->max_rdma_size)
 		break;
 	case FI_OPT_INJECT_MSG_SIZE:
-		EFA_EP_SETOPT_THRESHOLD(INJECT_MSG_SIZE, ep->inject_msg_size, (size_t) ep->info->tx_attr->inject_size)
+		EFA_EP_SETOPT_THRESHOLD(INJECT_MSG_SIZE, ep->inject_msg_size, ep->inject_msg_size)
 		break;
 	case FI_OPT_INJECT_RMA_SIZE:
 		EFA_EP_SETOPT_THRESHOLD(INJECT_RMA_SIZE, ep->inject_rma_size, ep->inject_rma_size)
@@ -182,6 +224,30 @@ static int efa_ep_setopt(fid_t fid, int level, int optname, const void *optval, 
 		}
 		ep->use_unsolicited_write_recv = *(bool *)optval;
 		break;
+	case FI_OPT_EFA_COMP_ACTION:
+		if (optlen != sizeof(bool))
+			return -FI_EINVAL;
+		/*
+		 * Action support governs how the send queue is allocated
+		 * (wide 128-byte WQEs), so it must be set before the endpoint
+		 * is enabled (before the QP is created).
+		 */
+		if (ep->efa_qp_enabled) {
+			EFA_WARN(FI_LOG_EP_CTRL,
+				 "The option FI_OPT_EFA_COMP_ACTION is required "
+				 "to be set before EP enabled\n");
+			return -FI_EINVAL;
+		}
+		if (*(bool *)optval && !efa_device_support_comp_action()) {
+			EFA_WARN(FI_LOG_EP_CTRL,
+				 "Completion action is not supported by "
+				 "the device\n");
+			return -FI_EOPNOTSUPP;
+		}
+		ep->comp_action_enabled = *(bool *)optval;
+		if (ep->comp_action_enabled)
+			efa_ep_clamp_inject_sizes(ep);
+		break;
 	default:
 		EFA_INFO(FI_LOG_EP_CTRL, "Unknown / unsupported endpoint option\n");
 		return -FI_ENOPROTOOPT;
@@ -199,6 +265,7 @@ static struct fi_ops_ep efa_ep_base_ops = {
 	.rx_ctx = fi_no_rx_ctx,
 	.rx_size_left = fi_no_rx_size_left,
 	.tx_size_left = fi_no_tx_size_left,
+	.tx_flush = efa_wr_tx_flush,
 };
 
 static int efa_ep_close(fid_t fid)
@@ -207,6 +274,16 @@ static int efa_ep_close(fid_t fid)
 	int ret;
 
 	ep = container_of(fid, struct efa_base_ep, util_ep.ep_fid.fid);
+
+	/*
+	 * Destroy the QP before closing the util_ep. The QP's work queues use
+	 * util_ep.lock as their wqlock, and while the QP is still in the QP
+	 * table another thread reading a shared CQ can process one of its
+	 * completions and take that lock. efa_base_ep_destruct_qp() removes
+	 * the QP from the table and drains the CQ under the CQ locks, so no
+	 * reader can reach the work queues once it returns.
+	 */
+	efa_base_ep_destruct_qp(ep);
 
 	/* We need to free the util_ep first to avoid race conditions
 	 * with other threads progressing the cntr. */
@@ -220,6 +297,7 @@ static int efa_ep_close(fid_t fid)
 	}
 	if (efa_env.track_mr)
 		efa_direct_ope_pool_destroy(ep);
+	fi_freeinfo(ep->info);
 	free(ep);
 
 	return 0;
@@ -241,6 +319,7 @@ static int efa_ep_close(fid_t fid)
  */
 static int efa_ep_commit_cq_context_mode(struct efa_base_ep *ep,
 					 struct efa_ibv_cq *ibv_cq)
+	OFI_TSA_REQUIRES(efa_cq_ep_list_lock_sym)
 {
 	if (ibv_cq->context_mode != UNASSIGNED &&
 	    ibv_cq->context_mode != ep->context_mode) {
@@ -293,7 +372,14 @@ static int efa_ep_bind(struct fid *fid, struct fid *bfid, uint64_t flags)
 			return -FI_EOPNOTSUPP;
 		}
 
+		/*
+		 * Endpoints may be bound to a shared CQ from several threads at
+		 * once, and CQ reads use the mode, so check and commit it under
+		 * the CQ's ep_list_lock.
+		 */
+		EFA_GENLOCK_LOCK(&cq->util_cq.ep_list_lock, efa_cq_ep_list_lock_sym);
 		ret = efa_ep_commit_cq_context_mode(ep, &cq->ibv_cq);
+		EFA_GENLOCK_UNLOCK(&cq->util_cq.ep_list_lock, efa_cq_ep_list_lock_sym);
 		if (ret)
 			return ret;
 
@@ -489,13 +575,23 @@ int efa_ep_open(struct fid_domain *domain_fid, struct fi_info *user_info,
 		struct fid_ep **ep_fid, void *context)
 {
 	struct efa_base_ep *ep;
+	struct fi_info *ep_info;
 	int ret;
 
 	ep = calloc(1, sizeof(*ep));
 	if (!ep)
 		return -FI_ENOMEM;
 
-	ret = efa_base_ep_construct(ep, domain_fid, user_info, efa_ep_progress_no_op, context);
+	ep_info = fi_dupinfo(user_info);
+	if (!ep_info) {
+		EFA_WARN(FI_LOG_EP_CTRL,
+			 "fi_dupinfo() failed for base_ep->info!\n");
+		free(ep);
+		return -FI_ENOMEM;
+	}
+
+	ret = efa_base_ep_construct(ep, domain_fid, ep_info,
+				    efa_ep_progress_no_op, context);
 	if (ret)
 		goto err_ep_destroy;
 
@@ -508,6 +604,7 @@ int efa_ep_open(struct fid_domain *domain_fid, struct fi_info *user_info,
 	(*ep_fid)->cm = &efa_ep_cm_ops;
 	(*ep_fid)->rma = &efa_rma_ops;
 	(*ep_fid)->atomic = &efa_atomic_ops;
+	(*ep_fid)->wr = &efa_wr_ops;
 
 	return 0;
 
@@ -515,5 +612,6 @@ err_ep_destroy:
 	efa_base_ep_destruct(ep);
 	if (ep)
 		free(ep);
+	fi_freeinfo(ep_info);
 	return ret;
 }

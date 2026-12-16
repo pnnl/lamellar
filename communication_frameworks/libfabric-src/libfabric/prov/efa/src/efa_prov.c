@@ -7,6 +7,7 @@
 #include "efa_prov.h"
 #include "efa_prov_info.h"
 #include "efa_env.h"
+#include "proto/efa_proto_proto.h"
 
 #ifndef _WIN32
 
@@ -93,7 +94,7 @@ static int efa_util_prov_initialize()
 
 	/*
 	* EFA direct provider is more performant if the application can use it
-	* Therefore, the efa-direct info objects should be returned _before_ efa rdm or dgram
+	* Therefore, the efa-direct info objects should be returned _before_ efa proto or dgram
 	* So we populate the efa-direct info objects first
 	*/
 	for (i = 0; i < g_efa_selected_device_cnt; ++i) {
@@ -112,6 +113,12 @@ static int efa_util_prov_initialize()
 		/* This function must be called after efa_hmem_info_initialize() */
 		efa_prov_info_direct_set_hmem_flags(prov_info_direct);
 
+		if (efa_device_support_data_path_direct(&g_efa_selected_device_list[i])) {
+			prov_info_direct->caps          |= FI_WR;
+			prov_info_direct->tx_attr->caps |= FI_WR;
+			prov_info_direct->rx_attr->caps |= FI_WR;
+		}
+
 		if (!head) {
 			head = prov_info_direct;
 		} else {
@@ -123,7 +130,7 @@ static int efa_util_prov_initialize()
 	}
 
 	for (i = 0; i < g_efa_selected_device_cnt; ++i) {
-		err = efa_prov_info_alloc_for_rdm(&prov_info_rdm, &g_efa_selected_device_list[i]);
+		err = efa_prov_info_alloc_for_proto(&prov_info_rdm, &g_efa_selected_device_list[i]);
 		if (err) {
 			EFA_WARN(FI_LOG_DOMAIN, "Failed to allocate prov_info for rdm. error: %d\n",
 				 err);
@@ -215,7 +222,7 @@ EFA_INI
 	 * efa_fork_support_enable_if_requested must be called before
 	 * efa_hmem_info_initialize.
 	 *
-	 * efa_hmem_info_initialize calls ibv_reg_mr to test for p2p support.
+	 * efa_hmem_info_initialize calls ibv_reg_mr to test for ROCr p2p support.
 	 *
 	 * On older kernels (without support for IBV_FORK_UNNEEDED),
 	 * efa_fork_support_enable_if_requested calls ibv_fork_init,
@@ -231,6 +238,8 @@ EFA_INI
 	err = efa_hmem_info_initialize();
 	if (err)
 		goto err_free;
+
+	efa_proto_proto_configure_force_send(efa_env.rdm_force_send_proto);
 
 	/*
 	* efa_util_prov_initialize uses g_efa_hmem_info, so it

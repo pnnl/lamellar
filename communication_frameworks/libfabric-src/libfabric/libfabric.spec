@@ -32,7 +32,7 @@
 %{!?gdrcopy_path: %global gdrcopy_path /usr}
 
 Name: libfabric
-Version: 2.7.0
+Version: 2.8.0
 Release: 1%{?dist}
 Summary: User-space RDMA Fabric Interfaces
 

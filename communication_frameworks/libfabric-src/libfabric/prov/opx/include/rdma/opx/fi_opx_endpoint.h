@@ -83,64 +83,159 @@ void fi_opx_cq_debug(struct fid_cq *cq, char *func, const int line);
 #define FI_OPX_EP_AV_ADDR(ep, addr) ep->tx->av_addr[addr]
 #define FI_OPX_EP_TX(opx_ep, addr)  (opx_ep->tx_contexts[(addr).tx_index])
 
+#define FI_OPX_MSG_INJECT_SPECIALIZED_NONE(ep, buf, len, dest_addr, lock, caps, reliability, hfi1_type, ctx_sharing) \
+	fi_opx_ep_tx_inject(ep, buf, len, dest_addr, 0, 0, lock, 0, caps | FI_MSG, reliability,                      \
+			    OPX_FLOW_CONTROL_MODE_NONE, hfi1_type, ctx_sharing)
+#define FI_OPX_MSG_INJECT_SPECIALIZED_RCCC(ep, buf, len, dest_addr, lock, caps, reliability, hfi1_type, ctx_sharing) \
+	fi_opx_ep_tx_inject(ep, buf, len, dest_addr, 0, 0, lock, 0, caps | FI_MSG, reliability,                      \
+			    OPX_FLOW_CONTROL_MODE_RCCC, hfi1_type, ctx_sharing)
+#define FI_OPX_MSG_INJECT_SPECIALIZED(FLOW_CONTROL, ep, buf, len, dest_addr, lock, caps, reliability, hfi1_type,  \
+				      ctx_sharing)                                                                \
+	FI_OPX_MSG_INJECT_SPECIALIZED_(FLOW_CONTROL, ep, buf, len, dest_addr, lock, caps, reliability, hfi1_type, \
+				       ctx_sharing)
+#define FI_OPX_MSG_INJECT_SPECIALIZED_(FLOW_CONTROL, ep, buf, len, dest_addr, lock, caps, reliability, hfi1_type, \
+				       ctx_sharing)                                                               \
+	FI_OPX_MSG_INJECT_SPECIALIZED_##FLOW_CONTROL(ep, buf, len, dest_addr, lock, caps, reliability, hfi1_type, \
+						     ctx_sharing)
+
+#define FI_OPX_MSG_SENDDATA_SPECIALIZED_NONE(ep, buf, len, desc, data, dest_addr, context, lock, caps, reliability, \
+					     hfi1_type, ctx_sharing)                                                \
+	fi_opx_ep_tx_send(ep, buf, len, desc, dest_addr, 0, context, data, lock, OPX_CONTIG_TRUE,                   \
+			  OPX_FLAGS_OVERRIDE_FALSE, FI_REMOTE_CQ_DATA, caps | FI_MSG, reliability,                  \
+			  OPX_FLOW_CONTROL_MODE_NONE, hfi1_type, ctx_sharing)
+#define FI_OPX_MSG_SENDDATA_SPECIALIZED_RCCC(ep, buf, len, desc, data, dest_addr, context, lock, caps, reliability, \
+					     hfi1_type, ctx_sharing)                                                \
+	fi_opx_ep_tx_send(ep, buf, len, desc, dest_addr, 0, context, data, lock, OPX_CONTIG_TRUE,                   \
+			  OPX_FLAGS_OVERRIDE_FALSE, FI_REMOTE_CQ_DATA, caps | FI_MSG, reliability,                  \
+			  OPX_FLOW_CONTROL_MODE_RCCC, hfi1_type, ctx_sharing)
+#define FI_OPX_MSG_SENDDATA_SPECIALIZED(FLOW_CONTROL, ep, buf, len, desc, data, dest_addr, context, lock, caps,  \
+					reliability, hfi1_type, ctx_sharing)                                     \
+	FI_OPX_MSG_SENDDATA_SPECIALIZED_(FLOW_CONTROL, ep, buf, len, desc, data, dest_addr, context, lock, caps, \
+					 reliability, hfi1_type, ctx_sharing)
+#define FI_OPX_MSG_SENDDATA_SPECIALIZED_(FLOW_CONTROL, ep, buf, len, desc, data, dest_addr, context, lock, caps, \
+					 reliability, hfi1_type, ctx_sharing)                                    \
+	FI_OPX_MSG_SENDDATA_SPECIALIZED_##FLOW_CONTROL(ep, buf, len, desc, data, dest_addr, context, lock, caps, \
+						       reliability, hfi1_type, ctx_sharing)
+
+#define FI_OPX_MSG_INJECTDATA_SPECIALIZED_NONE(ep, buf, len, data, dest_addr, lock, caps, reliability, hfi1_type,  \
+					       ctx_sharing)                                                        \
+	fi_opx_ep_tx_inject(ep, buf, len, dest_addr, 0, data, lock, FI_REMOTE_CQ_DATA, caps | FI_MSG, reliability, \
+			    OPX_FLOW_CONTROL_MODE_NONE, hfi1_type, ctx_sharing)
+#define FI_OPX_MSG_INJECTDATA_SPECIALIZED_RCCC(ep, buf, len, data, dest_addr, lock, caps, reliability, hfi1_type,  \
+					       ctx_sharing)                                                        \
+	fi_opx_ep_tx_inject(ep, buf, len, dest_addr, 0, data, lock, FI_REMOTE_CQ_DATA, caps | FI_MSG, reliability, \
+			    OPX_FLOW_CONTROL_MODE_RCCC, hfi1_type, ctx_sharing)
+#define FI_OPX_MSG_INJECTDATA_SPECIALIZED(FLOW_CONTROL, ep, buf, len, data, dest_addr, lock, caps, reliability,  \
+					  hfi1_type, ctx_sharing)                                                \
+	FI_OPX_MSG_INJECTDATA_SPECIALIZED_(FLOW_CONTROL, ep, buf, len, data, dest_addr, lock, caps, reliability, \
+					   hfi1_type, ctx_sharing)
+#define FI_OPX_MSG_INJECTDATA_SPECIALIZED_(FLOW_CONTROL, ep, buf, len, data, dest_addr, lock, caps, reliability, \
+					   hfi1_type, ctx_sharing)                                               \
+	FI_OPX_MSG_INJECTDATA_SPECIALIZED_##FLOW_CONTROL(ep, buf, len, data, dest_addr, lock, caps, reliability, \
+							 hfi1_type, ctx_sharing)
+
 /* Macro indirection in order to support other macros as arguments
  * C requires another indirection for expanding macros since
  * operands of the token pasting operator are not expanded */
 
-#define FI_OPX_MSG_SPECIALIZED_FUNC(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING) \
-	FI_OPX_MSG_SPECIALIZED_FUNC_(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING)
+#define FI_OPX_MSG_SPECIALIZED_FUNC(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL) \
+	FI_OPX_MSG_SPECIALIZED_FUNC_(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL)
 
-#define FI_OPX_MSG_SPECIALIZED_FUNC_(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING)                                \
-	static inline ssize_t fi_opx_send_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING(             \
-		struct fid_ep *ep, const void *buf, size_t len, void *desc, fi_addr_t dest_addr, void *context)      \
+#define FI_OPX_MSG_SPECIALIZED_FUNC_(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL)                  \
+	static inline ssize_t                                                                                        \
+		fi_opx_send_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING##_##FLOW_CONTROL(          \
+			struct fid_ep *ep, const void *buf, size_t len, void *desc, fi_addr_t dest_addr,             \
+			void *context)                                                                               \
 	{                                                                                                            \
 		return fi_opx_ep_tx_send(ep, buf, len, desc, dest_addr, 0, context, 0, LOCK, /* lock_required */     \
 					 1,						     /* is_contiguous */     \
 					 0,						     /* override_flags */    \
 					 0,						     /* flags */             \
-					 CAPS | FI_MSG, RELIABILITY, HFI1_TYPE, CTX_SHARING);                        \
+					 CAPS | FI_MSG, RELIABILITY, OPX_FLOW_CONTROL_MODE_VALUE(FLOW_CONTROL),      \
+					 HFI1_TYPE, CTX_SHARING);                                                    \
 	}                                                                                                            \
-	static inline ssize_t fi_opx_recv_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING(             \
-		struct fid_ep *ep, void *buf, size_t len, void *desc, fi_addr_t src_addr, void *context)             \
+	static inline ssize_t                                                                                        \
+		fi_opx_recv_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING##_##FLOW_CONTROL(          \
+			struct fid_ep *ep, void *buf, size_t len, void *desc, fi_addr_t src_addr, void *context)     \
 	{                                                                                                            \
 		return fi_opx_recv_generic(ep, buf, len, desc, src_addr, 0, (uint64_t) - 1, context, LOCK, FI_MSG,   \
 					   RELIABILITY, HFI1_TYPE, CTX_SHARING);                                     \
 	}                                                                                                            \
-	static inline ssize_t fi_opx_inject_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING(           \
-		struct fid_ep *ep, const void *buf, size_t len, fi_addr_t dest_addr)                                 \
+	static inline ssize_t                                                                                        \
+		fi_opx_inject_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING##_##FLOW_CONTROL(        \
+			struct fid_ep *ep, const void *buf, size_t len, fi_addr_t dest_addr)                         \
 	{                                                                                                            \
-		return fi_opx_ep_tx_inject(ep, buf, len, dest_addr, 0, 0, LOCK, /* lock_required */                  \
-					   0,					/* flags */                          \
-					   CAPS | FI_MSG, RELIABILITY, HFI1_TYPE, CTX_SHARING);                      \
+		return FI_OPX_MSG_INJECT_SPECIALIZED(FLOW_CONTROL, ep, buf, len, dest_addr, LOCK, CAPS, RELIABILITY, \
+						     HFI1_TYPE, CTX_SHARING);                                        \
 	}                                                                                                            \
-	static inline ssize_t fi_opx_recvmsg_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING(          \
-		struct fid_ep *ep, const struct fi_msg *msg, uint64_t flags)                                         \
+	static inline ssize_t                                                                                        \
+		fi_opx_recvmsg_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING##_##FLOW_CONTROL(       \
+			struct fid_ep *ep, const struct fi_msg *msg, uint64_t flags)                                 \
 	{                                                                                                            \
 		return fi_opx_recvmsg_generic(ep, msg, flags, LOCK, RELIABILITY, HFI1_TYPE, CTX_SHARING);            \
 	}                                                                                                            \
-	static inline ssize_t fi_opx_senddata_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING(         \
-		struct fid_ep *ep, const void *buf, size_t len, void *desc, uint64_t data, fi_addr_t dest_addr,      \
-		void *context)                                                                                       \
+	static inline ssize_t                                                                                        \
+		fi_opx_senddata_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING##_##FLOW_CONTROL(      \
+			struct fid_ep *ep, const void *buf, size_t len, void *desc, uint64_t data,                   \
+			fi_addr_t dest_addr, void *context)                                                          \
 	{                                                                                                            \
-		return fi_opx_ep_tx_send(ep, buf, len, desc, dest_addr, 0, context, data, LOCK, /* lock_required */  \
-					 1,							/* is_contiguous */  \
-					 0,							/* override_flags */ \
-					 FI_REMOTE_CQ_DATA,					/* flags */          \
-					 CAPS | FI_MSG, RELIABILITY, HFI1_TYPE, CTX_SHARING);                        \
+		return FI_OPX_MSG_SENDDATA_SPECIALIZED(FLOW_CONTROL, ep, buf, len, desc, data, dest_addr, context,   \
+						       LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING);             \
 	}                                                                                                            \
-	static inline ssize_t fi_opx_injectdata_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING(       \
-		struct fid_ep *ep, const void *buf, size_t len, uint64_t data, fi_addr_t dest_addr)                  \
+	static inline ssize_t                                                                                        \
+		fi_opx_injectdata_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING##_##FLOW_CONTROL(    \
+			struct fid_ep *ep, const void *buf, size_t len, uint64_t data, fi_addr_t dest_addr)          \
 	{                                                                                                            \
-		return fi_opx_ep_tx_inject(ep, buf, len, dest_addr, 0, data, LOCK, /* lock_required */               \
-					   FI_REMOTE_CQ_DATA,			   /* flags */                       \
-					   CAPS | FI_MSG, RELIABILITY, HFI1_TYPE, CTX_SHARING);                      \
+		return FI_OPX_MSG_INJECTDATA_SPECIALIZED(FLOW_CONTROL, ep, buf, len, data, dest_addr, LOCK, CAPS,    \
+							 RELIABILITY, HFI1_TYPE, CTX_SHARING);                       \
 	}
 
-#define FI_OPX_MSG_SPECIALIZED_FUNC_NAME(TYPE, LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING) \
-	FI_OPX_MSG_SPECIALIZED_FUNC_NAME_(TYPE, LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING)
+/* Only the message operation tables bind sendv/sendmsg specializations; the
+ * FABRIC_DIRECT expansions consume just the base set, so keeping these in a
+ * separate macro avoids unused-function definitions in that unit. */
+#define FI_OPX_MSG_OPS_SPECIALIZED_FUNC(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL) \
+	FI_OPX_MSG_OPS_SPECIALIZED_FUNC_(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL)
 
-#define FI_OPX_MSG_SPECIALIZED_FUNC_NAME_(TYPE, LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING) \
-	fi_opx_##TYPE##_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING
+#define FI_OPX_MSG_OPS_SPECIALIZED_FUNC_(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL)               \
+	FI_OPX_MSG_SPECIALIZED_FUNC_(LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL)                   \
+	static inline ssize_t                                                                                         \
+		fi_opx_sendv_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING##_##FLOW_CONTROL(          \
+			struct fid_ep *ep, const struct iovec *iov, void **desc, size_t count, fi_addr_t dest_addr,   \
+			void *context)                                                                                \
+	{                                                                                                             \
+		void *desc0 = desc ? desc[0] : NULL;                                                                  \
+		if (count == 1) {                                                                                     \
+			return fi_opx_ep_tx_send(ep, iov->iov_base, iov->iov_len, desc0, dest_addr, 0, context, 0,    \
+						 LOCK, OPX_CONTIG_TRUE, OPX_FLAGS_OVERRIDE_FALSE, 0, CAPS | FI_MSG,   \
+						 RELIABILITY, OPX_FLOW_CONTROL_MODE_VALUE(FLOW_CONTROL), HFI1_TYPE,   \
+						 CTX_SHARING);                                                        \
+		}                                                                                                     \
+		return fi_opx_ep_tx_send(ep, iov, count, desc0, dest_addr, 0, context, 0, LOCK, OPX_CONTIG_FALSE,     \
+					 OPX_FLAGS_OVERRIDE_FALSE, 0, CAPS | FI_MSG, RELIABILITY,                     \
+					 OPX_FLOW_CONTROL_MODE_VALUE(FLOW_CONTROL), HFI1_TYPE, CTX_SHARING);          \
+	}                                                                                                             \
+	static inline ssize_t                                                                                         \
+		fi_opx_sendmsg_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING##_##FLOW_CONTROL(        \
+			struct fid_ep *ep, const struct fi_msg *msg, uint64_t flags)                                  \
+	{                                                                                                             \
+		void *desc0 = msg->desc ? msg->desc[0] : NULL;                                                        \
+		if (msg->iov_count == 1) {                                                                            \
+			return fi_opx_ep_tx_send(ep, msg->msg_iov->iov_base, msg->msg_iov->iov_len, desc0, msg->addr, \
+						 0, msg->context, msg->data, LOCK, OPX_CONTIG_TRUE,                   \
+						 OPX_FLAGS_OVERRIDE_TRUE, flags, CAPS | FI_MSG, RELIABILITY,          \
+						 OPX_FLOW_CONTROL_MODE_VALUE(FLOW_CONTROL), HFI1_TYPE, CTX_SHARING);  \
+		}                                                                                                     \
+		return fi_opx_ep_tx_send(ep, msg->msg_iov, msg->iov_count, desc0, msg->addr, 0, msg->context,         \
+					 msg->data, LOCK, OPX_CONTIG_FALSE, OPX_FLAGS_OVERRIDE_TRUE, flags,           \
+					 CAPS | FI_MSG, RELIABILITY, OPX_FLOW_CONTROL_MODE_VALUE(FLOW_CONTROL),       \
+					 HFI1_TYPE, CTX_SHARING);                                                     \
+	}
+
+#define FI_OPX_MSG_SPECIALIZED_FUNC_NAME(TYPE, LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL) \
+	FI_OPX_MSG_SPECIALIZED_FUNC_NAME_(TYPE, LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL)
+
+#define FI_OPX_MSG_SPECIALIZED_FUNC_NAME_(TYPE, LOCK, CAPS, RELIABILITY, HFI1_TYPE, CTX_SHARING, FLOW_CONTROL) \
+	fi_opx_##TYPE##_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##CTX_SHARING##_##FLOW_CONTROL
 
 enum fi_opx_ep_state { FI_OPX_EP_UNINITIALIZED = 0, FI_OPX_EP_INITITALIZED_DISABLED, FI_OPX_EP_INITITALIZED_ENABLED };
 
@@ -490,10 +585,29 @@ struct fi_opx_ep_daos_info {
  *   FI_CLASS_RX_CTX
  *   -- no FI_CLASS_SRX_CTX
  */
+int  opx_flow_control_reservation_pool_create(struct ofi_bufpool **pool);
+int  opx_flow_control_reservation_pool_capacity_verify(const struct ofi_bufpool		       *pool,
+						       const struct fi_opx_reliability_service *service,
+						       size_t				       *capacity_out);
+void opx_flow_control_reservation_pool_destroy(struct ofi_bufpool **pool);
+
+struct opx_flow_control_rccc_scheduler;
+int  opx_flow_control_rccc_scheduler_create(struct opx_flow_control_rccc_scheduler **scheduler, uint32_t rcvhdrq_cnt);
+int  opx_flow_control_rccc_scheduler_shared_attach(struct opx_flow_control_rccc_scheduler *scheduler,
+						   const char *job_key_str, uint32_t hfi_unit, uint32_t context_number,
+						   uint32_t subctxt, uint32_t subctxt_cnt);
+void opx_flow_control_rccc_scheduler_occupancy_set(struct opx_flow_control_rccc_scheduler *scheduler,
+						   uint32_t occupancy, bool drain_maxed, uint64_t now_ns);
+bool opx_flow_control_rccc_shared_sample_due(struct opx_flow_control_rccc_scheduler *scheduler, uint64_t *mono_now_out);
+void opx_flow_control_rccc_shared_sample_publish(struct opx_flow_control_rccc_scheduler *scheduler, uint32_t backlog,
+						 uint64_t mono_now);
+void opx_flow_control_rccc_shared_occupancy_consume(struct opx_flow_control_rccc_scheduler *scheduler,
+						    uint64_t				    sweep_now_ns);
+void opx_flow_control_rccc_scheduler_destroy(struct opx_flow_control_rccc_scheduler **scheduler);
+
 struct fi_opx_ep {
 	/* == CACHE LINE 0,1 == */
-	struct fid_ep			   ep_fid; /* 10 qws */
-	uint64_t			   min_multi_recv;
+	struct fid_ep			   ep_fid; /* 11 qws */
 	struct fi_opx_ep_tx		  *tx;
 	struct fi_opx_ep_rx		  *rx;
 	struct fi_opx_reliability_service *reli_service; /* ONLOAD only */
@@ -517,16 +631,20 @@ struct fi_opx_ep {
 	int		     sep_index;
 	enum fi_opx_ep_state state;
 
-	uint32_t	threading;
-	uint32_t	av_type;
 	uint32_t	mr_mode;
 	enum fi_ep_type type;
+
+	uint64_t min_multi_recv;
 
 	/* Multi-plane support: arrays of TX contexts */
 	struct fi_opx_ep_tx *tx_contexts[OPX_MAX_TX_CONTEXTS];
 	uint16_t	     num_tx_contexts;
-	uint16_t	     unused_cl3_1;
-	uint32_t	     unused_cl3_pad;
+	uint8_t	 threading;
+	uint8_t	 av_type;
+	/* Process-wide flow-control mode, cached at endpoint enable (it can
+	 * never change for the life of the endpoint) so hot paths avoid the
+	 * locked opx_flow_control_selected_mode() lookup. */
+	enum opx_flow_control_mode flow_control_mode;
 
 	/* == CACHE LINE 4 == */
 	/* Init-only fields: fi_info, CQ/counter bindings */
@@ -544,57 +662,62 @@ struct fi_opx_ep {
 	   ofi_spin_t size (which varies between DEBUG and RELEASE builds).
 	   Sized to exactly 128 bytes (two cachelines). */
 #if HAVE_HFISVC
-	struct {
-		/**
-		 * @brief Command queues used by this endpoint to submit commands to the hfisvc
-		 * (one per plane for dual-plane support)
-		 */
-		hfisvc_client_command_queue_t command_queues[OPX_MAX_TX_CONTEXTS];
+	/* The inner anonymous struct holds the hfisvc members; the cacheline_pad union arm
+	   fills the struct out to the two-cacheline (128 byte) budget without hand-summing
+	   member sizes. sizeof(hfisvc) == max(sizeof(inner), 128), so the size assert below
+	   fires loudly if a future member ever overflows two cachelines. */
+	union {
+		struct {
+			/**
+			 * @brief Command queues used by this endpoint to submit commands to the hfisvc
+			 * (one per plane for dual-plane support)
+			 */
+			hfisvc_client_command_queue_t command_queues[OPX_MAX_TX_CONTEXTS];
 
-		/**
-		 * @brief Completion queues used by the endpoint for handling completions from the
-		 * hfisvc where we need to do additional work. For example, we may need to free certain
-		 * resources before sending a completion up to the user/middleware.
-		 * (one per plane for dual-plane support)
-		 */
-		hfisvc_client_completion_queue_t internal_completion_queues[OPX_MAX_TX_CONTEXTS];
+			/**
+			 * @brief Completion queues used by the endpoint for handling completions from the
+			 * hfisvc where we need to do additional work. For example, we may need to free certain
+			 * resources before sending a completion up to the user/middleware.
+			 * (one per plane for dual-plane support)
+			 */
+			hfisvc_client_completion_queue_t internal_completion_queues[OPX_MAX_TX_CONTEXTS];
 
-		/**
-		 * @brief Completion queues used EXCLUSIVELY for ephemeral memory registration
-		 * completions (cmd_dma_access_once_va), kept separate from
-		 * internal_completion_queues (used for rdma_read/rdma_write/RZV target-side
-		 * completions). HFISVC divides its total in-flight completion limit across
-		 * completion queues, so segregating initiator-side (ephemeral registration)
-		 * completions from target-side (rdma_read) completions here avoids a live-lock
-		 * in biband traffic where both ranks are simultaneously sending and receiving:
-		 * without this separation, both ranks could exhaust the shared in-flight limit
-		 * on rdma_read (EAGAIN) with neither able to make progress, since freeing space
-		 * requires the other rank's rdma_read to complete.
-		 * (one per plane for dual-plane support)
-		 */
-		hfisvc_client_completion_queue_t emr_completion_queues[OPX_MAX_TX_CONTEXTS];
+			/**
+			 * @brief Completion queues used EXCLUSIVELY for ephemeral memory registration
+			 * completions (cmd_dma_access_once_va), kept separate from
+			 * internal_completion_queues (used for rdma_read/rdma_write/RZV target-side
+			 * completions). HFISVC divides its total in-flight completion limit across
+			 * completion queues, so segregating initiator-side (ephemeral registration)
+			 * completions from target-side (rdma_read) completions here avoids a live-lock
+			 * in biband traffic where both ranks are simultaneously sending and receiving:
+			 * without this separation, both ranks could exhaust the shared in-flight limit
+			 * on rdma_read (EAGAIN) with neither able to make progress, since freeing space
+			 * requires the other rank's rdma_read to complete.
+			 * (one per plane for dual-plane support)
+			 */
+			hfisvc_client_completion_queue_t emr_completion_queues[OPX_MAX_TX_CONTEXTS];
 
-		/**
-		 * @brief Pointer to the CQ's hfisvc completion queue. Use this completion queue
-		 * when no further action is needed before bubbling up the completion to
-		 * the user/middleware.
-		 */
-		hfisvc_client_completion_queue_t *cq_completion_queue;
+			/**
+			 * @brief Pointer to the CQ's hfisvc completion queue. Use this completion queue
+			 * when no further action is needed before bubbling up the completion to
+			 * the user/middleware.
+			 */
+			hfisvc_client_completion_queue_t *cq_completion_queue;
 
-		struct ofi_bufpool *completion_pool;
+			struct ofi_bufpool *completion_pool;
+			struct ofi_bufpool *atomic_staging_pool;
+			struct ofi_bufpool *atomic_op_pool;
 
-		uint32_t rdma_read_count[OPX_MAX_TX_CONTEXTS];
-		uint32_t num_queues;
+			/* Persistent OPX_HFISVC_ATOMIC_STAGING_MAX-sized bounce buffer for device-memory
+			 * atomic apply in the (single-threaded) completion poller; allocated once at
+			 * endpoint-open, not per-op, since the poller serializes RMW application. */
+			uint8_t *atomic_apply_scratch;
 
-		/* Explicit padding to fill out the two-cacheline (128 byte) budget; the
-		   compiler does not automatically pad this struct to that size. Computed
-		   from the sizes of the preceding members so it (and the size assert
-		   below) automatically stays correct if OPX_MAX_TX_CONTEXTS ever changes. */
-		uint8_t unused_pad[(FI_OPX_CACHE_LINE_SIZE * 2) -
-				   (sizeof(hfisvc_client_command_queue_t) * OPX_MAX_TX_CONTEXTS +
-				    sizeof(hfisvc_client_completion_queue_t) * OPX_MAX_TX_CONTEXTS * 2 +
-				    sizeof(hfisvc_client_completion_queue_t *) + sizeof(struct ofi_bufpool *) +
-				    sizeof(uint32_t) * OPX_MAX_TX_CONTEXTS + sizeof(uint32_t))];
+			uint32_t rdma_read_count[OPX_MAX_TX_CONTEXTS];
+			uint32_t num_queues;
+		};
+
+		uint8_t cacheline_pad[FI_OPX_CACHE_LINE_SIZE * 2];
 	} hfisvc;
 #else
 	/* Placeholder to maintain cacheline alignment when hfisvc is disabled */
@@ -606,7 +729,10 @@ struct fi_opx_ep {
 	bool		   use_prefault_write;
 	bool		   use_expected_tid_rzv;
 	bool		   use_hfisvc;
+	bool		   use_hfisvc_inline_edge;
 	bool		   use_eager_sdma;
+	uint8_t		   hmem_copy_buf_registered;
+	uint8_t		   unused_cl7[2];
 	uint32_t	   hmem_rzv_min_payload_bytes;
 	uint32_t	   hmem_sdma_min_payload_bytes;
 	uint32_t	   hmem_hfisvc_min_payload_bytes;
@@ -614,31 +740,49 @@ struct fi_opx_ep {
 	enum fi_hmem_iface use_gpu_ipc;
 	ofi_spin_t	   lock; /* lock size varies based on ENABLE_DEBUG */
 
+	/* Hot shm-peer handles kept on this cacheline (not the cold FI_PEER block
+	 * below): shm_ep gates the intra-node path on every send/inject/atomic/rma,
+	 * shm_cq is progressed on every poll.  Both NULL when no shm peer. */
+	struct fid_ep *shm_ep;
+	struct fid_cq *shm_cq;
+
 	/* Init-only fields (cold): set during bind/enable, never on hot path */
-	struct fi_opx_cntr *init_send_cntr;
-	struct fi_opx_cntr *init_recv_cntr;
-	uint64_t	    tx_cq_bflags;
-	bool		    is_tx_cq_bound;
-	bool		    is_rx_cq_bound;
-	uint8_t		    unused_cl6[6];
+	struct fi_opx_cntr		       *init_send_cntr;
+	struct fi_opx_cntr		       *init_recv_cntr;
+	uint64_t				tx_cq_bflags;
+	bool					is_tx_cq_bound;
+	bool					is_rx_cq_bound;
+	uint8_t					unused_cl6[6];
+	struct ofi_bufpool		       *flow_control_reservation_pool;
+	size_t					flow_control_reservation_capacity;
+	struct fi_opx_reliability_tx_flow      *flow_control_tx_work_head;
+	struct fi_opx_reliability_tx_flow      *flow_control_tx_work_tail;
+	struct fi_opx_reliability_rx_flow      *flow_control_rx_work_head;
+	struct fi_opx_reliability_rx_flow      *flow_control_rx_work_tail;
+	struct opx_flow_control_rccc_scheduler *flow_control_scheduler;
 
 	/* Multi-plane: secondary HFI contexts (init/teardown only, not hot-path) */
 	struct fi_opx_hfi1_context *hfi_contexts[OPX_MAX_TX_CONTEXTS];
 
 	struct opx_shm_tx shm;
 
-	/* == CACHE LINE 7+ == */
+	/* FI_PEER owner state (init/teardown only): the shm peer endpoint plus the
+	 * shared receive context imported into it.  All NULL when no shm peer. */
+	struct fi_info	    *shm_info;
+	struct fid_av	    *shm_av;
+	struct fid_ep	    *shm_srx;
+	struct fid_ep	    *peer_srx_ep;
+	struct fid_peer_srx *shm_peer_srx;
+	/* OPX-owned peer CQ handed to shm (fi_peer_cq_context.cq): shm deposits
+	 * its intra-node completions through this fid_peer_cq's owner_ops. */
+	struct fid_peer_cq *shm_peer_cq;
+
 	struct fi_opx_ep_daos_info daos_info; /* 18 bytes */
 #ifdef FLIGHT_RECORDER_ENABLE
 	struct flight_recorder *fr;
 #endif
 
 	FI_OPX_DEBUG_COUNTERS_DECLARE_COUNTERS;
-
-	/* Origin-side hfisvc-RMA GET completion watchdog (cold, post-layout-assert) */
-	struct dlist_entry rma_watch_list;
-	uint64_t	   hfisvc_rma_stall_window_ns;
-	uint64_t	   hfisvc_rma_abs_cap_ns;
 
 	void *mem;
 } __attribute((aligned(L2_CACHE_LINE_SIZE)));
@@ -657,6 +801,143 @@ OPX_COMPILE_TIME_ASSERT(sizeof(((struct fi_opx_ep *) 0)->hfisvc) == (FI_OPX_CACH
 #endif
 OPX_COMPILE_TIME_ASSERT(offsetof(struct fi_opx_ep, use_prefault_write) == (FI_OPX_CACHE_LINE_SIZE * 7),
 			"Offset of fi_opx_ep->use_prefault_write should start at cacheline 7!");
+
+#define OPX_HMEM_COPY_BUF_STATUS_UNREGISTERED (0)
+#define OPX_HMEM_COPY_BUF_STATUS_REGISTERED   (1)
+#define OPX_HMEM_COPY_BUF_STATUS_REGISTER_ERR (2)
+
+__OPX_FORCE_INLINE__
+uint8_t *opx_ep_hmem_copy_buf(struct fi_opx_ep *opx_ep)
+{
+#ifndef OPX_HMEM
+	FI_WARN(fi_opx_global.prov, FI_LOG_EP_DATA, "opx_ep_hmem_copy_buf() called without OPX_HMEM enabled\n");
+	abort();
+#else
+#if HAVE_CUDA
+	if (OFI_UNLIKELY(opx_ep->hmem_copy_buf_registered == OPX_HMEM_COPY_BUF_STATUS_UNREGISTERED)) {
+		/* Register on first device-memory use so CPU-only endpoints never
+		 * touch the CUDA runtime; on failure, keep using pageable memory. */
+		if (ofi_hmem_is_initialized(FI_HMEM_CUDA) &&
+		    cuda_host_register(opx_ep->hmem_copy_buf, OPX_MP_EGR_MAX_PAYLOAD_BYTES_MAX) == FI_SUCCESS) {
+			opx_ep->hmem_copy_buf_registered = OPX_HMEM_COPY_BUF_STATUS_REGISTERED;
+		} else {
+			opx_ep->hmem_copy_buf_registered = OPX_HMEM_COPY_BUF_STATUS_REGISTER_ERR;
+		}
+	}
+#endif
+	return opx_ep->hmem_copy_buf;
+#endif
+}
+
+/* Single reachability helper for the shm FI_PEER offload, shared by the send, inject,
+ * atomic, and rma paths */
+__OPX_FORCE_INLINE__
+bool opx_ep_shm_reachable(struct fi_opx_ep *opx_ep, fi_addr_t addr, fi_addr_t *shm_addr)
+{
+	if (opx_ep->shm_ep && opx_ep->av && opx_ep->av->shm_fi_addr &&
+	    opx_ep->av->shm_fi_addr[addr] != FI_ADDR_NOTAVAIL) {
+		*shm_addr = opx_ep->av->shm_fi_addr[addr];
+		return true;
+	}
+	return false;
+}
+
+/* The pool pointer is the fail-closed runtime gate (non-NULL only once RCCC enable
+ * fully succeeds). Deliberately left UNANNOTATED for branch prediction: the value is
+ * endpoint-constant, so the predictor learns it perfectly, whereas a static
+ * LIKELY/UNLIKELY would mis-bias one of the two supported deployments. */
+__OPX_FORCE_INLINE__
+bool opx_ep_flow_control_active(const struct fi_opx_ep *opx_ep)
+{
+	return opx_ep->flow_control_reservation_pool != NULL;
+}
+
+__OPX_FORCE_INLINE__
+void *opx_flow_control_rccc_rx_field(struct fi_opx_reliability_rx_flow *flow, size_t offset)
+{
+	return (uint8_t *) opx_flow_control_rx_flow_state(flow) + offsetof(struct opx_flow_control_state, mode_state) +
+	       offset;
+}
+
+__OPX_FORCE_INLINE__
+void opx_flow_control_rx_first_accept(struct fi_opx_ep *opx_ep, struct fi_opx_reliability_rx_flow *flow, uint32_t psn)
+{
+	uint8_t *const scheduler_state =
+		opx_flow_control_rccc_rx_field(flow, OPX_FLOW_CONTROL_RCCC_RX_SCHEDULER_STATE_OFFSET);
+	uint8_t *const flags = opx_flow_control_rccc_rx_field(flow, OPX_FLOW_CONTROL_RCCC_RX_FLAGS_OFFSET);
+	uint32_t       grant;
+	uint32_t       observed;
+	uint32_t       retired_accepted;
+	uint32_t       outstanding;
+	uint64_t       permission_contribution;
+	uint32_t       consumed_epoch;
+	uint8_t	      *scheduler;
+	uint64_t       scheduler_outstanding;
+	uint32_t       scheduler_consumed_total;
+	void	      *scheduler_shared_ledger;
+	uint64_t       scheduler_shared_release;
+
+	(void) psn;
+	assert(opx_ep != NULL);
+	assert(opx_ep->reli_service != NULL);
+	assert(opx_ep->flow_control_scheduler != NULL);
+	if (*scheduler_state != OPX_FLOW_CONTROL_RCCC_FAST_SCHEDULER_BOUND ||
+	    (*flags & OPX_FLOW_CONTROL_RCCC_RX_FLAG_RECLAIMED) != 0u) {
+		opx_flow_control_rx_first_accept_slow(opx_ep, flow, psn);
+		return;
+	}
+	memcpy(&grant, opx_flow_control_rccc_rx_field(flow, OPX_FLOW_CONTROL_RCCC_RX_GRANT_OFFSET), sizeof(grant));
+	memcpy(&observed, opx_flow_control_rccc_rx_field(flow, OPX_FLOW_CONTROL_RCCC_RX_OBSERVED_OFFSET),
+	       sizeof(observed));
+	memcpy(&retired_accepted,
+	       opx_flow_control_rccc_rx_field(flow, OPX_FLOW_CONTROL_RCCC_RX_RETIRED_ACCEPTED_OFFSET),
+	       sizeof(retired_accepted));
+	memcpy(&permission_contribution,
+	       opx_flow_control_rccc_rx_field(flow, OPX_FLOW_CONTROL_RCCC_RX_PERMISSION_CONTRIBUTION_OFFSET),
+	       sizeof(permission_contribution));
+	scheduler = (uint8_t *) opx_ep->flow_control_scheduler;
+	memcpy(&scheduler_outstanding, scheduler + OPX_FLOW_CONTROL_RCCC_SCHEDULER_OUTSTANDING_OFFSET,
+	       sizeof(scheduler_outstanding));
+	outstanding = (grant - observed - retired_accepted) & OPX_FLOW_CONTROL_RCCC_SERIAL_MASK;
+	if (OFI_UNLIKELY(outstanding == 0u || outstanding >= OPX_FLOW_CONTROL_RCCC_SERIAL_HALF_RANGE ||
+			 permission_contribution == 0u || scheduler_outstanding == 0u)) {
+		opx_flow_control_rx_first_accept_slow(opx_ep, flow, psn);
+		return;
+	}
+
+	observed = (observed + 1u) & OPX_FLOW_CONTROL_RCCC_SERIAL_MASK;
+	memcpy(opx_flow_control_rccc_rx_field(flow, OPX_FLOW_CONTROL_RCCC_RX_OBSERVED_OFFSET), &observed,
+	       sizeof(observed));
+	memcpy(&consumed_epoch, opx_flow_control_rccc_rx_field(flow, OPX_FLOW_CONTROL_RCCC_RX_CONSUMED_EPOCH_OFFSET),
+	       sizeof(consumed_epoch));
+	if (consumed_epoch != UINT32_MAX) {
+		consumed_epoch++;
+		memcpy(opx_flow_control_rccc_rx_field(flow, OPX_FLOW_CONTROL_RCCC_RX_CONSUMED_EPOCH_OFFSET),
+		       &consumed_epoch, sizeof(consumed_epoch));
+	}
+	memcpy(&scheduler_consumed_total, scheduler + OPX_FLOW_CONTROL_RCCC_SCHEDULER_CONSUMED_TOTAL_OFFSET,
+	       sizeof(scheduler_consumed_total));
+	if (scheduler_consumed_total != UINT32_MAX) {
+		scheduler_consumed_total++;
+		memcpy(scheduler + OPX_FLOW_CONTROL_RCCC_SCHEDULER_CONSUMED_TOTAL_OFFSET, &scheduler_consumed_total,
+		       sizeof(scheduler_consumed_total));
+	}
+	scheduler_outstanding--;
+	memcpy(scheduler + OPX_FLOW_CONTROL_RCCC_SCHEDULER_OUTSTANDING_OFFSET, &scheduler_outstanding,
+	       sizeof(scheduler_outstanding));
+	permission_contribution--;
+	memcpy(opx_flow_control_rccc_rx_field(flow, OPX_FLOW_CONTROL_RCCC_RX_PERMISSION_CONTRIBUTION_OFFSET),
+	       &permission_contribution, sizeof(permission_contribution));
+	memcpy(&scheduler_shared_ledger, scheduler + OPX_FLOW_CONTROL_RCCC_SCHEDULER_SHARED_LEDGER_OFFSET,
+	       sizeof(scheduler_shared_ledger));
+	if (OFI_UNLIKELY(scheduler_shared_ledger != NULL)) {
+		memcpy(&scheduler_shared_release, scheduler + OPX_FLOW_CONTROL_RCCC_SCHEDULER_SHARED_RELEASE_OFFSET,
+		       sizeof(scheduler_shared_release));
+		scheduler_shared_release++;
+		memcpy(scheduler + OPX_FLOW_CONTROL_RCCC_SCHEDULER_SHARED_RELEASE_OFFSET, &scheduler_shared_release,
+		       sizeof(scheduler_shared_release));
+	}
+}
 
 /*
  * A 'scalable endpoint' may not be directly specified in a data movement
@@ -1030,14 +1311,42 @@ void opx_enqueue_err_from_pending(struct slist *pending, struct slist *err, stru
 	struct slist_entry *prev;
 	struct slist_entry *cur;
 
+	/* Every caller must resolve `pending`/`err` from the SAME rx/tx side that originally enqueued
+	 * `context` onto a pending queue (rx-> for target-side PUT_CQ contexts allocated in
+	 * opx_hfisvc_rma_recv_rts(); tx-> for origin-side GET-watchdog contexts allocated on the send
+	 * path). The two lifecycles are currently disjoint by construction (see call sites), but nothing
+	 * short of this assert enforces it: if a context ends up on the wrong side, the foreach below
+	 * silently no-ops (treating "not found" as "already reaped") and a real terminal error is dropped
+	 * as a false CQ success. Fail loudly in debug builds instead of masking the mismatch.
+	 * Reference: PR review, cn-agent-workforce finding 5aaa7be6854c55fa + belynam follow-up. */
+	bool found = false;
 	slist_foreach (pending, cur, prev) {
 		if (cur == (struct slist_entry *) context) {
 			slist_remove(pending, cur, prev);
+			slist_insert_tail((struct slist_entry *) context, err);
+			found = true;
 			break;
 		}
 	}
+	assert(found && "context not found on the expected pending queue; caller passed the wrong "
+			"rx/tx side, or this context was never enqueued as pending");
+	/* NDEBUG builds: fall back to skip-if-absent behavior (already moved/reaped) rather than UB. */
+	(void) found;
+}
 
-	slist_insert_tail((struct slist_entry *) context, err);
+__OPX_FORCE_INLINE__
+void opx_hfisvc_rma_context_drain_and_route(struct fi_opx_ep *opx_ep, struct opx_context *context, uint64_t len)
+{
+	/* len > byte_counter can only happen from an accounting bug (double-drain, miscounted iov, etc.);
+	 * data integrity is already compromised at that point and a warn-and-continue band-aid would hide
+	 * it. Match the existing OPX convention: assert() in debug builds, and in optimized builds accept
+	 * the (should-never-happen) wrap/stall rather than pay a per-completion branch for a condition
+	 * that must not occur. Reference: PR review, belynam. */
+	assert(len <= context->byte_counter);
+	context->byte_counter -= len;
+	if (context->byte_counter == 0 && context->err_entry.err != 0) {
+		opx_enqueue_err_from_pending(opx_ep->rx->cq_pending_ptr, opx_ep->rx->cq_err_ptr, context);
+	}
 }
 
 __OPX_FORCE_INLINE__
@@ -1048,7 +1357,8 @@ void opx_ep_copy_immediate_data(struct fi_opx_ep *opx_ep, const union fi_opx_hfi
 				const uint64_t is_hmem, const enum fi_hmem_iface rbuf_iface, const uint64_t rbuf_device,
 				const uint64_t hmem_handle, uint8_t *rbuf_in)
 {
-	uint8_t *rbuf = is_hmem ? opx_ep->hmem_copy_buf : rbuf_in;
+	uint8_t *rbuf = is_hmem ? opx_ep_hmem_copy_buf(opx_ep) : rbuf_in;
+	uint8_t *sbuf = rbuf;
 
 	for (int i = 0; i < immediate_byte_count; ++i) {
 		rbuf[i] = contiguous->immediate_byte[i];
@@ -1074,7 +1384,7 @@ void opx_ep_copy_immediate_data(struct fi_opx_ep *opx_ep, const union fi_opx_hfi
 	}
 
 	if (is_hmem && immediate_total) {
-		opx_copy_to_hmem(rbuf_iface, rbuf_device, hmem_handle, rbuf_in, opx_ep->hmem_copy_buf, immediate_total,
+		opx_copy_to_hmem(rbuf_iface, rbuf_device, hmem_handle, rbuf_in, sbuf, immediate_total,
 				 OPX_HMEM_DEV_REG_RECV_THRESHOLD);
 	}
 
@@ -1133,6 +1443,86 @@ void fi_opx_handle_recv_rts_truncation(struct fi_opx_ep_rx *rx, struct opx_conte
 
 #if HAVE_HFISVC
 static uint64_t opx_trunc_scratch_buf;
+
+/*
+ * Place the RTS inline edge bytes into an unaligned dma-buf destination and
+ * report the counts the caller must trim from the DMA, or 0/0 if nothing was
+ * placed. Reads only dmabuf.base_addr and hmem_dev_reg_handle, neither of
+ * which depends on hfisvc.state, so it is safe before a lazy MR opens.
+ */
+__OPX_FORCE_INLINE__
+void opx_hfisvc_place_inline_edge(struct fi_opx_ep *opx_ep, const union opx_hfi1_packet_hdr *const hdr,
+				  const union fi_opx_hfi1_packet_payload *const payload, struct opx_context *context,
+				  struct fi_opx_mr *opx_mr, const uint64_t do_dmabuf, const uint32_t niov,
+				  const void *recv_buf, const uint64_t xfer_len, uint64_t *edge_head_bytes,
+				  uint64_t *edge_tail_bytes)
+{
+	*edge_head_bytes = 0;
+	*edge_tail_bytes = 0;
+
+#ifdef OPX_HMEM
+	/* The sender only emits an edge for a single iov, and only iovs[1] is
+	 * guaranteed to exist to hold it. Decline rather than assert: niov
+	 * arrives on the wire. */
+	if (!OPX_HFISVC_RTS_HAS_EDGE(hdr->rzv_rts.niov) || !do_dmabuf || niov != 1) {
+		return;
+	}
+
+	const uint64_t dst_offset = opx_mr_dmabuf_local_offset(opx_mr, recv_buf);
+	uint64_t       head	  = (8 - (dst_offset & 0x7)) & 0x7;
+	uint64_t       tail	  = (dst_offset + xfer_len) & 0x7;
+
+	/* The DMA must stay non-empty: the sender frees its access key only on
+	 * a read completion. */
+	if (head + tail + 8 > xfer_len) {
+		return;
+	}
+	if (!head && !tail) {
+		return;
+	}
+
+	/* Rides after the last transmitted iov; see OPX_HFISVC_EDGE_QW_BASE. */
+	const union opx_hfisvc_edge *const edge =
+		(const union opx_hfisvc_edge *) (const void *) &payload->rendezvous.hfisvc.iovs[niov];
+	struct fi_opx_hmem_info *const hmem_info = (struct fi_opx_hmem_info *) context->hmem_info_qws;
+	const uint64_t		       device	 = hmem_info->opx_mr->attr.device.reserved;
+	int			       erc	 = FI_SUCCESS;
+
+	if (head) {
+		erc = opx_copy_to_hmem(hmem_info->iface, device, hmem_info->hmem_dev_reg_handle, (void *) recv_buf,
+				       edge->head_bytes, head, OPX_HMEM_DEV_REG_RECV_THRESHOLD);
+	}
+	if (erc == FI_SUCCESS && tail) {
+		/* tail_bytes holds the transfer's last EDGE_TAIL_MAX bytes. */
+		erc = opx_copy_to_hmem(hmem_info->iface, device, hmem_info->hmem_dev_reg_handle,
+				       (void *) ((uintptr_t) recv_buf + xfer_len - tail),
+				       &edge->tail_bytes[OPX_HFISVC_EDGE_TAIL_MAX - tail], tail,
+				       OPX_HMEM_DEV_REG_RECV_THRESHOLD);
+	}
+
+	if (OFI_UNLIKELY(erc != FI_SUCCESS)) {
+		/* Leave 0/0: trimming an interior whose edges were never
+		 * written would corrupt the buffer. The full DMA rewrites any
+		 * partial head. */
+		FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rzv_recv_rts.inline_edge_error);
+		return;
+	}
+
+	FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rzv_recv_rts.inline_edge);
+	*edge_head_bytes = head;
+	*edge_tail_bytes = tail;
+#else
+	(void) hdr;
+	(void) payload;
+	(void) context;
+	(void) opx_mr;
+	(void) do_dmabuf;
+	(void) niov;
+	(void) recv_buf;
+	(void) xfer_len;
+	(void) opx_ep;
+#endif
+}
 #endif
 
 __OPX_FORCE_INLINE__
@@ -1159,7 +1549,7 @@ void fi_opx_handle_recv_rts_hfisvc(const union opx_hfi1_packet_hdr *const	 hdr,
 	void			  *recv_buf = context->buf;
 	struct fi_opx_ep_rx *const rx	    = opx_ep->rx;
 
-	const uint32_t niov = hdr->rzv_rts.niov;
+	const uint32_t niov = OPX_HFISVC_RTS_GET_NIOV(hdr->rzv_rts.niov);
 
 	uint64_t xfer_len = hdr->rzv_rts.message_length;
 
@@ -1179,7 +1569,7 @@ void fi_opx_handle_recv_rts_hfisvc(const union opx_hfi1_packet_hdr *const	 hdr,
 	struct fi_opx_mr *opx_mr    = NULL;
 	uint64_t	  do_dmabuf = (uint64_t) (context->flags & FI_OPX_CQ_CONTEXT_DMABUF_HMEM);
 	if (do_dmabuf) {
-		opx_mr = ((struct fi_opx_hmem_info *) context->hmem_info_qws)->dmabuf.opx_mr;
+		opx_mr = ((struct fi_opx_hmem_info *) context->hmem_info_qws)->opx_mr;
 		if (opx_mr->hfisvc.state != OPX_MR_HFISVC_STATE_OPENED && OFI_LIKELY(xfer_len <= recv_len)) {
 			context->byte_counter = niov;
 			context->len	      = xfer_len;
@@ -1189,8 +1579,17 @@ void fi_opx_handle_recv_rts_hfisvc(const union opx_hfi1_packet_hdr *const	 hdr,
 			context->flags |= FI_RECV | FI_OPX_HFI_BTH_OPCODE_GET_CQ_FLAG(opcode) |
 					  FI_OPX_HFI_BTH_OPCODE_GET_MSG_FLAG(opcode);
 
-			int deferred_rc = opx_hfisvc_deferred_recv_rts_enqueue(opx_ep, context, niov, recv_buf,
-									       &payload->rendezvous.hfisvc.iovs[0]);
+			/* Place before deferring: only the rdma_read waits on
+			 * the MR handle. Deferring the placement too would put
+			 * the kernel latch back on the first-use path. */
+			uint64_t d_edge_head = 0;
+			uint64_t d_edge_tail = 0;
+			opx_hfisvc_place_inline_edge(opx_ep, hdr, payload, context, opx_mr, do_dmabuf, niov, recv_buf,
+						     xfer_len, &d_edge_head, &d_edge_tail);
+
+			int deferred_rc = opx_hfisvc_deferred_recv_rts_enqueue(
+				opx_ep, context, niov, (const void *) ((uintptr_t) recv_buf + d_edge_head),
+				&payload->rendezvous.hfisvc.iovs[0], (uint32_t) d_edge_head, (uint32_t) d_edge_tail);
 			if (OFI_UNLIKELY(deferred_rc)) {
 				fprintf(stderr,
 					"(%d) %s:%s():%d Error: Couldn't create deferred work to handle rendezvous receive (%d), aborting.\n",
@@ -1220,14 +1619,29 @@ void fi_opx_handle_recv_rts_hfisvc(const union opx_hfi1_packet_hdr *const	 hdr,
 		OPX_HFISVC_DEBUG_LOG("STRIPE-RECV: Matched RTS with niov=%u xfer_len=%lu context=%p byte_counter=%lu\n",
 				     niov, xfer_len, context, context->byte_counter);
 
+		uint64_t edge_head_bytes = 0;
+		uint64_t edge_tail_bytes = 0;
+		opx_hfisvc_place_inline_edge(opx_ep, hdr, payload, context, opx_mr, do_dmabuf, niov, recv_buf, xfer_len,
+					     &edge_head_bytes, &edge_tail_bytes);
+
+		recv_buf = (void *) ((uintptr_t) recv_buf + edge_head_bytes);
+
 		for (int i = 0; i < niov; ++i) {
 			const uint8_t plane_idx = OPX_LID_PLANE_GET_IDX(payload->rendezvous.hfisvc.iovs[i].sender_lid);
 			const opx_lid_t sbuf_lid_masked =
 				OPX_LID_PLANE_GET_LID(payload->rendezvous.hfisvc.iovs[i].sender_lid);
 			const uint32_t sbuf_access_key = payload->rendezvous.hfisvc.iovs[i].access_key;
 			const uint32_t sbuf_client_key = payload->rendezvous.hfisvc.iovs[i].client_key;
-			const uint64_t sbuf_len	       = payload->rendezvous.hfisvc.iovs[i].len;
-			const uint64_t sbuf_offset     = payload->rendezvous.hfisvc.iovs[i].offset;
+			/* Edges were placed above; the DMA covers only the aligned
+			 * interior. The head belongs to the first iov and the tail
+			 * to the last, so trim only those. Both counts are 0 unless
+			 * this is a single-IOV dma-buf transfer into an unaligned
+			 * destination. */
+			const uint64_t iov_edge_head = (i == 0) ? edge_head_bytes : 0;
+			const uint64_t iov_edge_tail = ((uint32_t) i == (niov - 1)) ? edge_tail_bytes : 0;
+			const uint64_t sbuf_len =
+				payload->rendezvous.hfisvc.iovs[i].len - iov_edge_head - iov_edge_tail;
+			const uint64_t sbuf_offset = payload->rendezvous.hfisvc.iovs[i].offset + iov_edge_head;
 
 			FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 			       "STRIPE-RECV: [IOV %d/%d] sbuf_lid_masked=%u plane_idx=%u sbuf_client_key=%u sbuf_access_key=%u sbuf_len=%lu sbuf_offset=%lu\n",
@@ -1239,7 +1653,9 @@ void fi_opx_handle_recv_rts_hfisvc(const union opx_hfi1_packet_hdr *const	 hdr,
 			if (OFI_UNLIKELY(recv_rzv_comp == NULL)) {
 				OPX_HFISVC_DEBUG_LOG("ENOMEM (recv_rzv_comp)\n");
 				int deferred_rc = opx_hfisvc_deferred_recv_rts_enqueue(
-					opx_ep, context, niov - i, recv_buf, &payload->rendezvous.hfisvc.iovs[i]);
+					opx_ep, context, niov - i, recv_buf, &payload->rendezvous.hfisvc.iovs[i],
+					(i == 0) ? (uint32_t) edge_head_bytes : 0u,
+					(i == 0) ? (uint32_t) edge_tail_bytes : 0u);
 				if (OFI_UNLIKELY(deferred_rc)) {
 					fprintf(stderr,
 						"(%d) %s:%s():%d Error: Couldn't create deferred work to handle rendezvous receive (%d), aborting.\n",
@@ -1287,7 +1703,9 @@ void fi_opx_handle_recv_rts_hfisvc(const union opx_hfi1_packet_hdr *const	 hdr,
 				OPX_BUF_FREE(recv_rzv_comp);
 
 				int deferred_rc = opx_hfisvc_deferred_recv_rts_enqueue(
-					opx_ep, context, niov - i, recv_buf, &payload->rendezvous.hfisvc.iovs[i]);
+					opx_ep, context, niov - i, recv_buf, &payload->rendezvous.hfisvc.iovs[i],
+					(i == 0) ? (uint32_t) edge_head_bytes : 0u,
+					(i == 0) ? (uint32_t) edge_tail_bytes : 0u);
 				if (OFI_UNLIKELY(deferred_rc)) {
 					fprintf(stderr,
 						"(%d) %s:%s():%d Error: Couldn't create deferred work to handle rendezvous receive (%d), aborting.\n",
@@ -1346,7 +1764,7 @@ void fi_opx_handle_recv_rts_hfisvc(const union opx_hfi1_packet_hdr *const	 hdr,
 
 				int deferred_rc = opx_hfisvc_deferred_recv_rts_enqueue(
 					opx_ep, context, niov, &opx_trunc_scratch_buf,
-					(const union opx_hfisvc_iov *) &trunc_iov);
+					(const union opx_hfisvc_iov *) &trunc_iov, 0, 0);
 
 				if (OFI_UNLIKELY(deferred_rc)) {
 					fprintf(stderr,
@@ -1393,7 +1811,7 @@ void fi_opx_handle_recv_rts_hfisvc(const union opx_hfi1_packet_hdr *const	 hdr,
 
 				int deferred_rc = opx_hfisvc_deferred_recv_rts_enqueue(
 					opx_ep, context, niov, &opx_trunc_scratch_buf,
-					(const union opx_hfisvc_iov *) &trunc_iov);
+					(const union opx_hfisvc_iov *) &trunc_iov, 0, 0);
 
 				if (OFI_UNLIKELY(deferred_rc)) {
 					fprintf(stderr,
@@ -1585,11 +2003,7 @@ void fi_opx_handle_recv_rts(const union opx_hfi1_packet_hdr *const	  hdr,
 				struct fi_opx_hmem_info *hmem_info = (struct fi_opx_hmem_info *) context->hmem_info_qws;
 				rbuf_iface			   = hmem_info->iface;
 				hmem_handle			   = hmem_info->hmem_dev_reg_handle;
-				if (is_hmem & FI_OPX_CQ_CONTEXT_DMABUF_HMEM) {
-					rbuf_device = hmem_info->dmabuf.opx_mr->attr.device.reserved;
-				} else {
-					rbuf_device = hmem_info->gpu.device;
-				}
+				rbuf_device			   = hmem_info->opx_mr->attr.device.reserved;
 				FI_OPX_DEBUG_COUNTERS_INC_COND(
 					is_shm,
 					opx_ep->debug_counters.hmem.intranode
@@ -1771,12 +2185,7 @@ void opx_ep_complete_receive_operation(struct fid_ep *ep, const union opx_hfi1_p
 		} else if (OFI_LIKELY(send_len <= recv_len)) {
 			if (is_hmem && send_len) {
 				struct fi_opx_hmem_info *hmem_info = (struct fi_opx_hmem_info *) context->hmem_info_qws;
-				uint64_t		 device;
-				if (is_hmem & FI_OPX_CQ_CONTEXT_DMABUF_HMEM) {
-					device = hmem_info->dmabuf.opx_mr->attr.device.reserved;
-				} else {
-					device = hmem_info->gpu.device;
-				}
+				uint64_t		 device	   = hmem_info->opx_mr->attr.device.reserved;
 				opx_copy_to_hmem(hmem_info->iface, device, hmem_info->hmem_dev_reg_handle, recv_buf,
 						 hdr->inject.app_data_u8, send_len, OPX_HMEM_DEV_REG_RECV_THRESHOLD);
 				FI_OPX_DEBUG_COUNTERS_INC_COND(
@@ -1955,17 +2364,32 @@ void opx_ep_complete_receive_operation(struct fid_ep *ep, const union opx_hfi1_p
 			slist_insert_tail((struct slist_entry *) context, rx->cq_completed_ptr);
 
 		} else if (OFI_LIKELY(send_len <= recv_len)) {
+			const bool hmem_direct_recv = is_hmem && payload;
+
+			struct fi_opx_hmem_info *hmem_info   = NULL;
+			uint64_t		 hmem_device = 0;
 			if (is_hmem) {
-				recv_buf = (void *) opx_ep->hmem_copy_buf;
+				hmem_info   = (struct fi_opx_hmem_info *) context->hmem_info_qws;
+				hmem_device = hmem_info->opx_mr->attr.device.reserved;
+			}
+
+			if (is_hmem && !hmem_direct_recv) {
+				recv_buf = (void *) opx_ep_hmem_copy_buf(opx_ep);
 			}
 
 			if (xfer_bytes_tail) {
+				if (hmem_direct_recv) {
+					opx_copy_to_hmem(hmem_info->iface, hmem_device, hmem_info->hmem_dev_reg_handle,
+							 recv_buf, (const void *) &hdr->send.xfer_tail, xfer_bytes_tail,
+							 OPX_HMEM_DEV_REG_RECV_THRESHOLD);
+				} else {
 #pragma GCC diagnostic ignored "-Wnonnull"
-				memcpy(recv_buf, (void *) &hdr->send.xfer_tail, xfer_bytes_tail);
+					memcpy(recv_buf, (void *) &hdr->send.xfer_tail, xfer_bytes_tail);
+				}
 				recv_buf = (void *) ((uint8_t *) recv_buf + xfer_bytes_tail);
 			}
 
-			if (send_len != xfer_bytes_tail) {
+			if (!hmem_direct_recv && send_len != xfer_bytes_tail) {
 				uint64_t      *recv_buf_qw	 = (uint64_t *) recv_buf;
 				uint64_t      *payload_qw	 = (uint64_t *) payload;
 				const unsigned payload_qws_total = hdr->send.payload_qws_total;
@@ -1976,15 +2400,12 @@ void opx_ep_complete_receive_operation(struct fid_ep *ep, const union opx_hfi1_p
 			}
 
 			if (is_hmem) {
-				struct fi_opx_hmem_info *hmem_info = (struct fi_opx_hmem_info *) context->hmem_info_qws;
-				uint64_t		 device;
-				if (is_hmem & FI_OPX_CQ_CONTEXT_DMABUF_HMEM) {
-					device = hmem_info->dmabuf.opx_mr->attr.device.reserved;
-				} else {
-					device = hmem_info->gpu.device;
-				}
-				opx_copy_to_hmem(hmem_info->iface, device, hmem_info->hmem_dev_reg_handle, context->buf,
-						 opx_ep->hmem_copy_buf, send_len, OPX_HMEM_DEV_REG_RECV_THRESHOLD);
+				opx_copy_to_hmem(hmem_info->iface, hmem_device, hmem_info->hmem_dev_reg_handle,
+						 hmem_direct_recv ? recv_buf : context->buf,
+						 hmem_direct_recv ? (const void *) payload :
+								    (const void *) opx_ep->hmem_copy_buf,
+						 hmem_direct_recv ? (send_len - xfer_bytes_tail) : send_len,
+						 OPX_HMEM_DEV_REG_RECV_THRESHOLD);
 				FI_OPX_DEBUG_COUNTERS_INC_COND(
 					is_shm,
 					opx_ep->debug_counters.hmem.intranode
@@ -2087,7 +2508,8 @@ void opx_ep_complete_receive_operation(struct fid_ep *ep, const union opx_hfi1_p
 				memset(recv_buf, 0xAA, payload_total_len);
 			}
 #endif
-			uint64_t *recv_buf_qw = is_hmem ? (uint64_t *) opx_ep->hmem_copy_buf : (uint64_t *) recv_buf;
+			uint64_t *recv_buf_qw =
+				is_hmem ? (uint64_t *) opx_ep_hmem_copy_buf(opx_ep) : (uint64_t *) recv_buf;
 
 			uint64_t *payload_qw = (uint64_t *) payload;
 
@@ -2105,15 +2527,9 @@ void opx_ep_complete_receive_operation(struct fid_ep *ep, const union opx_hfi1_p
 
 			if (is_hmem) {
 				struct fi_opx_hmem_info *hmem_info = (struct fi_opx_hmem_info *) context->hmem_info_qws;
-				uint64_t		 device;
-				if (is_hmem & FI_OPX_CQ_CONTEXT_DMABUF_HMEM) {
-					device = hmem_info->dmabuf.opx_mr->attr.device.reserved;
-				} else {
-					device = hmem_info->gpu.device;
-				}
+				uint64_t		 device	   = hmem_info->opx_mr->attr.device.reserved;
 				opx_copy_to_hmem(hmem_info->iface, device, hmem_info->hmem_dev_reg_handle, recv_buf,
-						 opx_ep->hmem_copy_buf, packet_payload_len,
-						 OPX_HMEM_DEV_REG_RECV_THRESHOLD);
+						 recv_buf_qw, packet_payload_len, OPX_HMEM_DEV_REG_RECV_THRESHOLD);
 
 				/* MP Eager sends are never intranode */
 				FI_OPX_DEBUG_COUNTERS_INC(
@@ -2213,7 +2629,7 @@ void opx_ep_complete_receive_operation(struct fid_ep *ep, const union opx_hfi1_p
 
 			const size_t xfer_bytes_tail =
 				OPX_BTH_SEND_XFER_BYTES_TAIL(hdr->mp_eager_nth.subctxt_xfer_bytes_tail);
-			recv_buf = is_hmem ? (void *) opx_ep->hmem_copy_buf :
+			recv_buf = is_hmem ? (void *) opx_ep_hmem_copy_buf(opx_ep) :
 					     (void *) ((uint8_t *) recv_buf + hdr->mp_eager_nth.payload_offset);
 
 			assert(is_hmem || ((uint8_t *) recv_buf) <= orig_recv_buf_end);
@@ -2240,14 +2656,9 @@ void opx_ep_complete_receive_operation(struct fid_ep *ep, const union opx_hfi1_p
 			if (is_hmem) {
 				recv_buf = (void *) ((uint8_t *) context->buf + hdr->mp_eager_nth.payload_offset);
 				struct fi_opx_hmem_info *hmem_info = (struct fi_opx_hmem_info *) context->hmem_info_qws;
-				uint64_t		 device;
-				if (is_hmem & FI_OPX_CQ_CONTEXT_DMABUF_HMEM) {
-					device = hmem_info->dmabuf.opx_mr->attr.device.reserved;
-				} else {
-					device = hmem_info->gpu.device;
-				}
+				uint64_t		 device	   = hmem_info->opx_mr->attr.device.reserved;
 				opx_copy_to_hmem(hmem_info->iface, device, hmem_info->hmem_dev_reg_handle, recv_buf,
-						 opx_ep->hmem_copy_buf, send_len, OPX_HMEM_DEV_REG_RECV_THRESHOLD);
+						 recv_buf_qw, send_len, OPX_HMEM_DEV_REG_RECV_THRESHOLD);
 			}
 			/* fi_opx_hfi1_dump_packet_hdr(hdr, __func__, __LINE__);*/
 
@@ -2412,14 +2823,15 @@ void fi_opx_ep_rx_process_header_rzv_cts(struct fi_opx_ep *opx_ep, const union o
 		uint64_t	   hmem_handle;
 		enum fi_hmem_iface hmem_iface = opx_hmem_get_mr_iface(opx_mr, &hmem_device, &hmem_handle);
 		assert(niov == 1);
-		const union opx_hfi1_dput_iov	     dput_iov	  = {.rbuf	  = payload->cts.iov[0].rbuf,
-								     .sbuf	  = payload->cts.iov[0].sbuf,
-								     .bytes	  = payload->cts.iov[0].bytes,
-								     .rbuf_iface  = payload->cts.iov[0].rbuf_iface,
-								     .rbuf_device = payload->cts.iov[0].rbuf_device,
-								     .sbuf_iface  = hmem_iface,
-								     .sbuf_device = hmem_device,
-								     .sbuf_handle = hmem_handle};
+		const union opx_hfi1_dput_iov	     dput_iov	  = {.rbuf	     = payload->cts.iov[0].rbuf,
+								     .sbuf	     = payload->cts.iov[0].sbuf,
+								     .bytes	     = payload->cts.iov[0].bytes,
+								     .rbuf_iface     = payload->cts.iov[0].rbuf_iface,
+								     .rbuf_device    = payload->cts.iov[0].rbuf_device,
+								     .sbuf_iface     = hmem_iface,
+								     .sbuf_device    = hmem_device,
+								     .sbuf_handle    = hmem_handle,
+								     .sbuf_dmabuf_mr = opx_mr_dmabuf_src(opx_mr)};
 		const union opx_hfi1_dput_iov *const dput_iov_ptr = &dput_iov;
 #else
 		const union opx_hfi1_dput_iov *const dput_iov_ptr = payload->cts.iov;
@@ -2462,120 +2874,6 @@ void fi_opx_ep_rx_process_header_rzv_cts(struct fi_opx_ep *opx_ep, const union o
 	FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
 		     "===================================== RECV -- %s RENDEZVOUS CTS (end)\n", is_shm ? "SHM" : "HFI");
 }
-
-__OPX_FORCE_INLINE__
-struct fi_opx_completion_counter *opx_cc_alloc(struct fi_opx_ep *opx_ep)
-{
-	struct fi_opx_completion_counter *cc = ofi_buf_alloc(opx_ep->rma_counter_pool);
-	if (OFI_LIKELY(cc != NULL)) {
-		/* pool is NO_ZERO: clear watch_flags so unlink no-ops on an unregistered cc */
-		cc->watch_flags = 0;
-	}
-	return cc;
-}
-
-#if HAVE_HFISVC
-/* Idempotent unlink from rma_watch_list, gated by OPX_CC_WATCH_LINKED */
-__OPX_FORCE_INLINE__
-void opx_hfisvc_rma_watch_unlink(struct fi_opx_completion_counter *cc)
-{
-	if (cc->watch_flags & OPX_CC_WATCH_LINKED) {
-		dlist_remove(&cc->rma_watch);
-		cc->watch_flags &= ~OPX_CC_WATCH_LINKED;
-	}
-}
-
-/* Link a submitted hfisvc GET cc; deadline uses the reliability timer ns basis (sweep clock) */
-__OPX_FORCE_INLINE__
-void opx_hfisvc_rma_watch_register(struct fi_opx_ep *opx_ep, struct fi_opx_completion_counter *cc)
-{
-	if (opx_ep->hfisvc_rma_stall_window_ns == 0) {
-		return;
-	}
-	union fi_opx_timer_stamp now_stamp;
-	uint64_t		 now = fi_opx_timer_now_ns(&now_stamp, &opx_ep->reli_service->timer);
-
-	cc->watch_submit_ns	    = now;
-	cc->watch_last_bc	    = cc->byte_counter;
-	cc->watch_stall_deadline_ns = now + opx_ep->hfisvc_rma_stall_window_ns;
-	cc->watch_flags |= OPX_CC_WATCH_LINKED;
-	dlist_insert_tail(&cc->rma_watch, &opx_ep->rma_watch_list);
-}
-
-/* Sole terminal for a settled GET cc: reclaim if the watchdog already error-completed it, else complete normally (freed
- * only at byte_counter==0, so no in-flight completion can reference a freed cc) */
-__OPX_FORCE_INLINE__
-void opx_hfisvc_rma_cc_hit_zero(struct fi_opx_completion_counter *cc)
-{
-	opx_hfisvc_rma_watch_unlink(cc);
-	if (cc->watch_flags & OPX_CC_WATCH_TIMED_OUT) {
-		OPX_BUF_FREE(cc);
-	} else {
-		cc->hit_zero(cc);
-	}
-}
-
-/* Watchdog error path: deliver one FI_EIO, mark TIMED_OUT, unlink; do NOT free (late completions still reference cc;
- * the terminal reclaims it at byte_counter==0) */
-__OPX_FORCE_INLINE__
-void opx_hfisvc_rma_cc_error_settle(struct fi_opx_ep *opx_ep, struct fi_opx_completion_counter *cc, int err)
-{
-	opx_hfisvc_rma_watch_unlink(cc);
-	cc->watch_flags |= OPX_CC_WATCH_TIMED_OUT;
-
-	FI_WARN(fi_opx_global.prov, FI_LOG_EP_DATA,
-		"HFISVC GET watchdog force-completed with error %d after stall (no forward progress within the completion window); %lu bytes still outstanding\n",
-		err, cc->byte_counter);
-	FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rma_watchdog.timed_out);
-
-	struct opx_context *ctx = cc->context;
-	if (cc->cntr) {
-		fi_cntr_add((struct fid_cntr *) cc->cntr, 1);
-		fi_cntr_adderr((struct fid_cntr *) cc->cntr, 1);
-	}
-	if (cc->cq && ctx) {
-		ctx->next		     = NULL;
-		ctx->byte_counter	     = 0;
-		ctx->err_entry.flags	     = ctx->flags;
-		ctx->err_entry.len	     = 0;
-		ctx->err_entry.buf	     = NULL;
-		ctx->err_entry.data	     = 0;
-		ctx->err_entry.tag	     = 0;
-		ctx->err_entry.olen	     = 0;
-		ctx->err_entry.err	     = err;
-		ctx->err_entry.prov_errno    = err;
-		ctx->err_entry.err_data	     = NULL;
-		ctx->err_entry.err_data_size = 0;
-		opx_enqueue_err_from_pending(opx_ep->tx->cq_pending_ptr, opx_ep->tx->cq_err_ptr, ctx);
-	} else if (ctx) {
-		OPX_BUF_FREE(ctx);
-	}
-	/* context consumed above; null it so the reclaim terminal cannot double-complete */
-	cc->context = NULL;
-}
-
-/* FI_EIO any watched GET stalled past its deadline; remove-safe walk (settle unlinks the node) */
-__OPX_FORCE_INLINE__
-void opx_hfisvc_rma_watch_sweep(struct fi_opx_ep *opx_ep, uint64_t now_ns)
-{
-	struct fi_opx_completion_counter *cc;
-	struct dlist_entry		 *tmp;
-
-	dlist_foreach_container_safe (&opx_ep->rma_watch_list, struct fi_opx_completion_counter, cc, rma_watch, tmp) {
-		assert(cc->watch_flags & OPX_CC_WATCH_LINKED);
-
-		if (cc->byte_counter < cc->watch_last_bc) {
-			cc->watch_last_bc	    = cc->byte_counter;
-			cc->watch_stall_deadline_ns = now_ns + opx_ep->hfisvc_rma_stall_window_ns;
-			continue;
-		} else if (now_ns > cc->watch_stall_deadline_ns ||
-			   (opx_ep->hfisvc_rma_abs_cap_ns != 0 &&
-			    now_ns > cc->watch_submit_ns + opx_ep->hfisvc_rma_abs_cap_ns)) {
-			opx_hfisvc_rma_cc_error_settle(opx_ep, cc, FI_EIO);
-		}
-	}
-}
-#endif
 
 __OPX_FORCE_INLINE__
 void fi_opx_ep_rx_process_header_rma_rts(struct fi_opx_ep *opx_ep, const union opx_hfi1_packet_hdr *const hdr,
@@ -2684,15 +2982,10 @@ void fi_opx_ep_rx_process_header_rzv_data(struct fi_opx_ep *opx_ep, const union 
 #endif
 		const uint64_t *sbuf_qws = (uint64_t *) &payload->byte[0];
 #ifdef OPX_HMEM
-		if (target_context->flags & FI_OPX_CQ_CONTEXT_HMEM) {
+		if (target_context->flags & (FI_OPX_CQ_CONTEXT_HMEM | FI_OPX_CQ_CONTEXT_DMABUF_HMEM)) {
 			struct fi_opx_hmem_info *hmem_info = (struct fi_opx_hmem_info *) target_context->hmem_info_qws;
 			assert(hmem_info->iface > FI_HMEM_SYSTEM);
-			opx_copy_to_hmem(hmem_info->iface, hmem_info->gpu.device, hmem_info->hmem_dev_reg_handle,
-					 rbuf_qws, sbuf_qws, bytes, OPX_HMEM_DEV_REG_RECV_THRESHOLD);
-		} else if (target_context->flags & FI_OPX_CQ_CONTEXT_DMABUF_HMEM) {
-			struct fi_opx_hmem_info *hmem_info = (struct fi_opx_hmem_info *) target_context->hmem_info_qws;
-			assert(hmem_info->iface > FI_HMEM_SYSTEM);
-			opx_copy_to_hmem(hmem_info->iface, hmem_info->dmabuf.opx_mr->attr.device.reserved,
+			opx_copy_to_hmem(hmem_info->iface, hmem_info->opx_mr->attr.device.reserved,
 					 hmem_info->hmem_dev_reg_handle, rbuf_qws, sbuf_qws, bytes,
 					 OPX_HMEM_DEV_REG_RECV_THRESHOLD);
 		} else
@@ -2776,18 +3069,11 @@ void fi_opx_ep_rx_process_header_rzv_data(struct fi_opx_ep *opx_ep, const union 
 			FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 			       "TID REPLAY rbuf_qws %p, sbuf_qws %p, bytes %u/%#x, target_context->byte_counter %p\n",
 			       (void *) rbuf_qws, (void *) sbuf_qws, bytes, bytes, &target_context->byte_counter);
-			if (target_context->flags & FI_OPX_CQ_CONTEXT_HMEM) {
+			if (target_context->flags & (FI_OPX_CQ_CONTEXT_HMEM | FI_OPX_CQ_CONTEXT_DMABUF_HMEM)) {
 				struct fi_opx_hmem_info *hmem_info =
 					(struct fi_opx_hmem_info *) target_context->hmem_info_qws;
 				assert(hmem_info->iface > FI_HMEM_SYSTEM);
-				opx_copy_to_hmem(hmem_info->iface, hmem_info->gpu.device,
-						 hmem_info->hmem_dev_reg_handle, rbuf_qws, sbuf_qws, bytes,
-						 OPX_HMEM_DEV_REG_RECV_THRESHOLD);
-			} else if (target_context->flags & FI_OPX_CQ_CONTEXT_DMABUF_HMEM) {
-				struct fi_opx_hmem_info *hmem_info =
-					(struct fi_opx_hmem_info *) target_context->hmem_info_qws;
-				assert(hmem_info->iface > FI_HMEM_SYSTEM);
-				opx_copy_to_hmem(hmem_info->iface, hmem_info->dmabuf.opx_mr->attr.device.reserved,
+				opx_copy_to_hmem(hmem_info->iface, hmem_info->opx_mr->attr.device.reserved,
 						 hmem_info->hmem_dev_reg_handle, rbuf_qws, sbuf_qws, bytes,
 						 OPX_HMEM_DEV_REG_RECV_THRESHOLD);
 			} else {
@@ -3024,14 +3310,15 @@ void fi_opx_ep_rx_process_header_rzv_data(struct fi_opx_ep *opx_ep, const union 
 		// rbuf_iface and rbuf_hmem are contained in the rma_request that
 		// resides in the originating endpoint, so can just be set to
 		// system/0/OPX_HMEM_NO_HANDLE here.
-		union opx_hfi1_dput_iov dput_iov = {.sbuf	 = mr_offset,
-						    .rbuf	 = dput_fetch->fetch_rbuf,
-						    .bytes	 = bytes - sizeof(struct fi_opx_hfi1_dput_fetch),
-						    .rbuf_iface	 = FI_HMEM_SYSTEM,
-						    .sbuf_iface	 = hmem_iface,
-						    .rbuf_device = 0,
-						    .sbuf_device = hmem_device,
-						    .sbuf_handle = hmem_handle};
+		union opx_hfi1_dput_iov dput_iov = {.sbuf	    = mr_offset,
+						    .rbuf	    = dput_fetch->fetch_rbuf,
+						    .bytes	    = bytes - sizeof(struct fi_opx_hfi1_dput_fetch),
+						    .rbuf_iface	    = FI_HMEM_SYSTEM,
+						    .sbuf_iface	    = hmem_iface,
+						    .rbuf_device    = 0,
+						    .sbuf_device    = hmem_device,
+						    .sbuf_handle    = hmem_handle,
+						    .sbuf_dmabuf_mr = opx_mr_dmabuf_src(opx_mr)};
 		assert(dput_iov.bytes <= OPX_HFI1_PKT_SIZE - sizeof(*dput_fetch));
 		assert(hdr->dput.target.op != (FI_NOOP - 1));
 		assert(hdr->dput.target.dt != (FI_VOID - 1));
@@ -3097,7 +3384,8 @@ void fi_opx_ep_rx_process_header_rzv_data(struct fi_opx_ep *opx_ep, const union 
 						    .sbuf_iface	 = hmem_iface,
 						    .rbuf_device = 0,
 						    .sbuf_device = hmem_device,
-						    .sbuf_handle = hmem_handle};
+						    .sbuf_handle = hmem_handle,
+						    .sbuf_dmabuf_mr = opx_mr_dmabuf_src(opx_mr)};
 		assert(dput_iov.bytes <= ((OPX_HFI1_PKT_SIZE - sizeof(*dput_fetch)) >> 1));
 		assert(hdr->dput.target.op != (FI_NOOP - 1));
 		assert(hdr->dput.target.dt != (FI_VOID - 1));
@@ -3749,7 +4037,21 @@ void opx_ep_hfisvc_poll_proc_internal_completion(struct fi_opx_ep *opx_ep, struc
 			context->err_entry.err_data	 = NULL;
 			context->err_entry.err_data_size = 0;
 			context->byte_counter		 = 0;
-			opx_enqueue_err_from_pending(opx_ep->tx->cq_pending_ptr, opx_ep->tx->cq_err_ptr, context);
+			opx_enqueue_err_from_pending(opx_ep->rx->cq_pending_ptr, opx_ep->rx->cq_err_ptr, context);
+		}
+		/* a failed atomic op must not apply; free its staging + side state to avoid a leak (push-first
+		 * means a fetch failure leaves the MR unmodified) */
+		if ((completion->type == OPX_HFISVC_XFER_TYPE_ATOMIC_WRITE ||
+		     completion->type == OPX_HFISVC_XFER_TYPE_ATOMIC_FETCH ||
+		     completion->type == OPX_HFISVC_XFER_TYPE_ATOMIC_FETCH_COMPARE) &&
+		    completion->atomic_op) {
+			struct opx_hfisvc_atomic_op *aop = completion->atomic_op;
+			/* a fault at any staged step (pre-op push, operand pull) leaves atomic_op set; free once */
+			FI_WARN(fi_opx_global.prov, FI_LOG_EP_DATA,
+				"HFISVC atomic op failed (type=%d stage=%u); RMW not applied\n", (int) completion->type,
+				(unsigned) aop->pending);
+			OPX_BUF_FREE(aop->staging);
+			OPX_BUF_FREE(aop);
 		}
 	} else {
 		FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.internal_completion.success);
@@ -3790,15 +4092,14 @@ void opx_ep_hfisvc_poll_proc_internal_completion(struct fi_opx_ep *opx_ep, struc
 				assert(len <= cc->byte_counter);
 				cc->byte_counter -= len;
 				if (cc->byte_counter == 0) {
-					opx_hfisvc_rma_cc_hit_zero(cc);
+					cc->hit_zero(cc);
 				}
 			} else if (context) {
 				OPX_HFISVC_DEBUG_LOG(
 					"HFISVC RMA completion with context: completion=%p access_key=%u xfer_len=%lu context=%p byte_counter=%lu -> %lu\n",
 					completion, completion->access_key, len, context, context->byte_counter,
 					context->byte_counter - len);
-				assert(len <= context->byte_counter);
-				context->byte_counter -= len;
+				opx_hfisvc_rma_context_drain_and_route(opx_ep, context, len);
 			} else {
 				OPX_HFISVC_DEBUG_LOG(
 					"HFISVC RMA completion without context: completion=%p access_key=%u xfer_len=%lu\n",
@@ -3815,8 +4116,45 @@ void opx_ep_hfisvc_poll_proc_internal_completion(struct fi_opx_ep *opx_ep, struc
 			}
 			break;
 		}
+		case OPX_HFISVC_XFER_TYPE_ATOMIC_WRITE: {
+			struct opx_hfisvc_atomic_op *aop = completion->atomic_op;
+			uint64_t		     hmem_device;
+			uint64_t		     hmem_handle;
+			enum fi_hmem_iface hmem_iface = opx_hmem_get_mr_iface(aop->opx_mr, &hmem_device, &hmem_handle);
+			(void) hmem_iface; /* unused when OPX_HMEM is not built */
+			/* single-threaded poller serializes the RMW; no lock needed (matches two-sided dput atomic) */
+			assert(aop->apply_len <= OPX_HFISVC_ATOMIC_STAGING_MAX);
+			OPX_HMEM_ATOMIC_DISPATCH_SIZED(
+				aop->staging, aop->target_vaddr, aop->apply_len, aop->dt, aop->op, hmem_iface,
+				hmem_device, opx_ep->hfisvc.atomic_apply_scratch, OPX_HFISVC_ATOMIC_STAGING_MAX);
+
+			const uint64_t len = completion->len;
+			if (completion->cc) {
+				struct fi_opx_completion_counter *cc = completion->cc;
+				assert(len <= cc->byte_counter);
+				cc->byte_counter -= len;
+				if (cc->byte_counter == 0) {
+					cc->hit_zero(cc);
+				}
+			} else if (context) {
+				opx_hfisvc_rma_context_drain_and_route(opx_ep, context, len);
+			}
+
+			/* target-side atomic-write reuses the MR-owned key; only free a transient send key */
+			if (completion->opx_mr == NULL) {
+				opx_hfisvc_keyset_free_key(opx_ep->domain->hfisvc.ctxs[ctx_idx].access_key_set,
+							   completion->access_key,
+							   FI_OPX_DEBUG_COUNTERS_GET_PTR(opx_ep->domain));
+			}
+
+			OPX_BUF_FREE(aop->staging);
+			OPX_BUF_FREE(aop);
+			break;
+		}
 		case OPX_HFISVC_XFER_TYPE_ATOMIC_FETCH:
 		case OPX_HFISVC_XFER_TYPE_ATOMIC_FETCH_COMPARE:
+			opx_hfisvc_atomic_poll_advance(opx_ep, completion, context, ctx_idx);
+			break;
 		case OPX_HFISVC_XFER_TYPE_MR:
 		default:
 			FI_WARN(fi_opx_global.prov, FI_LOG_EP_DATA,
@@ -3837,12 +4175,13 @@ void opx_ep_hfisvc_poll_one_queue(struct fi_opx_ep *opx_ep, hfisvc_client_comple
 {
 	struct hfisvc_client_cq_entry hfisvc_out[64];
 
-	size_t n = (*opx_ep->domain->hfisvc.cq_read)(queue, 0ul /* flags */, hfisvc_out, sizeof(*hfisvc_out), 64);
+	/* buf_size_bytes must describe the whole 64-entry array, not one entry */
+	size_t n = (*opx_ep->domain->hfisvc.cq_read)(queue, 0ul /* flags */, hfisvc_out, sizeof(hfisvc_out), 64);
 	while (n > 0) {
 		for (size_t i = 0; i < n; ++i) {
 			opx_ep_hfisvc_poll_proc_internal_completion(opx_ep, &hfisvc_out[i], ctx_idx);
 		}
-		n = (*opx_ep->domain->hfisvc.cq_read)(queue, 0ul /* flags */, hfisvc_out, sizeof(*hfisvc_out), 64);
+		n = (*opx_ep->domain->hfisvc.cq_read)(queue, 0ul /* flags */, hfisvc_out, sizeof(hfisvc_out), 64);
 	}
 }
 #endif
@@ -3894,11 +4233,23 @@ void fi_opx_ep_rx_poll_internal(struct fid_ep *ep, const uint64_t caps, const en
 	opx_ep_hfisvc_poll_queues(opx_ep);
 
 	fi_opx_ep_do_pending_work(opx_ep);
+	/* The control work lists are populated only on RCCC endpoints, so this
+	 * check is the runtime flow-control gate for the sweep. */
+	if (opx_ep->flow_control_tx_work_head != NULL || opx_ep->flow_control_rx_work_head != NULL) {
+		opx_flow_control_rccc_control_sweep(
+			opx_ep, fi_opx_timer_now_ns(&opx_ep->reli_service->timestamp, &opx_ep->reli_service->timer));
+	}
 
 	if (!slist_empty(&opx_ep->reli_service->rx.work_pending)) {
 		FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
 			     "===================================== RELIABILITY SERVICE WORK PENDING\n");
 		fi_opx_reliability_service_process_pending(opx_ep->reli_service);
+	}
+
+	/* Progress the shm peer: reading with count 0 drives shm to write any
+	 * intra-node completions into the OPX CQ via the owner peer_cq. */
+	if (opx_ep->shm_ep) {
+		fi_cq_read(opx_ep->shm_cq, NULL, 0);
 	}
 }
 
@@ -3965,6 +4316,9 @@ int fi_opx_ep_cancel_context(struct fi_opx_ep *opx_ep, const uint64_t cancel_con
 
 	return FI_SUCCESS;
 }
+
+int fi_opx_ep_process_context_match_shm_unexp(struct fi_opx_ep *opx_ep, const uint64_t kind,
+					      struct opx_context *context);
 
 __OPX_FORCE_INLINE__
 int fi_opx_ep_process_context_match_ue_packets(struct fi_opx_ep *opx_ep, const uint64_t static_flags,
@@ -4058,6 +4412,12 @@ int fi_opx_ep_process_context_match_ue_packets(struct fi_opx_ep *opx_ep, const u
 		fi_opx_hfi1_ue_packet_slist_remove_item(uepkt, &opx_ep->rx->queue[kind].ue);
 #endif
 
+		return 0;
+	}
+
+	if (opx_ep->shm_ep && fi_opx_ep_process_context_match_shm_unexp(opx_ep, kind, context) == 0) {
+		FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
+			     "matched a buffered shm-peer send; completed via shm peer\n");
 		return 0;
 	}
 
@@ -4192,19 +4552,17 @@ ssize_t fi_opx_ep_rx_recv_internal(struct fi_opx_ep *opx_ep, void *buf, size_t l
 	hmem_info->is_unified		   = desc ? ((struct fi_opx_mr *) desc)->hmem_unified : 0;
 
 #ifdef OPX_HMEM
-	uint64_t	   hmem_device;
 	uint64_t	   hmem_handle;
-	enum fi_hmem_iface hmem_iface = opx_hmem_get_mr_iface(desc, &hmem_device, &hmem_handle);
+	enum fi_hmem_iface hmem_iface = opx_hmem_get_mr_iface(desc, NULL, &hmem_handle);
 	if (hmem_iface != FI_HMEM_SYSTEM) {
 		FI_OPX_DEBUG_COUNTERS_INC_COND(static_flags & FI_MSG, opx_ep->debug_counters.hmem.posted_recv_msg);
 		FI_OPX_DEBUG_COUNTERS_INC_COND(static_flags & FI_TAGGED, opx_ep->debug_counters.hmem.posted_recv_tag);
 		hmem_info->iface	       = hmem_iface;
 		hmem_info->hmem_dev_reg_handle = hmem_handle;
+		hmem_info->opx_mr	       = (struct fi_opx_mr *) desc;
 		if (opx_ep->use_hfisvc && opx_ep->domain->hmem_domain->dmabuf_supported) {
-			hmem_info->dmabuf.opx_mr = (struct fi_opx_mr *) desc;
 			context->flags |= FI_OPX_CQ_CONTEXT_DMABUF_HMEM;
 		} else {
-			hmem_info->gpu.device = hmem_device;
 			context->flags |= FI_OPX_CQ_CONTEXT_HMEM;
 		}
 
@@ -4215,7 +4573,7 @@ ssize_t fi_opx_ep_rx_recv_internal(struct fi_opx_ep *opx_ep, void *buf, size_t l
 #endif
 	{
 		hmem_info->iface	       = FI_HMEM_SYSTEM;
-		hmem_info->gpu.device	       = 0UL;
+		hmem_info->opx_mr	       = NULL;
 		hmem_info->hmem_dev_reg_handle = OPX_HMEM_NO_HANDLE;
 		fi_opx_ep_rx_process_context(opx_ep, static_flags, context, rx_op_flags & FI_MULTI_RECV, OPX_HMEM_FALSE,
 					     lock_required, reliability, hfi1_type);
@@ -4320,12 +4678,11 @@ static inline ssize_t fi_opx_ep_rx_recvmsg_internal(struct fi_opx_ep *opx_ep, co
 		hmem_info->iface	       = hmem_iface;
 		hmem_info->hmem_dev_reg_handle = hmem_handle;
 		hmem_info->is_unified	       = ((struct fi_opx_mr *) msg->desc[0])->hmem_unified;
+		hmem_info->opx_mr	       = (struct fi_opx_mr *) msg->desc[0];
 		if (opx_ep->use_hfisvc && opx_ep->domain->hmem_domain->dmabuf_supported) {
-			hmem_info->dmabuf.opx_mr = (struct fi_opx_mr *) msg->desc[0];
-			context->flags		 = flags | FI_OPX_CQ_CONTEXT_DMABUF_HMEM;
+			context->flags = flags | FI_OPX_CQ_CONTEXT_DMABUF_HMEM;
 		} else {
-			hmem_info->gpu.device = hmem_device;
-			context->flags	      = flags | FI_OPX_CQ_CONTEXT_HMEM;
+			context->flags = flags | FI_OPX_CQ_CONTEXT_HMEM;
 		}
 	} else {
 		hmem_iface		  = FI_HMEM_SYSTEM;
@@ -4442,6 +4799,36 @@ uint64_t fi_opx_ep_tx_do_cq_completion(struct fi_opx_ep *opx_ep, const unsigned 
 	       ((flags & (FI_SELECTIVE_COMPLETION | FI_TRANSMIT)) == FI_TRANSMIT);
 }
 
+#ifndef FI_OPX_EP_TX_SEND_EAGER_MAX_RETRIES
+#define FI_OPX_EP_TX_SEND_EAGER_MAX_RETRIES (1)
+#endif
+
+__OPX_FORCE_INLINE__
+uint32_t opx_ep_tx_rzv_min(struct fi_opx_ep *opx_ep, struct fi_opx_ep_tx *opx_tx, const enum fi_hmem_iface iface)
+{
+	return (iface == FI_HMEM_SYSTEM) ? opx_tx->rzv_min_payload_bytes : opx_ep->hmem_rzv_min_payload_bytes;
+}
+
+__OPX_FORCE_INLINE__
+uint32_t opx_ep_tx_sdma_min(struct fi_opx_ep *opx_ep, struct fi_opx_ep_tx *opx_tx, const enum fi_hmem_iface iface)
+{
+	return (iface == FI_HMEM_SYSTEM) ? opx_tx->sdma_min_payload_bytes : opx_ep->hmem_sdma_min_payload_bytes;
+}
+
+__OPX_FORCE_INLINE__
+uint32_t opx_ep_tx_hfisvc_min(struct fi_opx_ep *opx_ep, struct fi_opx_ep_tx *opx_tx, const enum fi_hmem_iface iface)
+{
+	return (iface == FI_HMEM_SYSTEM) ? opx_tx->hfisvc_min_payload_bytes : opx_ep->hmem_hfisvc_min_payload_bytes;
+}
+
+ssize_t opx_hfi1_tx_send_egr_sdma(struct fid_ep *ep, const void *buf, size_t len, struct fi_opx_addr dest_addr,
+				  uint64_t tag, void *user_context, const uint32_t data, const uint64_t tx_op_flags,
+				  const uint64_t caps, const enum ofi_reliability_kind reliability,
+				  const uint64_t do_cq_completion, const enum fi_hmem_iface iface,
+				  const uint64_t hmem_device, const int dmabuf_fd, const uintptr_t dmabuf_base,
+				  const enum opx_flow_control_mode flow_control_mode,
+				  const enum opx_hfi1_type	   hfi1_type);
+
 __OPX_FORCE_INLINE__
 void fi_opx_ep_tx_cq_completion_rzv(struct fi_opx_ep_tx *opx_tx, void *context, const size_t len,
 				    const int lock_required, const uint64_t tag, const uint64_t caps)
@@ -4472,8 +4859,10 @@ ssize_t opx_hfi1_tx_send_mp_egr_remaining(struct fi_opx_ep *opx_ep, struct fi_op
 					  uint32_t *payload_offset, ssize_t *payload_remaining,
 					  const uint32_t mp_egr_id, const size_t chunk_size, const uint64_t pbc_dlid,
 					  const uint64_t bth_rx, const uint64_t lrh_dlid, const struct fi_opx_addr addr,
-					  const enum ofi_reliability_kind reliability,
-					  const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
+					  const enum ofi_reliability_kind  reliability,
+					  const enum opx_flow_control_mode flow_control_mode,
+					  void *mp_eager_reservation_record, const enum opx_hfi1_type hfi1_type,
+					  const bool ctx_sharing)
 {
 	ssize_t	 remaining = *payload_remaining;
 	uint32_t offset	   = *payload_offset;
@@ -4484,15 +4873,18 @@ ssize_t opx_hfi1_tx_send_mp_egr_remaining(struct fi_opx_ep *opx_ep, struct fi_op
 		if (hfi1_type == OPX_HFI1_WFR) {
 			rc = fi_opx_hfi1_tx_send_mp_egr_nth(opx_ep, opx_tx, (void *) buf, offset, chunk_size, mp_egr_id,
 							    pbc_dlid, bth_rx, lrh_dlid, addr, FI_OPX_LOCK_NOT_REQUIRED,
-							    reliability, OPX_HFI1_WFR, ctx_sharing);
+							    reliability, flow_control_mode, mp_eager_reservation_record,
+							    OPX_HFI1_WFR, ctx_sharing);
 		} else if (hfi1_type == OPX_HFI1_MIXED_9B) {
 			rc = fi_opx_hfi1_tx_send_mp_egr_nth(opx_ep, opx_tx, (void *) buf, offset, chunk_size, mp_egr_id,
 							    pbc_dlid, bth_rx, lrh_dlid, addr, FI_OPX_LOCK_NOT_REQUIRED,
-							    reliability, OPX_HFI1_MIXED_9B, ctx_sharing);
+							    reliability, flow_control_mode, mp_eager_reservation_record,
+							    OPX_HFI1_MIXED_9B, ctx_sharing);
 		} else {
 			rc = fi_opx_hfi1_tx_send_mp_egr_nth_16B(
 				opx_ep, opx_tx, (void *) buf, offset, chunk_size, mp_egr_id, pbc_dlid, bth_rx, lrh_dlid,
-				addr, FI_OPX_LOCK_NOT_REQUIRED, reliability, OPX_HFI1_JKR, ctx_sharing);
+				addr, FI_OPX_LOCK_NOT_REQUIRED, reliability, flow_control_mode,
+				mp_eager_reservation_record, OPX_HFI1_JKR, ctx_sharing);
 		}
 
 		if (rc != FI_SUCCESS) {
@@ -4509,15 +4901,18 @@ ssize_t opx_hfi1_tx_send_mp_egr_remaining(struct fi_opx_ep *opx_ep, struct fi_op
 		if (hfi1_type == OPX_HFI1_WFR) {
 			rc = fi_opx_hfi1_tx_send_mp_egr_nth(opx_ep, opx_tx, (void *) buf, offset, remaining, mp_egr_id,
 							    pbc_dlid, bth_rx, lrh_dlid, addr, FI_OPX_LOCK_NOT_REQUIRED,
-							    reliability, OPX_HFI1_WFR, ctx_sharing);
+							    reliability, flow_control_mode, mp_eager_reservation_record,
+							    OPX_HFI1_WFR, ctx_sharing);
 		} else if (hfi1_type == OPX_HFI1_MIXED_9B) {
 			rc = fi_opx_hfi1_tx_send_mp_egr_nth(opx_ep, opx_tx, (void *) buf, offset, remaining, mp_egr_id,
 							    pbc_dlid, bth_rx, lrh_dlid, addr, FI_OPX_LOCK_NOT_REQUIRED,
-							    reliability, OPX_HFI1_MIXED_9B, ctx_sharing);
+							    reliability, flow_control_mode, mp_eager_reservation_record,
+							    OPX_HFI1_MIXED_9B, ctx_sharing);
 		} else {
 			rc = fi_opx_hfi1_tx_send_mp_egr_nth_16B(
 				opx_ep, opx_tx, (void *) buf, offset, remaining, mp_egr_id, pbc_dlid, bth_rx, lrh_dlid,
-				addr, FI_OPX_LOCK_NOT_REQUIRED, reliability, OPX_HFI1_JKR, ctx_sharing);
+				addr, FI_OPX_LOCK_NOT_REQUIRED, reliability, flow_control_mode,
+				mp_eager_reservation_record, OPX_HFI1_JKR, ctx_sharing);
 		}
 		if (rc != FI_SUCCESS) {
 			goto mp_egr_eagain;
@@ -4542,8 +4937,8 @@ ssize_t opx_hfi1_tx_send_try_mp_egr(struct fid_ep *ep, const void *buf, size_t l
 				    const unsigned override_flags, const uint64_t tx_op_flags, const uint64_t caps,
 				    const enum ofi_reliability_kind reliability, const uint64_t do_cq_completion,
 				    const enum fi_hmem_iface hmem_iface, const uint64_t hmem_device,
-				    const uint64_t hmem_handle, const enum opx_hfi1_type hfi1_type,
-				    const bool ctx_sharing)
+				    const uint64_t hmem_handle, const enum opx_flow_control_mode flow_control_mode,
+				    const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
 {
 	struct fi_opx_ep    *opx_ep = container_of(ep, struct fi_opx_ep, ep_fid);
 	struct fi_opx_ep_tx *opx_tx = FI_OPX_EP_TX(opx_ep, dest_addr);
@@ -4553,10 +4948,39 @@ ssize_t opx_hfi1_tx_send_try_mp_egr(struct fid_ep *ep, const void *buf, size_t l
 
 	const uint64_t bth_subctxt_rx = ((uint64_t) dest_addr.planes[OPX_PRIMARY_PLANE].hfi1_subctxt_rx)
 					<< OPX_BTH_SUBCTXT_RX_SHIFT;
-	const uint64_t lrh_dlid = hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B) ?
-					  FI_OPX_ADDR_TO_HFI1_LRH_DLID_9B(dest_addr.planes[OPX_PRIMARY_PLANE].lid) :
-					  dest_addr.planes[OPX_PRIMARY_PLANE].lid;
-	const uint64_t pbc_dlid = OPX_PBC_DLID(dest_addr.planes[OPX_PRIMARY_PLANE].lid, hfi1_type);
+	const uint64_t lrh_dlid			   = hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B) ?
+							     FI_OPX_ADDR_TO_HFI1_LRH_DLID_9B(dest_addr.planes[OPX_PRIMARY_PLANE].lid) :
+							     dest_addr.planes[OPX_PRIMARY_PLANE].lid;
+	const uint64_t pbc_dlid			   = OPX_PBC_DLID(dest_addr.planes[OPX_PRIMARY_PLANE].lid, hfi1_type);
+	void	      *mp_eager_reservation_record = NULL;
+
+	if (flow_control_mode != OPX_FLOW_CONTROL_MODE_NONE) {
+		const size_t requested_packets = (len + opx_tx->mp_eager_chunk_size - 1u) / opx_tx->mp_eager_chunk_size;
+		if (OFI_UNLIKELY(requested_packets > UINT32_MAX)) {
+			return -FI_EAGAIN;
+		}
+		union fi_opx_reliability_service_flow_key key = {
+			.slid		= OPX_RELIABILITY_ENCODE_LID_TX(opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
+									dest_addr.tx_index),
+			.src_subctxt_rx = opx_ep->reli_service->subctxt_rx,
+			.dlid		= OPX_RELIABILITY_ENCODE_LID_TX(dest_addr.planes[OPX_PRIMARY_PLANE].lid,
+									dest_addr.tx_index),
+			.dst_subctxt_rx = dest_addr.planes[OPX_PRIMARY_PLANE].hfi1_subctxt_rx,
+		};
+		void *iterator = fi_opx_rbt_find(opx_ep->reli_service->tx.tx_flow_rbtree, (void *) &key);
+		struct fi_opx_reliability_tx_flow *flow =
+			iterator == NULL ? opx_reliability_create_tx_flow(opx_ep->reli_service, &key, opx_ep,
+									  OPX_FLOW_CONTROL_MODE_RCCC) :
+					   fi_opx_rbt_value(opx_ep->reli_service->tx.tx_flow_rbtree, iterator);
+		if (OFI_UNLIKELY(flow == NULL ||
+				 opx_flow_control_rccc_tx_admit(opx_ep, flow, (uint32_t) requested_packets) !=
+					 OPX_FLOW_CONTROL_OK ||
+				 opx_flow_control_tx_reserve_RCCC(
+					 opx_ep, flow, OPX_FLOW_CONTROL_PACKET_MP_EAGER, (uint32_t) requested_packets,
+					 &mp_eager_reservation_record) != OPX_FLOW_CONTROL_OK)) {
+			return -FI_EAGAIN;
+		}
+	}
 
 	/* Write the first packet */
 	uint32_t first_packet_psn;
@@ -4567,11 +4991,14 @@ ssize_t opx_hfi1_tx_send_try_mp_egr(struct fid_ep *ep, const void *buf, size_t l
 	uint8_t *buf_bytes_ptr = (uint8_t *) buf;
 	ssize_t	 rc;
 	rc = opx_hfi1_tx_send_mp_egr_first_common(
-		opx_ep, opx_tx, (void **) &buf_bytes_ptr, len, opx_ep->hmem_copy_buf, pbc_dlid, bth_subctxt_rx,
-		lrh_dlid, dest_addr, tag, data, lock_required, tx_op_flags, caps, reliability, &first_packet_psn,
-		&payload_bytes_sent, hmem_iface, hmem_device, hmem_handle, hfi1_type, ctx_sharing);
+		opx_ep, opx_tx, (void **) &buf_bytes_ptr, len, pbc_dlid, bth_subctxt_rx, lrh_dlid, dest_addr, tag, data,
+		lock_required, tx_op_flags, caps, reliability, &first_packet_psn, &payload_bytes_sent, hmem_iface,
+		hmem_device, hmem_handle, flow_control_mode, mp_eager_reservation_record, hfi1_type, ctx_sharing);
 
 	if (rc != FI_SUCCESS) {
+		if (flow_control_mode != OPX_FLOW_CONTROL_MODE_NONE) {
+			opx_flow_control_tx_cancel_RCCC(opx_ep, mp_eager_reservation_record);
+		}
 		FI_OPX_DEBUG_COUNTERS_INC_COND(rc == -FI_ENOBUFS,
 					       opx_ep->debug_counters.mp_eager.send_first_eagain_credits);
 		FI_OPX_DEBUG_COUNTERS_INC_COND(rc != -FI_ENOBUFS,
@@ -4596,7 +5023,8 @@ ssize_t opx_hfi1_tx_send_try_mp_egr(struct fid_ep *ep, const void *buf, size_t l
 
 	rc = opx_hfi1_tx_send_mp_egr_remaining(opx_ep, opx_tx, &buf_bytes_ptr, &payload_offset, &payload_remaining,
 					       first_packet_psn, chunk_size, pbc_dlid, bth_subctxt_rx, lrh_dlid,
-					       dest_addr, reliability, hfi1_type, ctx_sharing);
+					       dest_addr, reliability, flow_control_mode, mp_eager_reservation_record,
+					       hfi1_type, ctx_sharing);
 
 	while (rc != FI_SUCCESS) {
 		FI_OPX_DEBUG_COUNTERS_INC_COND(rc == -FI_ENOBUFS,
@@ -4614,7 +5042,8 @@ ssize_t opx_hfi1_tx_send_try_mp_egr(struct fid_ep *ep, const void *buf, size_t l
 
 		rc = opx_hfi1_tx_send_mp_egr_remaining(
 			opx_ep, opx_tx, &buf_bytes_ptr, &payload_offset, &payload_remaining, first_packet_psn,
-			chunk_size, pbc_dlid, bth_subctxt_rx, lrh_dlid, dest_addr, reliability, hfi1_type, ctx_sharing);
+			chunk_size, pbc_dlid, bth_subctxt_rx, lrh_dlid, dest_addr, reliability, flow_control_mode,
+			mp_eager_reservation_record, hfi1_type, ctx_sharing);
 	}
 
 	if (OFI_LIKELY(do_cq_completion)) {
@@ -4626,10 +5055,6 @@ ssize_t opx_hfi1_tx_send_try_mp_egr(struct fid_ep *ep, const void *buf, size_t l
 	return FI_SUCCESS;
 }
 
-#ifndef FI_OPX_EP_TX_SEND_EAGER_MAX_RETRIES
-#define FI_OPX_EP_TX_SEND_EAGER_MAX_RETRIES (1)
-#endif
-
 __OPX_FORCE_INLINE__
 ssize_t opx_ep_tx_send_try_eager(struct fid_ep *ep, const void *buf, size_t len, const struct fi_opx_addr addr,
 				 uint64_t tag, void *context, const struct iovec *local_iov, size_t niov,
@@ -4638,17 +5063,19 @@ ssize_t opx_ep_tx_send_try_eager(struct fid_ep *ep, const void *buf, size_t len,
 				 const uint64_t tx_op_flags, const uint64_t caps,
 				 const enum ofi_reliability_kind reliability, const uint64_t do_cq_completion,
 				 const enum fi_hmem_iface hmem_iface, const uint64_t hmem_device,
-				 const uint64_t hmem_handle, const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
+				 const uint64_t hmem_handle, const enum opx_flow_control_mode flow_control_mode,
+				 const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
 {
 	ssize_t rc;
 	if (is_contiguous) {
 		rc = OPX_FABRIC_TX_SEND_EGR(ep, buf, len, addr, tag, context, data, lock_required, override_flags,
 					    tx_op_flags, caps, reliability, do_cq_completion, hmem_iface, hmem_device,
-					    hmem_handle, hfi1_type, ctx_sharing);
+					    hmem_handle, flow_control_mode, hfi1_type, ctx_sharing);
 	} else {
 		rc = OPX_FABRIC_TX_SENDV_EGR(ep, local_iov, niov, total_len, addr, tag, context, data, lock_required,
 					     override_flags, tx_op_flags, caps, reliability, do_cq_completion,
-					     hmem_iface, hmem_device, hmem_handle, hfi1_type, ctx_sharing);
+					     hmem_iface, hmem_device, hmem_handle, flow_control_mode, hfi1_type,
+					     ctx_sharing);
 	}
 
 	if (OFI_LIKELY(rc == FI_SUCCESS)) {
@@ -4664,12 +5091,13 @@ ssize_t opx_ep_tx_send_try_eager(struct fid_ep *ep, const void *buf, size_t len,
 		if (is_contiguous) {
 			rc = OPX_FABRIC_TX_SEND_EGR(ep, buf, len, addr, tag, context, data, lock_required,
 						    override_flags, tx_op_flags, caps, reliability, do_cq_completion,
-						    hmem_iface, hmem_device, hmem_handle, hfi1_type, ctx_sharing);
+						    hmem_iface, hmem_device, hmem_handle, flow_control_mode, hfi1_type,
+						    ctx_sharing);
 		} else {
 			rc = OPX_FABRIC_TX_SENDV_EGR(ep, local_iov, niov, total_len, addr, tag, context, data,
 						     lock_required, override_flags, tx_op_flags, caps, reliability,
-						     do_cq_completion, hmem_iface, hmem_device, hmem_handle, hfi1_type,
-						     ctx_sharing);
+						     do_cq_completion, hmem_iface, hmem_device, hmem_handle,
+						     flow_control_mode, hfi1_type, ctx_sharing);
 		}
 	} while (rc == -FI_ENOBUFS && loop++ < FI_OPX_EP_TX_SEND_EAGER_MAX_RETRIES);
 
@@ -4683,13 +5111,14 @@ ssize_t opx_ep_tx_send_rzv(struct fid_ep *ep, const void *buf, size_t len, const
 			   const unsigned override_flags, const uint64_t tx_op_flags, const uint64_t caps,
 			   const enum ofi_reliability_kind reliability, const uint64_t do_cq_completion,
 			   const enum fi_hmem_iface hmem_iface, const uint64_t hmem_device, const uint64_t hmem_handle,
-			   struct fi_opx_mr *opx_mr, const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
+			   struct fi_opx_mr *opx_mr, const enum opx_flow_control_mode flow_control_mode,
+			   const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
 {
 	if (is_contiguous) {
 		return OPX_FABRIC_TX_SEND_RZV(ep, buf, len, addr, tag, context, data, lock_required, override_flags,
 					      tx_op_flags, addr.planes[OPX_PRIMARY_PLANE].hfi1_subctxt_rx, caps,
 					      reliability, do_cq_completion, hmem_iface, hmem_device, hmem_handle,
-					      opx_mr, hfi1_type, ctx_sharing);
+					      opx_mr, flow_control_mode, hfi1_type, ctx_sharing);
 	}
 
 	return OPX_FABRIC_TX_SENDV_RZV(ep, local_iov, niov, total_len, addr, tag, context, data, lock_required,
@@ -4698,36 +5127,135 @@ ssize_t opx_ep_tx_send_rzv(struct fid_ep *ep, const void *buf, size_t len, const
 				       hfi1_type, ctx_sharing);
 }
 
+/*
+ * A device-memory transfer under HFISVC requires an exported dma-buf fd.
+ * If the driver does not advertise HFI1_CAP_DMABUF or if this transfer does
+ * not carry a usable exported dma-buf fd for device-memory, the transfer will
+ * be forced onto PIO instead of SDMA.  HFI1_CAP_DMABUF is only declared by
+ * the kernel header when dma-buf user-SDMA is supported, so in a non-dma-buf
+ * build dmabuf_sdma_ok stays false and device HFISVC sends always fall back to PIO.
+ */
 __OPX_FORCE_INLINE__
-uint32_t opx_ep_tx_rzv_min(struct fi_opx_ep *opx_ep, struct fi_opx_ep_tx *opx_tx, const enum fi_hmem_iface iface)
+bool opx_hfisvc_hmem_force_pio(struct fi_opx_ep *opx_ep, const enum fi_hmem_iface iface, const bool have_dmabuf_fd)
 {
-	return (iface == FI_HMEM_SYSTEM) ? opx_tx->rzv_min_payload_bytes : opx_ep->hmem_rzv_min_payload_bytes;
+#if HAVE_HFISVC && defined(OPX_HMEM)
+	if (iface != FI_HMEM_SYSTEM && opx_ep->use_hfisvc) {
+		bool dmabuf_sdma_ok = false;
+#if OPX_HAVE_DMABUF
+		dmabuf_sdma_ok = (opx_ep->hfi->runtime_flags & HFI1_CAP_DMABUF) && have_dmabuf_fd;
+#else
+		(void) have_dmabuf_fd;
+#endif
+		if (!dmabuf_sdma_ok) {
+			FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hmem.sdma_forced_pio_hfisvc);
+			FI_WARN_ONCE(fi_opx_global.prov, FI_LOG_EP_DATA,
+				     "HFISVC device-memory transfer lacks HFI1_CAP_DMABUF or a usable exported "
+				     "dma-buf fd; forcing PIO instead of SDMA. GPU transfer bandwidth may be "
+				     "reduced until a dma-buf-capable hfi1 driver is loaded.\n");
+			return true;
+		}
+	}
+	return false;
+#else
+	(void) opx_ep;
+	(void) iface;
+	(void) have_dmabuf_fd;
+	return false;
+#endif
 }
 
+/* Route a node-local send into the imported shm peer endpoint.  OPX is built
+ * with FABRIC_DIRECT, so the fi_tsend()/fi_send() call macros resolve to OPX's
+ * own provider functions; the shm endpoint must therefore be driven through its
+ * ops vtable directly.  When a CQ completion is requested we hand shm an
+ * OPX-owned opx_context (never the app context) because opx_peer_cq_write()
+ * completes that opx_context in place on the OPX CQ, and smr hands this same
+ * pointer back on the tx completion. */
 __OPX_FORCE_INLINE__
-uint32_t opx_ep_tx_sdma_min(struct fi_opx_ep *opx_ep, struct fi_opx_ep_tx *opx_tx, const enum fi_hmem_iface iface)
+ssize_t opx_shm_tx_send(struct fi_opx_ep *opx_ep, const void *buf, size_t len, void *desc, fi_addr_t shm_addr,
+			uint64_t tag, void *context, const uint32_t data, const uint64_t caps,
+			const unsigned is_contiguous, const uint64_t do_cq_completion, const uint64_t tx_op_flags)
 {
-	return (iface == FI_HMEM_SYSTEM) ? opx_tx->sdma_min_payload_bytes : opx_ep->hmem_sdma_min_payload_bytes;
-}
+	struct iovec	    contig_iov;
+	const struct iovec *iov;
+	size_t		    iov_count;
 
-__OPX_FORCE_INLINE__
-uint32_t opx_ep_tx_hfisvc_min(struct fi_opx_ep *opx_ep, struct fi_opx_ep_tx *opx_tx, const enum fi_hmem_iface iface)
-{
-	return (iface == FI_HMEM_SYSTEM) ? opx_tx->hfisvc_min_payload_bytes : opx_ep->hmem_hfisvc_min_payload_bytes;
-}
+	if (is_contiguous) { /* constant compile time expression */
+		contig_iov.iov_base = (void *) buf;
+		contig_iov.iov_len  = len;
+		iov		    = &contig_iov;
+		iov_count	    = 1;
+	} else {
+		iov	  = (const struct iovec *) buf;
+		iov_count = len;
+	}
 
-ssize_t opx_hfi1_tx_send_egr_sdma(struct fid_ep *ep, const void *buf, size_t len, struct fi_opx_addr dest_addr,
-				  uint64_t tag, void *user_context, const uint32_t data, const uint64_t tx_op_flags,
-				  const uint64_t caps, const enum ofi_reliability_kind reliability,
-				  const uint64_t do_cq_completion, const enum fi_hmem_iface iface,
-				  const uint64_t hmem_device, const int dmabuf_fd, const uintptr_t dmabuf_base,
-				  const enum opx_hfi1_type hfi1_type);
+	/* Only a single descriptor is translated below, matching the advertised
+	 * iov_limit; reject an over-length app iov_count rather than hand shm a
+	 * one-element desc array to be read as iov_count entries. */
+	if (OFI_UNLIKELY(iov_count > FI_OPX_IOV_LIMIT)) {
+		return -FI_EINVAL;
+	}
+
+	void  *shm_desc = NULL;
+	void **desc_ptr = NULL;
+	if (desc) {
+		opx_get_desc_for_shm(1, &desc, &shm_desc);
+		desc_ptr = &shm_desc;
+	}
+
+	uint64_t flags	     = 0;
+	void	*shm_context = NULL;
+
+	if (do_cq_completion) {
+		struct opx_context *ctx = (struct opx_context *) ofi_buf_alloc(opx_ep->rx->ctx_pool);
+		if (OFI_UNLIKELY(ctx == NULL)) {
+			return -FI_ENOMEM;
+		}
+		ctx->err_entry.err	  = 0;
+		ctx->err_entry.op_context = context;
+		shm_context		  = ctx;
+		flags |= FI_COMPLETION;
+	}
+
+	if (tx_op_flags & FI_REMOTE_CQ_DATA) {
+		flags |= FI_REMOTE_CQ_DATA;
+	}
+
+	ssize_t rc;
+	if (caps & FI_TAGGED) {
+		struct fi_msg_tagged msg = {.msg_iov   = iov,
+					    .desc      = desc_ptr,
+					    .iov_count = iov_count,
+					    .addr      = shm_addr,
+					    .tag       = tag,
+					    .ignore    = 0,
+					    .context   = shm_context,
+					    .data      = data};
+		rc			 = opx_ep->shm_ep->tagged->sendmsg(opx_ep->shm_ep, &msg, flags);
+	} else {
+		struct fi_msg msg = {.msg_iov	= iov,
+				     .desc	= desc_ptr,
+				     .iov_count = iov_count,
+				     .addr	= shm_addr,
+				     .context	= shm_context,
+				     .data	= data};
+		rc		  = opx_ep->shm_ep->msg->sendmsg(opx_ep->shm_ep, &msg, flags);
+	}
+
+	if (OFI_UNLIKELY(rc != FI_SUCCESS) && shm_context) {
+		ofi_buf_free(shm_context);
+	}
+
+	return rc;
+}
 
 static inline ssize_t fi_opx_ep_tx_send_internal(struct fid_ep *ep, const void *buf, size_t len, void *desc,
 						 fi_addr_t dest_addr, uint64_t tag, void *context, const uint32_t data,
 						 const int lock_required, const unsigned is_contiguous,
 						 const unsigned override_flags, const uint64_t tx_op_flags,
 						 const uint64_t caps, const enum ofi_reliability_kind reliability,
+						 const enum opx_flow_control_mode flow_control_mode,
 						 const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
 {
 	FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA, "===================================== SEND (begin)\n");
@@ -4780,6 +5308,14 @@ static inline ssize_t fi_opx_ep_tx_send_internal(struct fid_ep *ep, const void *
 
 	const uint64_t do_cq_completion = fi_opx_ep_tx_do_cq_completion(opx_ep, override_flags, tx_op_flags);
 
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, dest_addr, &shm_addr)) {
+		rc = opx_shm_tx_send(opx_ep, buf, len, desc, shm_addr, tag, context, data, caps, is_contiguous,
+				     do_cq_completion, tx_op_flags);
+		OPX_TRACE_TX_END_RC(OPX_TRACE_EVENT_TX_SEND, rc, 0, 0);
+		return rc;
+	}
+
 #if defined(OPX_HMEM) && OPX_HAVE_DMABUF
 	/*
 	 * A dma-buf SDMA request carries a buffer-object-relative offset, formed
@@ -4830,15 +5366,18 @@ static inline ssize_t fi_opx_ep_tx_send_internal(struct fid_ep *ep, const void *
 			/* FI_INJECT is excluded because the payload iov points at the caller's
 			 * buffer until the replay retires; unaligned lengths stay on PIO because
 			 * SDMA cannot fill the inline tail the eager receive path expects. */
-			if (opx_ep->use_eager_sdma && (hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B)) &&
-			    is_contiguous && !(tx_op_flags & FI_INJECT) && ((total_len & 7) == 0) &&
+			const bool opx_hmem_sdma_blocked =
+				opx_hfisvc_hmem_force_pio(opx_ep, hmem_iface, eager_dmabuf_fd != OPX_SDMA_NO_DMABUF_FD);
+			if (opx_ep->use_eager_sdma && !opx_hmem_sdma_blocked &&
+			    (hfi1_type & (OPX_HFI1_WFR | OPX_HFI1_MIXED_9B)) && is_contiguous &&
+			    !(tx_op_flags & FI_INJECT) && ((total_len & 7) == 0) &&
 			    total_len >= OPX_EAGER_SDMA_MIN_PAYLOAD_BYTES &&
 			    total_len >= opx_ep_tx_sdma_min(opx_ep, opx_tx, hmem_iface) &&
 			    !fi_opx_hfi1_tx_is_shm(opx_ep, addr)) {
 				rc = opx_hfi1_tx_send_egr_sdma(ep, buf, total_len, addr, tag, context, data,
 							       tx_op_flags, caps, reliability, do_cq_completion,
 							       hmem_iface, hmem_device, eager_dmabuf_fd,
-							       eager_dmabuf_base, hfi1_type);
+							       eager_dmabuf_base, flow_control_mode, hfi1_type);
 				if (OFI_LIKELY(rc == FI_SUCCESS)) {
 					OPX_TRACE_TX_END_SUCCESS(OPX_TRACE_EVENT_TX_SEND, 0, 0);
 					return FI_SUCCESS;
@@ -4848,7 +5387,7 @@ static inline ssize_t fi_opx_ep_tx_send_internal(struct fid_ep *ep, const void *
 			rc = opx_ep_tx_send_try_eager(ep, buf, len, addr, tag, context, local_iov, niov, total_len,
 						      data, lock_required, is_contiguous, override_flags, tx_op_flags,
 						      caps, reliability, do_cq_completion, hmem_iface, hmem_device,
-						      hmem_handle, hfi1_type, ctx_sharing);
+						      hmem_handle, flow_control_mode, hfi1_type, ctx_sharing);
 			if (OFI_LIKELY(rc == FI_SUCCESS)) {
 				OPX_TRACE_TX_END_SUCCESS(OPX_TRACE_EVENT_TX_SEND, 0, 0);
 				FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
@@ -4868,7 +5407,7 @@ static inline ssize_t fi_opx_ep_tx_send_internal(struct fid_ep *ep, const void *
 			rc = opx_hfi1_tx_send_try_mp_egr(ep, buf, len, addr, tag, context, data, lock_required,
 							 override_flags, tx_op_flags, caps, reliability,
 							 do_cq_completion, hmem_iface, hmem_device, hmem_handle,
-							 hfi1_type, ctx_sharing);
+							 flow_control_mode, hfi1_type, ctx_sharing);
 			if (OFI_LIKELY(rc == FI_SUCCESS)) {
 				OPX_TRACE_TX_END_SUCCESS(OPX_TRACE_EVENT_TX_SEND, 0, 0);
 				FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
@@ -4886,8 +5425,8 @@ static inline ssize_t fi_opx_ep_tx_send_internal(struct fid_ep *ep, const void *
 
 	rc = opx_ep_tx_send_rzv(ep, buf, len, addr, tag, context, local_iov, niov, total_len, data, lock_required,
 				is_contiguous, override_flags, tx_op_flags, caps, reliability, do_cq_completion,
-				hmem_iface, hmem_device, hmem_handle, (struct fi_opx_mr *) desc, hfi1_type,
-				ctx_sharing);
+				hmem_iface, hmem_device, hmem_handle, (struct fi_opx_mr *) desc, flow_control_mode,
+				hfi1_type, ctx_sharing);
 
 	OPX_TRACE_TX_END_SUCCESS(OPX_TRACE_EVENT_TX_SEND, 0, 0);
 	FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA, "===================================== SEND (end)\n");
@@ -4899,7 +5438,8 @@ __OPX_FORCE_INLINE__
 ssize_t fi_opx_ep_tx_send(struct fid_ep *ep, const void *buf, size_t len, void *desc, fi_addr_t dest_addr, uint64_t tag,
 			  void *context, const uint32_t data, const int lock_required, const unsigned is_contiguous,
 			  const unsigned override_flags, const uint64_t tx_op_flags, const uint64_t caps,
-			  const enum ofi_reliability_kind reliability, const enum opx_hfi1_type hfi1_type,
+			  const enum ofi_reliability_kind  reliability,
+			  const enum opx_flow_control_mode flow_control_mode, const enum opx_hfi1_type hfi1_type,
 			  const bool ctx_sharing)
 {
 	struct fi_opx_ep *opx_ep = container_of(ep, struct fi_opx_ep, ep_fid);
@@ -4908,7 +5448,7 @@ ssize_t fi_opx_ep_tx_send(struct fid_ep *ep, const void *buf, size_t len, void *
 
 	ssize_t rc = fi_opx_ep_tx_send_internal(ep, buf, len, desc, dest_addr, tag, context, data,
 						FI_OPX_LOCK_NOT_REQUIRED, is_contiguous, override_flags, tx_op_flags,
-						caps, reliability, hfi1_type, ctx_sharing);
+						caps, reliability, flow_control_mode, hfi1_type, ctx_sharing);
 
 	fi_opx_unlock_if_required(&opx_ep->lock, lock_required);
 
@@ -4919,6 +5459,7 @@ __OPX_FORCE_INLINE__
 ssize_t fi_opx_ep_tx_inject_internal(struct fid_ep *ep, const void *buf, size_t len, fi_addr_t dest_addr, uint64_t tag,
 				     const uint32_t data, const int lock_required, const uint64_t tx_op_flags,
 				     const uint64_t caps, const enum ofi_reliability_kind reliability,
+				     const enum opx_flow_control_mode flow_control_mode,
 				     const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
 {
 	// Exactly one of FI_MSG or FI_TAGGED should be on
@@ -4936,7 +5477,7 @@ ssize_t fi_opx_ep_tx_inject_internal(struct fid_ep *ep, const void *buf, size_t 
 						  0,	// data
 						  lock_required, OPX_CONTIG_TRUE, OPX_FLAGS_OVERRIDE_TRUE,
 						  FI_SELECTIVE_COMPLETION, // op flags to turn off context
-						  caps, reliability, hfi1_type, ctx_sharing);
+						  caps, reliability, flow_control_mode, hfi1_type, ctx_sharing);
 	} else {
 		assert(len <= FI_OPX_HFI1_PACKET_IMM);
 	}
@@ -4950,8 +5491,19 @@ ssize_t fi_opx_ep_tx_inject_internal(struct fid_ep *ep, const void *buf, size_t 
 	assert((FI_AV_TABLE == opx_ep->av_type) || (FI_AV_MAP == opx_ep->av_type));
 	const struct fi_opx_addr addr = FI_OPX_EP_AV_ADDR(opx_ep, dest_addr);
 
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, dest_addr, &shm_addr)) {
+		ssize_t shm_rc = (caps & FI_TAGGED) ?
+					 opx_ep->shm_ep->tagged->inject(opx_ep->shm_ep, buf, len, shm_addr, tag) :
+					 opx_ep->shm_ep->msg->inject(opx_ep->shm_ep, buf, len, shm_addr);
+		OPX_TRACE_TX_END_RC(OPX_TRACE_EVENT_TX_INJECT, shm_rc, 0, 0);
+		FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
+			     "===================================== INJECT (end)\n");
+		return shm_rc;
+	}
+
 	const ssize_t rc = FI_OPX_FABRIC_TX_INJECT(ep, buf, len, addr, tag, data, lock_required, tx_op_flags, caps,
-						   reliability, hfi1_type, ctx_sharing);
+						   reliability, flow_control_mode, hfi1_type, ctx_sharing);
 
 	if (OFI_UNLIKELY(rc == -FI_EAGAIN)) {
 		// In this case we are probably out of replay buffers. To deal
@@ -4971,14 +5523,16 @@ __OPX_FORCE_INLINE__
 ssize_t fi_opx_ep_tx_inject(struct fid_ep *ep, const void *buf, size_t len, fi_addr_t dest_addr, uint64_t tag,
 			    const uint32_t data, const int lock_required, const uint64_t tx_op_flags,
 			    const uint64_t caps, const enum ofi_reliability_kind reliability,
-			    const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
+			    const enum opx_flow_control_mode flow_control_mode, const enum opx_hfi1_type hfi1_type,
+			    const bool ctx_sharing)
 {
 	struct fi_opx_ep *opx_ep = container_of(ep, struct fi_opx_ep, ep_fid);
 
 	fi_opx_lock_if_required(&opx_ep->lock, lock_required);
 
-	ssize_t rc = fi_opx_ep_tx_inject_internal(ep, buf, len, dest_addr, tag, data, FI_OPX_LOCK_NOT_REQUIRED,
-						  tx_op_flags, caps, reliability, hfi1_type, ctx_sharing);
+	ssize_t rc =
+		fi_opx_ep_tx_inject_internal(ep, buf, len, dest_addr, tag, data, FI_OPX_LOCK_NOT_REQUIRED, tx_op_flags,
+					     caps, reliability, flow_control_mode, hfi1_type, ctx_sharing);
 
 	fi_opx_unlock_if_required(&opx_ep->lock, lock_required);
 

@@ -6,9 +6,13 @@
 
 #include <stdbool.h>
 #include <rdma/fi_domain.h>
+#include <rdma/fi_endpoint.h>
+#include <rdma/fi_rma.h>
+#include <rdma/fi_trigger.h>
 
 #define FI_EFA_DOMAIN_OPS "efa domain ops"
 #define FI_EFA_GDA_OPS "efa gda ops"
+#define FI_EFA_COMP_ACTION_OPS "efa comp action ops"
 #define FI_EFA_FEATURE_OPS "efa feature ops"
 #define FI_EFA_MODIFY_EP_OPS "efa modify ep ops"
 
@@ -33,6 +37,10 @@ enum fi_efa_wq_caps {
     FI_EFA_WQ_CAPS_64_BIT_REQ_ID = 1 << 0,
 };
 
+enum fi_efa_wqe_blocks {
+    FI_EFA_WQE_BLOCK_COMP_ACTION_WITH_DATA = 1 << 0,
+};
+
 struct fi_efa_wq_attr {
     uint8_t *buffer;
     uint32_t entry_size;
@@ -40,6 +48,8 @@ struct fi_efa_wq_attr {
     uint32_t *doorbell;
     uint32_t max_batch;
     uint16_t caps;
+    uint16_t wqe_blocks;
+    uint16_t comp_action_with_data_block_offset;
 };
 
 struct fi_efa_cq_attr {
@@ -90,6 +100,31 @@ struct fi_efa_comp_cntr_init_attr {
 	struct fi_efa_memory_location err_cntr_ext_mem;
 };
 
+struct fid_efa_comp_action {
+	struct fid fid;
+	uint32_t action_id;
+};
+
+static inline uint32_t
+fid_efa_comp_action_get_id(struct fid_efa_comp_action *action)
+{
+	return action->action_id;
+}
+
+enum fi_efa_mem_modify_type {
+	FI_EFA_MEM_COMP_ACTION_SET_INITIATOR_VAL = 0,
+};
+
+struct fi_efa_mem_comp_action_attr {
+	uint64_t comp_mask;
+	uint32_t flags;
+	uint32_t mem_modify_size;
+	uint64_t mem_size;
+	struct fi_efa_memory_location location;
+	enum fi_efa_mem_modify_type mem_modify_type;
+	uint8_t reserved[4];
+};
+
 struct fi_efa_ops_domain {
 	int (*query_mr)(struct fid_mr *mr, struct fi_efa_mr_attr *mr_attr);
 };
@@ -111,6 +146,22 @@ struct fi_efa_ops_gda {
 			     struct fid_cntr **cntr,
 			     void *context,
 			     struct fi_efa_comp_cntr_init_attr *efa_attr);
+};
+
+enum {
+	FI_EFA_COMP_ACTION_OP_WRITE = 1 << 0,
+	FI_EFA_COMP_ACTION_OP_REMOTE_WRITE = 1 << 1,
+	FI_EFA_COMP_ACTION_OP_REMOTE_WRITE_CQ_DATA = 1 << 2,
+};
+
+struct fi_efa_ops_comp_action {
+	int (*create_mem_comp_action)(struct fid_domain *domain,
+				      struct fi_efa_mem_comp_action_attr *attr,
+				      struct fid_efa_comp_action **action);
+	int (*query_max_comp_actions)(struct fid_domain *domain,
+				      uint32_t *max_comp_actions);
+	int (*query_comp_action_supp_ops)(struct fid_domain *domain,
+					  uint64_t *supp_ops);
 };
 
 /*
@@ -153,9 +204,42 @@ struct fi_efa_feature_ops {
  * completion of an operation guarantees that subsequent operations to the same
  * endpoint appear at the target after it. When FI_EFA_MR_RELAXED_ORDERING is
  * set, that ordering guarantee is lost.
+ *
+ * This flag is equivalent to the generic FI_MR_RELAXED_ORDERING flag, which
+ * new applications should use. It is kept for compatibility.
  */
 #define FI_EFA_MR_RELAXED_ORDERING (1ULL << 61)
 
+/*
+ * Read the descriptor passed to fi_writemsg() as a struct fi_efa_msg_rma.
+ * This flag can be passed in the 'flags' argument of fi_writemsg().
+ */
+#define FI_EFA_EXTENDED_MSG (1ULL << 62)
+
+enum {
+	FI_EFA_LOCAL_ACTION_ID     = 1 << 0,
+	FI_EFA_REMOTE_ACTION_ID    = 1 << 1,
+	FI_EFA_LOCAL_ACTION_VALUE  = 1 << 2,
+	FI_EFA_REMOTE_ACTION_VALUE = 1 << 3,
+};
+
+struct fi_efa_msg_rma {
+	struct fi_msg_rma msg;
+	uint64_t feature_bits;
+	uint32_t local_id;
+	uint32_t remote_id;
+	uint64_t local_value;
+	uint64_t remote_value;
+};
+
+struct fi_efa_op_rma {
+	struct fi_op_rma op;
+	uint64_t feature_bits;
+	uint32_t local_id;
+	uint32_t remote_id;
+	uint64_t local_value;
+	uint64_t remote_value;
+};
 
 enum {
 	FI_EFA_EP_ATTR_QKEY = 1 << 0,

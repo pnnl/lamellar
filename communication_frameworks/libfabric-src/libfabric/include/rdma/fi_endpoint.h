@@ -64,8 +64,8 @@ enum {
 	FI_OPT_BUFFERED_LIMIT,		/* size_t */
 	FI_OPT_SEND_BUF_SIZE,
 	FI_OPT_RECV_BUF_SIZE,
-	FI_OPT_TX_SIZE,
-	FI_OPT_RX_SIZE,
+	FI_OPT_TX_SIZE,			/* size_t */
+	FI_OPT_RX_SIZE,			/* size_t */
 	FI_OPT_FI_HMEM_P2P,		/* int */
 	FI_OPT_XPU_TRIGGER,		/* reserved for compatibility */
 	FI_OPT_CUDA_API_PERMITTED,	/* bool */
@@ -109,6 +109,7 @@ struct fi_ops_ep {
 	ssize_t (*tx_size_left)(struct fid_ep *ep);
 	int	(*export_xpu)(struct fid_ep *ep, uint64_t flags,
 			struct fid_xpu_ep *xpu_ep);
+	int	(*tx_flush)(struct fid_ep *ep, uint64_t flags);
 };
 
 struct fi_ops_msg {
@@ -131,6 +132,7 @@ struct fi_ops_msg {
 			uint64_t data, fi_addr_t dest_addr, void *context);
 	ssize_t	(*injectdata)(struct fid_ep *ep, const void *buf, size_t len,
 			uint64_t data, fi_addr_t dest_addr);
+	int	(*recv_flush)(struct fid_ep *ep, uint64_t flags);
 };
 
 struct fi_ops_cm;
@@ -138,6 +140,7 @@ struct fi_ops_rma;
 struct fi_ops_tagged;
 struct fi_ops_atomic;
 struct fi_ops_collective;
+struct fi_ops_wr;
 
 /*
  * Calls which modify the properties of a endpoint (control, setopt, bind, ...)
@@ -157,6 +160,7 @@ struct fid_ep {
 	struct fi_ops_tagged	*tagged;
 	struct fi_ops_atomic	*atomic;
 	struct fi_ops_collective *collective;
+	struct fi_ops_wr	*wr;
 };
 
 struct fid_pep {
@@ -289,6 +293,13 @@ fi_tx_size_left(struct fid_ep *ep)
 }
 
 static inline int
+fi_tx_flush(struct fid_ep *ep, uint64_t flags)
+{
+	return FI_CHECK_OP(ep->ops, struct fi_ops_ep, tx_flush) ?
+		ep->ops->tx_flush(ep, flags) : -FI_ENOSYS;
+}
+
+static inline int
 fi_stx_context(struct fid_domain *domain, struct fi_tx_attr *attr,
 	       struct fid_stx **stx, void *context)
 {
@@ -360,6 +371,13 @@ fi_injectdata(struct fid_ep *ep, const void *buf, size_t len,
 		uint64_t data, fi_addr_t dest_addr)
 {
 	return ep->msg->injectdata(ep, buf, len, data, dest_addr);
+}
+
+static inline int
+fi_recv_flush(struct fid_ep *ep, uint64_t flags)
+{
+	return FI_CHECK_OP(ep->msg, struct fi_ops_msg, recv_flush) ?
+		ep->msg->recv_flush(ep, flags) : -FI_ENOSYS;
 }
 
 static inline int

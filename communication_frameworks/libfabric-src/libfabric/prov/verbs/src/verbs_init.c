@@ -51,6 +51,7 @@ struct vrb_gl_data vrb_gl_data = {
 	.def_rx_iov_limit	= 4,
 	.def_inline_size	= 256,
 	.min_rnr_timer		= VERBS_DEFAULT_MIN_RNR_TIMER,
+	.retry_count		= 7,
 	.use_odp		= 0,
 	.cqread_bunch_size	= 8,
 	.iface			= NULL,
@@ -689,6 +690,15 @@ static int vrb_read_params(void)
 		return -FI_EINVAL;
 	}
 
+	if (vrb_get_param_int("retry_count", "Set the transport retry count of "
+			      "connected QPs (0 - 7)",
+			      &vrb_gl_data.retry_count) ||
+	    ((vrb_gl_data.retry_count < 0) ||
+	     (vrb_gl_data.retry_count > 7))) {
+		VRB_WARN(FI_LOG_CORE, "Invalid value of retry_count\n");
+		return -FI_EINVAL;
+	}
+
 	if (vrb_get_param_bool("use_odp", "Enable on-demand paging memory "
 			       "registrations, if supported.  This is "
 			       "currently required to register DAX file system "
@@ -832,6 +842,11 @@ static int vrb_nic_affinity_init(void)
 			 "falling back to 'none'. Valid values: none, manual, auto\n",
 			 vrb_gl_data.nic_affinity_policy);
 	}
+
+	if (vrb_gl_data.nic_affinity_handler && !vrb_gl_data.affinity_device)
+		VRB_WARN(FI_LOG_CORE, "NIC affinity policy '%s' requested but no "
+			 "GPU device provided (FI_VERBS_AFFINITY_DEVICE not set); "
+			 "skipping reordering\n", vrb_gl_data.nic_affinity_policy);
 
 	return FI_SUCCESS;
 }

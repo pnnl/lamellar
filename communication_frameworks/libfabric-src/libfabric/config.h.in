@@ -3,6 +3,12 @@
 /* adds build_id to version if it was defined */
 #undef BUILD_ID
 
+/* Whether libcxi is linked statically */
+#undef CXIP_LIBCXI_STATIC
+
+/* Whether libcxi.h has cxil_alloc_buf_cmdq() support */
+#undef CXI_HAVE_ALLOC_BUF_CMDQ
+
 /* Whether libcxi.h has cxil_alloc_trig_cp() support */
 #undef CXI_HAVE_ALLOC_TRIG_CP
 
@@ -14,6 +20,9 @@
 
 /* Whether libcxi.h has cxil_svc_get_vni_range() support */
 #undef CXI_HAVE_SVC_GET_VNI_RANGE
+
+/* Whether cxi-abi.h defines enum cxi_trig_cp */
+#undef CXI_HAVE_TRIG_LCID
 
 /* Expose EFA data-path static-inline ops as linkable stubs for unit tests */
 #undef EFA_UNIT_TEST
@@ -45,6 +54,9 @@
 
 /* Define to 1 to enable memhooks memory monitor */
 #undef ENABLE_MEMHOOKS_MONITOR
+
+/* dlopen MUSA libraries */
+#undef ENABLE_MUSA_DLOPEN
 
 /* dlopen ROCR libraries */
 #undef ENABLE_ROCR_DLOPEN
@@ -120,11 +132,11 @@
 /* CUDA support */
 #undef HAVE_CUDA
 
+/* CUDA context-wide sync memops support */
+#undef HAVE_CUDA_CTX_SYNC_MEMOPS
+
 /* CUDA dmabuf support */
 #undef HAVE_CUDA_DMABUF
-
-/* CUDA dmabuf PCIe BAR1 support */
-#undef HAVE_CUDA_DMABUF_MAPPING_TYPE_PCIE
 
 /* Define to 1 if you have the <cuda_runtime.h> header file. */
 #undef HAVE_CUDA_RUNTIME_H
@@ -176,6 +188,9 @@
 
 /* efa provider is built */
 #undef HAVE_EFA
+
+/* Indicates if EFA completion-action verbs are available */
+#undef HAVE_EFADV_COMP_ACTION
 
 /* Indicates if efadv_cq_attr struct has doorbell field */
 #undef HAVE_EFADV_CQ_ATTR_DB
@@ -293,6 +308,9 @@
 /* Indicates if ibv_query_comp_cntr_caps is available */
 #undef HAVE_IBV_QUERY_COMP_CNTR_CAPS
 
+/* Indicates if ibv_query_port_speed is available */
+#undef HAVE_IBV_QUERY_PORT_SPEED
+
 /* Indicates if IBV_QUERY_QP_DATA_IN_ORDER_DEVICE_ONLY flag is available. */
 #undef HAVE_IBV_QUERY_QP_DATA_IN_ORDER_DEVICE_ONLY
 
@@ -340,6 +358,12 @@
 
 /* i915 DRM header */
 #undef HAVE_LIBDRM
+
+/* Define to 1 if you have the `musa' library (-lmusa). */
+#undef HAVE_LIBMUSA
+
+/* Define to 1 if you have the `musart' library (-lmusart). */
+#undef HAVE_LIBMUSART
 
 /* Whether we have libl or libnl3 */
 #undef HAVE_LIBNL3
@@ -404,6 +428,15 @@
 
 /* Default memory monitor */
 #undef HAVE_MR_CACHE_MONITOR_DEFAULT
+
+/* MUSA support */
+#undef HAVE_MUSA
+
+/* Define to 1 if you have the <musa.h> header file. */
+#undef HAVE_MUSA_H
+
+/* Define to 1 if you have the <musa_runtime.h> header file. */
+#undef HAVE_MUSA_RUNTIME_H
 
 /* Define to 1 if you have the <netlink/netlink.h> header file. */
 #undef HAVE_NETLINK_NETLINK_H
@@ -637,6 +670,9 @@
 /* Define to the sub-directory where libtool stores uninstalled libraries. */
 #undef LT_OBJDIR
 
+/* MUSA library directory for dlopen */
+#undef MUSA_LIBDIR
+
 /* fabric direct address vector */
 #undef OPX_AV
 
@@ -706,6 +742,9 @@
 
 /* Whether rdma/rdma_cma.h has rdma_establish() support or not */
 #undef VERBS_HAVE_RDMA_ESTABLISH
+
+/* Whether infiniband/verbs.h has IBV_ACCESS_RELAXED_ORDERING or not */
+#undef VERBS_HAVE_RELAXED_ORDERING
 
 /* Whether infiniband/verbs.h has XRC support or not */
 #undef VERBS_HAVE_XRC

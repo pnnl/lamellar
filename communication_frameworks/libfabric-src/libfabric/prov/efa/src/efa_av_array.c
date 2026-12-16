@@ -10,7 +10,7 @@ int efa_av_array_init_attr(struct efa_av_array **arr_out,
 			   const struct efa_av_array_attr *attr)
 {
 	struct efa_av_array *arr;
-	unsigned max_idx = attr ? attr->max_idx : 0;
+	uint64_t max_idx = attr ? attr->max_idx : 0;
 	unsigned inline_size = (attr && attr->inline_size) ?
 			       attr->inline_size : EFA_AV_ARRAY_INLINE_SIZE;
 	unsigned chunk_size = (attr && attr->chunk_size) ?
@@ -19,14 +19,14 @@ int efa_av_array_init_attr(struct efa_av_array **arr_out,
 	*arr_out = NULL;
 
 	if (max_idx == 0) {
-		size_t def = (size_t) inline_size * chunk_size - 1;
+		uint64_t def = (uint64_t) inline_size * chunk_size - 1;
 
 		max_idx = def > EFA_AV_ARRAY_MAX_IDX_CEILING ?
-			  EFA_AV_ARRAY_MAX_IDX_CEILING : (unsigned) def;
+			  EFA_AV_ARRAY_MAX_IDX_CEILING : def;
 	}
 	if (max_idx > EFA_AV_ARRAY_MAX_IDX_CEILING) {
-		EFA_WARN(FI_LOG_AV, "efa_av_array max_idx %u out of range\n",
-			 max_idx);
+		EFA_WARN(FI_LOG_AV, "efa_av_array max_idx %" PRIu64
+			 " out of range\n", max_idx);
 		return -FI_EINVAL;
 	}
 
@@ -39,9 +39,10 @@ int efa_av_array_init_attr(struct efa_av_array **arr_out,
 	arr->inline_size = inline_size;
 	arr->chunk_size = chunk_size;
 	if (max_idx >= inline_size) {
-		size_t span = (size_t) max_idx - inline_size + 1;
+		uint64_t span = max_idx - inline_size + 1;
 
-		arr->chunk_table_len = (span + chunk_size - 1) / chunk_size;
+		arr->chunk_table_len = (size_t) ((span + chunk_size - 1) /
+						 chunk_size);
 	}
 
 	*arr_out = arr;
@@ -98,7 +99,7 @@ int efa_av_array_insert(struct efa_av_array *arr, uint64_t index, void *entry)
 	if (index < arr->inline_size) {
 		/* Make sure the caller's entry is written before publishing */
 		ofi_wmb();
-		arr->inline_entries[index] = entry;
+		EFA_AV_ARRAY_PUBLISH(arr->inline_entries[index], entry);
 		return FI_SUCCESS;
 	}
 
@@ -130,15 +131,26 @@ int efa_av_array_insert(struct efa_av_array *arr, uint64_t index, void *entry)
 	 * publishing the pointer to it. See function comment for more info
 	 */
 	ofi_wmb();
-	chunk[off] = entry;
+	EFA_AV_ARRAY_PUBLISH(chunk[off], entry);
 
 	/* avoid re-publishing pointers to avoid cache invalidations */
 	if (OFI_UNLIKELY(new_chunk))
-		table[chunk_idx] = chunk;
+		EFA_AV_ARRAY_PUBLISH(table[chunk_idx], chunk);
 	if (OFI_UNLIKELY(new_table))
-		arr->chunk_table = table;
+		EFA_AV_ARRAY_PUBLISH(arr->chunk_table, table);
 
 	return FI_SUCCESS;
+}
+
+int efa_av_array_reserve(struct efa_av_array *arr, uint64_t index)
+{
+	/*
+	 * Re-insert whatever the slot already holds. Used to allocate memory for
+	 * slots that have no memory allocated yet. Re-inserting the same value
+	 * avoids race conditions with concurrent readers in the cases where the
+	 * memory is allocated.
+	 */
+	return efa_av_array_insert(arr, index, efa_av_array_at(arr, index));
 }
 
 void efa_av_array_iter(struct efa_av_array *arr, void *context,

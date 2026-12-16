@@ -50,6 +50,36 @@ extern struct fi_ops_cq efa_cq_bypass_util_cq_ops;
 
 extern struct fi_ops efa_cq_fi_ops;
 
+static inline void efa_cq_lock_ep_list(struct efa_base_ep *base_ep)
+	OFI_TSA_ACQUIRE(efa_cq_ep_list_lock_sym) 
+	OFI_TSA_NO_ANALYSIS // clang cannot reason about conditional locking
+{
+	struct efa_cq *tx_cq, *rx_cq;
+
+	tx_cq = efa_base_ep_get_tx_cq(base_ep);
+	rx_cq = efa_base_ep_get_rx_cq(base_ep);
+
+	if (rx_cq)
+		ofi_genlock_lock(&rx_cq->util_cq.ep_list_lock);
+	if (tx_cq && tx_cq != rx_cq)
+		ofi_genlock_lock(&tx_cq->util_cq.ep_list_lock);
+}
+
+static inline void efa_cq_unlock_ep_list(struct efa_base_ep *base_ep)
+	OFI_TSA_RELEASE(efa_cq_ep_list_lock_sym)
+	OFI_TSA_NO_ANALYSIS // clang cannot reason about conditional locking
+{
+	struct efa_cq *tx_cq, *rx_cq;
+
+	tx_cq = efa_base_ep_get_tx_cq(base_ep);
+	rx_cq = efa_base_ep_get_rx_cq(base_ep);
+
+	if (tx_cq && tx_cq != rx_cq)
+		ofi_genlock_unlock(&tx_cq->util_cq.ep_list_lock);
+	if (rx_cq)
+		ofi_genlock_unlock(&rx_cq->util_cq.ep_list_lock);
+}
+
 /*
  * Control header with completion data. CQ data length is static.
  */
@@ -66,12 +96,13 @@ int efa_ibv_cq_poll_list_match(struct dlist_entry *entry, const void *cq)
 
 static inline
 int efa_ibv_cq_poll_list_insert(struct dlist_entry *poll_list, struct ofi_genlock *lock, struct efa_ibv_cq *cq)
+	OFI_TSA_EXCLUDES(efa_ibv_cq_poll_list_lock_sym)
 {
 	int ret = 0;
 	struct dlist_entry *entry;
 	struct efa_ibv_cq_poll_list_entry *item;
 
-	ofi_genlock_lock(lock);
+	EFA_GENLOCK_LOCK(lock, efa_ibv_cq_poll_list_lock_sym);
 	entry = dlist_find_first_match(poll_list, efa_ibv_cq_poll_list_match, cq);
 	if (entry) {
 		ret = -FI_EALREADY;
@@ -88,20 +119,21 @@ int efa_ibv_cq_poll_list_insert(struct dlist_entry *poll_list, struct ofi_genloc
 	dlist_insert_tail(&item->entry, poll_list);
 
 out:
-	ofi_genlock_unlock(lock);
+	EFA_GENLOCK_UNLOCK(lock, efa_ibv_cq_poll_list_lock_sym);
 	return (!ret || (ret == -FI_EALREADY)) ? 0 : ret;
 }
 
 static inline
 void efa_ibv_cq_poll_list_remove(struct dlist_entry *poll_list, struct ofi_genlock *lock,
 		      struct efa_ibv_cq *cq)
+	OFI_TSA_EXCLUDES(efa_ibv_cq_poll_list_lock_sym)
 {
 	struct efa_ibv_cq_poll_list_entry *item;
 	struct dlist_entry *entry;
 
-	ofi_genlock_lock(lock);
+	EFA_GENLOCK_LOCK(lock, efa_ibv_cq_poll_list_lock_sym);
 	entry = dlist_remove_first_match(poll_list, efa_ibv_cq_poll_list_match, cq);
-	ofi_genlock_unlock(lock);
+	EFA_GENLOCK_UNLOCK(lock, efa_ibv_cq_poll_list_lock_sym);
 
 	if (entry) {
 		item = container_of(entry, struct efa_ibv_cq_poll_list_entry, entry);

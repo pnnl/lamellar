@@ -570,6 +570,7 @@ static void ofi_register_provider(struct fi_provider *provider, void *dlhandle)
 	    !strcasecmp(provider->name, "psm3") ||
 	    !strcasecmp(provider->name, "ucx") ||
 	    !strcasecmp(provider->name, "cxi") ||
+	    !strcasecmp(provider->name, "opx") ||
 	    ofi_is_util_prov(provider))
 		ofi_prov_ctx(provider)->disable_layering = true;
 
@@ -735,6 +736,9 @@ static void ofi_find_prov_libs(void)
 			short_prov_name = prov->prov_name + strlen(OFI_UTIL_PREFIX);
 		} else if (ofi_has_offload_prefix(prov->prov_name)) {
 			short_prov_name = prov->prov_name + strlen(OFI_OFFLOAD_PREFIX);
+		} else if (!strcasecmp(prov->prov_name, "psm2")) {
+			/* The psm2 provider is built as libpsmx2-fi.so */
+			short_prov_name = "psmx2";
 		} else {
 			short_prov_name = prov->prov_name;
 		}
@@ -778,10 +782,40 @@ static void ofi_load_preferred_dl_prov(const char *path)
 	prov_preferred = false;
 }
 
+static char* ofi_default_provdir(void) {
+	char *provdir = NULL, *slash, *dirname = NULL;
+	const char *suffix = "libfabric";
+#if HAVE_LIBDL
+	Dl_info info;
+#ifdef _WIN32
+    #define PATH_SEP '\\'
+#else
+    #define PATH_SEP '/'
+#endif
+	if (!dladdr(&core_prov, &info) || !info.dli_fname)
+		goto out;
+
+	dirname = strdup(info.dli_fname);
+	if (!dirname)
+		goto out;
+
+	slash = strrchr(dirname, PATH_SEP);
+	if (slash) {
+		*slash = '\0';
+		if (asprintf(&provdir, "%s%c%s", dirname, PATH_SEP, suffix) <= 0)
+			provdir = NULL;
+	}
+	free(dirname);
+out:
+#endif
+	return provdir ? provdir : strdup(PROVDLDIR);
+
+}
+
 static void ofi_load_dl_prov(void)
 {
 	char **dirs;
-	char *provdir = NULL;
+	char *provdir = NULL, *def_provdir = NULL, *provdir_tmp = NULL;
 	void *dlhandle;
 	int i;
 
@@ -790,6 +824,14 @@ static void ofi_load_dl_prov(void)
 	if (!dlhandle)
 		return;
 	dlclose(dlhandle);
+
+	provdir_tmp = ofi_default_provdir();
+	if (provdir_tmp)
+		def_provdir = provdir_tmp;
+	else
+		def_provdir = PROVDLDIR;
+	FI_INFO(&core_prov, FI_LOG_CORE,
+		"default provider directory: \"%s\"\n", def_provdir);
 
 	fi_param_define(NULL, "provider_path", FI_PARAM_STRING,
 			"Search for providers in specific path.  Path is "
@@ -801,7 +843,7 @@ static void ofi_load_dl_prov(void)
 			"which specifies a preferred provider.  If registered "
 			"successfully, a preferred provider has priority over "
 			"other providers with the same name. "
-			"(default: " PROVDLDIR ")");
+			"(default: %s)", def_provdir);
 
 	fi_param_get_str(NULL, "provider_path", &provdir);
 
@@ -815,11 +857,11 @@ static void ofi_load_dl_prov(void)
 
 	if (!provdir || !strlen(provdir)) {
 		ofi_find_prov_libs();
-		dirs = ofi_split_and_alloc(PROVDLDIR, ":", NULL);
+		dirs = ofi_split_and_alloc(def_provdir, ":", NULL);
 	} else if (provdir[0] == '@') {
 		prov_order = OFI_PROV_ORDER_REGISTER;
 		if (strlen(provdir) == 1)
-			dirs = ofi_split_and_alloc(PROVDLDIR, ":", NULL);
+			dirs = ofi_split_and_alloc(def_provdir, ":", NULL);
 		else
 			dirs = ofi_split_and_alloc(&provdir[1], ":", NULL);
 	} else {
@@ -841,19 +883,21 @@ static void ofi_load_dl_prov(void)
 		ofi_free_string_array(dirs);
 
 		if (num_dirs)
-			return;
+			goto free;
 
 		/*
 		 * When FI_PROVIDER_PATH contains only preferred providers, go
 		 * back to search under the default path.
 		 */
-		dirs = ofi_split_and_alloc(PROVDLDIR, ":", NULL);
+		dirs = ofi_split_and_alloc(def_provdir, ":", NULL);
 		if (dirs) {
 			for (i = 0; dirs[i]; i++)
 				ofi_ini_dir(dirs[i]);
 			ofi_free_string_array(dirs);
 		}
 	}
+free:
+	free(provdir_tmp);
 }
 
 #else /* HAVE_LIBDL */
@@ -1093,7 +1137,7 @@ void DEFAULT_SYMVER_PRE(fi_freeinfo)(struct fi_info *info)
 		free(info);
 	}
 }
-DEFAULT_SYMVER(fi_freeinfo_, fi_freeinfo, FABRIC_1.10);
+DEFAULT_SYMVER(fi_freeinfo_, fi_freeinfo, FABRIC_1.11);
 
 static const struct {
 	const char	*name;
@@ -1490,7 +1534,7 @@ int DEFAULT_SYMVER_PRE(fi_getinfo)(uint32_t version, const char *node,
 
 	return *info ? 0 : -FI_ENODATA;
 }
-DEFAULT_SYMVER(fi_getinfo_, fi_getinfo, FABRIC_1.10);
+DEFAULT_SYMVER(fi_getinfo_, fi_getinfo, FABRIC_1.11);
 
 struct fi_info *ofi_allocinfo_internal(void)
 {
@@ -1536,6 +1580,7 @@ struct fi_info *DEFAULT_SYMVER_PRE(fi_dupinfo)(const struct fi_info *info)
 	dup->ep_attr = NULL;
 	dup->domain_attr = NULL;
 	dup->fabric_attr = NULL;
+	dup->nic = NULL;
 	dup->next = NULL;
 
 	if (info->src_addr != NULL) {
@@ -1621,7 +1666,7 @@ fail:
 	fi_freeinfo(dup);
 	return NULL;
 }
-DEFAULT_SYMVER(fi_dupinfo_, fi_dupinfo, FABRIC_1.10);
+DEFAULT_SYMVER(fi_dupinfo_, fi_dupinfo, FABRIC_1.11);
 
 __attribute__((visibility ("default"),EXTERNALLY_VISIBLE))
 int DEFAULT_SYMVER_PRE(fi_fabric)(struct fi_fabric_attr *attr,
@@ -1727,6 +1772,8 @@ static const char *const errstr[] = {
 	[FI_ENORX - FI_ERRNO_OFFSET] = "Receiver not ready, no receive buffers available",
 	[FI_ENOMR - FI_ERRNO_OFFSET] = "Memory registration limit exceeded",
 	[FI_EFIREWALLADDR - FI_ERRNO_OFFSET] = "Host unreacheable due to firewall",
+	[FI_NO_EREMOTEIO - FI_ERRNO_OFFSET] = "Remote I/O error",
+	[FI_NO_EKEYREJECTED - FI_ERRNO_OFFSET] = "Key was rejected by service",
 };
 
 __attribute__((visibility ("default"),EXTERNALLY_VISIBLE))

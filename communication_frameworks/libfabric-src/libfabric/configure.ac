@@ -10,15 +10,12 @@ dnl
 dnl Process this file with autoconf to produce a configure script.
 
 AC_PREREQ([2.60])
-AC_INIT([libfabric], [2.7.0], [ofiwg@lists.openfabrics.org])
+AC_INIT([libfabric], [2.8.0], [ofiwg@lists.openfabrics.org])
 AC_CONFIG_SRCDIR([src/fabric.c])
 AC_CONFIG_AUX_DIR(config)
 AC_CONFIG_MACRO_DIR(config)
 AC_CONFIG_HEADERS(config.h)
 AM_INIT_AUTOMAKE([1.11 dist-bzip2 foreign -Wall -Werror subdir-objects parallel-tests tar-pax])
-dnl Lamellar addition (not upstream): preserve the release-tarball build path
-dnl after git checkout/copy has lost the original relative file timestamps.
-AM_MAINTAINER_MODE
 m4_ifdef([AM_SILENT_RULES], [AM_SILENT_RULES([yes])])
 m4_include(config/fi_check_package.m4)
 m4_include(config/fi_strip_optflags.m4)
@@ -163,6 +160,8 @@ AC_DEFINE_UNQUOTED([ENABLE_DEBUG],[$dbg],
 # Clang Thread Safety Analysis. Off by default; enable with
 # --enable-thread-safety-analysis. Only then, and only if the compiler
 # supports it, add -Wthread-safety and define OFI_THREAD_SAFETY_ANALYSIS.
+# -Wthread-safety-beta additionally enables the lock ordering checks driven by
+# the acquired_after annotations.
 AC_ARG_ENABLE([thread_safety_analysis],
 	[AS_HELP_STRING([--enable-thread-safety-analysis],
 		[Enable Clang thread safety analysis @<:@default=no@:>@])],
@@ -172,10 +171,10 @@ AC_ARG_ENABLE([thread_safety_analysis],
 AS_IF([test x"$enable_thread_safety_analysis" != x"no"], [
 	AC_MSG_CHECKING([whether $CC supports -Wthread-safety])
 	CFLAGS_save="$CFLAGS"
-	CFLAGS="-Werror -Wthread-safety $CFLAGS_save"
+	CFLAGS="-Werror -Wthread-safety -Wthread-safety-beta $CFLAGS_save"
 	AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[]], [[]])],
 			  [AC_MSG_RESULT([yes])
-			   CFLAGS="-Wthread-safety -DOFI_THREAD_SAFETY_ANALYSIS $CFLAGS_save"],
+			   CFLAGS="-Wthread-safety -Wthread-safety-beta -DOFI_THREAD_SAFETY_ANALYSIS $CFLAGS_save"],
 			  [AC_MSG_RESULT([no])
 			   CFLAGS="$CFLAGS_save"])
 	unset CFLAGS_save
@@ -783,6 +782,7 @@ have_cuda=0
 cuda_dlopen=0
 have_cuda_dmabuf=0
 have_cuda_dmabuf_mapping_type_pcie=0
+have_cuda_ctx_sync_memops=0
 AC_ARG_ENABLE([cuda-dlopen],
     [AS_HELP_STRING([--enable-cuda-dlopen],
         [Enable dlopen of CUDA libraries @<:@default=no@:>@])
@@ -833,10 +833,9 @@ AS_IF([test x"$with_cuda" != x"no"],
 			[have_cuda_dmabuf=0],
 			[[#include <cuda.h>]])
 
-	have_cuda_dmabuf_mapping_type_pcie=1
-	AC_CHECK_DECL([CU_MEM_RANGE_FLAG_DMA_BUF_MAPPING_TYPE_PCIE],
+	AC_CHECK_DECL([CU_CTX_SYNC_MEMOPS],
+			[have_cuda_ctx_sync_memops=1],
 			[],
-			[have_cuda_dmabuf_mapping_type_pcie=0],
 			[[#include <cuda.h>]])
       ])
 
@@ -849,9 +848,109 @@ AC_DEFINE_UNQUOTED([HAVE_CUDA], [$have_cuda], [CUDA support])
 
 AC_DEFINE_UNQUOTED([HAVE_CUDA_DMABUF], [$have_cuda_dmabuf], [CUDA dmabuf support])
 
-AC_DEFINE_UNQUOTED([HAVE_CUDA_DMABUF_MAPPING_TYPE_PCIE], [$have_cuda_dmabuf_mapping_type_pcie], [CUDA dmabuf PCIe BAR1 support])
+AC_DEFINE_UNQUOTED([HAVE_CUDA_CTX_SYNC_MEMOPS], [$have_cuda_ctx_sync_memops], [CUDA context-wide sync memops support])
 
 AS_IF([test "$cuda_dlopen" != "1"], [LIBS="$LIBS $cuda_LIBS"])
+
+dnl Check for MUSA runtime and driver libraries.
+AC_ARG_WITH([musa],
+	[AS_HELP_STRING([--with-musa=DIR],
+			[Enable MUSA build and fail if not found.
+			 Optional=<Path to where the MUSA libraries
+			 and headers are installed.>])])
+
+have_musa=0
+musa_dlopen=0
+musa_prefix=""
+musa_libdir=""
+AS_IF([test -n "$with_musa" && test x"$with_musa" != x"yes" &&
+       test x"$with_musa" != x"no"],
+	[musa_prefix="$with_musa"
+	 musa_libdir="$with_musa/lib"])
+AC_ARG_ENABLE([musa-dlopen],
+	[AS_HELP_STRING([--enable-musa-dlopen],
+			[Enable dlopen of MUSA libraries @<:@default=no@:>@])],
+	[
+		AS_IF([test "$with_dlopen" = "no"],
+			[AC_MSG_ERROR([dlopen not found. libfabric requires libdl.])])
+		AS_IF([test "$enable_musa_dlopen" != "no"], [musa_dlopen=1])
+	])
+
+AS_IF([test x"$with_musa" != x"no"],
+	[
+		AS_IF([test "$musa_dlopen" != "0"],
+			[
+				_FI_CHECK_PACKAGE_HEADER([musa],
+					[musa_runtime.h],
+					[$with_musa],
+					[have_musa=1],
+					[AC_MSG_ERROR([MUSA runtime headers not found. Cannot enable MUSA DL])])
+			],
+			[
+				FI_CHECK_PACKAGE([musa],
+					[musa_runtime.h],
+					[musart],
+					[musaGetDeviceCount],
+					[-lmusa],
+					[$musa_prefix],
+					[$musa_libdir],
+					[have_musa=1],
+					[have_musa=0])
+			])
+
+		AS_IF([test "$have_musa" = "1"],
+			[
+				musa_save_CPPFLAGS="$CPPFLAGS"
+				CPPFLAGS="$CPPFLAGS $musa_CPPFLAGS"
+				AC_CHECK_HEADERS([musa.h],
+					[],
+					[have_musa=0])
+				CPPFLAGS="$musa_save_CPPFLAGS"
+			])
+
+		AS_IF([test "$have_musa" = "1" &&
+		       test "$musa_dlopen" = "1" &&
+		       test -n "$musa_libdir"],
+			[
+				musa_save_LDFLAGS="$LDFLAGS"
+				musa_save_LIBS="$LIBS"
+				LDFLAGS="$LDFLAGS -L$musa_libdir"
+				LIBS=""
+				AC_CHECK_LIB([musart], [musaGetDeviceCount],
+					[],
+					[have_musa=0])
+				AS_IF([test "$have_musa" = "1"],
+					[
+						AC_CHECK_LIB([musa],
+							[muMemGetAddressRange_v2],
+							[],
+							[
+								AC_CHECK_LIB([musa],
+									[muMemGetAddressRange],
+									[],
+									[have_musa=0])
+							])
+					])
+				LDFLAGS="$musa_save_LDFLAGS"
+				LIBS="$musa_save_LIBS"
+			])
+	]
+)
+
+AS_IF([test x"$with_musa" != x"no" && test -n "$with_musa" &&
+       test "$have_musa" = "0"],
+	[AC_MSG_ERROR([MUSA runtime is not available.])])
+
+AC_DEFINE_UNQUOTED([MUSA_LIBDIR], ["$musa_libdir"],
+	[MUSA library directory for dlopen])
+AC_DEFINE_UNQUOTED([ENABLE_MUSA_DLOPEN], [$musa_dlopen],
+	[dlopen MUSA libraries])
+AC_DEFINE_UNQUOTED([HAVE_MUSA], [$have_musa], [MUSA support])
+
+AS_IF([test "$musa_dlopen" != "1"], [LIBS="$LIBS $musa_LIBS"])
+AS_IF([test "$have_musa" = "1" && test x"$with_musa" != x"yes"],
+	[CPPFLAGS="$CPPFLAGS $musa_CPPFLAGS"
+	 LDFLAGS="$LDFLAGS $musa_LDFLAGS"])
 
 AC_ARG_WITH([ze],
 	[AS_HELP_STRING([--with-ze=DIR], [Enable ZE build and fail if not found.
@@ -1023,13 +1122,13 @@ AC_ARG_WITH([default-monitor],
 	[AS_CASE([$with_default_monitor],
 		[memhooks],[default_monitor=memhooks],
 		[uffd],[default_monitor=uffd],
-		[kdreg2],[default_monitor=kdreg2]
+		[kdreg2],[default_monitor=kdreg2],
 		[disabled], [default_monitor=disabled],
-		[AC_MSG_ERROR([Unknown monitor specified: $with_default_monitor.  Choices are memhooks, uffd, or disabled.])])
+		[AC_MSG_ERROR([Unknown monitor specified: $with_default_monitor.  Choices are memhooks, uffd, kdreg2, or disabled.])])
 	 AS_CASE([$default_monitor],
 		[memhooks], [AS_IF([test "$enable_memhooks" != "1"], [bad_default=1])],
 		[uffd], [AS_IF([test "$enable_uffd" != "1"], [bad_default=1])],
-		[kdreg2], [AS_IF([test "$kdreg2_enabled" != "1"], [bad_default=1])],
+		[kdreg2], [AS_IF([test "$kdreg2_enabled" != "1" || test "$have_kdreg2" != "1"], [bad_default=1])],
 		[])
 	 AS_IF([test "$bad_default" != "0"],
 		[AC_MSG_ERROR(["Default memory monitor is not available: $default_monitor."])])

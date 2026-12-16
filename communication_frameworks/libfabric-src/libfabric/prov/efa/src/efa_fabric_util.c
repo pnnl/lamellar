@@ -7,6 +7,45 @@
 #include "efa.h"
 #include "efa_fabric_util.h"
 
+/*
+ * EFA has no EQ implementation of its own and opens the generic util EQ. The
+ * util decoder (ofi_eq_strerror) treats prov_errno as an OS errno, but EFA
+ * writes device status codes (efa_errno) to EQ error entries, so it produces
+ * the wrong text. Decode EQ prov_errno with efa_strerror instead, matching
+ * efa_cq_strerror. err_data is preferred when present (EFA does not currently
+ * attach it to EQ errors, but future code and other callers may).
+ */
+static const char *efa_eq_strerror(struct fid_eq *eq_fid, int prov_errno,
+				   const void *err_data, char *buf, size_t len)
+{
+	return err_data
+		? (const char *) err_data
+		: efa_strerror(prov_errno);
+}
+
+static struct fi_ops_eq efa_eq_ops = {
+	.size = sizeof(struct fi_ops_eq),
+	.read = ofi_eq_read,
+	.readerr = ofi_eq_readerr,
+	.sread = ofi_eq_sread,
+	.write = ofi_eq_write,
+	.strerror = efa_eq_strerror,
+};
+
+int efa_eq_open(struct fid_fabric *fabric_fid, struct fi_eq_attr *attr,
+		struct fid_eq **eq_fid, void *context)
+{
+	int ret;
+
+	ret = ofi_eq_create(fabric_fid, attr, eq_fid, context);
+	if (ret)
+		return ret;
+
+	/* Override only strerror; the util EQ owns the rest of the ops. */
+	(*eq_fid)->ops = &efa_eq_ops;
+	return 0;
+}
+
 int efa_fabric_destruct_base(struct efa_fabric *efa_fabric)
 {
 	int ret;
@@ -58,7 +97,7 @@ bool efa_feature_in(const char * const *list, size_t n, const char *feature)
  * Walk efa_util_prov.info, calling ofi_fabric_init for each entry until
  * something other than -FI_ENODATA is returned. The first matching info
  * configures @p efa_fabric->util_fabric. Shared by efa_fabric_open_base
- * and efa_rdm_fabric_open.
+ * and efa_proto_fabric_open.
  */
 int efa_fabric_init_base(struct efa_fabric *efa_fabric,
 			 struct fi_fabric_attr *attr,

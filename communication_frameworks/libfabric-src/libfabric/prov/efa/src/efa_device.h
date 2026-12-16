@@ -35,6 +35,7 @@ struct efa_device {
 	uint32_t		max_comp_cntr;
 	uint64_t		comp_count_max_value;
 	uint64_t		err_count_max_value;
+	uint64_t		port_speed;
 	/* Refcount of open domains using this device. efa_device_list_finalize
 	 * skips destruction when ref_cnt > 0, preventing use-after-free when
 	 * fi_fini races with threads still inside the provider.
@@ -47,6 +48,8 @@ int efa_device_list_initialize(void);
 void efa_device_list_finalize(void);
 
 void efa_device_destruct(struct efa_device *device);
+
+int efa_device_read_random(struct efa_device *device, void *buf, size_t len);
 
 int efa_device_construct_gid(struct efa_device *efa_device,
 			     struct ibv_device *ibv_device);
@@ -68,11 +71,14 @@ bool efa_device_support_rdma_write(void);
 
 bool efa_device_support_wide_wqe(void);
 
-bool efa_device_support_unsolicited_write_recv(void);
+bool efa_device_support_comp_action(void);
 
+bool efa_device_support_unsolicited_write_recv(void);
 bool efa_device_support_cq_with_ext_mem_dmabuf(void);
 
 bool efa_device_use_sub_cq(void);
+
+bool efa_device_support_data_path_direct(const struct efa_device *device);
 
 int efa_device_get_driver(struct efa_device *efa_device,
 			  char **efa_driver);

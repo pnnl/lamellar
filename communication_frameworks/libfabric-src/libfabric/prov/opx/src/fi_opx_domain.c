@@ -48,6 +48,7 @@
 #include "rdma/opx/fi_opx_internal.h"
 #include "rdma/opx/fi_opx_hfi1.h"
 #include "opx_shm_cache.h"
+#include "opx_shm_peer.h"
 
 #include <ofi_enosys.h>
 
@@ -210,12 +211,17 @@ static int fi_opx_close_domain(fid_t fid)
 	}
 #endif
 
+	if (opx_domain->shm_domain) {
+		fi_close(&opx_domain->shm_domain->fid);
+		opx_domain->shm_domain = NULL;
+	}
+	ofi_domain_close(&opx_domain->util_domain);
+	ofi_genlock_destroy(&opx_domain->srx_lock);
+
 	ret = fi_opx_ref_finalize(&opx_domain->ref_cnt, "domain");
 	if (ret) {
 		return ret;
 	}
-
-	ofi_atomic_dec32(&opx_domain->fabric->util_fabric.ref);
 
 	FI_OPX_DEBUG_COUNTERS_PRINT(opx_domain->debug_counters);
 
@@ -255,6 +261,14 @@ static inline void opx_util_domain_cleanup(struct fi_opx_domain *opx_domain)
 		opx_domain->hmem_domain = NULL;
 	}
 #endif
+	if (opx_domain->shm_domain) {
+		fi_close(&opx_domain->shm_domain->fid);
+		opx_domain->shm_domain = NULL;
+	}
+	if (opx_domain->util_domain_initialized) {
+		ofi_domain_close(&opx_domain->util_domain);
+		ofi_genlock_destroy(&opx_domain->srx_lock);
+	}
 }
 
 uint32_t opx_domain_get_ctx_cnt(int hfi, int port)
@@ -447,7 +461,7 @@ int fi_opx_choose_domain(uint64_t caps, struct fi_domain_attr *domain_attr, stru
 			struct fi_opx_domain *opx_domain =
 				container_of(hints->domain, struct fi_opx_domain, domain_fid);
 
-			domain_attr->threading	   = opx_domain->threading;
+			domain_attr->threading	   = opx_domain->util_domain.threading;
 			domain_attr->resource_mgmt = opx_domain->resource_mgmt;
 			domain_attr->tx_ctx_cnt	   = fi_opx_domain_get_tx_max(hints->domain);
 			domain_attr->rx_ctx_cnt	   = fi_opx_domain_get_rx_max(hints->domain);
@@ -636,26 +650,28 @@ int fi_opx_domain(struct fid_fabric *fabric, struct fi_info *info, struct fid_do
 	opx_domain->hmem_domain		    = opx_hmem_domain;
 	opx_domain->hmem_domain->opx_domain = opx_domain;
 
-	size_t env_var_threshold;
-	get_param_check = fi_param_get_size_t(fi_opx_global.prov, "dev_reg_send_threshold", &env_var_threshold);
+	int env_var_threshold;
+	get_param_check = fi_param_get_int(fi_opx_global.prov, "dev_reg_send_threshold", &env_var_threshold);
 	if (get_param_check == FI_SUCCESS) {
-		if (env_var_threshold <= OPX_HMEM_DEV_REG_THRESHOLD_MAX) {
+		if (env_var_threshold >= OPX_HMEM_DEV_REG_THRESHOLD_MIN &&
+		    env_var_threshold <= OPX_HMEM_DEV_REG_THRESHOLD_MAX) {
 			opx_domain->hmem_domain->devreg_copy_from_threshold = env_var_threshold;
 		} else {
 			FI_WARN(fi_opx_global.prov, FI_LOG_DOMAIN,
-				"FI_OPX_DEV_REG_SEND_THRESHOLD must be an integer >= %u and <= %u. Using default value (%u) instead of %zu\n",
+				"FI_OPX_DEV_REG_SEND_THRESHOLD must be an integer >= %u and <= %u. Using default value (%u) instead of %d\n",
 				OPX_HMEM_DEV_REG_THRESHOLD_MIN, OPX_HMEM_DEV_REG_THRESHOLD_MAX,
 				OPX_HMEM_DEV_REG_SEND_THRESHOLD_DEFAULT, env_var_threshold);
 		}
 	}
 
-	get_param_check = fi_param_get_size_t(fi_opx_global.prov, "dev_reg_recv_threshold", &env_var_threshold);
+	get_param_check = fi_param_get_int(fi_opx_global.prov, "dev_reg_recv_threshold", &env_var_threshold);
 	if (get_param_check == FI_SUCCESS) {
-		if (env_var_threshold <= OPX_HMEM_DEV_REG_THRESHOLD_MAX) {
+		if (env_var_threshold >= OPX_HMEM_DEV_REG_THRESHOLD_MIN &&
+		    env_var_threshold <= OPX_HMEM_DEV_REG_THRESHOLD_MAX) {
 			opx_domain->hmem_domain->devreg_copy_to_threshold = env_var_threshold;
 		} else {
 			FI_WARN(fi_opx_global.prov, FI_LOG_DOMAIN,
-				"FI_OPX_DEV_REG_RECV_THRESHOLD must be an integer >= %u and <= %u. Using default value (%u) instead of %zu\n",
+				"FI_OPX_DEV_REG_RECV_THRESHOLD must be an integer >= %u and <= %u. Using default value (%u) instead of %d\n",
 				OPX_HMEM_DEV_REG_THRESHOLD_MIN, OPX_HMEM_DEV_REG_THRESHOLD_MAX,
 				OPX_HMEM_DEV_REG_RECV_THRESHOLD_DEFAULT, env_var_threshold);
 		}
@@ -677,7 +693,6 @@ int fi_opx_domain(struct fid_fabric *fabric, struct fi_info *info, struct fid_do
 #endif
 
 	/* fill in default domain attributes */
-	opx_domain->threading	  = fi_opx_global.default_domain_attr->threading;
 	opx_domain->resource_mgmt = fi_opx_global.default_domain_attr->resource_mgmt;
 	opx_domain->data_progress = fi_opx_global.default_domain_attr->data_progress;
 
@@ -690,7 +705,6 @@ int fi_opx_domain(struct fid_fabric *fabric, struct fi_info *info, struct fid_do
 		if (ret) {
 			goto err;
 		}
-		opx_domain->threading	  = info->domain_attr->threading;
 		opx_domain->resource_mgmt = info->domain_attr->resource_mgmt;
 		if (fi_opx_global.progress == FI_PROGRESS_UNSPEC) {
 			opx_domain->data_progress = info->domain_attr->data_progress;
@@ -705,6 +719,46 @@ int fi_opx_domain(struct fid_fabric *fabric, struct fi_info *info, struct fid_do
 	opx_domain->domain_fid.fid.context = context;
 	opx_domain->domain_fid.fid.ops	   = &fi_opx_fi_ops;
 	opx_domain->domain_fid.ops	   = &fi_opx_domain_ops;
+
+	ret = ofi_domain_init(&opx_fabric->util_fabric.fabric_fid, info, &opx_domain->util_domain, context,
+			      OFI_LOCK_NOOP);
+	if (ret) {
+		FI_WARN(fi_opx_global.prov, FI_LOG_DOMAIN, "ofi_domain_init failed for util_domain\n");
+		errno = -ret;
+		goto err;
+	}
+	ofi_genlock_init(&opx_domain->srx_lock, OFI_LOCK_NOOP);
+	opx_domain->util_domain_initialized = true;
+
+	int shm_use_peer = 0;
+	fi_param_get_bool(fi_opx_global.prov, "shm_use_peer", &shm_use_peer);
+	FI_INFO(fi_opx_global.prov, FI_LOG_DOMAIN, "Intra-node transport: %s\n",
+		shm_use_peer ? "fi_shm peer (FI_PEER)" : "native OPX shm");
+
+	struct fi_info *shm_info = NULL;
+	if (shm_use_peer) {
+		opx_shm_info_create(info, &shm_info);
+	}
+	if (shm_info) {
+		if (!opx_fabric->shm_fabric) {
+			ret = fi_fabric(shm_info->fabric_attr, &opx_fabric->shm_fabric,
+					opx_fabric->util_fabric.fabric_fid.fid.context);
+			if (ret) {
+				FI_WARN(fi_opx_global.prov, FI_LOG_DOMAIN,
+					"fi_fabric failed for shm peer provider; intra-node offload disabled\n");
+				opx_fabric->shm_fabric = NULL;
+			}
+		}
+		if (opx_fabric->shm_fabric) {
+			ret = fi_domain(opx_fabric->shm_fabric, shm_info, &opx_domain->shm_domain, NULL);
+			if (ret) {
+				FI_WARN(fi_opx_global.prov, FI_LOG_DOMAIN,
+					"fi_domain failed for shm peer provider; intra-node offload disabled\n");
+				opx_domain->shm_domain = NULL;
+			}
+		}
+		fi_freeinfo(shm_info);
+	}
 
 	opx_domain->progress_affinity_str = NULL;
 	get_param_check = fi_param_get_str(fi_opx_global.prov, "prog_affinity", &opx_domain->progress_affinity_str);
@@ -807,8 +861,6 @@ int fi_opx_domain(struct fid_fabric *fabric, struct fi_info *info, struct fid_do
 	slist_init(&opx_domain->deferred_work_queue);
 	ofi_bufpool_create(&opx_domain->deferred_work_pool, sizeof(struct opx_domain_deferred_work), 32, UINT_MAX, 2048,
 			   OFI_BUFPOOL_NO_ZERO);
-
-	ofi_atomic_inc32(&opx_fabric->util_fabric.ref);
 
 	*dom = &opx_domain->domain_fid;
 

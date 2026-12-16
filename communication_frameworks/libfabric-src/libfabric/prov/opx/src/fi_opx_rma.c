@@ -40,6 +40,8 @@
 #include "rdma/opx/fi_opx_internal.h"
 #include "rdma/opx/fi_opx_hfi1_version.h"
 #include "rdma/opx/opx_hfisvc_rma.h"
+#include "rdma/opx/opx_flow_control.h"
+#include "rdma/opx/opx_flow_control_specialization.h"
 
 #include <ofi_enosys.h>
 #include <errno.h>
@@ -156,6 +158,8 @@ int fi_opx_do_readv_internal(union fi_opx_hfi1_deferred_work *work)
 	/* C89: declare tx_index at top of block for array indexing */
 	const uint8_t tx_index = params->opx_target_addr.tx_index;
 
+	const enum opx_flow_control_mode flow_control_mode = opx_ep->flow_control_mode;
+
 	OPX_SHD_CTX_PIO_LOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 
 	union fi_opx_hfi1_pio_state pio_state = *opx_tx->pio_state;
@@ -170,6 +174,7 @@ int fi_opx_do_readv_internal(union fi_opx_hfi1_deferred_work *work)
 
 	struct fi_opx_reliability_tx_replay *replay;
 	struct fi_opx_reliability_tx_flow   *flow;
+	void				    *reservation_record = NULL;
 	int32_t				     psn;
 
 	const struct fi_opx_addr addr = params->opx_target_addr;
@@ -177,12 +182,13 @@ int fi_opx_do_readv_internal(union fi_opx_hfi1_deferred_work *work)
 	psn = fi_opx_reliability_get_replay(
 		&opx_ep->ep_fid, opx_ep->reli_service, opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
 		addr.planes[OPX_PRIMARY_PLANE].lid, addr.planes[OPX_PRIMARY_PLANE].hfi1_subctxt_rx, addr.tx_index,
-		&flow, &replay, params->reliability, hfi1_type);
+		&flow, &replay, params->reliability, hfi1_type, flow_control_mode, &reservation_record);
 
 	if (OFI_UNLIKELY(psn == -1)) {
+		fi_opx_reliability_cancel_record(flow_control_mode, opx_ep, &reservation_record);
 		OPX_TRACE_RMA_END_EAGAIN(OPX_TRACE_EVENT_RMA_DO_READV, 0, 0);
 		OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
-		return -FI_EAGAIN;
+		return fi_opx_reliability_tx_admission_error(flow_control_mode, &flow);
 	}
 	replay->tx_index = addr.tx_index;
 
@@ -274,7 +280,8 @@ int fi_opx_do_readv_internal(union fi_opx_hfi1_deferred_work *work)
 	OPX_SHD_CTX_PIO_UNLOCK(OPX_IS_CTX_SHARING_ENABLED, opx_tx);
 
 	fi_opx_reliability_service_replay_register_no_update(opx_ep->reli_service, flow, replay, params->reliability,
-							     OPX_SW_HFI1_TYPE(opx_ep->domain));
+							     OPX_SW_HFI1_TYPE(opx_ep->domain), flow_control_mode,
+							     opx_ep, reservation_record);
 
 	OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_DO_READV, 0, 0);
 	return FI_SUCCESS;
@@ -319,6 +326,28 @@ ssize_t fi_opx_inject_write_internal(struct fid_ep *ep, const void *buf, size_t 
 	struct fi_opx_hmem_iov iov;
 	uint64_t	       handle;
 	const uint64_t	       is_hmem = opx_hmem_iov_init(buf, len, NULL, &iov, &handle);
+
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, dst_addr, &shm_addr)) {
+		/* fi_inject_write carries no descriptor, so the shm/sm2 peer cannot learn the
+		 * operand iface. Stage a device (GPU) operand into a host bounce buffer and hand
+		 * that to the peer; the peer copies it out synchronously before writemsg returns,
+		 * so the stack buffer is safe. Host operands are passed through untouched. */
+		uint8_t	    hmem_buf[FI_OPX_HFI1_PACKET_IMM];
+		const void *shm_buf = buf;
+		if (is_hmem) {
+			assert(len <= sizeof(hmem_buf));
+			OPX_HMEM_COPY_FROM(hmem_buf, buf, len, handle, OPX_HMEM_DEV_REG_THRESHOLD_NOT_SET, iov.iface,
+					   iov.device);
+			shm_buf = hmem_buf;
+		}
+		const struct iovec	msg_iov = {.iov_base = (void *) shm_buf, .iov_len = len};
+		const struct fi_rma_iov rma_iov = {.addr = addr_offset, .len = len, .key = key};
+		ssize_t			rc	= opx_shm_rma_writemsg(opx_ep, shm_addr, &msg_iov, NULL, 1, &rma_iov, 1,
+								       OPX_NO_REMOTE_CQ_DATA, cc, 0);
+		OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_INJECT_WRITE, 0, 0);
+		return rc;
+	}
 
 	opx_write_internal(opx_ep, &iov, 1, OPX_NO_REMOTE_CQ_DATA, opx_dst_addr, addr_offset, key, cc, FI_VOID, FI_NOOP,
 			   opx_tx->op_flags | FI_INJECT, is_hmem, handle, lock_required, caps, reliability, hfi1_type);
@@ -403,6 +432,16 @@ ssize_t fi_opx_write(struct fid_ep *ep, const void *buf, size_t len, void *desc,
 	cc->context	       = context;
 	cc->hit_zero	       = fi_opx_hit_zero;
 
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, dst_addr, &shm_addr)) {
+		const struct iovec	msg_iov = {.iov_base = (void *) buf, .iov_len = len};
+		const struct fi_rma_iov rma_iov = {.addr = addr_offset, .len = len, .key = key};
+		ssize_t rc = opx_shm_rma_writemsg(opx_ep, shm_addr, &msg_iov, desc ? &desc : NULL, 1, &rma_iov, 1, data,
+						  cc, op_flags & FI_REMOTE_CQ_DATA);
+		OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_WRITE, 0, 0);
+		return rc;
+	}
+
 	struct fi_opx_hmem_iov iov;
 	uint64_t	       handle;
 	const uint64_t	       is_hmem = opx_hmem_iov_init(buf, len, desc, &iov, &handle);
@@ -486,6 +525,15 @@ ssize_t fi_opx_writev_internal(struct fid_ep *ep, const struct iovec *iov, void 
 	cc->cq		       = cq;
 	cc->context	       = context;
 	cc->hit_zero	       = fi_opx_hit_zero;
+
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, dst_addr, &shm_addr)) {
+		const struct fi_rma_iov rma_iov = {.addr = addr_offset, .len = cc->initial_byte_count, .key = key};
+		ssize_t			rc	= opx_shm_rma_writemsg(opx_ep, shm_addr, iov, desc, count, &rma_iov, 1,
+								       OPX_NO_REMOTE_CQ_DATA, cc, 0);
+		OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_WRITEV, 0, 0);
+		return rc;
+	}
 
 	struct fi_opx_mr **mr_ptr_array = (struct fi_opx_mr **) desc;
 	for (index = 0; index < count; ++index) {
@@ -634,6 +682,15 @@ ssize_t fi_opx_writemsg_internal(struct fid_ep *ep, const struct fi_msg_rma *msg
 	cc->context  = context;
 	cc->hit_zero = fi_opx_hit_zero;
 
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, msg->addr, &shm_addr)) {
+		ssize_t rc = opx_shm_rma_writemsg(opx_ep, shm_addr, msg->msg_iov, (void **) msg->desc, msg->iov_count,
+						  msg->rma_iov, msg->rma_iov_count, msg->data, cc,
+						  flags & FI_REMOTE_CQ_DATA);
+		OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_WRITEMSG, 0, 0);
+		return rc;
+	}
+
 	size_t	     rma_iov_index = 0;
 	const size_t rma_iov_count = msg->rma_iov_count;
 	uint64_t     rma_iov_bytes = msg->rma_iov[rma_iov_index].len;
@@ -752,7 +809,8 @@ ssize_t fi_opx_read_internal(struct fid_ep *ep, void *buf, size_t len, void *des
 		return -FI_ENOMEM;
 	}
 
-	struct fi_opx_completion_counter *cc = opx_cc_alloc(opx_ep);
+	struct fi_opx_completion_counter *cc =
+		(struct fi_opx_completion_counter *) ofi_buf_alloc(opx_ep->rma_counter_pool);
 	if (OFI_UNLIKELY(cc == NULL)) {
 		if (context) {
 			OPX_BUF_FREE(context);
@@ -770,10 +828,20 @@ ssize_t fi_opx_read_internal(struct fid_ep *ep, void *buf, size_t len, void *des
 	cc->context	       = context;
 	cc->hit_zero	       = fi_opx_hit_zero;
 
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, src_addr, &shm_addr)) {
+		const struct iovec	msg_iov = {.iov_base = buf, .iov_len = len};
+		const struct fi_rma_iov rma_iov = {.addr = addr_offset, .len = len, .key = key};
+		ssize_t			rc =
+			opx_shm_rma_readmsg(opx_ep, shm_addr, &msg_iov, desc ? &desc : NULL, 1, &rma_iov, 1, cc, 0);
+		OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_READ, 0, 0);
+		return rc;
+	}
+
 #if HAVE_HFISVC
 	/* hfisvc GET only for off-SHM SYSTEM at/above the SDMA floor; HMEM uses the readv fallback */
-	if (len >= opx_ep->tx->sdma_min_payload_bytes && opx_ep->use_hfisvc && hmem_iface == FI_HMEM_SYSTEM &&
-	    !fi_opx_hfi1_tx_is_shm(opx_ep, opx_addr)) {
+	if (opx_ep->use_hfisvc && hmem_iface == FI_HMEM_SYSTEM && !fi_opx_hfi1_tx_is_shm(opx_ep, opx_addr) &&
+	    len >= opx_ep_tx_hfisvc_min(opx_ep, opx_ep->tx, hmem_iface)) {
 		FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rma_read_path.hfisvc);
 		FI_DBG(fi_opx_global.prov, FI_LOG_EP_DATA,
 		       "fi_read fast-path: taking hfisvc one-sided GET (len=%zu iface=SYSTEM)\n", len);
@@ -781,9 +849,20 @@ ssize_t fi_opx_read_internal(struct fid_ep *ep, void *buf, size_t len, void *des
 						    .remote_auth_key = key,
 						    .remote_offset   = addr_offset};
 
-		opx_hfisvc_rma_watch_register(opx_ep, cc);
-		opx_hfisvc_rma_invoke_send_rts(opx_ep, &hfisvc_iov, 1ul, opx_addr, 0ul, cc, FI_OPX_HFI_DPUT_OPCODE_GET,
-					       FI_VOID, FI_NOOP, lock_required, reliability, hfi1_type);
+		union fi_opx_hfi1_deferred_work *work =
+			(union fi_opx_hfi1_deferred_work *) ofi_buf_alloc(opx_tx->work_pending_pool);
+		if (OFI_UNLIKELY(work == NULL)) {
+			if (context) {
+				OPX_BUF_FREE(context);
+			}
+			OPX_BUF_FREE(cc);
+			FI_WARN(fi_opx_global.prov, FI_LOG_EP_DATA, "Out of memory.\n");
+			OPX_TRACE_RMA_END_ERROR(OPX_TRACE_EVENT_RMA_READ, 0, 0);
+			return -FI_ENOMEM;
+		}
+		opx_hfisvc_rma_invoke_send_rts(opx_ep, work, &hfisvc_iov, 1ul, opx_addr, 0ul, cc,
+					       FI_OPX_HFI_DPUT_OPCODE_GET, FI_VOID, FI_NOOP, lock_required, reliability,
+					       hfi1_type);
 	} else
 #endif
 	{
@@ -854,7 +933,8 @@ ssize_t fi_opx_readv(struct fid_ep *ep, const struct iovec *iov, void **desc, si
 
 	const uint64_t tx_op_flags = opx_tx->op_flags;
 
-	struct fi_opx_completion_counter *cc = opx_cc_alloc(opx_ep);
+	struct fi_opx_completion_counter *cc =
+		(struct fi_opx_completion_counter *) ofi_buf_alloc(opx_ep->rma_counter_pool);
 	if (OFI_UNLIKELY(cc == NULL)) {
 		if (context) {
 			OPX_BUF_FREE(context);
@@ -883,9 +963,17 @@ ssize_t fi_opx_readv(struct fid_ep *ep, const struct iovec *iov, void **desc, si
 		return 0;
 	}
 
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, src_addr, &shm_addr)) {
+		const struct fi_rma_iov rma_iov = {.addr = addr_offset, .len = cc->initial_byte_count, .key = key};
+		ssize_t rc = opx_shm_rma_readmsg(opx_ep, shm_addr, iov, desc, count, &rma_iov, 1, cc, 0);
+		OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_READV, 0, 0);
+		return rc;
+	}
+
 #if HAVE_HFISVC
 	if (opx_ep->use_hfisvc && !fi_opx_hfi1_tx_is_shm(opx_ep, opx_addr) && count <= OPX_MAX_RMA_HFISVC_IOVS &&
-	    cc->byte_counter >= opx_ep->tx->sdma_min_payload_bytes) {
+	    cc->byte_counter >= opx_ep_tx_hfisvc_min(opx_ep, opx_ep->tx, FI_HMEM_SYSTEM)) {
 		struct fi_opx_mr    **mr_arr = (struct fi_opx_mr **) desc;
 		struct opx_rma_op_iov hfisvc_iovs[OPX_MAX_RMA_HFISVC_IOVS];
 		uint64_t	      remote_offset = addr_offset;
@@ -906,9 +994,19 @@ ssize_t fi_opx_readv(struct fid_ep *ep, const struct iovec *iov, void **desc, si
 			remote_offset += iov[i].iov_len;
 		}
 		if (eligible) {
+			union fi_opx_hfi1_deferred_work *work =
+				(union fi_opx_hfi1_deferred_work *) ofi_buf_alloc(opx_tx->work_pending_pool);
+			if (OFI_UNLIKELY(work == NULL)) {
+				if (context) {
+					OPX_BUF_FREE(context);
+				}
+				OPX_BUF_FREE(cc);
+				FI_WARN(fi_opx_global.prov, FI_LOG_EP_DATA, "Out of memory.\n");
+				OPX_TRACE_RMA_END_ERROR(OPX_TRACE_EVENT_RMA_READV, 0, 0);
+				return -FI_ENOMEM;
+			}
 			FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rma_read_path.hfisvc);
-			opx_hfisvc_rma_watch_register(opx_ep, cc);
-			opx_hfisvc_rma_invoke_send_rts(opx_ep, hfisvc_iovs, count, opx_addr, 0ul, cc,
+			opx_hfisvc_rma_invoke_send_rts(opx_ep, work, hfisvc_iovs, count, opx_addr, 0ul, cc,
 						       FI_OPX_HFI_DPUT_OPCODE_GET, FI_VOID, FI_NOOP, lock_required,
 						       reliability, hfi1_type);
 			OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_READV, 0, 0);
@@ -1043,7 +1141,8 @@ ssize_t fi_opx_readmsg_internal(struct fid_ep *ep, const struct fi_msg_rma *msg,
 	OFI_UNUSED(dst_iov_count);
 
 	ssize_t				  index;
-	struct fi_opx_completion_counter *cc = opx_cc_alloc(opx_ep);
+	struct fi_opx_completion_counter *cc =
+		(struct fi_opx_completion_counter *) ofi_buf_alloc(opx_ep->rma_counter_pool);
 	if (OFI_UNLIKELY(cc == NULL)) {
 		if (context) {
 			OPX_BUF_FREE(context);
@@ -1072,11 +1171,19 @@ ssize_t fi_opx_readmsg_internal(struct fid_ep *ep, const struct fi_msg_rma *msg,
 	cc->context  = context;
 	cc->hit_zero = fi_opx_hit_zero;
 
+	fi_addr_t shm_addr;
+	if (opx_ep_shm_reachable(opx_ep, msg->addr, &shm_addr)) {
+		ssize_t rc = opx_shm_rma_readmsg(opx_ep, shm_addr, msg->msg_iov, (void **) msg->desc, msg->iov_count,
+						 msg->rma_iov, msg->rma_iov_count, cc, flags);
+		OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_READMSG, 0, 0);
+		return rc;
+	}
+
 #if HAVE_HFISVC
 	/* hfisvc GET needs a 1:1 local/remote iov mapping; unequal counts/lengths take the readv fallback */
 	if (opx_ep->use_hfisvc && !fi_opx_hfi1_tx_is_shm(opx_ep, opx_src_addr) &&
 	    msg->iov_count == msg->rma_iov_count && msg->iov_count <= OPX_MAX_RMA_HFISVC_IOVS &&
-	    cc->byte_counter >= opx_ep->tx->sdma_min_payload_bytes) {
+	    cc->byte_counter >= opx_ep_tx_hfisvc_min(opx_ep, opx_ep->tx, FI_HMEM_SYSTEM)) {
 		struct fi_opx_mr    **mr_arr = (struct fi_opx_mr **) msg->desc;
 		struct opx_rma_op_iov hfisvc_iovs[OPX_MAX_RMA_HFISVC_IOVS];
 		int		      eligible = 1;
@@ -1095,9 +1202,19 @@ ssize_t fi_opx_readmsg_internal(struct fid_ep *ep, const struct fi_msg_rma *msg,
 			hfisvc_iovs[index].remote_offset   = msg->rma_iov[index].addr;
 		}
 		if (eligible) {
+			union fi_opx_hfi1_deferred_work *work =
+				(union fi_opx_hfi1_deferred_work *) ofi_buf_alloc(opx_tx->work_pending_pool);
+			if (OFI_UNLIKELY(work == NULL)) {
+				if (context) {
+					OPX_BUF_FREE(context);
+				}
+				OPX_BUF_FREE(cc);
+				FI_WARN(fi_opx_global.prov, FI_LOG_EP_DATA, "Out of memory.\n");
+				OPX_TRACE_RMA_END_ERROR(OPX_TRACE_EVENT_RMA_READMSG, 0, 0);
+				return -FI_ENOMEM;
+			}
 			FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.hfisvc.rma_read_path.hfisvc);
-			opx_hfisvc_rma_watch_register(opx_ep, cc);
-			opx_hfisvc_rma_invoke_send_rts(opx_ep, hfisvc_iovs, msg->iov_count, opx_src_addr, 0ul, cc,
+			opx_hfisvc_rma_invoke_send_rts(opx_ep, work, hfisvc_iovs, msg->iov_count, opx_src_addr, 0ul, cc,
 						       FI_OPX_HFI_DPUT_OPCODE_GET, FI_VOID, FI_NOOP, lock_required,
 						       reliability, hfi1_type);
 			OPX_TRACE_RMA_END_SUCCESS(OPX_TRACE_EVENT_RMA_READMSG, 0, 0);
@@ -1460,52 +1577,40 @@ err:
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-function"
 
-FI_OPX_RMA_SPECIALIZED_FUNC(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR)
-FI_OPX_RMA_SPECIALIZED_FUNC(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR)
+#define FI_OPX_RMA_SPECIALIZATION_FUNCTIONS(LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL) \
+	FI_OPX_RMA_SPECIALIZED_FUNC(LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL)
 
-FI_OPX_RMA_SPECIALIZED_FUNC(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B)
-FI_OPX_RMA_SPECIALIZED_FUNC(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B)
+OPX_FLOW_CONTROL_RMA_SPECIALIZATION_CATALOG(FI_OPX_RMA_SPECIALIZATION_FUNCTIONS)
 
-FI_OPX_RMA_SPECIALIZED_FUNC(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR)
-FI_OPX_RMA_SPECIALIZED_FUNC(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR)
+#define FI_OPX_RMA_OPS_STRUCT_NAME(LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL) \
+	FI_OPX_RMA_OPS_STRUCT_NAME_(LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL)
 
-FI_OPX_RMA_SPECIALIZED_FUNC(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR)
-FI_OPX_RMA_SPECIALIZED_FUNC(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR)
+#define FI_OPX_RMA_OPS_STRUCT_NAME_(LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL) \
+	fi_opx_ops_rma_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE##_##FLOW_CONTROL
 
-#define FI_OPX_RMA_OPS_STRUCT_NAME(LOCK, CAPS, RELIABILITY, HFI1_TYPE) \
-	FI_OPX_RMA_OPS_STRUCT_NAME_(LOCK, CAPS, RELIABILITY, HFI1_TYPE)
+#define FI_OPX_RMA_OPS_STRUCT(LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL)                                        \
+	static struct fi_ops_rma FI_OPX_RMA_OPS_STRUCT_NAME(LOCK, CAPS, RELIABILITY, HFI1_TYPE,                        \
+							    FLOW_CONTROL) __attribute__((used)) = {                    \
+		.size  = sizeof(struct fi_ops_rma),                                                                    \
+		.read  = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(read, LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL),     \
+		.readv = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(readv, LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL),    \
+		.readmsg =                                                                                             \
+			FI_OPX_RMA_SPECIALIZED_FUNC_NAME(readmsg, LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL),   \
+		.write	= FI_OPX_RMA_SPECIALIZED_FUNC_NAME(write, LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL),   \
+		.inject = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(inject_write, LOCK, CAPS, RELIABILITY, HFI1_TYPE,           \
+							   FLOW_CONTROL),                                              \
+		.writev = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(writev, LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL),  \
+		.writemsg =                                                                                            \
+			FI_OPX_RMA_SPECIALIZED_FUNC_NAME(writemsg, LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL),  \
+		.writedata =                                                                                           \
+			FI_OPX_RMA_SPECIALIZED_FUNC_NAME(writedata, LOCK, CAPS, RELIABILITY, HFI1_TYPE, FLOW_CONTROL), \
+	};
 
-#define FI_OPX_RMA_OPS_STRUCT_NAME_(LOCK, CAPS, RELIABILITY, HFI1_TYPE) \
-	fi_opx_ops_rma_##LOCK##_##CAPS##_##RELIABILITY##_##HFI1_TYPE
-
-#define FI_OPX_RMA_OPS_STRUCT(LOCK, CAPS, RELIABILITY, HFI1_TYPE)                                                \
-	static struct fi_ops_rma FI_OPX_RMA_OPS_STRUCT_NAME(LOCK, CAPS, RELIABILITY, HFI1_TYPE) = {              \
-		.size	   = sizeof(struct fi_ops_rma),                                                          \
-		.read	   = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(read, LOCK, CAPS, RELIABILITY, HFI1_TYPE),         \
-		.readv	   = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(readv, LOCK, CAPS, RELIABILITY, HFI1_TYPE),        \
-		.readmsg   = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(readmsg, LOCK, CAPS, RELIABILITY, HFI1_TYPE),      \
-		.write	   = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(write, LOCK, CAPS, RELIABILITY, HFI1_TYPE),        \
-		.inject	   = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(inject_write, LOCK, CAPS, RELIABILITY, HFI1_TYPE), \
-		.writev	   = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(writev, LOCK, CAPS, RELIABILITY, HFI1_TYPE),       \
-		.writemsg  = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(writemsg, LOCK, CAPS, RELIABILITY, HFI1_TYPE),     \
-		.writedata = FI_OPX_RMA_SPECIALIZED_FUNC_NAME(writedata, LOCK, CAPS, RELIABILITY, HFI1_TYPE),    \
-	}
-
-FI_OPX_RMA_OPS_STRUCT(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR);
-FI_OPX_RMA_OPS_STRUCT(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR);
-
-FI_OPX_RMA_OPS_STRUCT(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B);
-FI_OPX_RMA_OPS_STRUCT(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B);
-
-FI_OPX_RMA_OPS_STRUCT(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR);
-FI_OPX_RMA_OPS_STRUCT(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR);
-
-FI_OPX_RMA_OPS_STRUCT(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR);
-FI_OPX_RMA_OPS_STRUCT(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR);
+OPX_FLOW_CONTROL_RMA_SPECIALIZATION_CATALOG(FI_OPX_RMA_OPS_STRUCT)
 
 #pragma GCC diagnostic pop
 
-int fi_opx_enable_rma_ops(struct fid_ep *ep)
+int __attribute__((cold)) fi_opx_enable_rma_ops(struct fid_ep *ep)
 {
 	struct fi_opx_ep *opx_ep = container_of(ep, struct fi_opx_ep, ep_fid);
 
@@ -1523,7 +1628,12 @@ int fi_opx_enable_rma_ops(struct fid_ep *ep)
 		return 0;
 	}
 
-	const enum fi_threading threading = opx_ep->domain->threading;
+	const enum opx_flow_control_mode flow_control_mode = opx_ep->flow_control_mode;
+	if (flow_control_mode != OPX_FLOW_CONTROL_MODE_NONE && flow_control_mode != OPX_FLOW_CONTROL_MODE_RCCC) {
+		return -FI_EOPNOTSUPP;
+	}
+
+	const enum fi_threading threading = opx_ep->domain->util_domain.threading;
 
 	if (OFI_UNLIKELY(fi_opx_threading_unknown(threading))) {
 		opx_ep->ep_fid.rma = &fi_opx_ops_rma_default;
@@ -1531,40 +1641,65 @@ int fi_opx_enable_rma_ops(struct fid_ep *ep)
 		goto err;
 	}
 
-	const int lock_required = fi_opx_threading_lock_required(threading, fi_opx_global.progress);
+	const int  lock_required = fi_opx_threading_lock_required(threading, fi_opx_global.progress);
+	const bool rccc		 = flow_control_mode == OPX_FLOW_CONTROL_MODE_RCCC;
 	/* Non-inlined functions should just use the runtime HFI1 type check, no optimizations */
 	if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
 		if (!lock_required) {
-			opx_ep->ep_fid.rma = &FI_OPX_RMA_OPS_STRUCT_NAME(
-				FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_WFR);
+			opx_ep->ep_fid.rma =
+				rccc ? &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_WFR, RCCC) :
+				       &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_WFR, NONE);
 		} else {
-			opx_ep->ep_fid.rma = &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
-									 OPX_RELIABILITY, OPX_HFI1_WFR);
+			opx_ep->ep_fid.rma =
+				rccc ? &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_WFR, RCCC) :
+				       &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_WFR, NONE);
 		}
 	} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 		if (!lock_required) {
-			opx_ep->ep_fid.rma = &FI_OPX_RMA_OPS_STRUCT_NAME(
-				FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_MIXED_9B);
+			opx_ep->ep_fid.rma =
+				rccc ? &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_MIXED_9B, RCCC) :
+				       &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_MIXED_9B, NONE);
 		} else {
-			opx_ep->ep_fid.rma = &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
-									 OPX_RELIABILITY, OPX_HFI1_MIXED_9B);
+			opx_ep->ep_fid.rma =
+				rccc ? &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_MIXED_9B, RCCC) :
+				       &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_MIXED_9B, NONE);
 		}
 	} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
 		if (!lock_required) {
-			opx_ep->ep_fid.rma = &FI_OPX_RMA_OPS_STRUCT_NAME(
-				FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_JKR);
+			opx_ep->ep_fid.rma =
+				rccc ? &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_JKR, RCCC) :
+				       &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_JKR, NONE);
 		} else {
-			opx_ep->ep_fid.rma = &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
-									 OPX_RELIABILITY, OPX_HFI1_JKR);
+			opx_ep->ep_fid.rma =
+				rccc ? &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_JKR, RCCC) :
+				       &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_JKR, NONE);
 		}
 	} else {
 		assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
 		if (!lock_required) {
-			opx_ep->ep_fid.rma = &FI_OPX_RMA_OPS_STRUCT_NAME(
-				FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR);
+			opx_ep->ep_fid.rma =
+				rccc ? &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_CYR, RCCC) :
+				       &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_NOT_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_CYR, NONE);
 		} else {
-			opx_ep->ep_fid.rma = &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
-									 OPX_RELIABILITY, OPX_HFI1_CYR);
+			opx_ep->ep_fid.rma =
+				rccc ? &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_CYR, RCCC) :
+				       &FI_OPX_RMA_OPS_STRUCT_NAME(FI_OPX_LOCK_REQUIRED, 0x0018000000000000ull,
+								   OPX_RELIABILITY, OPX_HFI1_CYR, NONE);
 		}
 	}
 
@@ -1585,21 +1720,21 @@ ssize_t fi_opx_write_FABRIC_DIRECT(struct fid_ep *ep, const void *buf, size_t le
 	/* Non-inlined functions should just use the runtime HFI1 type check, no optimizations */
 	if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(write, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_WFR)(ep, buf, len, desc, dest_addr, addr_offset, key,
-								      context);
+							OPX_HFI1_WFR,
+							NONE)(ep, buf, len, desc, dest_addr, addr_offset, key, context);
 	} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(write, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_MIXED_9B)(ep, buf, len, desc, dest_addr, addr_offset,
-									   key, context);
+							OPX_HFI1_MIXED_9B,
+							NONE)(ep, buf, len, desc, dest_addr, addr_offset, key, context);
 	} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(write, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_JKR)(ep, buf, len, desc, dest_addr, addr_offset, key,
-								      context);
+							OPX_HFI1_JKR,
+							NONE)(ep, buf, len, desc, dest_addr, addr_offset, key, context);
 	}
 
 	assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
-	return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(write, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-						OPX_HFI1_CYR)(ep, buf, len, desc, dest_addr, addr_offset, key, context);
+	return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(write, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR,
+						NONE)(ep, buf, len, desc, dest_addr, addr_offset, key, context);
 }
 
 ssize_t fi_opx_inject_write_FABRIC_DIRECT(struct fid_ep *ep, const void *buf, size_t len, fi_addr_t dest_addr,
@@ -1610,17 +1745,18 @@ ssize_t fi_opx_inject_write_FABRIC_DIRECT(struct fid_ep *ep, const void *buf, si
 
 	if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(inject_write, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_WFR)(ep, buf, len, dest_addr, addr_offset, key);
+							OPX_HFI1_WFR, NONE)(ep, buf, len, dest_addr, addr_offset, key);
 	} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(inject_write, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_MIXED_9B)(ep, buf, len, dest_addr, addr_offset, key);
+							OPX_HFI1_MIXED_9B,
+							NONE)(ep, buf, len, dest_addr, addr_offset, key);
 	} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(inject_write, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_JKR)(ep, buf, len, dest_addr, addr_offset, key);
+							OPX_HFI1_JKR, NONE)(ep, buf, len, dest_addr, addr_offset, key);
 	}
 	assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
 	return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(inject_write, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-						OPX_HFI1_CYR)(ep, buf, len, dest_addr, addr_offset, key);
+						OPX_HFI1_CYR, NONE)(ep, buf, len, dest_addr, addr_offset, key);
 }
 
 ssize_t fi_opx_read_FABRIC_DIRECT(struct fid_ep *ep, void *buf, size_t len, void *desc, fi_addr_t src_addr,
@@ -1630,20 +1766,20 @@ ssize_t fi_opx_read_FABRIC_DIRECT(struct fid_ep *ep, void *buf, size_t len, void
 	/* Non-inlined functions should just use the runtime HFI1 type check, no optimizations */
 	if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(read, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_WFR)(ep, buf, len, desc, src_addr, addr_offset, key,
-								      context);
+							OPX_HFI1_WFR,
+							NONE)(ep, buf, len, desc, src_addr, addr_offset, key, context);
 	} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(read, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_MIXED_9B)(ep, buf, len, desc, src_addr, addr_offset,
-									   key, context);
+							OPX_HFI1_MIXED_9B,
+							NONE)(ep, buf, len, desc, src_addr, addr_offset, key, context);
 	} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(read, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_JKR)(ep, buf, len, desc, src_addr, addr_offset, key,
-								      context);
+							OPX_HFI1_JKR,
+							NONE)(ep, buf, len, desc, src_addr, addr_offset, key, context);
 	}
 	assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
-	return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(read, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-						OPX_HFI1_CYR)(ep, buf, len, desc, src_addr, addr_offset, key, context);
+	return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(read, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR,
+						NONE)(ep, buf, len, desc, src_addr, addr_offset, key, context);
 }
 
 ssize_t fi_opx_readmsg_FABRIC_DIRECT(struct fid_ep *ep, const struct fi_msg_rma *msg, uint64_t flags)
@@ -1652,15 +1788,15 @@ ssize_t fi_opx_readmsg_FABRIC_DIRECT(struct fid_ep *ep, const struct fi_msg_rma 
 	/* Non-inlined functions should just use the runtime HFI1 type check, no optimizations */
 	if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_WFR) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(readmsg, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_WFR)(ep, msg, flags);
+							OPX_HFI1_WFR, NONE)(ep, msg, flags);
 	} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_MIXED_9B) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(readmsg, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_MIXED_9B)(ep, msg, flags);
+							OPX_HFI1_MIXED_9B, NONE)(ep, msg, flags);
 	} else if (OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_JKR) {
 		return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(readmsg, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-							OPX_HFI1_JKR)(ep, msg, flags);
+							OPX_HFI1_JKR, NONE)(ep, msg, flags);
 	}
 	assert(OPX_SW_HFI1_TYPE(opx_ep->domain) & OPX_HFI1_CYR);
-	return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(readmsg, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY,
-						OPX_HFI1_CYR)(ep, msg, flags);
+	return FI_OPX_RMA_SPECIALIZED_FUNC_NAME(readmsg, OPX_LOCK, 0x0018000000000000ull, OPX_RELIABILITY, OPX_HFI1_CYR,
+						NONE)(ep, msg, flags);
 }

@@ -131,6 +131,7 @@ enum {
 	OFI_INTERCEPT_SHMAT,
 	OFI_INTERCEPT_SHMDT,
 	OFI_INTERCEPT_BRK,
+	OFI_INTERCEPT_SBRK,
 	OFI_INTERCEPT_MAX
 };
 
@@ -143,6 +144,7 @@ static int ofi_intercept_madvise(void *addr, size_t length, int advice);
 static void *ofi_intercept_shmat(int shmid, const void *shmaddr, int shmflg);
 static int ofi_intercept_shmdt(const void *shmaddr);
 static int ofi_intercept_brk(const void *brkaddr);
+static void *ofi_intercept_sbrk(intptr_t increment);
 
 static struct ofi_intercept intercepts[] = {
 	[OFI_INTERCEPT_MMAP] = { .symbol = "mmap",
@@ -159,6 +161,8 @@ static struct ofi_intercept intercepts[] = {
 				.our_func = ofi_intercept_shmdt},
 	[OFI_INTERCEPT_BRK] = { .symbol = "brk",
 				.our_func = ofi_intercept_brk},
+	[OFI_INTERCEPT_SBRK] = { .symbol = "sbrk",
+				.our_func = ofi_intercept_sbrk},
 };
 
 #ifdef HAVE___CURBRK
@@ -265,10 +269,14 @@ static int ofi_remove_patch(struct ofi_intercept *intercept)
 static void ofi_restore_intercepts(void)
 {
 	struct ofi_intercept *intercept;
+	bool restored = true;
 
 	dlist_foreach_container(&memhooks.intercept_list, struct ofi_intercept,
-		intercept, entry)
-		ofi_remove_patch(intercept);
+		intercept, entry) {
+		if (ofi_remove_patch(intercept))
+			restored = false;
+	}
+	symbols_intercepted = !restored;
 }
 
 #if (defined(__x86_64___) || defined(__amd64__))
@@ -409,7 +417,7 @@ static bool ofi_is_function_patched(struct ofi_intercept *intercept)
  * addi
  *
  * Add 12 bit immediate to source register
- * save to destination register 
+ * save to destination register
  *
  */
 #define addi(_regd, _regs, _imm) \
@@ -486,6 +494,34 @@ static bool ofi_is_function_patched(struct ofi_intercept *intercept)
  * cache we will make the syscall directly. We store the original instructions
  * and restore them when memhooks is unloaded.
  */
+/*
+ * RTLD_NEXT misses libc when libc comes before libfabric in the global search
+ * order, as it does when libfabric is only an indirect dependency of the
+ * executable.  RTLD_DEFAULT is not a safe substitute for that case: it searches
+ * the executable first, and a non-PIE executable that takes the address of a
+ * libc function exports a canonical PLT entry for it.  Patching that entry
+ * overwrites the PLT entries after it and leaves libc itself unpatched, so ask
+ * libc directly before falling back to RTLD_DEFAULT.
+ */
+static void *ofi_find_intercept_target(const char *symbol)
+{
+	void *func_addr, *libc;
+
+	func_addr = dlsym(RTLD_NEXT, symbol);
+	if (func_addr)
+		return func_addr;
+
+	libc = dlopen("libc.so.6", RTLD_LAZY | RTLD_NOLOAD);
+	if (libc) {
+		func_addr = dlsym(libc, symbol);
+		dlclose(libc);
+		if (func_addr)
+			return func_addr;
+	}
+
+	return dlsym(RTLD_DEFAULT, symbol);
+}
+
 static int ofi_intercept_symbol(struct ofi_intercept *intercept)
 {
 	void *func_addr;
@@ -494,15 +530,12 @@ static int ofi_intercept_symbol(struct ofi_intercept *intercept)
 	FI_DBG(&core_prov, FI_LOG_MR,
 	       "overwriting function %s\n", intercept->symbol);
 
-	func_addr = dlsym(RTLD_NEXT, intercept->symbol);
+	func_addr = ofi_find_intercept_target(intercept->symbol);
 	if (!func_addr) {
-		func_addr = dlsym(RTLD_DEFAULT, intercept->symbol);
-		if (!func_addr) {
-			FI_DBG(&core_prov, FI_LOG_MR,
-			       "could not find symbol %s\n", intercept->symbol);
-			ret = -FI_ENOMEM;
-			return ret;
-		}
+		FI_DBG(&core_prov, FI_LOG_MR,
+		       "could not find symbol %s\n", intercept->symbol);
+		ret = -FI_ENOMEM;
+		return ret;
 	}
 
 	intercept->orig_func = func_addr;
@@ -665,6 +698,50 @@ static int ofi_intercept_brk(const void *brkaddr)
 	}
 
 	return 0;
+}
+
+static void *ofi_intercept_sbrk(intptr_t increment)
+{
+	void *old_addr, *new_addr, *target;
+
+#ifdef HAVE___CURBRK
+	old_addr = __curbrk;
+	if (!old_addr) {
+		old_addr = (void *) (intptr_t)
+			   ofi_memhooks_syscall(SYS_brk, 0);
+		__curbrk = old_addr;
+	}
+#else
+	old_addr = (void *) (intptr_t) ofi_memhooks_syscall(SYS_brk, 0);
+#endif
+
+	if (increment == 0)
+		return old_addr;
+
+	if (increment > 0
+	    ? ((uintptr_t) old_addr + (uintptr_t) increment <
+	       (uintptr_t) old_addr)
+	    : ((uintptr_t) old_addr < (uintptr_t) -increment)) {
+		errno = ENOMEM;
+		return (void *) -1;
+	}
+
+	target = (void *) ((intptr_t) old_addr + increment);
+	new_addr = (void *) (intptr_t) ofi_memhooks_syscall(SYS_brk, target);
+
+#ifdef HAVE___CURBRK
+	__curbrk = new_addr;
+#endif
+
+	if (new_addr < target) {
+		errno = ENOMEM;
+		return (void *) -1;
+	} else if (new_addr < old_addr) {
+		ofi_intercept_handler(new_addr, (intptr_t) old_addr -
+				      (intptr_t) new_addr);
+	}
+
+	return old_addr;
 }
 
 static int ofi_memhooks_subscribe(struct ofi_mem_monitor *monitor,

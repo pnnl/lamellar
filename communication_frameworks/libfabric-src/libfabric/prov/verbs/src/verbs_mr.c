@@ -75,6 +75,7 @@ static struct ibv_mr *vrb_reg_hmem_dmabuf(enum fi_hmem_iface iface,
 		[FI_HMEM_ZE] = TRY,
 		[FI_HMEM_NEURON] = NEVER,
 		[FI_HMEM_SYNAPSEAI] = NEVER,
+		[FI_HMEM_MUSA] = NEVER,
 	};
 
 	if (failover_policy[iface] == ALWAYS)
@@ -86,6 +87,18 @@ static struct ibv_mr *vrb_reg_hmem_dmabuf(enum fi_hmem_iface iface,
 
 	mr = ibv_reg_dmabuf_mr(pd, offset, len, (uint64_t)(uintptr_t)buf/* iova */,
 			       fd, vrb_access);
+
+	/*
+	 * The MR holds its own reference to the dma-buf, so the fd is only
+	 * needed for the registration call above.  Release it here, as the
+	 * efa provider does; otherwise every registration leaks a descriptor.
+	 * ofi_hmem_put_dmabuf_fd() may set errno, and the failover path below
+	 * reports the registration errno, so preserve it.
+	 */
+	saved_errno = errno;
+	(void) ofi_hmem_put_dmabuf_fd(iface, fd);
+	errno = saved_errno;
+	saved_errno = 0;
 
 	if (!mr && failover_policy[iface] == TRY &&
 	    vrb_gl_data.peer_mem_support) {
@@ -211,6 +224,10 @@ vrb_mr_nocache_reg(struct vrb_domain *domain, const void *buf, size_t len,
 	md->mr_fid.fid.ops = &vrb_mr_fi_ops;
 
 	vrb_access = vrb_mr_ofi2ibv_access(access, md->domain);
+#if VERBS_HAVE_RELAXED_ORDERING
+	if (flags & FI_MR_RELAXED_ORDERING)
+		vrb_access |= IBV_ACCESS_RELAXED_ORDERING;
+#endif
 	if (flags & FI_MR_DMABUF)
 		ret = vrb_mr_reg_common(md, vrb_access, base_addr, (void *) (uintptr_t) offset,
 					len, context, iface, device, flags);
@@ -275,14 +292,18 @@ int vrb_mr_cache_add_region(struct ofi_mr_cache *cache,
 			    struct ofi_mr_entry *entry)
 {
 	struct vrb_mem_desc *md = (struct vrb_mem_desc *) entry->data;
+	int vrb_access = IBV_ACCESS_LOCAL_WRITE | IBV_ACCESS_REMOTE_WRITE |
+			 IBV_ACCESS_REMOTE_ATOMIC | IBV_ACCESS_REMOTE_READ;
 
 	md->domain = container_of(cache->domain, struct vrb_domain, util_domain);
 	md->mr_fid.fid.ops = &vrb_mr_cache_fi_ops;
 	md->entry = entry;
 
-	return vrb_mr_reg_common(md, IBV_ACCESS_LOCAL_WRITE |
-			IBV_ACCESS_REMOTE_WRITE | IBV_ACCESS_REMOTE_ATOMIC |
-			IBV_ACCESS_REMOTE_READ, NULL, entry->info.iov.iov_base,
+#if VERBS_HAVE_RELAXED_ORDERING
+	if (entry->info.flags & FI_MR_RELAXED_ORDERING)
+		vrb_access |= IBV_ACCESS_RELAXED_ORDERING;
+#endif
+	return vrb_mr_reg_common(md, vrb_access, NULL, entry->info.iov.iov_base,
 			entry->info.iov.iov_len, NULL, entry->info.iface,
 			entry->info.device, 0);
 }
@@ -323,6 +344,9 @@ vrb_mr_cache_reg(struct vrb_domain *domain, const void *buf, size_t len,
 	info.iov = iov;
 	info.iface = iface;
 	info.device = device;
+#if VERBS_HAVE_RELAXED_ORDERING
+	info.flags = flags & FI_MR_RELAXED_ORDERING;
+#endif
 
 	ret = (flags & OFI_MR_NOCACHE) ?
 	      ofi_mr_cache_reg(&domain->cache, &attr, &entry, flags) :

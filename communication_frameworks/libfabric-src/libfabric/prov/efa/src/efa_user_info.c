@@ -260,7 +260,7 @@ bool efa_user_info_should_support_hmem(int version)
 		return false;
 	}
 
-	rdma_allowed = efa_rdm_get_use_device_rdma(version);
+	rdma_allowed = efa_proto_get_use_device_rdma(version);
 	/* not allowed to use rdma, but device supports it... */
 	if (!rdma_allowed) {
 		EFA_WARN(FI_LOG_CORE,
@@ -400,6 +400,32 @@ int efa_user_info_alter_tclass(struct fi_info *info, const struct fi_info *hints
 }
 
 /**
+ * @brief apply FI_EFA_TX_SIZE / FI_EFA_RX_SIZE to info, capped at the
+ * size info already advertises.
+ *
+ * @param	info[in,out]	info to be updated
+ */
+static void efa_user_info_apply_env_queue_size(struct fi_info *info)
+{
+	if (efa_env.tx_size > 0) {
+		if (efa_env.tx_size > info->tx_attr->size)
+			EFA_WARN_ONCE(FI_LOG_CORE,
+				      "FI_EFA_TX_SIZE=%zu exceeds the device "
+				      "maximum, using %zu\n",
+				      efa_env.tx_size, info->tx_attr->size);
+		info->tx_attr->size = MIN(efa_env.tx_size, info->tx_attr->size);
+	}
+	if (efa_env.rx_size > 0) {
+		if (efa_env.rx_size > info->rx_attr->size)
+			EFA_WARN_ONCE(FI_LOG_CORE,
+				      "FI_EFA_RX_SIZE=%zu exceeds the device "
+				      "maximum, using %zu\n",
+				      efa_env.rx_size, info->rx_attr->size);
+		info->rx_attr->size = MIN(efa_env.rx_size, info->rx_attr->size);
+	}
+}
+
+/**
  * @brief update RDM info to match user hints
  *
  * the input info is a duplicate of prov info, which matches
@@ -415,6 +441,8 @@ int efa_user_info_alter_tclass(struct fi_info *info, const struct fi_info *hints
 static
 int efa_user_info_alter_rdm(int version, struct fi_info *info, const struct fi_info *hints)
 {
+	efa_user_info_apply_env_queue_size(info);
+
 	if (!hints) {
 		/*
 		 * No hints provided; per the spec, return all supported
@@ -531,7 +559,7 @@ int efa_user_info_alter_rdm(int version, struct fi_info *info, const struct fi_i
 			info->mode |= FI_MSG_PREFIX;
 			info->tx_attr->mode |= FI_MSG_PREFIX;
 			info->rx_attr->mode |= FI_MSG_PREFIX;
-			info->ep_attr->msg_prefix_size = EFA_RDM_MSG_PREFIX_SIZE;
+			info->ep_attr->msg_prefix_size = EFA_PROTO_MSG_PREFIX_SIZE;
 			EFA_INFO(FI_LOG_CORE,
 				"FI_MSG_PREFIX size = %ld\n", info->ep_attr->msg_prefix_size);
 		}
@@ -556,21 +584,39 @@ int efa_user_info_alter_rdm(int version, struct fi_info *info, const struct fi_i
  * @brief advertise FI_CONTEXT2 for an efa base-ep (efa-direct or DGRAM) info
  *
  * Advertises FI_CONTEXT2 when the application requested it (or passed NULL
- * hints). Without FI_CONTEXT2 the endpoint runs without touching the caller's
- * context buffer, which also disables inject; a nonzero inject_size hint
- * therefore cannot be satisfied and the info is rejected.
+ * hints). Calls using an API version before 2.7 are validated here with the
+ * legacy FI_CONTEXT2 requirement. Without FI_CONTEXT2 the endpoint runs
+ * without touching the caller's context buffer, which also disables inject; a
+ * nonzero inject_size hint therefore cannot be satisfied and the info is
+ * rejected.
  *
+ * @param	version[in]	libfabric API version
  * @param	info[in,out]	info to be updated
  * @param	hints[in]	user provided hints
  * @return	0 to keep the info, -FI_ENODATA if the caller should skip it
  */
-static int efa_user_info_set_context2(struct fi_info *info,
+static int efa_user_info_set_context2(uint32_t version, struct fi_info *info,
 				      const struct fi_info *hints)
 {
-	if (!hints || (hints->mode & FI_CONTEXT2)) {
+	/*
+	 * FI_WR is a secondary capability. It only works in NO_CONTEXT mode:
+	 * the opaque hardware work request has no room to carry the addr/flags 
+	 * that filling an efa_context into the caller's FI_CONTEXT2 buffer would require.
+	 */
+	bool wr_requested = hints && (hints->caps & FI_WR);
+	bool use_context2 = !wr_requested &&
+			    (!hints || (hints->mode & FI_CONTEXT2));
+
+	if (FI_VERSION_LT(version, FI_VERSION(2, 7)) && !use_context2)
+		return -FI_ENODATA;
+
+	if (use_context2) {
 		info->mode |= FI_CONTEXT2;
 		info->tx_attr->mode |= FI_CONTEXT2;
 		info->rx_attr->mode |= FI_CONTEXT2;
+		info->caps          &= ~FI_WR;
+		info->tx_attr->caps &= ~FI_WR;
+		info->rx_attr->caps &= ~FI_WR;
 		return 0;
 	}
 
@@ -596,7 +642,7 @@ static int efa_user_info_set_context2(struct fi_info *info,
 static
 int efa_user_info_alter_direct(int version, struct fi_info *info, const struct fi_info *hints)
 {
-	int ret = efa_user_info_set_context2(info, hints);
+	int ret = efa_user_info_set_context2(version, info, hints);
 	if (ret)
 		return ret;
 	bool use_context2 = info->mode & FI_CONTEXT2;
@@ -676,6 +722,9 @@ int efa_user_info_alter_direct(int version, struct fi_info *info, const struct f
 		info->tx_attr->caps &= ~OFI_TX_RMA_CAPS;
 		info->rx_attr->caps &= ~OFI_RX_RMA_CAPS;
 	}
+
+	efa_user_info_apply_env_queue_size(info);
+
 	/*
 	 * A larger inline (inject) size reduces the number of send queue
 	 * entries, so when the application requests one, cap the tx queue depth
@@ -692,14 +741,12 @@ int efa_user_info_alter_direct(int version, struct fi_info *info, const struct f
 		} else if (hints->tx_attr->inject_size > inline_buf_size) {
 			/* Wide WQE: query actual tx depth */
 #if HAVE_INLINE_BUF_SIZE_EX
-			struct efadv_sq_depth_attr sq_attr = {0};
 			int max_sq_depth;
 
-			sq_attr.max_inline_data = hints->tx_attr->inject_size;
-			sq_attr.flags = EFADV_SQ_DEPTH_ATTR_INLINE_WRITE;
-			max_sq_depth = efadv_get_max_sq_depth(device->ibv_ctx,
-							      &sq_attr,
-							      sizeof(sq_attr));
+			max_sq_depth = efa_query_max_sq_depth(
+				device->ibv_ctx,
+				EFADV_SQ_DEPTH_ATTR_INLINE_WRITE,
+				hints->tx_attr->inject_size);
 			if (max_sq_depth < 0) {
 				EFA_INFO(FI_LOG_CORE,
 					 "efadv_get_max_sq_depth failed: %d\n",
@@ -714,7 +761,7 @@ int efa_user_info_alter_direct(int version, struct fi_info *info, const struct f
 					 hints->tx_attr->inject_size);
 				return -FI_ENODATA;
 			}
-			info->tx_attr->size = max_sq_depth;
+			info->tx_attr->size = MIN(info->tx_attr->size, max_sq_depth);
 #else
 			return -FI_ENODATA;
 #endif
@@ -863,7 +910,7 @@ int efa_get_user_info(uint32_t version, const char *node,
 
 			/* If application asked for FI_REMOTE_COMM but not FI_LOCAL_COMM, it
 			 * does not want to use shm. In this case, we honor the request by
-			 * unsetting the FI_LOCAL_COMM flag in info. This way efa_rdm_ep_open()
+			 * unsetting the FI_LOCAL_COMM flag in info. This way efa_proto_ep_open()
 			 * should disable shm transfer for the endpoint
 			 */
 			if (hints && hints->caps & FI_REMOTE_COMM && !(hints->caps & FI_LOCAL_COMM))
@@ -884,7 +931,7 @@ int efa_get_user_info(uint32_t version, const char *node,
 		 * handles this inside efa_user_info_alter_direct()).
 		 */
 		if (EFA_INFO_TYPE_IS_DGRAM(prov_info)) {
-			ret = efa_user_info_set_context2(dupinfo, hints);
+			ret = efa_user_info_set_context2(version, dupinfo, hints);
 			if (ret) {
 				fi_freeinfo(dupinfo);
 				continue;
@@ -898,6 +945,24 @@ int efa_get_user_info(uint32_t version, const char *node,
 		}
 
 		ofi_alter_info(dupinfo, hints, version);
+
+		/*
+		 * efa_proto_ep_open() raises a small rx size to the minimum, so
+		 * report that size here for the application to see what the
+		 * endpoint will use.
+		 */
+		if (EFA_INFO_TYPE_IS_RDM(prov_info)) {
+			size_t rx_size = efa_proto_ep_get_rx_size(
+				prov_info->rx_attr->size, dupinfo->rx_attr->size);
+
+			if (rx_size > dupinfo->rx_attr->size)
+				EFA_WARN_ONCE(FI_LOG_CORE,
+					      "rx size %zu is below the minimum "
+					      "(FI_EFA_INTERNAL_RX_REFILL_THRESHOLD + "
+					      "FI_EFA_MAX_QUEUED_COPY), using %zu\n",
+					      dupinfo->rx_attr->size, rx_size);
+			dupinfo->rx_attr->size = rx_size;
+		}
 
 		/* On input to fi_getinfo, a user may set this to an opened
 		 * fabric/domain instance to restrict output to the given fabric/domain. */

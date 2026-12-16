@@ -1,11 +1,12 @@
 /*
  * SPDX-License-Identifier: BSD-2-Clause OR GPL-2.0-only
  *
- * Copyright (c) 2019,2022-2024 Hewlett Packard Enterprise Development LP
+ * Copyright (c) 2019,2022-2024,2026 Hewlett Packard Enterprise Development LP
  */
 
 /* CXI fabric discovery implementation. */
 
+#include <dlfcn.h>
 #include "ofi_prov.h"
 #include "cxip.h"
 
@@ -13,6 +14,7 @@
 #define CXIP_WARN(...) _CXIP_WARN(FI_LOG_FABRIC, __VA_ARGS__)
 #define CXIP_INFO(...) _CXIP_INFO(FI_LOG_FABRIC, __VA_ARGS__)
 bool cxip_collectives_supported = true;
+struct cxip_libcxi_ops cxip_libcxi_ops;
 
 char cxip_prov_name[] = "cxi";
 
@@ -21,11 +23,11 @@ struct fi_fabric_attr cxip_fabric_attr = {
 	.name = cxip_prov_name,
 };
 
-#ifdef CXI_HAVE_SVC_GET_VNI_RANGE
-#define MAX_VNIS (32768)
-#else
-#define MAX_VNIS (4)
-#endif
+/* Static placeholder for the multi-auth-key domain attributes below;
+ * cxip_libcxi_ops_init() sets the effective value from the runtime libcxi.
+ */
+#define CXIP_MAX_VNIS_RANGE (32768)
+#define CXIP_MAX_VNIS_RESTRICTED (4)
 
 /* No ODP, provider specified MR keys */
 struct fi_domain_attr cxip_prov_key_domain_attr = {
@@ -161,7 +163,7 @@ struct fi_domain_attr cxip_prov_key_multi_auth_key_domain_attr = {
 	.auth_key_size = sizeof(struct cxi_auth_key),
 
 	/* Set to the number of VNIs supported by a single CXI service. */
-	.max_ep_auth_key = MAX_VNIS,
+	.max_ep_auth_key = CXIP_MAX_VNIS_RANGE,
 };
 
 /* ODP, provider specified MR keys */
@@ -190,7 +192,7 @@ struct fi_domain_attr cxip_odp_prov_key_multi_auth_key_domain_attr = {
 	.auth_key_size = sizeof(struct cxi_auth_key),
 
 	/* Set to the number of VNIs supported by a single CXI service. */
-	.max_ep_auth_key = MAX_VNIS,
+	.max_ep_auth_key = CXIP_MAX_VNIS_RANGE,
 };
 
 /* No ODP, client specified MR keys */
@@ -219,7 +221,7 @@ struct fi_domain_attr cxip_client_key_multi_auth_key_domain_attr = {
 	.auth_key_size = sizeof(struct cxi_auth_key),
 
 	/* Set to the number of VNIs supported by a single CXI service. */
-	.max_ep_auth_key = MAX_VNIS,
+	.max_ep_auth_key = CXIP_MAX_VNIS_RANGE,
 };
 
 /* ODP, client specified MR keys */
@@ -248,7 +250,7 @@ struct fi_domain_attr cxip_odp_client_key_multi_auth_key_domain_attr = {
 	.auth_key_size = sizeof(struct cxi_auth_key),
 
 	/* Set to the number of VNIs supported by a single CXI service. */
-	.max_ep_auth_key = MAX_VNIS,
+	.max_ep_auth_key = CXIP_MAX_VNIS_RANGE,
 };
 
 struct fi_ep_attr cxip_ep_attr = {
@@ -562,6 +564,7 @@ static int cxip_env_validate_device_name(const char *device_name)
 {
 	const char *device_token;
 	char *device_name_copy;
+	char *saveptr;
 	int ret = FI_SUCCESS;
 
 	device_name_copy = malloc(strlen(device_name) + 1);
@@ -570,14 +573,14 @@ static int cxip_env_validate_device_name(const char *device_name)
 
 	strcpy(device_name_copy, device_name);
 
-	device_token = strtok(device_name_copy, ",");
+	device_token = strtok_r(device_name_copy, ",", &saveptr);
 	while (device_token != NULL) {
 		if (!cxip_env_validate_device_token(device_token)) {
 			ret = -FI_EINVAL;
 			break;
 		}
 
-		device_token = strtok(NULL, ",");
+		device_token = strtok_r(NULL, ",", &saveptr);
 	}
 
 	free(device_name_copy);
@@ -626,6 +629,7 @@ struct cxip_environment cxip_env = {
 	.disable_non_inject_msg_idc = 0,
 	.disable_non_inject_rma_idc = 0,
 	.disable_non_inject_amo_idc = 0,
+	.rma_dc_single_flush_threshold = CXIP_RMA_DC_SINGLE_FLUSH_THRESHOLD,
 	.disable_host_register = 0,
 	.oflow_buf_size = CXIP_OFLOW_BUF_SIZE,
 	.oflow_buf_min_posted = CXIP_OFLOW_BUF_MIN_POSTED,
@@ -767,6 +771,20 @@ static void cxip_env_init(void)
 			cxip_env.disable_non_inject_amo_idc);
 	fi_param_get_bool(&cxip_prov, "disable_non_inject_amo_idc",
 			  &cxip_env.disable_non_inject_amo_idc);
+
+	fi_param_define(&cxip_prov, "rma_dc_single_flush_threshold",
+			FI_PARAM_SIZE_T,
+			"RMA writes with FI_DELIVERY_COMPLETE or "
+			"FI_MATCH_COMPLETE larger than this many bytes are "
+			"issued as ordered Puts so the target performs one "
+			"flushing PCIe read per message instead of one per "
+			"packet (Cassini 2 flushes an ordered Put after its "
+			"last packet; on Cassini 1 the provider appends a "
+			"zero-byte flushing Put). Disabled when 0 (default: "
+			"%lu); 2048 covers every multi-packet write.",
+			cxip_env.rma_dc_single_flush_threshold);
+	fi_param_get_size_t(&cxip_prov, "rma_dc_single_flush_threshold",
+			    &cxip_env.rma_dc_single_flush_threshold);
 
 	fi_param_define(&cxip_prov, "disable_host_register", FI_PARAM_BOOL,
 			"Disables host buffer GPU registration (default: %d).",
@@ -1372,13 +1390,122 @@ static void cxip_env_init(void)
 	set_system_page_size();
 }
 
+static void cxip_libcxi_ops_init(void)
+{
+	size_t max_vnis;
+#ifdef CXIP_LIBCXI_STATIC
+	/* libcxi is linked statically, so the functions declared by the build
+	 * headers are bound directly; there is no shared libcxi.so.1 whose
+	 * symbol set could differ from the headers at runtime.
+	 */
+#ifdef CXI_HAVE_ALLOC_TRIG_CP
+	cxip_libcxi_ops.alloc_trig_cp = cxil_alloc_trig_cp;
+#endif
+#ifdef CXI_HAVE_MODIFY_CP
+	cxip_libcxi_ops.modify_cp = cxil_modify_cp;
+#endif
+#ifdef CXI_HAVE_SVC_GET_VNI_RANGE
+	cxip_libcxi_ops.svc_get_vni_range = cxil_svc_get_vni_range;
+#endif
+#ifdef CXI_HAVE_SVC_GET_NETNS
+	cxip_libcxi_ops.svc_get_netns = cxil_svc_get_netns;
+#endif
+#ifdef CXI_HAVE_ALLOC_BUF_CMDQ
+	cxip_libcxi_ops.alloc_buf_cmdq = cxil_alloc_buf_cmdq;
+#endif
+
+	CXIP_INFO("libcxi symbols (static link): alloc_trig_cp=%d modify_cp=%d "
+		  "svc_get_vni_range=%d svc_get_netns=%d alloc_buf_cmdq=%d\n",
+		  !!cxip_libcxi_ops.alloc_trig_cp, !!cxip_libcxi_ops.modify_cp,
+		  !!cxip_libcxi_ops.svc_get_vni_range,
+		  !!cxip_libcxi_ops.svc_get_netns,
+		  !!cxip_libcxi_ops.alloc_buf_cmdq);
+#else
+	Dl_info dl_info = {};
+	void *handle = NULL;
+
+	/* Look the symbols up in the libcxi this provider is already bound
+	 * to, whatever its SONAME or path, by locating the object that
+	 * defines cxil_alloc_cp() (LIBCXI_1.0). RTLD_DEFAULT only searches
+	 * the global scope, which excludes libfabric's own dependencies when
+	 * an application loaded libfabric with RTLD_LOCAL. ISO C defines no
+	 * function-to-object pointer conversion, so the address reaches
+	 * dladdr() through uintptr_t, which is exact on the Linux ABIs this
+	 * provider supports and quiet under -pedantic.
+	 */
+	if (dladdr((void *)(uintptr_t)cxil_alloc_cp, &dl_info) &&
+	    dl_info.dli_fname)
+		handle = dlopen(dl_info.dli_fname, RTLD_LAZY | RTLD_NOLOAD);
+	if (!handle) {
+		handle = RTLD_DEFAULT;
+
+		/* Every libcxi exports cxil_alloc_cp(). A global scope that
+		 * shows it resolves the optional symbols below as usual; one
+		 * that does not is unlikely to resolve any of them, and the
+		 * provider then runs as if the host libcxi predated them.
+		 * Unlike the dladdr() path, this cannot tell which libcxi
+		 * copy answers when more than one is loaded.
+		 */
+		if (dlsym(handle, "cxil_alloc_cp"))
+			CXIP_INFO("Unable to locate the loaded libcxi; "
+				  "resolving optional libcxi symbols from the "
+				  "global scope\n");
+		else
+			CXIP_WARN("Unable to locate the loaded libcxi and the "
+				  "global scope does not expose it; optional "
+				  "libcxi functions may be unavailable\n");
+	}
+
+	/* dlsym() returns an object pointer and ISO C defines no conversion
+	 * to a function pointer; store it through the member's address as
+	 * POSIX dlsym(3) describes.
+	 */
+	*(void **)&cxip_libcxi_ops.alloc_trig_cp =
+		dlsym(handle, "cxil_alloc_trig_cp");
+	*(void **)&cxip_libcxi_ops.modify_cp = dlsym(handle, "cxil_modify_cp");
+	*(void **)&cxip_libcxi_ops.svc_get_vni_range =
+		dlsym(handle, "cxil_svc_get_vni_range");
+	*(void **)&cxip_libcxi_ops.svc_get_netns =
+		dlsym(handle, "cxil_svc_get_netns");
+#ifdef CXI_HAVE_ALLOC_BUF_CMDQ
+	/* Only when the build headers define struct cxi_cq_alloc_opts_buf;
+	 * otherwise cxip_alloc_dev_cmdq() cannot build the request and the
+	 * pointer stays NULL regardless of the runtime libcxi.
+	 */
+	*(void **)&cxip_libcxi_ops.alloc_buf_cmdq =
+		dlsym(handle, "cxil_alloc_buf_cmdq");
+#endif
+
+	CXIP_INFO("libcxi runtime symbols (%s): alloc_trig_cp=%d modify_cp=%d "
+		  "svc_get_vni_range=%d svc_get_netns=%d alloc_buf_cmdq=%d\n",
+		  handle == RTLD_DEFAULT ? "global scope" : dl_info.dli_fname,
+		  !!cxip_libcxi_ops.alloc_trig_cp, !!cxip_libcxi_ops.modify_cp,
+		  !!cxip_libcxi_ops.svc_get_vni_range,
+		  !!cxip_libcxi_ops.svc_get_netns,
+		  !!cxip_libcxi_ops.alloc_buf_cmdq);
+
+	if (handle != RTLD_DEFAULT)
+		dlclose(handle);
+#endif /* CXIP_LIBCXI_STATIC */
+
+	max_vnis = cxip_libcxi_ops.svc_get_vni_range ?
+		CXIP_MAX_VNIS_RANGE : CXIP_MAX_VNIS_RESTRICTED;
+	cxip_prov_key_multi_auth_key_domain_attr.max_ep_auth_key = max_vnis;
+	cxip_odp_prov_key_multi_auth_key_domain_attr.max_ep_auth_key = max_vnis;
+	cxip_client_key_multi_auth_key_domain_attr.max_ep_auth_key = max_vnis;
+	cxip_odp_client_key_multi_auth_key_domain_attr.max_ep_auth_key =
+		max_vnis;
+}
+
 /*
  * CXI_INI - Provider constructor.
  */
 CXI_INI
 {
 	int ret = 0;
+
 	cxip_env_init();
+	cxip_libcxi_ops_init();
 	/* 
 	 * Check to see if we had any issues when binding the curl symbols or during multi init
 	 * If we failed, then collective support will be removed from the CXI provider fi_info

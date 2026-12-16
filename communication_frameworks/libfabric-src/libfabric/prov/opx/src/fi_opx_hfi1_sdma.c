@@ -139,11 +139,17 @@ int fi_opx_hfi1_dput_sdma_pending_completion(union fi_opx_hfi1_deferred_work *wo
 
 void fi_opx_hfi1_sdma_handle_errors(struct fi_opx_ep *opx_ep, struct fi_opx_hfi1_context *hfi,
 				    struct fi_opx_ep_tx *opx_tx, int writev_rc, struct iovec *iovs, const int num_iovs,
-				    const char *file, const char *func, const int line)
+				    const bool flow_control_registered, const char *file, const char *func,
+				    const int line)
 {
 	OPX_TRACE_SDMA_INSTANT(OPX_TRACE_EVENT_SDMA_ERROR, (uint64_t) errno, (uint64_t) writev_rc);
 	const pid_t pid = getpid();
 
+	/* Attempt link-down recovery before the RCCC fail-stop: a transient
+	 * link bounce must recover the same way it does under mode none.
+	 * The registered replays retransmit once the link returns, so the
+	 * RCCC ledger stays consistent.  Only a genuinely unexplained writev
+	 * failure after replay registration is unrecoverable. */
 	if (errno == ECOMM || errno == EINTR || errno == EFAULT) {
 		int err = fi_opx_context_check_status(hfi, OPX_SW_HFI1_TYPE(opx_ep->domain), opx_ep, opx_tx,
 						      OPX_IS_CTX_SHARING_ENABLED);
@@ -151,6 +157,10 @@ void fi_opx_hfi1_sdma_handle_errors(struct fi_opx_ep *opx_ep, struct fi_opx_hfi1
 			FI_WARN(fi_opx_global.prov, FI_LOG_EP_DATA, "Link down detected\n");
 			return;
 		}
+	}
+	if (flow_control_registered) {
+		FI_WARN(&fi_opx_provider, FI_LOG_FABRIC, "RCCC SDMA writev failed after replay registration\n");
+		abort();
 	}
 
 	fprintf(stderr, "(%d) %s:%s():%d ERROR: SDMA Abort errno=%d (%s)\n", pid, file, func, line, errno,
@@ -438,7 +448,8 @@ void opx_hfi1_sdma_process_pending(struct fi_opx_ep *opx_ep, struct fi_opx_ep_tx
 
 __OPX_FORCE_INLINE__
 int opx_hfi1_sdma_writev(struct fi_opx_ep *opx_ep, struct fi_opx_ep_tx *opx_tx, struct iovec *iovecs, int iovs_used,
-			 uint16_t avail, uint16_t fill_index, const char *file, const char *func, const int line)
+			 uint16_t avail, uint16_t fill_index, const bool flow_control_registered, const char *file,
+			 const char *func, const int line)
 {
 	opx_tx->hfi->info.sdma.fill_index	 = fill_index;
 	opx_tx->hfi->info.sdma.available_counter = avail;
@@ -466,8 +477,8 @@ int opx_hfi1_sdma_writev(struct fi_opx_ep *opx_ep, struct fi_opx_ep_tx *opx_tx, 
 	OPX_COUNTERS_RECORD_MEASURE(writev_time_ns, opx_ep->debug_counters.sdma.writev_all);
 
 	if (writev_rc <= 0) {
-		fi_opx_hfi1_sdma_handle_errors(opx_ep, opx_tx->hfi, opx_tx, writev_rc, iovecs, iovs_used, file, func,
-					       line);
+		fi_opx_hfi1_sdma_handle_errors(opx_ep, opx_tx->hfi, opx_tx, writev_rc, iovecs, iovs_used,
+					       flow_control_registered, file, func, line);
 	}
 
 	return (writev_rc);
@@ -486,10 +497,11 @@ void opx_hfi1_sdma_process_requests(struct fi_opx_ep *opx_ep, struct fi_opx_ep_t
 	assert(!slist_empty(&queue->list));
 
 	struct iovec iovecs[OPX_SDMA_HFI_MAX_IOVS_PER_WRITE];
-	int	     iovs_used	= 0;
-	int	     iovs_free	= opx_tx->sdma_max_iovs_per_writev;
-	uint16_t     avail	= opx_tx->hfi->info.sdma.available_counter;
-	uint16_t     fill_index = opx_tx->hfi->info.sdma.fill_index;
+	int	     iovs_used		     = 0;
+	int	     iovs_free		     = opx_tx->sdma_max_iovs_per_writev;
+	uint16_t     avail		     = opx_tx->hfi->info.sdma.available_counter;
+	uint16_t     fill_index		     = opx_tx->hfi->info.sdma.fill_index;
+	bool	     flow_control_registered = false;
 
 	FI_OPX_DEBUG_COUNTERS_DECLARE_TMP(sdma_start_ns);
 	OPX_COUNTERS_TIME_NS(sdma_start_ns, &opx_ep->debug_counters);
@@ -508,15 +520,16 @@ void opx_hfi1_sdma_process_requests(struct fi_opx_ep *opx_ep, struct fi_opx_ep_t
 		if (iovs_free < request->num_iovs)
 #endif
 		{
-			int err = opx_hfi1_sdma_writev(opx_ep, opx_tx, iovecs, iovs_used, avail, fill_index, __FILE__,
-						       __func__, __LINE__);
+			int err = opx_hfi1_sdma_writev(opx_ep, opx_tx, iovecs, iovs_used, avail, fill_index,
+						       flow_control_registered, __FILE__, __func__, __LINE__);
 			if (err < 0) {
 				/* Error occured in writev. Add the request back to queue */
 				slist_insert_head((struct slist_entry *) request, &queue->list);
 				return;
 			}
-			iovs_used = 0;
-			iovs_free = opx_tx->sdma_max_iovs_per_writev;
+			iovs_used		= 0;
+			iovs_free		= opx_tx->sdma_max_iovs_per_writev;
+			flow_control_registered = false;
 			OPX_COUNTERS_TIME_NS(sdma_start_ns, &opx_ep->debug_counters);
 		}
 
@@ -542,6 +555,7 @@ void opx_hfi1_sdma_process_requests(struct fi_opx_ep *opx_ep, struct fi_opx_ep_t
 		}
 		iovs_used += request->num_iovs;
 		iovs_free -= request->num_iovs;
+		flow_control_registered |= request->flow_control_registered;
 		queue->num_iovs -= request->num_iovs;
 		--queue->num_reqs;
 
@@ -552,7 +566,8 @@ void opx_hfi1_sdma_process_requests(struct fi_opx_ep *opx_ep, struct fi_opx_ep_t
 
 	assert(iovs_used);
 
-	opx_hfi1_sdma_writev(opx_ep, opx_tx, iovecs, iovs_used, avail, fill_index, __FILE__, __func__, __LINE__);
+	opx_hfi1_sdma_writev(opx_ep, opx_tx, iovecs, iovs_used, avail, fill_index, flow_control_registered, __FILE__,
+			     __func__, __LINE__);
 
 	queue->slots_avail = avail;
 }
@@ -599,7 +614,8 @@ ssize_t opx_hfi1_tx_send_egr_sdma(struct fid_ep *ep, const void *buf, size_t len
 				  const uint64_t caps, const enum ofi_reliability_kind reliability,
 				  const uint64_t do_cq_completion, const enum fi_hmem_iface iface,
 				  const uint64_t hmem_device, const int dmabuf_fd, const uintptr_t dmabuf_base,
-				  const enum opx_hfi1_type hfi1_type)
+				  const enum opx_flow_control_mode flow_control_mode,
+				  const enum opx_hfi1_type	   hfi1_type)
 {
 	struct fi_opx_ep    *opx_ep = container_of(ep, struct fi_opx_ep, ep_fid);
 	struct fi_opx_ep_tx *opx_tx = FI_OPX_EP_TX(opx_ep, dest_addr);
@@ -653,7 +669,8 @@ ssize_t opx_hfi1_tx_send_egr_sdma(struct fid_ep *ep, const void *buf, size_t len
 	work->work_elem.payload_copy	  = NULL;
 	work->work_elem.complete	  = false;
 	work->dput.opx_ep		  = opx_ep;
-	work->dput.dmabuf_src_mr	  = NULL;
+	work->dput.dmabuf_fd		  = OPX_SDMA_NO_DMABUF_FD;
+	work->dput.dmabuf_base		  = 0;
 	slist_init(&work->dput.sdma_reqs);
 
 	struct fi_opx_completion_counter *user_cc =
@@ -706,6 +723,45 @@ ssize_t opx_hfi1_tx_send_egr_sdma(struct fid_ep *ep, const void *buf, size_t len
 		fi_opx_hfi1_sdma_return_we(opx_ep, we);
 		return -FI_EAGAIN;
 	}
+	/* RCCC batch admission: reserve the single-packet prefix and take the
+	 * reservation record through the same seam DPUT SDMA uses.  The record
+	 * commits per packet inside opx_hfi1_sdma_register_replays(), and the
+	 * SDMA request is preallocated here so a request-pool failure can still
+	 * cancel the reservation -- registration is the point of no return (a
+	 * post-registration writev failure fail-stops). */
+	void			*reservation_record = NULL;
+	struct opx_sdma_request *request	    = NULL;
+	const int32_t		 psns_avail	    = fi_opx_reliability_tx_available_psns(
+		   ep, opx_ep->reli_service, opx_ep->rx->self.planes[OPX_PRIMARY_PLANE].lid,
+		   dest_addr.planes[OPX_PRIMARY_PLANE].lid, dest_addr.planes[OPX_PRIMARY_PLANE].hfi1_subctxt_rx,
+		   dest_addr.tx_index, &we->flow, 1u, (uint32_t) len, flow_control_mode, OPX_FLOW_CONTROL_PACKET_EAGER,
+		   &reservation_record);
+	if (OFI_UNLIKELY(psns_avail < 1)) {
+		FI_OPX_DEBUG_COUNTERS_INC(opx_ep->debug_counters.sdma.eager_eagain_psn);
+		fi_opx_reliability_service_replay_deallocate(opx_ep->reli_service, replay);
+		if (context) {
+			OPX_BUF_FREE(context);
+		}
+		OPX_BUF_FREE(user_cc);
+		OPX_BUF_FREE(work);
+		fi_opx_hfi1_sdma_return_we(opx_ep, we);
+		return -FI_EAGAIN;
+	}
+	if (flow_control_mode == OPX_FLOW_CONTROL_MODE_RCCC) {
+		request = opx_hfi1_sdma_request_allocate(opx_ep, dest_addr.tx_index);
+		if (OFI_UNLIKELY(request == NULL)) {
+			opx_flow_control_tx_cancel_RCCC(opx_ep, reservation_record);
+			fi_opx_reliability_service_replay_deallocate(opx_ep->reli_service, replay);
+			if (context) {
+				OPX_BUF_FREE(context);
+			}
+			OPX_BUF_FREE(user_cc);
+			OPX_BUF_FREE(work);
+			fi_opx_hfi1_sdma_return_we(opx_ep, we);
+			return -FI_EAGAIN;
+		}
+	}
+
 	replay->use_sdma = true;
 	replay->tx_index = dest_addr.tx_index;
 
@@ -743,10 +799,16 @@ ssize_t opx_hfi1_tx_send_egr_sdma(struct fid_ep *ep, const void *buf, size_t len
 	}
 	fi_opx_hfi1_sdma_add_packet(we, replay, len);
 
-	const uint32_t fragsize = opx_hfi1_sdma_register_replays(opx_ep, we, reliability, hfi1_type);
+	const uint32_t fragsize =
+		opx_hfi1_sdma_register_replays(opx_ep, we, reliability, hfi1_type, reservation_record);
 
-	opx_hfi1_sdma_enqueue_dput(opx_ep, we, fragsize, len);
-	assert(we->comp_state == OPX_SDMA_COMP_PENDING_WRITEV);
+	if (request != NULL) {
+		opx_hfi1_sdma_enqueue_dput_preallocated(opx_ep, request, we, fragsize, len, true);
+	} else {
+		int enqueue_rc = opx_hfi1_sdma_enqueue_dput(opx_ep, we, fragsize, len);
+		assert(enqueue_rc != FI_SUCCESS || we->comp_state == OPX_SDMA_COMP_PENDING_WRITEV);
+		(void) enqueue_rc;
+	}
 	assert(we->next == NULL);
 	slist_insert_tail((struct slist_entry *) we, &work->dput.sdma_reqs);
 	slist_insert_tail(&work->work_elem.slist_entry, &opx_tx->work_pending_completion);

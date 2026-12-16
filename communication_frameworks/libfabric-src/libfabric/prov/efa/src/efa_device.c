@@ -15,6 +15,9 @@
 
 #include <alloca.h>
 #include <errno.h>
+#ifndef _WIN32
+#include <sys/random.h>
+#endif
 
 #include <rdma/fi_errno.h>
 #include <infiniband/verbs.h>
@@ -185,6 +188,29 @@ static void efa_device_set_cntr_max_values(struct efa_device *efa_device)
 }
 
 /**
+ * @brief query the port's effective speed in 100 Mb/s units
+ *
+ * @param	efa_device[in,out]	pointer to a struct efa_device
+ */
+static void efa_device_set_port_speed(struct efa_device *efa_device)
+{
+	efa_device->port_speed = 0;
+#if HAVE_IBV_QUERY_PORT_SPEED
+	{
+		int err;
+		uint64_t port_speed;
+
+		err = ibv_query_port_speed(efa_device->ibv_ctx, 1, &port_speed);
+		if (err) {
+			EFA_INFO_ERRNO(FI_LOG_FABRIC, "ibv_query_port_speed failed", err);
+		} else {
+			efa_device->port_speed = port_speed;
+		}
+	}
+#endif
+}
+
+/**
  * @brief initialize data members of a struct of efa_device after the gid
  * including the prov info
  *
@@ -228,6 +254,7 @@ int efa_device_construct_data(struct efa_device *efa_device,
 	efa_device->device_caps = 0;
 #endif
 	efa_device_set_cntr_max_values(efa_device);
+	efa_device_set_port_speed(efa_device);
 	efa_device->rdm_info = NULL;
 	err = efa_prov_info_alloc(&efa_device->rdm_info, efa_device, FI_EP_RDM);
 	if (err) {
@@ -333,6 +360,53 @@ int g_efa_selected_device_cnt = 0;
  */
 union ibv_gid *g_efa_ibv_gid_list = NULL;
 int g_efa_ibv_gid_cnt = 0;
+
+
+/**
+ * @brief Fill a buffer with random bytes
+ *
+ * @param[in]	device	efa device
+ * @param[out]	buf	buffer to fill
+ * @param[in]	len	number of bytes to fill
+ * @return	0 on success, -FI_EIO on failure
+ */
+#ifdef _WIN32
+int efa_device_read_random(struct efa_device *device, void *buf, size_t len)
+{
+	unsigned int val;
+	size_t chunk;
+	char *p = buf;
+	/*
+	 * rand_s() only returns 32 bits per call, so fill the buffer in 4-byte
+	 * chunks (one call for a 32-bit QKEY, two for a 64-bit MR key).
+	 */
+	while (len) {
+		if (rand_s(&val))
+			return -FI_EIO;
+		chunk = MIN(len, sizeof(val));
+		memcpy(p, &val, chunk);
+		p += chunk;
+		len -= chunk;
+	}
+
+	return 0;
+}
+#else
+int efa_device_read_random(struct efa_device *device, void *buf, size_t len)
+{
+	if (getrandom(buf, len, GRND_NONBLOCK) == (ssize_t) len)
+		return 0;
+
+	if (errno != EAGAIN && errno != ENOSYS)
+		return -FI_EIO;
+
+	if (device->urandom_fd >= 0 &&
+	    read(device->urandom_fd, buf, len) == (ssize_t) len)
+		return 0;
+
+	return -FI_EIO;
+}
+#endif
 
 
 /**
@@ -562,6 +636,29 @@ bool efa_device_support_wide_wqe(void)
 #endif
 
 /**
+ * @brief check whether efa device supports completion action
+ *
+ * @return a boolean indicating completion-action support
+ */
+#if HAVE_EFADV_COMP_ACTION
+bool efa_device_support_comp_action(void)
+{
+	assert(g_efa_selected_device_cnt > 0);
+
+	if (!efa_env.enable_comp_action)
+		return false;
+
+	return g_efa_selected_device_list[0].device_caps &
+	       EFADV_DEVICE_ATTR_CAPS_COMP_ACTION;
+}
+#else
+bool efa_device_support_comp_action(void)
+{
+	return false;
+}
+#endif
+
+/**
  * @brief check whether efa device support unsolicited write recv
  *
  * @return a boolean indicating unsolicited write recv
@@ -602,11 +699,23 @@ bool efa_device_support_cq_with_ext_mem_dmabuf(void)
 #endif
 
 /* Check whether the efa device uses a sub cq implementation */
+static inline bool efa_device_has_sub_cq(const struct efa_device *device)
+{
+	return device->ibv_attr.vendor_part_id == 0xefa0;
+}
+
 bool efa_device_use_sub_cq(void)
 {
-	uint32_t vendor_part_id;
-	vendor_part_id = g_efa_selected_device_list[0].ibv_attr.vendor_part_id;
-	return vendor_part_id == 0xefa0;
+	return efa_device_has_sub_cq(&g_efa_selected_device_list[0]);
+}
+
+bool efa_device_support_data_path_direct(const struct efa_device *device)
+{
+#if HAVE_EFA_DATA_PATH_DIRECT
+	return efa_env.use_data_path_direct && !efa_device_has_sub_cq(device);
+#else
+	return false;
+#endif
 }
 
 #ifndef _WIN32

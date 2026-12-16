@@ -5,6 +5,8 @@
 #define EFA_DOMAIN_H
 
 #include <infiniband/verbs.h>
+#include <infiniband/efadv.h>
+#include "fi_ext_efa.h"
 #include "efa_device.h"
 #include "efa_hmem.h"
 #include "efa_env.h"
@@ -35,19 +37,34 @@ struct efa_domain {
 	/* info_type is used to distinguish between the rdm, dgram and
 	 * efa-direct paths */
 	enum efa_domain_info_type info_type;
+	/* XPU contexts open on the domain (efa-direct only) */
+	ofi_atomic32_t xpu_ctx_cnt;
 	/* list of enabled efa_base_ep in this domain */
 	struct dlist_entry base_ep_list;
 	/* Bounce buffer for 0-byte inject operations (efa-direct only) */
 	void *zero_byte_bounce_buf;
 	struct efa_mr *zero_byte_bounce_buf_mr;
 	/*
-	 * Pool backing MR structs. The pool entries (efa_mr/efa_rdm_mr) are
+	 * Pool backing MR structs. The pool entries (efa_mr/efa_proto_mr) are
 	 * determined by info_type at creation time. Slots are recycled on MR
 	 * close and stale desc pointers from in-flight ops remain dereferenceable.
-	 * For efa_rdm the embedded gen counter detects slot reuse.
+	 * For efa_proto the embedded gen counter detects slot reuse.
 	 */
 	struct ofi_bufpool *mr_pool;
 };
+
+#if HAVE_EFADV_COMP_ACTION
+/*
+ * Provider object backing a public completion-action handle. The public struct
+ * is the first member so it is recovered with container_of; the efadv handle
+ * owns the kernel resource. The application owns the lifetime of the object
+ * (create/close), so no provider-side bookkeeping is needed.
+ */
+struct efa_comp_action {
+	struct fid_efa_comp_action comp_action;
+	struct efadv_mem_comp_action *efadv_action;
+};
+#endif
 
 extern struct dlist_entry g_efa_domain_list;
 extern ofi_mutex_t g_efa_domain_list_lock;
@@ -78,6 +95,24 @@ struct fi_info *efa_domain_get_prov_info(struct efa_domain *efa_domain, enum fi_
 {
 	assert(ep_type == FI_EP_RDM || ep_type == FI_EP_DGRAM);
 	return (ep_type == FI_EP_RDM) ? efa_domain->device->rdm_info : efa_domain->device->dgram_info;
+}
+
+/**
+ * @brief select the lock type for a domain based on its threading model
+ *
+ * When the domain is not FI_THREAD_SAFE, applications must serialize access 
+ * to all objects that are associated by a common completion mechanism so a 
+ * no-op lock is sufficient. Otherwise a real mutex is required.
+ *
+ * @param	domain[in]		EFA domain
+ * @return	OFI_LOCK_NOOP if the domain does not require FI_THREAD_SAFE
+ *		locking, OFI_LOCK_MUTEX otherwise
+ */
+static inline
+enum ofi_lock_type efa_domain_data_progress_lock_type(struct efa_domain *domain)
+{
+	return domain->util_domain.threading != FI_THREAD_SAFE ?
+	       OFI_LOCK_NOOP : OFI_LOCK_MUTEX;
 }
 
 static inline

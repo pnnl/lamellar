@@ -45,6 +45,9 @@ struct smr_ep {
 	uint64_t		msg_id;
 	struct smr_region	*volatile region;
 	struct fid_peer_srx	*srx;
+	void			*owner_lock_ctx;
+	void			(*owner_lock)(void *lock_ctx);
+	void			(*owner_unlock)(void *lock_ctx);
 	struct smr_map		*map;
 	struct ofi_bufpool	*cmd_ctx_pool;
 	struct ofi_bufpool	*unexp_buf_pool;
@@ -69,7 +72,7 @@ struct smr_map {
 	int 			num_peers;
 	uint16_t		flags;
 	struct ofi_rbmap	rbmap;
-	struct smr_peer		peers[SMR_MAX_PEERS];
+	struct smr_peer		*peers;
 };
 
 struct smr_av {
@@ -185,7 +188,14 @@ struct smr_pend_entry {
 	struct iovec			iov[SMR_IOV_LIMIT];
 	size_t				iov_count;
 	struct ofi_mr			*mr[SMR_IOV_LIMIT];
+	struct iovec			src_iov[SMR_IOV_LIMIT];
+	size_t				src_iov_count;
+	struct ofi_mr			*src_mr[SMR_IOV_LIMIT];
+	struct iovec			comp_iov[SMR_IOV_LIMIT];
+	size_t				comp_iov_count;
+	struct ofi_mr			*comp_mr[SMR_IOV_LIMIT];
 	size_t				bytes_done;
+	size_t				tx_bytes_done;
 	void				*comp_ctx;
 	uint64_t			comp_flags;
 	int				sar_dir;

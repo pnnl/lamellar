@@ -89,6 +89,15 @@ static int util_mr_find_overlap(struct ofi_rbmap *map, void *key, void *data)
 	return 0;
 }
 
+/* A registration made with relaxed ordering cannot serve a request without
+ * it, or the reverse.
+ */
+static bool util_mr_flags_match(const struct ofi_mr_info *info,
+				const struct ofi_mr_entry *entry)
+{
+	return !((info->flags ^ entry->info.flags) & FI_MR_RELAXED_ORDERING);
+}
+
 static struct ofi_mr_entry *util_mr_entry_alloc(struct ofi_mr_cache *cache)
 {
 	struct ofi_mr_entry *entry;
@@ -308,11 +317,31 @@ util_mr_cache_create(struct ofi_mr_cache *cache, struct ofi_mr_info *info,
 	assert(ofi_iov_within(&(*info).iov, &(*entry)->info.iov));
 	*info = (*entry)->info;
 
-	/* Lamellar: do not pop the tree free list without mm_lock. */
-	struct ofi_rbnode *rbnode = malloc(sizeof(*rbnode));
+	struct ofi_rbnode *rbnode = ofi_rbnode_alloc(&cache->tree);
 	if (OFI_UNLIKELY(!rbnode)) {
 		ret = -FI_ENOMEM;
 		goto free;
+	}
+
+	/* subscribe_unlocked monitors must not subscribe under mm_lock;
+	 * subscribe first, publish under the lock only if still live.
+	 */
+	bool subscribed_unlocked = false;
+
+	if (monitor->subscribe_unlocked) {
+		assert(monitor->subscription_live);
+		ret = ofi_monitor_subscribe(monitor, info->iov.iov_base,
+					    info->iov.iov_len,
+					    &(*entry)->hmem_info);
+		if (ret) {
+			pthread_mutex_lock(&mm_lock);
+			cache->uncached_cnt++;
+			cache->uncached_size += (*entry)->info.iov.iov_len;
+			ofi_rbnode_free(&cache->tree, rbnode);
+			pthread_mutex_unlock(&mm_lock);
+			return 0;
+		}
+		subscribed_unlocked = true;
 	}
 
 	pthread_mutex_lock(&mm_lock);
@@ -322,7 +351,13 @@ util_mr_cache_create(struct ofi_mr_cache *cache, struct ofi_mr_info *info,
 		goto unlock;
 	}
 
-	if (ofi_mr_cache_full(cache)) {
+	/* Region freed during the unlocked subscribe: leave the MR uncached */
+	if (subscribed_unlocked &&
+	    !monitor->subscription_live(monitor, info->iov.iov_base,
+					info->iov.iov_len)) {
+		cache->uncached_cnt++;
+		cache->uncached_size += (*entry)->info.iov.iov_len;
+	} else if (ofi_mr_cache_full(cache)) {
 		cache->uncached_cnt++;
 		cache->uncached_size += info->iov.iov_len;
 	} else {
@@ -337,27 +372,31 @@ util_mr_cache_create(struct ofi_mr_cache *cache, struct ofi_mr_info *info,
 		cache->cached_cnt++;
 		cache->cached_size += info->iov.iov_len;
 
-		ret = ofi_monitor_subscribe(monitor, info->iov.iov_base,
-					    info->iov.iov_len,
-					    &(*entry)->hmem_info);
-		if (ret) {
-			util_mr_uncache_entry_storage(cache, *entry);
-			cache->uncached_cnt++;
-			cache->uncached_size += (*entry)->info.iov.iov_len;
+		if (!subscribed_unlocked) {
+			ret = ofi_monitor_subscribe(monitor,
+						    info->iov.iov_base,
+						    info->iov.iov_len,
+						    &(*entry)->hmem_info);
+			if (ret) {
+				util_mr_uncache_entry_storage(cache, *entry);
+				cache->uncached_cnt++;
+				cache->uncached_size +=
+					(*entry)->info.iov.iov_len;
+			}
 		}
 	}
-	/* ofi_rbnode_free() only returns the node to the tree free list (never
-	 * allocates), so it is safe to call while holding mm_lock.
+	pthread_mutex_unlock(&mm_lock);
+	/* ofi_rbnode_free() returns the node to the tree free list
+	 * under the free_list lock, so it is safe to call outside mm_lock.
 	 */
 	if (rbnode)
 		ofi_rbnode_free(&cache->tree, rbnode);
-	pthread_mutex_unlock(&mm_lock);
 	return 0;
 
 unlock:
+	pthread_mutex_unlock(&mm_lock);
 	if (rbnode)
 		ofi_rbnode_free(&cache->tree, rbnode);
-	pthread_mutex_unlock(&mm_lock);
 free:
 	util_mr_free_entry(cache, *entry);
 	return ret;
@@ -395,6 +434,7 @@ int ofi_mr_cache_search(struct ofi_mr_cache *cache, struct ofi_mr_info *info,
 
 		if (*entry &&
 		    ofi_iov_within(&info->iov, &(*entry)->info.iov) &&
+		    util_mr_flags_match(info, *entry) &&
 		    monitor->valid(monitor, info, *entry))
 			goto hit;
 
@@ -488,7 +528,12 @@ int ofi_mr_cache_reg(struct ofi_mr_cache *cache, const struct fi_mr_attr *attr,
 	cache->uncached_size += attr->mr_iov->iov_len;
 	pthread_mutex_unlock(&mm_lock);
 
+	/* Entries are reused from a pool, so do not leave stale fields. */
+	memset(&(*entry)->info, 0, sizeof((*entry)->info));
 	ofi_mr_info_get_iov_from_mr_attr(&(*entry)->info, attr, flags);
+	(*entry)->info.iface = attr->iface;
+	(*entry)->info.device = attr->device.reserved;
+	(*entry)->info.flags = flags & FI_MR_RELAXED_ORDERING;
 	(*entry)->use_cnt = 1;
 	(*entry)->node = NULL;
 

@@ -143,6 +143,10 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_from_hmem = ofi_hmem_system_dev_reg_copy,
 		.get_dmabuf_fd = ofi_hmem_no_get_dmabuf_fd,
 		.put_dmabuf_fd = ofi_hmem_no_put_dmabuf_fd,
+		.dev_alloc = ofi_hmem_no_dev_alloc,
+		.dev_import = ofi_hmem_no_dev_import,
+		.dev_unimport = ofi_hmem_no_dev_unimport,
+		.dev_free = ofi_hmem_no_dev_free,
 	},
 	[FI_HMEM_CUDA] = {
 		.initialized = false,
@@ -171,6 +175,10 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_from_hmem = cuda_dev_reg_copy_from_hmem,
 		.get_dmabuf_fd = cuda_get_dmabuf_fd,
 		.put_dmabuf_fd = cuda_put_dmabuf_fd,
+		.dev_alloc = cuda_dev_alloc,
+		.dev_import = cuda_dev_import,
+		.dev_unimport = cuda_dev_unimport,
+		.dev_free = cuda_dev_free,
 	},
 	[FI_HMEM_ROCR] = {
 		.initialized = false,
@@ -199,6 +207,10 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_from_hmem = rocr_dev_reg_copy_from_hmem,
 		.get_dmabuf_fd = rocr_hmem_get_dmabuf_fd,
 		.put_dmabuf_fd = rocr_hmem_put_dmabuf_fd,
+		.dev_alloc = ofi_hmem_no_dev_alloc,
+		.dev_import = ofi_hmem_no_dev_import,
+		.dev_unimport = ofi_hmem_no_dev_unimport,
+		.dev_free = ofi_hmem_no_dev_free,
 	},
 	[FI_HMEM_ZE] = {
 		.initialized = false,
@@ -227,6 +239,10 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_from_hmem = ze_dev_reg_copy_from_hmem,
 		.get_dmabuf_fd = ze_hmem_get_dmabuf_fd,
 		.put_dmabuf_fd = ofi_hmem_no_put_dmabuf_fd,
+		.dev_alloc = ze_dev_alloc,
+		.dev_import = ze_dev_import,
+		.dev_unimport = ze_dev_unimport,
+		.dev_free = ze_dev_free,
 	},
 	[FI_HMEM_NEURON] = {
 		.initialized = false,
@@ -254,6 +270,10 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_from_hmem = ofi_hmem_no_dev_reg_copy_from_hmem,
 		.get_dmabuf_fd = neuron_get_dmabuf_fd,
 		.put_dmabuf_fd = neuron_put_dmabuf_fd,
+		.dev_alloc = ofi_hmem_no_dev_alloc,
+		.dev_import = ofi_hmem_no_dev_import,
+		.dev_unimport = ofi_hmem_no_dev_unimport,
+		.dev_free = ofi_hmem_no_dev_free,
 	},
 	[FI_HMEM_SYNAPSEAI] = {
 		.initialized = false,
@@ -281,6 +301,42 @@ struct ofi_hmem_ops hmem_ops[] = {
 		.dev_reg_copy_from_hmem = ofi_hmem_no_dev_reg_copy_from_hmem,
 		.get_dmabuf_fd = synapseai_get_dmabuf_fd,
 		.put_dmabuf_fd = ofi_hmem_no_put_dmabuf_fd,
+		.dev_alloc = ofi_hmem_no_dev_alloc,
+		.dev_import = ofi_hmem_no_dev_import,
+		.dev_unimport = ofi_hmem_no_dev_unimport,
+		.dev_free = ofi_hmem_no_dev_free,
+	},
+	[FI_HMEM_MUSA] = {
+		.initialized = false,
+		.async_copy_enabled = false,
+		.init = musa_hmem_init,
+		.cleanup = musa_hmem_cleanup,
+		.copy_to_hmem = musa_copy_to_dev,
+		.copy_from_hmem = musa_copy_from_dev,
+		.create_async_copy_event = ofi_no_create_async_copy_event,
+		.free_async_copy_event = ofi_no_free_async_copy_event,
+		.async_copy_to_hmem = ofi_no_async_memcpy,
+		.async_copy_from_hmem = ofi_no_async_memcpy,
+		.async_copy_query = ofi_no_async_copy_query,
+		.is_addr_valid = musa_is_addr_valid,
+		.get_handle = ofi_hmem_no_get_handle,
+		.open_handle = ofi_hmem_no_open_handle,
+		.close_handle = ofi_hmem_no_close_handle,
+		.host_register = musa_host_register,
+		.host_unregister = musa_host_unregister,
+		.get_base_addr = musa_get_base_addr,
+		.is_ipc_enabled = ofi_hmem_no_is_ipc_enabled,
+		.get_ipc_handle_size = ofi_hmem_no_get_ipc_handle_size,
+		.dev_register = ofi_hmem_no_dev_register,
+		.dev_unregister = ofi_hmem_no_dev_unregister,
+		.dev_reg_copy_to_hmem = ofi_hmem_no_dev_reg_copy_to_hmem,
+		.dev_reg_copy_from_hmem = ofi_hmem_no_dev_reg_copy_from_hmem,
+		.get_dmabuf_fd = ofi_hmem_no_get_dmabuf_fd,
+		.put_dmabuf_fd = ofi_hmem_no_put_dmabuf_fd,
+		.dev_alloc = musa_dev_alloc,
+		.dev_import = ofi_hmem_no_dev_import,
+		.dev_unimport = ofi_hmem_no_dev_unimport,
+		.dev_free = musa_dev_free,
 	},
 };
 
@@ -608,7 +664,8 @@ void ofi_hmem_set_iface_filter(const char* iface_filter_str, bool* filter)
 		"rocr",
 		"ze",
 		"neuron",
-		"synapseai"
+		"synapseai",
+		"musa"
 	};
 	char *iface_filter_str_copy = strdup(iface_filter_str);
 	char *saveptr;
@@ -852,6 +909,33 @@ int ofi_hmem_get_dmabuf_fd(enum fi_hmem_iface iface, const void *addr,
 int ofi_hmem_put_dmabuf_fd(enum fi_hmem_iface iface, int fd)
 {
 	return hmem_ops[iface].put_dmabuf_fd(fd);
+}
+
+int ofi_hmem_dev_alloc(enum fi_hmem_iface iface, uint64_t device,
+		       uint64_t size, uint64_t alignment, uint64_t flags,
+		       void **addr, int *fd, uint64_t *offset)
+{
+	return hmem_ops[iface].dev_alloc(device, size, alignment, flags, addr,
+					 fd, offset);
+}
+
+int ofi_hmem_dev_import(enum fi_hmem_iface iface, uint64_t device,
+			void *host_addr, uint64_t size, int fd, uint64_t flags,
+			void **dev_addr)
+{
+	return hmem_ops[iface].dev_import(device, host_addr, size, fd, flags,
+					  dev_addr);
+}
+
+int ofi_hmem_dev_unimport(enum fi_hmem_iface iface, uint64_t device,
+			  void *host_addr)
+{
+	return hmem_ops[iface].dev_unimport(device, host_addr);
+}
+
+void ofi_hmem_dev_free(enum fi_hmem_iface iface, uint64_t device, void *addr)
+{
+	hmem_ops[iface].dev_free(device, addr);
 }
 
 /**

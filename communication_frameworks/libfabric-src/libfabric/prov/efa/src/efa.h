@@ -48,11 +48,11 @@
 #include "efa_errno.h"
 #include "efa_user_info.h"
 #include "efa_fork_support.h"
-#include "rdm/efa_rdm_ep.h"
-#include "rdm/efa_rdm_ope.h"
-#include "rdm/efa_rdm_pke.h"
-#include "rdm/efa_rdm_peer.h"
-#include "rdm/efa_rdm_util.h"
+#include "proto/efa_proto_ep.h"
+#include "proto/efa_proto_ope.h"
+#include "proto/efa_proto_pke.h"
+#include "proto/efa_proto_peer.h"
+#include "proto/efa_proto_util.h"
 #include "fi_ext_efa.h"
 
 #define EFA_ABI_VER_MAX_LEN 8
@@ -94,12 +94,12 @@
 /*
  * Set alignment to x86 cache line size.
  */
-#define EFA_RDM_BUFPOOL_ALIGNMENT	(64)
+#define EFA_PROTO_BUFPOOL_ALIGNMENT	(64)
 
 /*
  * Define bitmask to compare packet generation
  */
-#define EFA_RDM_GEN_MASK (EFA_RDM_BUFPOOL_ALIGNMENT - 1)
+#define EFA_PROTO_GEN_MASK (EFA_PROTO_BUFPOOL_ALIGNMENT - 1)
 
 
 struct efa_fabric {
@@ -115,6 +115,177 @@ struct efa_context {
 static_assert(sizeof(struct efa_context) <= sizeof(struct fi_context2),
 	      "efa_context must not be larger than fi_context2");
 #endif
+
+/*
+ * Per-work-request completion-action descriptor, passed by the message-form
+ * data path (fi_writemsg with FI_EFA_EXTENDED_MSG) down to the WQE
+ * builder. Built on the stack for the current WR; a NULL pointer or
+ * feature_bits == 0 means no actions to attach. Not persistent state.
+ */
+struct efa_comp_action_wr {
+	uint64_t feature_bits;
+	uint32_t local_action_id;
+	uint32_t remote_action_id;
+	/*
+	 * The action's device operand: one 64-bit word holding the value the
+	 * action writes, as the efadv setter and the WQE field take it; the
+	 * device truncates it to the action's mem_modify_size.
+	 */
+	uint64_t local_action_data;
+	uint64_t remote_action_data;
+};
+
+/*
+ * struct fi_efa_msg_rma is handed to fi_writemsg() as a struct
+ * fi_msg_rma pointer, so the core descriptor must sit at offset 0.
+ */
+static_assert(offsetof(struct fi_efa_msg_rma, msg) == 0,
+	      "fi_msg_rma must be the first member of fi_efa_msg_rma");
+
+/* Likewise struct fi_efa_op_rma, handed to fi_wr_prepare() as a fi_op_rma. */
+static_assert(offsetof(struct fi_efa_op_rma, op) == 0,
+	      "fi_op_rma must be the first member of fi_efa_op_rma");
+
+/*
+ * Every feature bit this provider understands. Kept out of the public header:
+ * an application has no use for the provider's own notion of "all of them",
+ * and one compiled against a newer header would read a stale value anyway.
+ */
+#define EFA_EXTENDED_MSG_SUPPORTED_FEATURE_BITS                                  \
+	(FI_EFA_LOCAL_ACTION_ID | FI_EFA_REMOTE_ACTION_ID |                    \
+	 FI_EFA_LOCAL_ACTION_VALUE | FI_EFA_REMOTE_ACTION_VALUE)
+
+/*
+ * The completion-action fields that struct fi_efa_msg_rma and struct
+ * fi_efa_op_rma both carry, in the same layout, right after their core
+ * descriptor. The provider reads either through this view. The asserts below
+ * keep the three in step: a field appended to one must be appended to all.
+ */
+struct efa_comp_action_fields {
+	uint64_t feature_bits;
+	uint32_t local_id;
+	uint32_t remote_id;
+	uint64_t local_value;
+	uint64_t remote_value;
+};
+
+#define EFA_COMP_ACTION_FIELDS_ASSERT(type, member)                            \
+	static_assert(offsetof(type, member) - offsetof(type, feature_bits) ==  \
+			      offsetof(struct efa_comp_action_fields, member), \
+		      #type "." #member " is out of step with "               \
+		      "struct efa_comp_action_fields")
+
+#define EFA_COMP_ACTION_FIELDS_ASSERT_ALL(type)                                \
+	EFA_COMP_ACTION_FIELDS_ASSERT(type, local_id);                         \
+	EFA_COMP_ACTION_FIELDS_ASSERT(type, remote_id);                        \
+	EFA_COMP_ACTION_FIELDS_ASSERT(type, local_value);                      \
+	EFA_COMP_ACTION_FIELDS_ASSERT(type, remote_value);                     \
+	static_assert(sizeof(type) - offsetof(type, feature_bits) ==           \
+			      sizeof(struct efa_comp_action_fields),           \
+		      #type " has fields struct efa_comp_action_fields lacks")
+
+EFA_COMP_ACTION_FIELDS_ASSERT_ALL(struct fi_efa_msg_rma);
+EFA_COMP_ACTION_FIELDS_ASSERT_ALL(struct fi_efa_op_rma);
+
+/* The completion-action fields of @desc, a struct fi_efa_msg_rma or fi_efa_op_rma. */
+#define efa_comp_action_fields(desc)                                           \
+	((const struct efa_comp_action_fields *) &(desc)->feature_bits)
+
+#if HAVE_EFADV_COMP_ACTION
+/**
+ * @brief Validate the completion-action fields of a WR and pack them for the
+ *        WQE builders
+ *
+ * Shared by fi_writemsg() (struct fi_efa_msg_rma) and fi_wr_prepare()
+ * (struct fi_efa_op_rma), which carry the same fields; each passes its own
+ * through efa_comp_action_fields(). Fills @sig with the action ids and their
+ * device operands. A member whose feature bit is unset is
+ * not read and its operand stays 0, which is what the device treats as "no
+ * data".
+ *
+ * @param base_ep  endpoint the WR is posted on
+ * @param fields   the caller's completion-action fields
+ * @param flags    the WR's operation flags
+ * @param sig[out] per-WR action descriptor handed to the WQE builders
+ * @return 0 on success, otherwise a negative libfabric error code.
+ */
+static inline int
+efa_comp_action_wr_init(struct efa_base_ep *base_ep,
+			const struct efa_comp_action_fields *fields,
+			uint64_t flags, struct efa_comp_action_wr *sig)
+{
+	uint64_t fb = fields->feature_bits;
+	uint64_t unknown =
+		fb & ~(uint64_t) EFA_EXTENDED_MSG_SUPPORTED_FEATURE_BITS;
+	uint32_t supp_ops =
+		base_ep->domain->device->efa_attr.comp_action_supp_ops;
+	uint32_t remote_op = (flags & FI_REMOTE_CQ_DATA) ?
+		EFADV_DEVICE_ATTR_COMP_ACTION_SUPPORTED_OP_REMOTE_RDMA_WRITE_IMM :
+		EFADV_DEVICE_ATTR_COMP_ACTION_SUPPORTED_OP_REMOTE_RDMA_WRITE;
+
+	/*
+	 * Checked before the endpoint state so a descriptor built against a
+	 * newer header is rejected on its own terms, not silently treated as if
+	 * the unknown fields were absent.
+	 */
+	if (unknown) {
+		EFA_WARN(FI_LOG_EP_DATA,
+			 "Unsupported feature_bits in the extended RMA "
+			 "descriptor: 0x%lx\n",
+			 (unsigned long) unknown);
+		return -FI_EOPNOTSUPP;
+	}
+
+	if (!base_ep->comp_action_enabled) {
+		EFA_WARN(FI_LOG_EP_DATA,
+			 "FI_EFA_EXTENDED_MSG used but action support is not "
+			 "enabled on the endpoint\n");
+		return -FI_EINVAL;
+	}
+
+	/* An action's value bit requires its ID bit. */
+	if (((fb & FI_EFA_LOCAL_ACTION_VALUE) &&
+	     !(fb & FI_EFA_LOCAL_ACTION_ID)) ||
+	    ((fb & FI_EFA_REMOTE_ACTION_VALUE) &&
+	     !(fb & FI_EFA_REMOTE_ACTION_ID))) {
+		EFA_WARN(FI_LOG_EP_DATA,
+			 "FI_EFA_*_ACTION_VALUE set without the corresponding "
+			 "FI_EFA_*_ACTION_ID\n");
+		return -FI_EINVAL;
+	}
+
+	/*
+	 * The local action fires on the write's completion at the initiator,
+	 * the remote one on its completion at the target.
+	 */
+	if (((fb & FI_EFA_LOCAL_ACTION_ID) &&
+	     !(supp_ops & EFADV_DEVICE_ATTR_COMP_ACTION_SUPPORTED_OP_RDMA_WRITE)) ||
+	    ((fb & FI_EFA_REMOTE_ACTION_ID) && !(supp_ops & remote_op))) {
+		EFA_WARN(FI_LOG_EP_DATA,
+			 "The device cannot trigger the requested completion "
+			 "action on this RDMA write (supported ops 0x%x)\n",
+			 supp_ops);
+		return -FI_EOPNOTSUPP;
+	}
+
+	sig->feature_bits = fb;
+
+	if (fb & FI_EFA_LOCAL_ACTION_ID) {
+		sig->local_action_id = fields->local_id;
+		sig->local_action_data =
+			(fb & FI_EFA_LOCAL_ACTION_VALUE) ? fields->local_value : 0;
+	}
+
+	if (fb & FI_EFA_REMOTE_ACTION_ID) {
+		sig->remote_action_id = fields->remote_id;
+		sig->remote_action_data =
+			(fb & FI_EFA_REMOTE_ACTION_VALUE) ? fields->remote_value :
+							     0;
+	}
+
+	return 0;
+}
+#endif /* HAVE_EFADV_COMP_ACTION */
 
 #define EFA_SETUP_IOV(iov, buf, len)           \
 	do {                                   \
@@ -152,6 +323,147 @@ static_assert(sizeof(struct efa_context) <= sizeof(struct fi_context2),
         msg.data = (uint32_t) _data;                        \
     } while (0)
 
+
+/**
+ * @brief Decide whether a transfer uses the inline data path
+ *
+ * Shared by the send path (efa_post_send), the RMA write path
+ * (efa_rma_post_write), and the work request prepare path (efa_wr_prepare). A
+ * transfer uses inline when it fits the QP's inline size for the operation and
+ * references no HMEM buffer. When it cannot go inline and FI_INJECT was
+ * requested, the request cannot be honored: an oversized request is a size
+ * error (-FI_EMSGSIZE) and an HMEM buffer is unsupported (-FI_EOPNOTSUPP); the
+ * specific reason is logged.
+ *
+ * @param desc		array of memory descriptors (may be NULL)
+ * @param iov_count	number of iov/desc entries
+ * @param len		total transfer length (prefix already removed)
+ * @param inline_size	the QP's inline limit for the operation (max_inline_send
+ *			for a send, max_inline_write for an RDMA write)
+ * @param flags		operation flags (checked for FI_INJECT)
+ * @return 1 to use the inline path, 0 to use the SGL path, or a negative
+ *	   libfabric error code when FI_INJECT cannot be honored
+ */
+static inline int efa_msg_use_inline(void **desc, size_t iov_count,
+				     size_t len, size_t inline_size,
+				     uint64_t flags)
+{
+	bool len_fits_inline = len <= inline_size;
+	bool is_hmem = false;
+	size_t i;
+
+	if (desc) {
+		for (i = 0; i < iov_count; i++) {
+			if (efa_mr_is_hmem(desc[i])) {
+				is_hmem = true;
+				break;
+			}
+		}
+	}
+
+	if (len_fits_inline && !is_hmem)
+		return 1;
+
+	if (flags & FI_INJECT) {
+		if (!len_fits_inline) {
+			EFA_WARN(FI_LOG_EP_DATA,
+				 "FI_INJECT is requested but message size of "
+				 "%zu exceeds inline size of %zu.\n", len,
+				 inline_size);
+			return -FI_EMSGSIZE;
+		}
+		EFA_WARN(FI_LOG_EP_DATA,
+			 "FI_INJECT is not supported for FI_HMEM memory.\n");
+		return -FI_EOPNOTSUPP;
+	}
+
+	return 0;
+}
+
+/**
+ * @brief Populate an inline data list from an iov for a transfer
+ *
+ * Shared by the send path (efa_post_send), the RMA write path
+ * (efa_rma_post_write), and the work request prepare path (efa_wr_prepare). For
+ * a DGRAM (UD) endpoint the message prefix is stripped from the first entry,
+ * since the whole prefix must sit on the first sgl. RMA never runs on a UD
+ * endpoint, so the prefix adjustment is a no-op there.
+ *
+ * @param base_ep		endpoint the transfer is issued on
+ * @param msg_iov		local data buffers
+ * @param iov_count		number of iov entries to convert
+ * @param inline_data_list[out]	array of at least iov_count entries to fill
+ */
+static inline void efa_msg_setup_inline_data_list(struct efa_base_ep *base_ep,
+						  const struct iovec *msg_iov,
+						  size_t iov_count,
+						  struct ibv_data_buf *inline_data_list)
+{
+	bool is_ud = base_ep->qp->ibv_qp->qp_type == IBV_QPT_UD;
+	size_t i;
+
+	for (i = 0; i < iov_count; i++) {
+		inline_data_list[i].addr = msg_iov[i].iov_base;
+		inline_data_list[i].length = msg_iov[i].iov_len;
+
+		/* Whole prefix must be on the first sgl for dgram */
+		if (!i && is_ud) {
+			inline_data_list[i].addr =
+				(char *) inline_data_list[i].addr +
+				base_ep->info->ep_attr->msg_prefix_size;
+			inline_data_list[i].length -=
+				base_ep->info->ep_attr->msg_prefix_size;
+		}
+	}
+}
+
+/**
+ * @brief Populate a scatter-gather list from an iov for a transfer
+ *
+ * Shared by the send path (efa_post_send), the RMA read/write paths, and the
+ * work request prepare path (efa_wr_prepare). Requires a valid memory
+ * descriptor per iov (efa-direct mandates FI_MR_LOCAL). For a DGRAM (UD)
+ * endpoint the message prefix is stripped from the first entry; RMA never runs
+ * on a UD endpoint, so the prefix adjustment is a no-op there.
+ *
+ * @param base_ep		endpoint the transfer is issued on
+ * @param msg_iov		local data buffers
+ * @param desc			array of memory descriptors
+ * @param iov_count		number of iov entries to convert
+ * @param sg_list[out]		array of at least iov_count entries to fill
+ * @return 0 on success, -FI_EINVAL if any descriptor is missing
+ */
+static inline int efa_msg_setup_sge_list(struct efa_base_ep *base_ep,
+					 const struct iovec *msg_iov,
+					 void **desc, size_t iov_count,
+					 struct ibv_sge *sg_list)
+{
+	bool is_ud = base_ep->qp->ibv_qp->qp_type == IBV_QPT_UD;
+	size_t i;
+
+	for (i = 0; i < iov_count; i++) {
+		if (OFI_UNLIKELY(!desc || !desc[i])) {
+			EFA_WARN(FI_LOG_EP_CTRL,
+				 "EFA direct requires FI_MR_LOCAL but "
+				 "application does not provide a valid desc\n");
+			return -FI_EINVAL;
+		}
+		sg_list[i].lkey = ((struct efa_mr *) desc[i])->lkey;
+		sg_list[i].addr = (uintptr_t) msg_iov[i].iov_base;
+		sg_list[i].length = msg_iov[i].iov_len;
+
+		/* Whole prefix must be on the first sgl for dgram */
+		if (!i && is_ud) {
+			sg_list[i].addr +=
+				base_ep->info->ep_attr->msg_prefix_size;
+			sg_list[i].length -=
+				base_ep->info->ep_attr->msg_prefix_size;
+		}
+	}
+
+	return 0;
+}
+
 /**
  * Prepare and return a pointer to an EFA context structure.
  *
@@ -173,6 +485,8 @@ static inline struct efa_context *efa_fill_context(const void *context,
 	struct efa_context *efa_context = (struct efa_context *) context;
 	efa_context->completion_flags = completion_flags;
 	efa_context->addr = addr;
+	/* The completion path reads these after the device returns the CQE */
+	EFA_TSAN_RELEASE(efa_context);
 
 	return efa_context;
 }

@@ -19,7 +19,12 @@ enum {
 	FI_XPU_WORK_ITEM,
 	FI_XPU_SUBGROUP,
 	FI_XPU_WORK_GROUP,
-	FI_XPU_DEVICE,
+};
+
+enum {
+	FI_XPU_SHARE_SAFE,
+	FI_XPU_SHARE_GROUP,
+	FI_XPU_SHARE_SINGLE,
 };
 
 /*
@@ -33,6 +38,8 @@ enum {
 #define FI_XPU_IMPORT_IOMEMORY	(1ULL << 0)
 /* import: resulting pointer must be accessible from XPU kernels */
 #define FI_XPU_IMPORT_DEVICEMAP	(1ULL << 1)
+/* import: host address is interpreted as a DMA-BUF fd */
+#define FI_XPU_IMPORT_DMABUF	(1ULL << 2)
 
 /*
  * XPU Memory Operations
@@ -43,8 +50,9 @@ struct fi_xpu_ops {
 			 uint64_t alignment, uint64_t flags,
 			 void **addr, int *fd, uint64_t *offset);
 	int	(*import)(uint64_t device, void *host_addr,
-			  uint64_t size, uint64_t flags,
+			  uint64_t size, int fd, uint64_t flags,
 			  void **dev_addr);
+	int	(*unimport)(uint64_t device, void *host_addr);
 	void	(*free)(uint64_t device, void *addr);
 };
 
@@ -64,6 +72,7 @@ struct fi_xpu_attr {
 #define FI_XPU_CAP_EP		(1ULL << 0)
 #define FI_XPU_CAP_CQ		(1ULL << 1)
 #define FI_XPU_CAP_CNTR		(1ULL << 2)
+#define FI_XPU_CAP_WR		(1ULL << 3)
 
 /*
  * XPU Context Attribute — output from fi_xpu_ctx_query()
@@ -72,6 +81,9 @@ struct fi_xpu_ctx_attr {
 	uint64_t		caps;
 	size_t			av_addr_size;
 	size_t			mr_desc_size;
+	/* Added in 2.8 */
+	size_t			max_tx_wr_desc_size;
+	size_t			max_rx_wr_desc_size;
 };
 
 /*

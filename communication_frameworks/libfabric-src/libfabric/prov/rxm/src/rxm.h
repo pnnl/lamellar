@@ -211,6 +211,8 @@ enum {
 extern size_t rxm_msg_tx_size;
 extern size_t rxm_msg_rx_size;
 extern size_t rxm_cm_progress_interval;
+extern size_t rxm_rma_read_bounce_size;
+extern size_t rxm_rma_write_bounce_size;
 extern size_t rxm_cq_eq_fairness;
 extern int rxm_passthru;
 extern int force_auto_progress;
@@ -531,6 +533,7 @@ struct rxm_rx_buf {
 	struct rxm_rndv_hdr *remote_rndv_hdr;
 	size_t rndv_rma_index;
 	struct fid_mr *mr[RXM_IOV_LIMIT];
+	struct fid_mr *owned_mr[RXM_IOV_LIMIT];
 
 	/* Only differs from pkt.data for unexpected messages */
 	void *data;
@@ -557,6 +560,10 @@ struct rxm_tx_buf {
 		struct {
 			struct fid_mr *mr[RXM_IOV_LIMIT];
 			uint8_t count;
+			/* bounced read only: user iov to copy pkt.data into;
+			 * iov_count != 0 means the read was bounced */
+			struct iovec iov[RXM_IOV_LIMIT];
+			uint8_t iov_count;
 		} rma;
 		struct rxm_iov atomic_result;
 	};
@@ -910,7 +917,8 @@ int rxm_conn_process_eq_events(struct rxm_ep *rxm_ep);
 
 void rxm_msg_mr_closev(struct fid_mr **mr, size_t count);
 int rxm_msg_mr_regv(struct rxm_ep *rxm_ep, const struct iovec *iov,
-		    size_t count, size_t reg_limit, uint64_t access,
+		    void **desc, size_t count, size_t reg_limit,
+		    uint64_t access, struct fid_mr **owned_mr,
 		    struct fid_mr **mr);
 int rxm_msg_mr_reg_internal(struct rxm_domain *rxm_domain, const void *buf,
 			    size_t len, uint64_t acs, uint64_t flags,

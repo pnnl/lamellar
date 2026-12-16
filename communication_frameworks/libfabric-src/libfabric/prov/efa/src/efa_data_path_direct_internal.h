@@ -38,6 +38,19 @@
 /* Compiler optimization hints for performance-critical functions */
 #define EFA_ALWAYS_INLINE __attribute__((always_inline)) static inline
 
+/*
+ * The address of a CQ entry, and whether the device has written it on this
+ * pass of the ring. Macros rather than functions so that a caller marked
+ * EFA_TSAN_IGNORE_RACY_READS can use them: GCC refuses to inline an
+ * instrumented always-inline function into an uninstrumented one.
+ */
+#define EFA_DEVICE_CQ_GET_CQE(cqd, entry)                                      \
+	((struct efa_io_cdesc_common *) ((cqd)->buffer +                       \
+					 (entry) * (cqd)->entry_size))
+
+#define EFA_CQE_IS_PENDING(cqe_common, phase)                                  \
+	(EFA_GET(&(cqe_common)->flags, EFA_IO_CDESC_COMMON_PHASE) == (phase))
+
 /**
  * @brief Ring the receive queue doorbell to notify hardware of new entries
  *
@@ -55,6 +68,35 @@ efa_data_path_direct_rq_ring_doorbell(struct efa_data_path_direct_rq *rq,
 {
 	udma_to_device_barrier(); /* Ensure all writes are visible to device */
 	mmio_write32(rq->wq.db, pc);
+}
+
+/**
+ * @brief Claim the next receive descriptor slot in the RQ ring
+ *
+ * Returns a pointer to the rx descriptor at the current producer counter
+ * position and advances the producer counter, bumping the phase bit when
+ * the counter wraps around the ring. The returned descriptor is owned by
+ * the caller to populate before the doorbell is rung.
+ *
+ * @param rq Pointer to the direct receive queue structure
+ * @return Pointer to the next rx descriptor slot in the ring
+ */
+EFA_ALWAYS_INLINE struct efa_io_rx_desc *
+efa_rq_claim_next_desc(struct efa_data_path_direct_rq *rq)
+{
+	struct efa_data_path_direct_wq *wq = &rq->wq;
+	uint32_t rq_desc_offset;
+	struct efa_io_rx_desc *rx_buf;
+
+	rq_desc_offset = (wq->pc & wq->desc_mask) * sizeof(*rx_buf);
+	rx_buf = (struct efa_io_rx_desc *)(rq->buf + rq_desc_offset);
+
+	/* Advance producer counter, wrapping the phase on ring wrap */
+	wq->pc++;
+	if (!(wq->pc & wq->desc_mask))
+		wq->phase++;
+
+	return rx_buf;
 }
 
 /**
@@ -92,9 +134,19 @@ efa_wq_get_next_wrid_idx(struct efa_data_path_direct_wq *wq, uint64_t wr_id)
 {
 	uint32_t wrid_idx;
 
+	/*
+	 * The wrid translation table (wrid[]/wrid_idx_pool/wrid_idx_pool_next)
+	 * is shared with the completion path (efa_wq_cqe_finalize). The caller
+	 * must hold wq->wqlock so post and completion serialize on one lock;
+	 * otherwise a wrid_idx can resolve to the wrong wr_id/pkt_entry.
+	 */
+	assert(ofi_genlock_held(wq->wqlock));
+
 	/* Get the next wrid index to be used from the free index pool */
 	wrid_idx = wq->wrid_idx_pool[wq->wrid_idx_pool_next];
 	wq->wrid[wrid_idx] = wr_id;
+	/* Read by the completion path once the device returns the CQE */
+	EFA_TSAN_RELEASE(&wq->wrid[wrid_idx]);
 
 	/* Advance to next pool entry - will never overflow as validate
 	 * succeeded */
@@ -201,6 +253,7 @@ efa_get_sq_comp_wrid(struct efa_data_path_direct_wq *wq,
 		return efa_get_req_id_64(tcqe);
 	}
 
+	EFA_TSAN_ACQUIRE(&wq->wrid[cqe->req_id & ~wq->gen_mask]);
 	return wq->wrid[cqe->req_id & ~wq->gen_mask];
 }
 
@@ -228,6 +281,7 @@ EFA_ALWAYS_INLINE enum ibv_wc_status to_ibv_status(enum efa_errno status)
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_QP_INTERNAL_ERROR:
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_UNSUPPORTED_OP:
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_INVALID_AH:
+	case EFA_IO_COMP_STATUS_LOCAL_ERROR_INVALID_ACTION:
 		return IBV_WC_LOC_QP_OP_ERR;
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_INVALID_LKEY:
 		return IBV_WC_LOC_PROT_ERR;
@@ -243,6 +297,7 @@ EFA_ALWAYS_INLINE enum ibv_wc_status to_ibv_status(enum efa_errno status)
 		return IBV_WC_BAD_RESP_ERR;
 	case EFA_IO_COMP_STATUS_REMOTE_ERROR_FEATURE_MISMATCH:
 	case EFA_IO_COMP_STATUS_REMOTE_ERROR_BAD_LENGTH:
+	case EFA_IO_COMP_STATUS_REMOTE_ERROR_INVALID_ACTION:
 		return IBV_WC_REM_INV_REQ_ERR;
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_UNRESP_REMOTE:
 	case EFA_IO_COMP_STATUS_LOCAL_ERROR_UNREACH_REMOTE:
@@ -270,7 +325,7 @@ EFA_ALWAYS_INLINE enum ibv_wc_status to_ibv_status(enum efa_errno status)
 EFA_ALWAYS_INLINE int efa_cqe_is_pending(struct efa_io_cdesc_common *cqe_common,
 				     int phase)
 {
-	return EFA_GET(&cqe_common->flags, EFA_IO_CDESC_COMMON_PHASE) == phase;
+	return EFA_CQE_IS_PENDING(cqe_common, phase);
 }
 
 /**
@@ -286,8 +341,7 @@ EFA_ALWAYS_INLINE int efa_cqe_is_pending(struct efa_io_cdesc_common *cqe_common,
 EFA_ALWAYS_INLINE struct efa_io_cdesc_common *
 efa_device_cq_get_cqe(struct efa_data_path_direct_cq *cqd, int entry)
 {
-	return (struct efa_io_cdesc_common *)(cqd->buffer +
-					      (entry * cqd->entry_size));
+	return EFA_DEVICE_CQ_GET_CQE(cqd, entry);
 }
 
 /**
@@ -381,6 +435,7 @@ efa_data_path_direct_process_ex_cqe(struct efa_ibv_cq *ibv_cq,
 			ibv_cq->data_path_direct.cur_wq =
 				&qp->data_path_direct_qp.rq.wq;
 			wrid_idx = cqe->req_id & ~ibv_cq->data_path_direct.cur_wq->gen_mask;
+			EFA_TSAN_ACQUIRE(&ibv_cq->data_path_direct.cur_wq->wrid[wrid_idx]);
 			ibvcqx->wr_id = ibv_cq->data_path_direct.cur_wq->wrid[wrid_idx];
 		}
 		ibvcqx->status = to_ibv_status(cqe->status);
@@ -409,10 +464,33 @@ EFA_ALWAYS_INLINE void efa_wq_put_wrid_idx(struct efa_data_path_direct_wq *wq,
 }
 
 /**
- * @brief Finalize a CQE by updating completion counter and returning pool index
+ * @brief Finalize a CQE without taking the work queue lock
  *
  * Always increments wqe_completed. Only returns the pool index when
  * not in 64-bit request ID mode.
+ *
+ * The caller must hold wq->wqlock, same contract as efa_wq_get_next_wrid_idx().
+ * This variant exists because for an RDM endpoint wq->wqlock aliases
+ * efa_proto_ep->srx_lock (see efa_base_ep_create_qp), and efa_proto_ep_close holds
+ * srx_lock across the whole close-path CQ drain, so the completion path cannot
+ * take it again.
+ *
+ * @param wq Pointer to the work queue structure
+ * @param cqe Pointer to the completion queue entry
+ */
+EFA_ALWAYS_INLINE void efa_wq_cqe_finalize_unsafe(struct efa_data_path_direct_wq *wq,
+						   struct efa_io_cdesc_common *cqe)
+{
+	assert(ofi_genlock_held(wq->wqlock));
+	wq->wqe_completed++;
+	if (!wq->req_id_64_bit)
+		efa_wq_put_wrid_idx(wq, cqe->req_id & ~wq->gen_mask);
+}
+
+/**
+ * @brief Finalize a CQE by updating completion counter and returning pool index
+ *
+ * Takes wq->wqlock around efa_wq_cqe_finalize_unsafe().
  *
  * @param wq Pointer to the work queue structure
  * @param cqe Pointer to the completion queue entry
@@ -421,9 +499,7 @@ EFA_ALWAYS_INLINE void efa_wq_cqe_finalize(struct efa_data_path_direct_wq *wq,
 					    struct efa_io_cdesc_common *cqe)
 {
 	ofi_genlock_lock(wq->wqlock);
-	wq->wqe_completed++;
-	if (!wq->req_id_64_bit)
-		efa_wq_put_wrid_idx(wq, cqe->req_id & ~wq->gen_mask);
+	efa_wq_cqe_finalize_unsafe(wq, cqe);
 	ofi_genlock_unlock(wq->wqlock);
 }
 
@@ -541,6 +617,44 @@ EFA_ALWAYS_INLINE void efa_set_tx_buf(struct efa_io_tx_buf_desc *tx_buf,
 }
 
 /**
+ * @brief Set a hardware receive buffer descriptor
+ *
+ * Initializes a hardware receive buffer descriptor with the provided
+ * address, memory key, and length, and sets the position flags in the
+ * packed lkey_ctrl word. Splits the 64-bit address into separate high and
+ * low 32-bit fields as required by the hardware. The req_id is left
+ * untouched because it belongs to the queue slot rather than the SGE and
+ * is patched in by the caller at post time.
+ *
+ * A work request with several SGEs takes one descriptor per SGE. As in
+ * rdma-core's efa_post_recv(), only the first carries FIRST and the req_id,
+ * and only the last carries LAST.
+ *
+ * @param rx_buf Pointer to the receive buffer descriptor
+ * @param addr 64-bit buffer address
+ * @param lkey Local memory key for the buffer
+ * @param length Length of the buffer in bytes
+ * @param is_first True if this is the first descriptor of the work request
+ * @param is_last True if this is the last descriptor of the work request
+ */
+EFA_ALWAYS_INLINE void efa_set_rx_buf(struct efa_io_rx_desc *rx_buf,
+				      uint64_t addr, uint32_t lkey,
+				      uint32_t length, bool is_first,
+				      bool is_last)
+{
+	uint32_t lkey_ctrl = 0;
+
+	EFA_SET(&lkey_ctrl, EFA_IO_RX_DESC_FIRST, is_first);
+	EFA_SET(&lkey_ctrl, EFA_IO_RX_DESC_LAST, is_last);
+	EFA_SET(&lkey_ctrl, EFA_IO_RX_DESC_LKEY, lkey);
+	rx_buf->lkey_ctrl = lkey_ctrl;
+
+	rx_buf->length = MIN(length, UINT16_MAX);
+	rx_buf->buf_addr_lo = addr & 0xffffffff;
+	rx_buf->buf_addr_hi = addr >> 32;
+}
+
+/**
  * @brief Internal utility: Set SGE list and update metadata length
  * @param tx_bufs Array of hardware transmit buffer descriptors to populate
  * @param meta_desc Pointer to WQE metadata descriptor
@@ -620,6 +734,28 @@ EFA_ALWAYS_INLINE int efa_post_recv_validate(struct efa_qp *qp,
 }
 
 /**
+ * @brief Set the static (position-independent) transmit control flags
+ *
+ * Sets every common control flag except the PHASE bit: metadata descriptor,
+ * operation type, first, last, and completion request. The PHASE bit depends
+ * on the send queue ring position and is set separately, so this helper can be
+ * used to format a work request ahead of time (e.g. fi_wr_prepare) without
+ * touching send queue state.
+ *
+ * @param desc Pointer to the transmit metadata descriptor
+ * @param op_type Type of send operation (SEND, RDMA_READ, RDMA_WRITE, etc.)
+ */
+EFA_ALWAYS_INLINE void efa_set_common_ctrl_flags_no_phase(struct efa_io_tx_meta_desc *desc,
+						       enum efa_io_send_op_type op_type)
+{
+	EFA_SET(&desc->ctrl1, EFA_IO_TX_META_DESC_META_DESC, 1);
+	EFA_SET(&desc->ctrl1, EFA_IO_TX_META_DESC_OP_TYPE, op_type);
+	EFA_SET(&desc->ctrl2, EFA_IO_TX_META_DESC_FIRST, 1);
+	EFA_SET(&desc->ctrl2, EFA_IO_TX_META_DESC_LAST, 1);
+	EFA_SET(&desc->ctrl2, EFA_IO_TX_META_DESC_COMP_REQ, 1);
+}
+
+/**
  * @brief Set common control flags for transmit work queue entries
  *
  * Initializes the standard control flags that are common to all transmit
@@ -633,12 +769,8 @@ EFA_ALWAYS_INLINE void efa_set_common_ctrl_flags(struct efa_io_tx_meta_desc *des
 					      struct efa_data_path_direct_sq *sq,
 					      enum efa_io_send_op_type op_type)
 {
-	EFA_SET(&desc->ctrl1, EFA_IO_TX_META_DESC_META_DESC, 1);
-	EFA_SET(&desc->ctrl1, EFA_IO_TX_META_DESC_OP_TYPE, op_type);
+	efa_set_common_ctrl_flags_no_phase(desc, op_type);
 	EFA_SET(&desc->ctrl2, EFA_IO_TX_META_DESC_PHASE, sq->wq.phase);
-	EFA_SET(&desc->ctrl2, EFA_IO_TX_META_DESC_FIRST, 1);
-	EFA_SET(&desc->ctrl2, EFA_IO_TX_META_DESC_LAST, 1);
-	EFA_SET(&desc->ctrl2, EFA_IO_TX_META_DESC_COMP_REQ, 1);
 }
 
 /**
@@ -671,6 +803,40 @@ EFA_ALWAYS_INLINE void efa_send_wr_set_imm_data(struct efa_io_tx_meta_desc *meta
 EFA_ALWAYS_INLINE void efa_send_wr_set_processing_hint_high_pps(struct efa_io_tx_meta_desc *meta_desc)
 {
 	EFA_SET(&meta_desc->ctrl3, EFA_IO_TX_META_DESC_PROCESSING_HINTS, EFA_IO_PROCESSING_HINT_BURST_PPS_SENSITIVE);
+}
+
+/*
+ * Attach the local and/or remote completion actions described by @sig to a wide
+ * Tx WQE, writing the action block at the offset the device reported for this
+ * SQ and setting the corresponding req bits in the meta descriptor ctrl2.
+ * Mirrors rdma-core's efa_send_wr_set_comp_action_common().
+ *
+ * The action data operands are already packed by the caller; an operand whose
+ * feature bit is unset is 0, matching rdma-core's no-data setters.
+ */
+EFA_ALWAYS_INLINE void
+efa_data_path_direct_set_comp_actions(struct efa_io_tx_wqe_128 *wqe,
+				      const struct efa_data_path_direct_sq *sq,
+				      const struct efa_comp_action_wr *sig)
+{
+	struct efa_io_action_block *block;
+
+	assert(sig->feature_bits);
+	assert(sq->action_block_offset);
+	block = (struct efa_io_action_block *)
+			((uint8_t *) wqe + sq->action_block_offset);
+
+	if (sig->feature_bits & FI_EFA_LOCAL_ACTION_ID) {
+		block->local_action_handle = sig->local_action_id;
+		block->local_action_data = sig->local_action_data;
+		EFA_SET(&wqe->meta.ctrl2, EFA_IO_TX_META_DESC_LOCAL_ACTION_REQ, 1);
+	}
+
+	if (sig->feature_bits & FI_EFA_REMOTE_ACTION_ID) {
+		block->remote_action_handle = sig->remote_action_id;
+		block->remote_action_data = sig->remote_action_data;
+		EFA_SET(&wqe->meta.ctrl2, EFA_IO_TX_META_DESC_REMOTE_ACTION_REQ, 1);
+	}
 }
 
 
@@ -715,7 +881,34 @@ efa_data_path_direct_send_wr_ring_db(struct efa_data_path_direct_sq *sq)
 {
 	mmio_flush_writes();
 	efa_sq_ring_doorbell(sq, sq->wq.pc);
+	sq->num_uncommitted_wqes = sq->num_wqe_pending;
 	sq->num_wqe_pending = 0;
+}
+
+/*
+ * 1. There must be a barrier before a doorbell ring to ensure that all WQE writes
+ * are ordered before the doorbell write, so that the IPP engine reads the correct data.
+ * 
+ * 2. In a string of batched work queue entries, there must be a barrier between the
+ *  doorbell write and the write of the N+1th entry  after that doorbell, so that 
+ * the device starts clearing the buffers before writes for new entries start arriving.
+ */
+EFA_ALWAYS_INLINE void efa_data_path_direct_tx_prepare_sq_for_new_wqe(struct efa_data_path_direct_sq *sq)
+{
+	if (sq->num_wqe_pending == sq->wq.max_batch)
+		efa_data_path_direct_send_wr_ring_db(sq);
+
+	if (sq->num_uncommitted_wqes == sq->wq.max_batch) {
+		mmio_flush_writes();
+		sq->num_uncommitted_wqes = sq->num_wqe_pending;
+	}
+}
+
+EFA_ALWAYS_INLINE void efa_data_path_direct_tx_wqe_posted(struct efa_data_path_direct_sq *sq)
+{
+	efa_sq_advance_post_idx(sq);
+	sq->num_wqe_pending++;
+	sq->num_uncommitted_wqes++;
 }
 
 /**
@@ -756,6 +949,31 @@ EFA_ALWAYS_INLINE void efa_data_path_direct_set_inline_data(struct efa_io_tx_wqe
 
 	EFA_SET(&wqe->meta.ctrl1, EFA_IO_TX_META_DESC_INLINE_MSG, 1);
 	wqe->meta.length = total_length;
+}
+
+/**
+ * @brief Internal utility: Copy an RDMA write's payload into the WQE
+ *
+ * An inline RDMA payload lives in the rdma_req inline area rather than the top
+ * level inline data used by sends, and its length is carried in the remote
+ * memory descriptor as well as in the metadata, so this does not go through
+ * efa_data_path_direct_set_inline_data. The device takes a single local buffer
+ * for RDMA, so there is nothing to concatenate.
+ *
+ * @param wqe Pointer to work queue entry
+ * @param buf Payload to copy, unused when @p len is 0
+ * @param len Payload length in bytes
+ */
+EFA_ALWAYS_INLINE void efa_data_path_direct_set_rdma_inline_data(struct efa_io_tx_wqe_128 *wqe,
+                                                                 const void *buf,
+                                                                 size_t len)
+{
+	struct efa_io_rdma_req_128 *rdma_req = &wqe->data.rdma_req;
+
+	memcpy(rdma_req->inline_data, buf, len);
+	rdma_req->remote_mem.length = len;
+	EFA_SET(&wqe->meta.ctrl1, EFA_IO_TX_META_DESC_INLINE_MSG, 1);
+	wqe->meta.length = len;
 }
 
 #endif /* HAVE_EFA_DATA_PATH_DIRECT */

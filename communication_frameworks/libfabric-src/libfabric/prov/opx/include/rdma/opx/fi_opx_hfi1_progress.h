@@ -62,6 +62,9 @@
 #include "fi_opx_reliability.h"
 #include "rdma/opx/fi_opx_flight_recorder.h"
 #include "rdma/opx/opx_tracer.h"
+#ifdef OPX_TELEMETRY_ORACLE
+#include "rdma/opx/opx_telemetry_oracle.h"
+#endif
 
 #define FI_OPX_HFI1_HDRQ_ENTRY_SIZE_DWS	    (fi_opx_global.rcvhdrq_entry_dws)
 #define FI_OPX_HFI1_HDRQ_ENTRY_SIZE_DWS_MIN (0x20ul)
@@ -76,6 +79,10 @@
 
 #ifndef FI_OPX_HFI1_HDRQ_UPDATE_MASK
 #define FI_OPX_HFI1_HDRQ_UPDATE_MASK FI_OPX_HFI1_HDRQ_UPDATE_MASK_32
+#endif
+
+#ifndef OPX_FORWARD_STALL_MAX_RETRIES
+#define OPX_FORWARD_STALL_MAX_RETRIES (1024)
 #endif
 
 OPX_COMPILE_TIME_ASSERT((FI_OPX_HFI1_HDRQ_UPDATE_MASK == FI_OPX_HFI1_HDRQ_UPDATE_MASK_32) ||
@@ -126,6 +133,10 @@ static void fi_opx_hfi1_handle_ud_ping(struct fi_opx_ep *opx_ep, const union opx
 	 * Coalesce a ping op if we find it, otherwise allocate a ping op and add it as a new item to the hash of
 	 * pending ops
 	 */
+	if (opx_ep_flow_control_active(opx_ep)) {
+		(void) opx_flow_control_piggyback_read(OPX_FLOW_CONTROL_CARRIER_RELIABILITY_PING, opx_ep, hdr);
+	}
+
 	if (ping_op) {
 		ping_op->psn_count_coalesce = MAX(ping_op->psn_count_coalesce, psn_count);
 	} else {
@@ -159,6 +170,9 @@ void fi_opx_hfi1_handle_ud_ack(struct fi_opx_ep *opx_ep, const union opx_hfi1_pa
 	const uint64_t					psn_start = hdr->service.psn_start;
 
 	fi_opx_hfi1_rx_reliability_ack(&opx_ep->ep_fid, opx_ep->reli_service, &key, psn_count, psn_start);
+	if (opx_ep_flow_control_active(opx_ep)) {
+		(void) opx_flow_control_piggyback_read(OPX_FLOW_CONTROL_CARRIER_RELIABILITY_ACK, opx_ep, hdr);
+	}
 }
 
 __OPX_FORCE_INLINE__
@@ -194,6 +208,15 @@ unsigned fi_opx_hfi1_handle_ud_packet(struct fi_opx_ep *opx_ep, uint64_t *p_rhf_
 			break;
 		case FI_OPX_HFI_UD_OPCODE_RELIABILITY_NOOP:
 			break;
+		case FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_REQUEST:
+		case FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_FEEDBACK: {
+			const bool	request_direction    = ud_opcode == FI_OPX_HFI_UD_OPCODE_FLOW_CONTROL_REQUEST;
+			const opx_lid_t control_primary_slid = primary_slid != 0u ? primary_slid : slid;
+
+			(void) opx_flow_control_wire_receive(opx_ep, request_direction, hdr, slid, dlid,
+							     control_primary_slid);
+			break;
+		}
 #ifdef OPX_DAOS
 		case FI_OPX_HFI_UD_OPCODE_RELIABILITY_RESYNCH:
 			fi_opx_hfi1_rx_reliability_resynch(&opx_ep->ep_fid, opx_ep->reliability->state.service,
@@ -274,6 +297,9 @@ unsigned fi_opx_hfi1_handle_reliability(struct fi_opx_ep *opx_ep, uint64_t *p_rh
 									    pkt_tx_index, psn, &flow, primary_slid, dlid);
 
 	if (OFI_LIKELY(rc == OPX_RELIABILITY_SUCCESS)) {
+		if (opx_ep_flow_control_active(opx_ep) && opx_flow_control_rx_packet_governed(opcode, hdr)) {
+			opx_flow_control_rx_first_accept(opx_ep, flow, (uint32_t) (psn & MAX_PSN));
+		}
 		return -1;
 	}
 
@@ -542,6 +568,35 @@ void opx_write_rhf_to_subctxt(struct opx_subcontext_ureg *sub_ureg, uint64_t *rh
 }
 
 __OPX_FORCE_INLINE__
+void opx_forward_drop_and_advance(struct fi_opx_ep *opx_ep, uint64_t *p_rhf_seq, uint64_t *p_hdrq_head,
+				  uint32_t *p_last_egrbfr_index, const uint64_t hw_hdrq_offset,
+				  const uint64_t hw_rhf_seq, const uint64_t rhf_rcvd, uint64_t *stall_count,
+				  uint8_t subctxt, const enum opx_hfi1_type hfi1_type)
+{
+	*stall_count = 0;
+	opx_ep->rx->shd_ctx.hwcontext_ctrl->forward_drop_count[subctxt]++;
+
+	FI_DBG_TRACE(fi_opx_global.prov, FI_LOG_EP_DATA,
+		     "Dropped a packet forwarding into shared-context subctxt %u after %u full-queue retries "
+		     "(forward_drop_count[%u]=%lu).\n",
+		     subctxt, OPX_FORWARD_STALL_MAX_RETRIES, subctxt,
+		     opx_ep->rx->shd_ctx.hwcontext_ctrl->forward_drop_count[subctxt]);
+
+	if (OPX_RHF_IS_USE_EGR_BUF(rhf_rcvd, hfi1_type)) {
+		const uint32_t egrbfr_index = OPX_RHF_EGR_INDEX(rhf_rcvd, hfi1_type);
+		if (OFI_UNLIKELY(*p_last_egrbfr_index != egrbfr_index)) {
+			OPX_HFI1_BAR_UREG_STORE(opx_ep->domain, opx_ep->rx->egrq.head_register,
+						(const uint64_t) *p_last_egrbfr_index);
+			*p_last_egrbfr_index = egrbfr_index;
+		}
+	}
+
+	*p_rhf_seq   = OPX_RHF_SEQ_INCREMENT(hw_rhf_seq, hfi1_type);
+	*p_hdrq_head = hw_hdrq_offset + FI_OPX_HFI1_HDRQ_ENTRY_SIZE_DWS;
+	fi_opx_hfi1_update_hdrq_head_register(opx_ep, hw_hdrq_offset, opx_ep->rx->hdrq.head_register);
+}
+
+__OPX_FORCE_INLINE__
 int opx_forward_shared_context(struct fi_opx_ep *opx_ep, uint64_t *p_rhf_seq, uint64_t *p_hdrq_head,
 			       uint32_t *p_last_egrbfr_index, const uint64_t hw_hdrq_offset, const uint64_t hw_rhf_seq,
 			       const uint64_t rhf_rcvd, const union opx_hfi1_packet_hdr *const hdr, uint8_t subctxt,
@@ -565,9 +620,14 @@ int opx_forward_shared_context(struct fi_opx_ep *opx_ep, uint64_t *p_rhf_seq, ui
 
 	volatile uint32_t *rhf_ptr_dest = s_rx_q->rhf_base + rhq_tail;
 	uint64_t	   rhf_new	= rhf_rcvd;
+	uint64_t	  *stall_count	= &opx_ep->rx->shd_ctx.hwcontext_ctrl->forward_stall_count[subctxt];
 
-	// Drop packet if RHQ is full
 	if (next_rhq_tail == rhq_head) {
+		if (++(*stall_count) < OPX_FORWARD_STALL_MAX_RETRIES) {
+			return 0;
+		}
+		opx_forward_drop_and_advance(opx_ep, p_rhf_seq, p_hdrq_head, p_last_egrbfr_index, hw_hdrq_offset,
+					     hw_rhf_seq, rhf_rcvd, stall_count, subctxt, hfi1_type);
 		return 0;
 	}
 
@@ -575,11 +635,21 @@ int opx_forward_shared_context(struct fi_opx_ep *opx_ep, uint64_t *p_rhf_seq, ui
 		int retVal = opx_write_eager_pkt_to_subctxt(opx_ep, sub_ureg, rhf_rcvd, rhf_ptr_dest, &rhf_new, subctxt,
 							    p_last_egrbfr_index, hdr, hfi1_type);
 		if (OFI_UNLIKELY(retVal == 0)) {
+			if (++(*stall_count) < OPX_FORWARD_STALL_MAX_RETRIES) {
+				return 0;
+			}
+			/* opx_write_eager_pkt_to_subctxt() already released the eager index on
+			 * its own retVal==0 path, so this call's egr-release check is a no-op. */
+			opx_forward_drop_and_advance(opx_ep, p_rhf_seq, p_hdrq_head, p_last_egrbfr_index,
+						     hw_hdrq_offset, hw_rhf_seq, rhf_rcvd, stall_count, subctxt,
+						     hfi1_type);
 			return 0;
 		}
 	} else {
 		opx_write_header_to_subctxt(s_rx_q, rhf_rcvd, rhf_ptr_dest, hdr, rhq_tail, hfi1_type);
 	}
+
+	*stall_count = 0;
 
 	// Ensure memory writes are visible before writing rhf seq and tail
 	fi_opx_compiler_msync_writes();
@@ -818,6 +888,15 @@ static inline void fi_opx_shm_poll_many(struct fid_ep *ep, const int lock_requir
 	union opx_hfi1_packet_hdr *hdr	  = (packet) ? (union opx_hfi1_packet_hdr *) packet->data : NULL;
 	opx_lid_t		   slid;
 
+	/* Cap the per-visit SHM drain only when RCCC flow control is selected:
+	 * with many same-HFI senders an unbounded SHM drain starves the
+	 * receiver's own HFI header-queue service and the ASIC overflows
+	 * regardless of sender admission.  Under NONE the unbounded drain is
+	 * faster, so the cap is not applied there. */
+	const uint64_t shm_poll_max =
+		OFI_LIKELY(opx_ep->flow_control_mode != OPX_FLOW_CONTROL_MODE_RCCC) ? UINT64_MAX : 256u;
+	uint64_t poll_count = 0;
+
 	while (hdr != NULL) {
 		const uint8_t opcode = hdr->bth.opcode;
 
@@ -927,6 +1006,9 @@ static inline void fi_opx_shm_poll_many(struct fid_ep *ep, const int lock_requir
 		}
 
 		opx_shm_rx_advance(&opx_ep->rx->shm, (void *) hdr, pos);
+		if (++poll_count >= shm_poll_max) {
+			break;
+		}
 		packet = opx_shm_rx_next(&opx_ep->rx->shm, &pos);
 		hdr    = (packet) ? (union opx_hfi1_packet_hdr *) packet->data : NULL;
 	}
@@ -1197,8 +1279,89 @@ unsigned opx_process_soft_rx_q(struct fi_opx_ep *opx_ep, uint8_t subctxt, const 
 	return 0; /* zero packets were processed */
 }
 
+/*
+ * Receive header queue (RHQ) backlog sampler.
+ *
+ * Speculative RHF-sequence look-ahead from the consumer head: counts
+ * already-written-but-undrained ring entries without consuming packets and
+ * without reading a CSR. Entry validity uses the same criterion the consumer
+ * poll applies (OPX_RHF_SEQ_MATCH), so the count is exactly the number of
+ * packets the next poll pass could accept. Returns backlog depth in ring
+ * entries (0..elemcnt); free slots = elemcnt - backlog. Scans at most elemcnt
+ * entries so backlog and elemcnt share scale.
+ *
+ * Cost is one volatile 64-bit load (one cacheline at the 128-byte entry
+ * stride) per backlogged entry, bounded by elemcnt. Sampled after a drain,
+ * the expected cost is a single mismatching load.
+ *
+ * Ownership: reads rx->state.hdrq.{head,rhf_seq}, which this endpoint owns
+ * exclusively whenever context sharing is off. HFISVC does not affect that
+ * ownership: the service moves bulk data service-side and never consumes from
+ * or perturbs the user receive context, and its RTS/CTS control packets ride
+ * the RHQ as ordinary governed traffic, so the sampler remains valid with
+ * HFISVC enabled. Under context sharing the hardware ring head/seq live in
+ * shd_ctx.hwcontext_ctrl and belong to the RHQ-lock holder; a sharing-group
+ * caller would have to hold that lock and sample the shared state instead.
+ *
+ * This is a software ground-truth occupancy source for receive-side
+ * flow-control telemetry: unlike sender-side credit accounting it observes
+ * everything physically occupying the ring, including control traffic, NACK
+ * replays, and receiver-stall queue growth. It has no callers on the NONE
+ * path.
+ */
 __OPX_FORCE_INLINE__
-void opx_hfi1_poll_hfi(struct fid_ep *ep, const enum ofi_reliability_kind reliability, const uint64_t hdrq_mask,
+uint32_t opx_hfi1_sample_rx_backlog_from(struct fi_opx_ep *opx_ep, const uint64_t hdrq_mask,
+					 const enum opx_hfi1_type hfi1_type, const uint64_t hdrq_head,
+					 const uint64_t hdrq_rhf_seq)
+{
+	const uint32_t elemcnt	= opx_ep->hfi->info.rxe.hdrq.elemcnt;
+	const uint32_t elemlast = opx_ep->hfi->info.rxe.hdrq.elemlast;
+
+	/* The consumer head is stored un-wrapped: after the ring's last entry
+	 * is consumed it equals elemlast + FI_OPX_HFI1_HDRQ_ENTRY_SIZE_DWS,
+	 * one entry PAST the end of the RHF array. Mirror the read-time
+	 * normalization fi_opx_hfi1_poll_once() applies (mask when a
+	 * compile-time mask is selected, compare against elemlast otherwise) —
+	 * without it the first speculative RHF load dereferences past the ring
+	 * mapping and faults when the adjacent page is unmapped. */
+	uint64_t spec_offset;
+	if (hdrq_mask != FI_OPX_HDRQ_MASK_RUNTIME) {
+		assert(hdrq_mask % FI_OPX_HFI1_HDRQ_ENTRY_SIZE_DWS == 0);
+		spec_offset = hdrq_head & hdrq_mask;
+	} else {
+		spec_offset = (hdrq_head > elemlast) ? 0 : hdrq_head;
+	}
+	uint64_t spec_seq = hdrq_rhf_seq;
+
+	uint32_t backlog = 0;
+
+	for (uint32_t i = 0; i < elemcnt; ++i) {
+		const volatile uint64_t rhf = *(volatile uint64_t *) (opx_ep->rx->hdrq.rhf_base + spec_offset);
+		if (!OPX_RHF_SEQ_MATCH(spec_seq, rhf, hfi1_type)) {
+			break;
+		}
+		backlog++;
+		spec_seq = OPX_RHF_SEQ_INCREMENT(spec_seq, hfi1_type);
+		if (hdrq_mask != FI_OPX_HDRQ_MASK_RUNTIME) {
+			spec_offset = (spec_offset + FI_OPX_HFI1_HDRQ_ENTRY_SIZE_DWS) & hdrq_mask;
+		} else {
+			spec_offset = (spec_offset >= elemlast) ? 0 : (spec_offset + FI_OPX_HFI1_HDRQ_ENTRY_SIZE_DWS);
+		}
+	}
+
+	return backlog;
+}
+
+__OPX_FORCE_INLINE__
+uint32_t opx_hfi1_sample_rx_backlog(struct fi_opx_ep *opx_ep, const uint64_t hdrq_mask,
+				    const enum opx_hfi1_type hfi1_type)
+{
+	return opx_hfi1_sample_rx_backlog_from(opx_ep, hdrq_mask, hfi1_type, opx_ep->rx->state.hdrq.head,
+					       opx_ep->rx->state.hdrq.rhf_seq);
+}
+
+__OPX_FORCE_INLINE__
+bool opx_hfi1_poll_hfi(struct fid_ep *ep, const enum ofi_reliability_kind reliability, const uint64_t hdrq_mask,
 		       const enum opx_hfi1_type hfi1_type, const bool ctx_sharing)
 {
 	struct fi_opx_ep *opx_ep = container_of(ep, struct fi_opx_ep, ep_fid);
@@ -1206,6 +1369,7 @@ void opx_hfi1_poll_hfi(struct fid_ep *ep, const enum ofi_reliability_kind reliab
 	static const unsigned hfi1_poll_max   = 256;
 	unsigned	      hfi1_poll_count = 0;
 	unsigned	      packets	      = 0;
+	bool		      drain_maxed     = false;
 
 #if HAVE_HFISVC
 	uint32_t start_rdma_read_count[OPX_MAX_TX_CONTEXTS];
@@ -1240,16 +1404,39 @@ void opx_hfi1_poll_hfi(struct fid_ep *ep, const enum ofi_reliability_kind reliab
 				packets = fi_opx_hfi1_poll_once(ep, FI_OPX_LOCK_NOT_REQUIRED, reliability, hdrq_mask,
 								hfi1_type, OPX_CTX_SHARING_ON);
 			} while ((packets > 0) && (hfi1_poll_count++ < hfi1_poll_max));
+			drain_maxed = packets > 0 && hfi1_poll_count >= hfi1_poll_max;
+			/* Post-drain occupancy sample while the RHQ lock is
+			 * already held: the shared head/seq are only coherent
+			 * under this lock, and the cadence gate (deadline/10)
+			 * bounds the scan cost to one member per interval. */
+			if (opx_ep->flow_control_scheduler != NULL) {
+				uint64_t sample_mono_ns;
+				if (opx_flow_control_rccc_shared_sample_due(opx_ep->flow_control_scheduler,
+									    &sample_mono_ns)) {
+					opx_flow_control_rccc_shared_sample_publish(
+						opx_ep->flow_control_scheduler,
+						opx_hfi1_sample_rx_backlog_from(
+							opx_ep, hdrq_mask, hfi1_type,
+							opx_ep->rx->shd_ctx.hwcontext_ctrl->hdrq_head,
+							opx_ep->rx->shd_ctx.hwcontext_ctrl->rx_hdrq_rhf_seq),
+						sample_mono_ns);
+				}
+			}
 			opx_shared_rx_context_unlock(opx_ep->rx->shd_ctx.hwcontext_ctrl);
 		} else {
 			OPX_TRACE_LOCK_INSTANT(OPX_TRACE_EVENT_LOCK_CONTENTION,
 					       (uint64_t) opx_ep->rx->shd_ctx.hwcontext_ctrl, 0);
 		}
 	} else {
+#ifdef OPX_TELEMETRY_ORACLE
+		/* Pre-drain sampling preserves load backlog and resume-after-stall full-ring states. */
+		opx_telemetry_oracle_sample(opx_ep, hdrq_mask, hfi1_type);
+#endif
 		do {
 			packets = fi_opx_hfi1_poll_once(ep, FI_OPX_LOCK_NOT_REQUIRED, reliability, hdrq_mask, hfi1_type,
 							ctx_sharing);
 		} while ((packets > 0) && (hfi1_poll_count++ < hfi1_poll_max));
+		drain_maxed = packets > 0 && hfi1_poll_count >= hfi1_poll_max;
 	}
 
 #if HAVE_HFISVC
@@ -1262,6 +1449,7 @@ void opx_hfi1_poll_hfi(struct fid_ep *ep, const enum ofi_reliability_kind reliab
 		}
 	}
 #endif
+	return drain_maxed;
 }
 
 __OPX_FORCE_INLINE__
@@ -1279,12 +1467,25 @@ void fi_opx_hfi1_poll_many(struct fid_ep *ep, const int lock_required, const uin
 	}
 
 	if ((caps & FI_REMOTE_COMM) || (caps == 0)) {
-		opx_hfi1_poll_hfi(ep, reliability, hdrq_mask, hfi1_type, ctx_sharing);
+		const bool drain_maxed = opx_hfi1_poll_hfi(ep, reliability, hdrq_mask, hfi1_type, ctx_sharing);
 
 		struct fi_opx_reliability_service *service   = opx_ep->reli_service;
 		union fi_opx_timer_state	  *timer     = &service->timer;
 		union fi_opx_timer_stamp	  *timestamp = &service->timestamp;
-		uint64_t			   compare   = fi_opx_timer_now(timestamp, timer);
+
+		if (opx_ep->flow_control_scheduler != NULL) {
+			if (!ctx_sharing) {
+				opx_flow_control_rccc_scheduler_occupancy_set(
+					opx_ep->flow_control_scheduler,
+					opx_hfi1_sample_rx_backlog(opx_ep, hdrq_mask, hfi1_type), drain_maxed,
+					fi_opx_timer_now_ns(timestamp, timer));
+			} else {
+				opx_flow_control_rccc_shared_occupancy_consume(opx_ep->flow_control_scheduler,
+									       fi_opx_timer_now_ns(timestamp, timer));
+			}
+		}
+
+		uint64_t compare = fi_opx_timer_now(timestamp, timer);
 
 		for (int tx_idx = 0; tx_idx < opx_ep->num_tx_contexts; tx_idx++) {
 			struct fi_opx_hfi1_context *context = opx_ep->hfi_contexts[tx_idx];
@@ -1321,15 +1522,6 @@ void fi_opx_hfi1_poll_many(struct fid_ep *ep, const int lock_required, const uin
 			// Drain all coalesced pings
 			fi_opx_hfi_rx_reliablity_process_requests(ep, PENDING_RX_RELIABLITY_COUNT_MAX);
 			fi_reliability_service_ping_remote(ep, service);
-
-#if HAVE_HFISVC
-			/* GET watchdog sweep on the ping tick; dlist_empty keeps the common case free */
-			if (!dlist_empty(&opx_ep->rma_watch_list)) {
-				union fi_opx_timer_stamp sweep_stamp;
-				uint64_t		 now_ns = fi_opx_timer_now_ns(&sweep_stamp, &service->timer);
-				opx_hfisvc_rma_watch_sweep(opx_ep, now_ns);
-			}
-#endif
 
 #if HAVE_HFISVC
 #ifdef OPX_HFISVC_RELIABILITY_DOORBELL

@@ -16,6 +16,7 @@ static int cxip_nic_get_ss_env_get_vni(void)
 {
 	char *vni_str;
 	char *vni_str_dup;
+	char *saveptr;
 	char *token;
 	int vni = -FI_EINVAL;
 
@@ -32,7 +33,7 @@ static int cxip_nic_get_ss_env_get_vni(void)
 	/* Index/token zero is the per job-step VNI. Only use this value. Index
 	 * one is the inter-job-step VNI. Ignore this one.
 	 */
-	token = strtok(vni_str_dup, ",");
+	token = strtok_r(vni_str_dup, ",", &saveptr);
 	if (token)
 		vni = (uint16_t)atoi(token);
 	else
@@ -50,6 +51,7 @@ static int cxip_gen_auth_key_ss_env_get_svc_id(struct cxip_if *nic_if)
 	char *svc_id_str_dup;
 	char *dev_str_dup;
 	int device_index;
+	char *saveptr;
 	char *token;
 	bool found;
 	int svc_id;
@@ -72,7 +74,7 @@ static int cxip_gen_auth_key_ss_env_get_svc_id(struct cxip_if *nic_if)
 
 	found = false;
 	device_index = 0;
-	token = strtok(dev_str_dup, ",");
+	token = strtok_r(dev_str_dup, ",", &saveptr);
 	while (token != NULL) {
 		if (strcmp(token, nic_if->info->device_name) == 0) {
 			found = true;
@@ -80,7 +82,7 @@ static int cxip_gen_auth_key_ss_env_get_svc_id(struct cxip_if *nic_if)
 		}
 
 		device_index++;
-		token = strtok(NULL, ",");
+		token = strtok_r(NULL, ",", &saveptr);
 	}
 
 	free(dev_str_dup);
@@ -96,7 +98,7 @@ static int cxip_gen_auth_key_ss_env_get_svc_id(struct cxip_if *nic_if)
 		return -FI_ENOMEM;
 
 	found = false;
-	token = strtok(svc_id_str_dup, ",");
+	token = strtok_r(svc_id_str_dup, ",", &saveptr);
 	while (token != NULL) {
 		if (device_index == 0) {
 			svc_id = atoi(token);
@@ -105,7 +107,7 @@ static int cxip_gen_auth_key_ss_env_get_svc_id(struct cxip_if *nic_if)
 		}
 
 		device_index--;
-		token = strtok(NULL, ",");
+		token = strtok_r(NULL, ",", &saveptr);
 	}
 
 	free(svc_id_str_dup);
@@ -233,16 +235,17 @@ static int cxip_nic_get_best_rgroup_vni(struct cxip_if *nic_if,
 				found_gid = i;
 		}
 
-#ifdef CXI_HAVE_SVC_GET_NETNS
 		/* Check if service ID created with netns type and matching with current Network Namespace ID */
-		if (cur_netns && found_netns == -1) {
+		if (cxip_libcxi_ops.svc_get_netns && cur_netns &&
+		    found_netns == -1) {
 			unsigned int netns;
 
-			if (!cxil_svc_get_netns(nic_if->dev, desc->svc_id, &netns) &&
+			if (!cxip_libcxi_ops.svc_get_netns(nic_if->dev,
+							   desc->svc_id,
+							   &netns) &&
 			    (netns == cur_netns))
 				found_netns = i;
 		}
-#endif /* CXI_HAVE_SVC_GET_NETNS */
 	}
 
 	/* The service ID matching with the netns is prioritized over service ID with uid or gid. */
@@ -273,18 +276,19 @@ static int cxip_nic_get_best_rgroup_vni(struct cxip_if *nic_if,
 		}
 
 		*vni = (uint16_t)desc->vnis[0];
-	} else {
-#ifdef CXI_HAVE_SVC_GET_VNI_RANGE
+	} else if (cxip_libcxi_ops.svc_get_vni_range) {
 		uint16_t vni_min;
 		uint16_t vni_max;
 
-		ret = cxil_svc_get_vni_range(nic_if->dev, desc->svc_id,
-					     &vni_min, &vni_max);
+		ret = cxip_libcxi_ops.svc_get_vni_range(nic_if->dev,
+							desc->svc_id,
+							&vni_min, &vni_max);
 		if (!ret)
 			*vni = vni_min;
 		else
-#endif /* CXI_HAVE_SVC_GET_VNI_RANGE */
 			*vni = (uint16_t)cxip_env.default_vni;
+	} else {
+		*vni = (uint16_t)cxip_env.default_vni;
 	}
 
 	*rgroup = desc->svc_id;
@@ -355,6 +359,7 @@ static int cxip_nic_control(struct fid *fid, int command, void *arg)
 		(*dup)->prov_attr = mem_dup(nic->prov_attr, sizeof(struct cxip_nic_attr));
 		if (!(*dup)->prov_attr) {
 			cxip_nic_close(&(*dup)->fid);
+			*dup = NULL;
 			return -FI_ENOMEM;
 		}
 	}

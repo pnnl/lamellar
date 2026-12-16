@@ -77,28 +77,38 @@ ssize_t ucx_do_sendmsg(struct fid_ep *ep, const struct fi_msg_tagged *msg,
 					msg->tag, cbf);
 		}
 	} else {
+		/* FI_INJECT waits for completion below, see ucx_do_inject().
+		 * The callback cast is the one ucp_tag_send_nb() itself does. */
+		ucp_request_param_t param = {
+			.op_attr_mask = UCP_OP_ATTR_FIELD_CALLBACK |
+					UCP_OP_ATTR_FIELD_DATATYPE |
+					((using_inject && ucx_descriptor.inject_fast_cmpl) ?
+					 UCP_OP_ATTR_FLAG_FAST_CMPL : 0),
+			.cb.send = (ucp_send_nbx_callback_t) cbf,
+		};
+
 		if (msg->iov_count < 2) {
-			status = ucp_tag_send_nb(
+			param.datatype = ucp_dt_make_contig(1);
+			status = ucp_tag_send_nbx(
 					dst_ep,
 					msg->msg_iov[0].iov_base,
 					msg->msg_iov[0].iov_len,
-					ucp_dt_make_contig(1),
-					msg->tag, cbf);
+					msg->tag, &param);
 		} else {
-			status = ucp_tag_send_nb(
+			param.datatype = ucp_dt_make_iov();
+			status = ucp_tag_send_nbx(
 					dst_ep,
 					msg->msg_iov,
 					msg->iov_count,
-					ucp_dt_make_iov(),
-					msg->tag, cbf);
+					msg->tag, &param);
 		}
 	}
 
 	if (UCS_PTR_IS_ERR(status)) {
 		FI_DBG(&ucx_prov,FI_LOG_CORE,
 		       "Send operation returns error: %s",
-		       ucs_status_string(*(ucs_status_t*)status));
-		return ucx_translate_errcode(*(ucs_status_t*)status);
+		       ucs_status_string(UCS_PTR_STATUS(status)));
+		return ucx_translate_errcode(UCS_PTR_STATUS(status));
 	}
 
 	if (UCS_PTR_STATUS(status) != UCS_OK) {
@@ -232,8 +242,8 @@ ssize_t ucx_do_recvmsg(struct fid_ep *ep, const struct fi_msg_tagged *msg,
 	if (UCS_PTR_IS_ERR(status)) {
 		FI_DBG(&ucx_prov,FI_LOG_CORE,
 		       "Recv operation returns error: %s",
-		       ucs_status_string(*(ucs_status_t*) status));
-		return ucx_translate_errcode(*(ucs_status_t *) status);
+		       ucs_status_string(UCS_PTR_STATUS(status)));
+		return ucx_translate_errcode(UCS_PTR_STATUS(status));
 	}
 
 	req = (struct ucx_request *) status;
@@ -271,7 +281,7 @@ ssize_t ucx_do_recvmsg(struct fid_ep *ep, const struct fi_msg_tagged *msg,
 	 * by the callback function.
 	 */
 	tc = &req->completion;
-	if (req->type == UCX_REQ_UNSPEC &&
+	if (req->type == UCX_REQ_UNEXPECTED_ERR &&
 	    !(claim_discard &&
 	      ucx_translate_errcode((int)req->status) == -FI_ETRUNC)) {
 		ret = ucx_write_error_completion(cq, tc->op_context,

@@ -74,7 +74,7 @@ static int fi_opx_close_mr(fid_t fid)
 		opx_mr->in_hashmap = 0;
 	}
 
-	if (opx_domain->mr_mode == 0 || (opx_domain->mr_mode & OFI_MR_SCALABLE)) {
+	if (opx_domain->util_domain.mr_mode == 0 || (opx_domain->util_domain.mr_mode & OFI_MR_SCALABLE)) {
 		ret = fi_opx_ref_dec(&opx_domain->ref_cnt, "domain");
 		if (ret) {
 			FI_WARN(fi_opx_global.prov, FI_LOG_MR,
@@ -84,6 +84,10 @@ static int fi_opx_close_mr(fid_t fid)
 
 	// suppress_free set when opx_mr will be freed by the hfisvc deferred close
 	if (!suppress_free) {
+		if (opx_mr->shm_mr) {
+			fi_close(&opx_mr->shm_mr->fid);
+			opx_mr->shm_mr = NULL;
+		}
 		opx_mr_release_dmabuf_fd(opx_mr);
 		free(opx_mr);
 	}
@@ -128,6 +132,32 @@ static struct fi_ops fi_opx_fi_ops = {.size	= sizeof(struct fi_ops),
 				      .control	= fi_no_control,
 				      .ops_open = fi_no_ops_open};
 
+/* Register the same buffer against the shm peer domain so a node-local
+ * operation offloaded to the shm peer resolves against a valid shm MR: RMA
+ * needs the peer to look up the target key, and HMEM needs a translatable
+ * desc.  Failure is non-fatal: shm_mr stays NULL and offload falls back to the
+ * OPX descriptor/key, which is correct for host memory. */
+static void opx_mr_reg_shm(struct fi_opx_domain *opx_domain, struct fi_opx_mr *opx_mr, uint64_t flags)
+{
+	if (!opx_domain->shm_domain) {
+		return;
+	}
+
+	struct fi_mr_attr shm_attr  = opx_mr->attr;
+	uint64_t	  shm_flags = flags;
+
+	if (opx_mr->attr.iface != FI_HMEM_SYSTEM) {
+		shm_flags |= FI_HMEM_DEVICE_ONLY;
+	}
+
+	int ret = fi_mr_regattr(opx_domain->shm_domain, &shm_attr, shm_flags, &opx_mr->shm_mr);
+	if (ret) {
+		FI_WARN(fi_opx_global.prov, FI_LOG_MR,
+			"shm peer MR registration failed (%d); intra-node offload disabled for this MR\n", ret);
+		opx_mr->shm_mr = NULL;
+	}
+}
+
 static inline int fi_opx_mr_reg_internal(struct fid *fid, const struct iovec *iov, size_t count, uint64_t access,
 					 uint64_t offset, uint64_t requested_key, uint64_t flags, struct fid_mr **mr,
 					 void *context, const struct fi_mr_attr *attr)
@@ -158,8 +188,8 @@ static inline int fi_opx_mr_reg_internal(struct fid *fid, const struct iovec *io
 
 	struct fi_opx_domain *opx_domain = (struct fi_opx_domain *) container_of(fid, struct fid_domain, fid);
 
-	if ((opx_domain->mr_mode == 0 || (opx_domain->mr_mode & OFI_MR_SCALABLE)) &&
-	    !(opx_domain->mr_mode & FI_MR_PROV_KEY)) {
+	if ((opx_domain->util_domain.mr_mode == 0 || (opx_domain->util_domain.mr_mode & OFI_MR_SCALABLE)) &&
+	    !(opx_domain->util_domain.mr_mode & FI_MR_PROV_KEY)) {
 		if (requested_key >= opx_domain->num_mr_keys) {
 			/* requested key is too large */
 			errno = FI_EKEYREJECTED;
@@ -283,7 +313,7 @@ static inline int fi_opx_mr_reg_internal(struct fid *fid, const struct iovec *io
 			if (opx_mr->mr_fid.key == FI_KEY_NOTAVAIL) {
 				OPX_TRACE_MR_INSTANT(OPX_TRACE_EVENT_MR_CACHE_MISS, (uint64_t) iov->iov_base,
 						     iov->iov_len);
-				if (opx_domain->mr_mode & FI_MR_PROV_KEY) {
+				if (opx_domain->util_domain.mr_mode & FI_MR_PROV_KEY) {
 					opx_mr->mr_fid.key = opx_prov_key_gen++;
 				} else {
 					opx_mr->mr_fid.key = requested_key;
@@ -379,9 +409,11 @@ static inline int fi_opx_mr_reg_internal(struct fid *fid, const struct iovec *io
 					}
 				}
 #endif
-				if (opx_mr->domain->mr_mode == 0 || (opx_mr->domain->mr_mode & OFI_MR_SCALABLE)) {
+				if (opx_mr->domain->util_domain.mr_mode == 0 ||
+				    (opx_mr->domain->util_domain.mr_mode & OFI_MR_SCALABLE)) {
 					fi_opx_ref_inc(&opx_mr->domain->ref_cnt, "domain");
 				}
+				opx_mr_reg_shm(opx_domain, opx_mr, flags);
 				HASH_ADD(hh, opx_domain->mr_hashmap, mr_fid.key, sizeof(opx_mr->mr_fid.key), opx_mr);
 				opx_mr->in_hashmap = 1;
 			} else {
@@ -427,7 +459,7 @@ static inline int fi_opx_mr_reg_internal(struct fid *fid, const struct iovec *io
 	opx_mr->mr_fid.fid.fclass  = FI_CLASS_MR;
 	opx_mr->mr_fid.fid.context = context;
 	opx_mr->mr_fid.fid.ops	   = &fi_opx_fi_ops;
-	if (opx_domain->mr_mode & FI_MR_PROV_KEY) {
+	if (opx_domain->util_domain.mr_mode & FI_MR_PROV_KEY) {
 		opx_mr->mr_fid.key = opx_prov_key_gen++;
 	} else {
 		opx_mr->mr_fid.key = requested_key;
@@ -481,12 +513,12 @@ static inline int fi_opx_mr_reg_internal(struct fid *fid, const struct iovec *io
 		opx_mr->attr.iov_count = FI_OPX_IOV_LIMIT;
 		opx_mr->attr.offset    = offset;
 	}
-	opx_mr->base_addr   = opx_domain->mr_mode & FI_MR_VIRT_ADDR ? 0 : iov->iov_base;
+	opx_mr->base_addr   = opx_domain->util_domain.mr_mode & FI_MR_VIRT_ADDR ? 0 : iov->iov_base;
 	opx_mr->attr.access = access;
 	opx_mr->flags	    = flags;
 	opx_mr->domain	    = opx_domain;
 
-	if (opx_domain->mr_mode == 0 || (opx_domain->mr_mode & OFI_MR_SCALABLE)) {
+	if (opx_domain->util_domain.mr_mode == 0 || (opx_domain->util_domain.mr_mode & OFI_MR_SCALABLE)) {
 		fi_opx_ref_inc(&opx_domain->ref_cnt, "domain");
 	}
 #if HAVE_HFISVC
@@ -498,7 +530,8 @@ static inline int fi_opx_mr_reg_internal(struct fid *fid, const struct iovec *io
 				FI_WARN(fi_opx_global.prov, FI_LOG_MR,
 					"Error starting HFISVC FI_MR_DMABUF MR open for opx_mr=%p fd=%d returned %d\n",
 					opx_mr, opx_mr->dmabuf.fd, ret);
-				if (opx_domain->mr_mode == 0 || (opx_domain->mr_mode & OFI_MR_SCALABLE)) {
+				if (opx_domain->util_domain.mr_mode == 0 ||
+				    (opx_domain->util_domain.mr_mode & OFI_MR_SCALABLE)) {
 					(void) fi_opx_ref_dec(&opx_domain->ref_cnt, "domain");
 				}
 				opx_mr_release_dmabuf_fd(opx_mr);
@@ -510,6 +543,7 @@ static inline int fi_opx_mr_reg_internal(struct fid *fid, const struct iovec *io
 		}
 	}
 #endif
+	opx_mr_reg_shm(opx_domain, opx_mr, flags);
 	HASH_ADD(hh, opx_domain->mr_hashmap, mr_fid.key, sizeof(opx_mr->mr_fid.key), opx_mr);
 	opx_mr->in_hashmap = 1;
 	*mr		   = &opx_mr->mr_fid;
@@ -584,9 +618,7 @@ int fi_opx_init_mr_ops(struct fid_domain *domain, struct fi_info *info)
 
 	opx_domain->domain_fid.mr = &fi_opx_mr_ops;
 
-	opx_domain->mr_mode = info->domain_attr->mr_mode;
-
-	if (opx_domain->mr_mode == 0 || (opx_domain->mr_mode & OFI_MR_SCALABLE)) {
+	if (opx_domain->util_domain.mr_mode == 0 || (opx_domain->util_domain.mr_mode & OFI_MR_SCALABLE)) {
 		opx_domain->num_mr_keys = UINT64_MAX;
 	}
 	return 0;
@@ -599,7 +631,7 @@ int fi_opx_finalize_mr_ops(struct fid_domain *domain)
 {
 	struct fi_opx_domain *opx_domain = container_of(domain, struct fi_opx_domain, domain_fid);
 
-	if (opx_domain->mr_mode == 0 || (opx_domain->mr_mode & OFI_MR_SCALABLE)) {
+	if (opx_domain->util_domain.mr_mode == 0 || (opx_domain->util_domain.mr_mode & OFI_MR_SCALABLE)) {
 		opx_domain->num_mr_keys = 0;
 	}
 	return 0;

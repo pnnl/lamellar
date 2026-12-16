@@ -222,7 +222,7 @@ static int util_get_msg(struct fid_peer_srx *srx,
 
 	util_entry = container_of(queue->head, struct util_rx_entry, s_entry);
 	if (!slist_empty(&srx_ctx->msg_queue)) {
-		any_entry = container_of(&srx_ctx->msg_queue.head,
+		any_entry = container_of(srx_ctx->msg_queue.head,
 					 struct util_rx_entry, s_entry);
 		if (any_entry->seq_no <= util_entry->seq_no) {
 			queue = &srx_ctx->msg_queue;
@@ -315,7 +315,7 @@ static int util_get_tag(struct fid_peer_srx *srx,
 check_any:
 	slist_foreach(&srx_ctx->tag_queue, any_item, any_prev) {
 		any_entry = container_of(any_item, struct util_rx_entry,
-					 peer_entry);
+					 s_entry);
 		if (any_entry->seq_no > util_entry->seq_no)
 			break;
 
@@ -347,11 +347,10 @@ static int util_queue_msg(struct fi_peer_rx_entry *rx_entry)
 	util_entry = container_of(rx_entry, struct util_rx_entry, peer_entry);
 	assert(util_entry->status == RX_ENTRY_UNEXP_UNQUEUED);
 	util_entry->status = RX_ENTRY_UNEXP;
+	ofi_genlock_lock(&srx_ctx->unexp_lock);
 	if (!srx_ctx->dir_recv || rx_entry->addr == FI_ADDR_UNSPEC) {
-		ofi_genlock_lock(&srx_ctx->unspec_lock);
 		dlist_insert_tail(&util_entry->d_entry,
 				  &srx_ctx->unspec_unexp_msg_queue);
-		ofi_genlock_unlock(&srx_ctx->unspec_lock);
 	} else {
 		unexp_peer = ofi_array_at(&srx_ctx->src_unexp_peers,
 					  rx_entry->addr);
@@ -361,6 +360,7 @@ static int util_queue_msg(struct fi_peer_rx_entry *rx_entry)
 			dlist_insert_tail(&unexp_peer->entry,
 					  &srx_ctx->unexp_peers);
 	}
+	ofi_genlock_unlock(&srx_ctx->unexp_lock);
 	return FI_SUCCESS;
 }
 
@@ -375,11 +375,10 @@ static int util_queue_tag(struct fi_peer_rx_entry *rx_entry)
 	util_entry = container_of(rx_entry, struct util_rx_entry, peer_entry);
 	assert(util_entry->status == RX_ENTRY_UNEXP_UNQUEUED);
 	util_entry->status = RX_ENTRY_UNEXP;
+	ofi_genlock_lock(&srx_ctx->unexp_lock);
 	if (!srx_ctx->dir_recv || rx_entry->addr == FI_ADDR_UNSPEC) {
-		ofi_genlock_lock(&srx_ctx->unspec_lock);
 		dlist_insert_tail(&util_entry->d_entry,
 				  &srx_ctx->unspec_unexp_tag_queue);
-		ofi_genlock_unlock(&srx_ctx->unspec_lock);
 	} else {
 		unexp_peer = ofi_array_at(&srx_ctx->src_unexp_peers,
 					  rx_entry->addr);
@@ -390,6 +389,7 @@ static int util_queue_tag(struct fi_peer_rx_entry *rx_entry)
 					  &srx_ctx->unexp_peers);
 
 	}
+	ofi_genlock_unlock(&srx_ctx->unexp_lock);
 	return FI_SUCCESS;
 }
 
@@ -423,7 +423,9 @@ static void util_free_entry(struct fi_peer_rx_entry *entry)
 	/* Only a queued entry carries RX_ENTRY_UNEXP, so an entry the peer
 	 * never queued needs nothing unwound here. */
 	if (util_entry->status == RX_ENTRY_UNEXP) {
-		if (util_entry->peer_entry.addr == FI_ADDR_UNSPEC) {
+		ofi_genlock_lock(&srx->unexp_lock);
+		if (!srx->dir_recv ||
+		    util_entry->peer_entry.addr == FI_ADDR_UNSPEC) {
 			dlist_remove(&util_entry->d_entry);
 		} else {
 			unexp_peer = ofi_array_at(&srx->src_unexp_peers,
@@ -443,6 +445,7 @@ static void util_free_entry(struct fi_peer_rx_entry *entry)
 				dlist_remove(&unexp_peer->entry);
 			}
 		}
+		ofi_genlock_unlock(&srx->unexp_lock);
 	}
 
 	ofi_buf_free(util_entry);
@@ -458,7 +461,7 @@ static void util_foreach_unspec(struct fid_peer_srx *srx,
 
 	srx_ctx = srx->ep_fid.fid.context;
 
-	ofi_genlock_lock(&srx_ctx->unspec_lock);
+	ofi_genlock_lock(&srx_ctx->unexp_lock);
 	dlist_foreach_container_safe(&srx_ctx->unspec_unexp_msg_queue,
 				     struct util_rx_entry, rx_entry, d_entry,
 				     tmp) {
@@ -498,7 +501,26 @@ static void util_foreach_unspec(struct fid_peer_srx *srx,
 			dlist_insert_tail(&unexp_peer->entry,
 					  &srx_ctx->unexp_peers);
 	}
-	ofi_genlock_unlock(&srx_ctx->unspec_lock);
+	ofi_genlock_unlock(&srx_ctx->unexp_lock);
+}
+
+static void *util_srx_get_lock_ctx(struct fid_peer_srx *srx)
+{
+	struct util_srx_ctx *srx_ctx = srx ? srx->ep_fid.fid.context : NULL;
+
+	return srx_ctx ? srx_ctx->lock : NULL;
+}
+
+static void util_srx_lock(void *lock_ctx)
+{
+	if (lock_ctx)
+		ofi_genlock_lock((struct ofi_genlock *) lock_ctx);
+}
+
+static void util_srx_unlock(void *lock_ctx)
+{
+	if (lock_ctx)
+		ofi_genlock_unlock((struct ofi_genlock *) lock_ctx);
 }
 
 static struct fi_ops_srx_owner util_srx_owner_ops = {
@@ -509,6 +531,9 @@ static struct fi_ops_srx_owner util_srx_owner_ops = {
 	.queue_tag = util_queue_tag,
 	.foreach_unspec_addr = util_foreach_unspec,
 	.free_entry = util_free_entry,
+	.get_lock_ctx = util_srx_get_lock_ctx,
+	.lock = util_srx_lock,
+	.unlock = util_srx_unlock,
 };
 
 static struct util_rx_entry *util_search_peer_msg(struct util_unexp_peer *peer)
@@ -534,12 +559,12 @@ static struct util_rx_entry *util_search_unexp_msg(struct util_srx_ctx *srx,
 	struct util_unexp_peer *unexp_peer;
 
 	if (addr == FI_ADDR_UNSPEC) {
-		ofi_genlock_lock(&srx->unspec_lock);
+		ofi_genlock_lock(&srx->unexp_lock);
 		if (!dlist_empty(&srx->unspec_unexp_msg_queue)) {
 			dlist_pop_front(&srx->unspec_unexp_msg_queue,
 					struct util_rx_entry, rx_entry,
 					d_entry);
-			ofi_genlock_unlock(&srx->unspec_lock);
+			ofi_genlock_unlock(&srx->unexp_lock);
 			return rx_entry;
 		}
 
@@ -548,15 +573,19 @@ static struct util_rx_entry *util_search_unexp_msg(struct util_srx_ctx *srx,
 					entry) {
 			rx_entry = util_search_peer_msg(unexp_peer);
 			if (rx_entry) {
-				ofi_genlock_unlock(&srx->unspec_lock);
+				ofi_genlock_unlock(&srx->unexp_lock);
 				return rx_entry;
 			}
 		}
-		ofi_genlock_unlock(&srx->unspec_lock);
+		ofi_genlock_unlock(&srx->unexp_lock);
 		return NULL;
 	}
 
-	return util_search_peer_msg(ofi_array_at(&srx->src_unexp_peers, addr));
+	ofi_genlock_lock(&srx->unexp_lock);
+	rx_entry = util_search_peer_msg(ofi_array_at(&srx->src_unexp_peers,
+						     addr));
+	ofi_genlock_unlock(&srx->unexp_lock);
+	return rx_entry;
 }
 
 static bool util_unexp_mrecv(struct util_srx_ctx *srx,
@@ -666,7 +695,7 @@ static struct util_rx_entry *util_search_unexp_tag(struct util_srx_ctx *srx,
 	struct util_unexp_peer *unexp_peer;
 
 	if (addr == FI_ADDR_UNSPEC) {
-		ofi_genlock_lock(&srx->unspec_lock);
+		ofi_genlock_lock(&srx->unexp_lock);
 		dlist_foreach_container(&srx->unspec_unexp_tag_queue,
 					struct util_rx_entry, rx_entry,
 					d_entry) {
@@ -677,7 +706,7 @@ static struct util_rx_entry *util_search_unexp_tag(struct util_srx_ctx *srx,
 			if (remove)
 				dlist_remove(&rx_entry->d_entry);
 
-			ofi_genlock_unlock(&srx->unspec_lock);
+			ofi_genlock_unlock(&srx->unexp_lock);
 			return rx_entry;
 		}
 
@@ -686,16 +715,19 @@ static struct util_rx_entry *util_search_unexp_tag(struct util_srx_ctx *srx,
 			rx_entry = util_search_peer_tag(unexp_peer, tag,
 							ignore, remove);
 			if (rx_entry) {
-				ofi_genlock_unlock(&srx->unspec_lock);
+				ofi_genlock_unlock(&srx->unexp_lock);
 				return rx_entry;
 			}
 		}
-		ofi_genlock_unlock(&srx->unspec_lock);
+		ofi_genlock_unlock(&srx->unexp_lock);
 		return NULL;
 	}
 
-	return util_search_peer_tag(ofi_array_at(&srx->src_unexp_peers, addr),
-				    tag, ignore, remove);
+	ofi_genlock_lock(&srx->unexp_lock);
+	rx_entry = util_search_peer_tag(ofi_array_at(&srx->src_unexp_peers,
+						     addr), tag, ignore, remove);
+	ofi_genlock_unlock(&srx->unexp_lock);
+	return rx_entry;
 }
 
 static ssize_t util_srx_peek(struct util_srx_ctx *srx, const struct iovec *iov,
@@ -722,15 +754,19 @@ static ssize_t util_srx_peek(struct util_srx_ctx *srx, const struct iovec *iov,
 				FI_WARN(&core_prov, FI_LOG_EP_CTRL,
 					"Error discarding message with peer\n");
 			}
-			ofi_buf_free(rx_entry);
+		} else {
+			((struct fi_context *)context)->internal[0] = rx_entry;
 		}
-		((struct fi_context *)context)->internal[0] = rx_entry;
 	}
 
-	return ofi_cq_write(srx->cq, context, rx_entry->peer_entry.flags,
-			    rx_entry->peer_entry.msg_size, NULL,
-			    rx_entry->peer_entry.cq_data,
-			    rx_entry->peer_entry.tag);
+	ret = ofi_peer_cq_write(srx->cq, context, rx_entry->peer_entry.flags,
+				rx_entry->peer_entry.msg_size, NULL,
+				rx_entry->peer_entry.cq_data,
+				rx_entry->peer_entry.tag,
+				rx_entry->peer_entry.addr);
+	if (flags & FI_DISCARD)
+		ofi_buf_free(rx_entry);
+	return ret;
 }
 
 ssize_t util_srx_generic_trecv(struct fid_ep *ep_fid, const struct iovec *iov,
@@ -1076,7 +1112,7 @@ int util_srx_close(struct fid *fid)
 	ofi_atomic_dec32(&srx->cq->ref);
 	ofi_bufpool_destroy(srx->rx_pool);
 
-	ofi_genlock_destroy(&srx->unspec_lock);
+	ofi_genlock_destroy(&srx->unexp_lock);
 	free(srx);
 
 	return FI_SUCCESS;
@@ -1241,7 +1277,7 @@ int util_ep_srx_context(struct util_domain *domain, size_t rx_size,
 	dlist_init(&srx->unspec_unexp_tag_queue);
 	dlist_init(&srx->unexp_peers);
 
-	ret = ofi_genlock_init(&srx->unspec_lock,
+	ret = ofi_genlock_init(&srx->unexp_lock,
 			       domain->threading == FI_THREAD_DOMAIN ?
 			       OFI_LOCK_NOOP : OFI_LOCK_MUTEX);
 	if (ret) {
@@ -1269,7 +1305,7 @@ int util_ep_srx_context(struct util_domain *domain, size_t rx_size,
 	pool_attr.context = srx;
 	ret = ofi_bufpool_create_attr(&pool_attr, &srx->rx_pool);
 	if (ret) {
-		ofi_genlock_destroy(&srx->unspec_lock);
+		ofi_genlock_destroy(&srx->unexp_lock);
 		free(srx);
 		return ret;
 	}

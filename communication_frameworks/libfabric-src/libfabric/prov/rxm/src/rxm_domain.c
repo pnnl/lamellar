@@ -425,9 +425,6 @@ static int rxm_domain_close(fid_t fid)
 
 	rxm_domain = container_of(fid, struct rxm_domain, util_domain.domain_fid.fid);
 
-	ofi_mutex_destroy(&rxm_domain->amo_bufpool_lock);
-	ofi_bufpool_destroy(rxm_domain->amo_bufpool);
-
 	ret = fi_close(&rxm_domain->msg_domain->fid);
 	if (ret)
 		return ret;
@@ -450,6 +447,8 @@ static int rxm_domain_close(fid_t fid)
 	if (ret)
 		return ret;
 
+	ofi_mutex_destroy(&rxm_domain->amo_bufpool_lock);
+	ofi_bufpool_destroy(rxm_domain->amo_bufpool);
 	free(rxm_domain);
 	return 0;
 }
@@ -538,27 +537,40 @@ void rxm_msg_mr_closev(struct fid_mr **mr, size_t count)
 }
 
 int rxm_msg_mr_regv(struct rxm_ep *rxm_ep, const struct iovec *iov,
-		    size_t count, size_t reg_limit, uint64_t access,
+		    void **desc, size_t count, size_t reg_limit,
+		    uint64_t access, struct fid_mr **owned_mr,
 		    struct fid_mr **mr)
 {
 	struct rxm_domain *rxm_domain;
-	size_t i;
+	size_t i, len;
 	int ret;
 
 	rxm_domain = container_of(rxm_ep->util_ep.domain, struct rxm_domain,
 				  util_domain);
 
-	for (i = 0; i < count && reg_limit; i++) {
-		size_t len = MIN(iov[i].iov_len, reg_limit);
+	for (i = 0; i < count; i++) {
+		owned_mr[i] = NULL;
+		mr[i] = NULL;
+		if (!reg_limit)
+			continue;
+
+		len = MIN(iov[i].iov_len, reg_limit);
+		reg_limit -= len;
+
+		if (desc && desc[i]) {
+			mr[i] = ((struct rxm_mr *) desc[i])->msg_mr;
+			continue;
+		}
+
 		ret = rxm_msg_mr_reg_internal(rxm_domain, iov[i].iov_base,
-					      len, access, 0, &mr[i]);
+					      len, access, 0, &owned_mr[i]);
 		if (ret)
 			goto err;
-		reg_limit -= len;
+		mr[i] = owned_mr[i];
 	}
 	return 0;
 err:
-	rxm_msg_mr_closev(mr, i);
+	rxm_msg_mr_closev(owned_mr, i);
 	return ret;
 }
 
