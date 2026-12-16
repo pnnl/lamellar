@@ -715,8 +715,11 @@ int rofi_transport_check_rma_err(rofi_transport_t *rofi, int err) {
     return 0;
 }
 
-/* ROFI-R3: how long one fi_cntr_wait may block before the waiter re-reads the counts and drains the CQ. */
+#ifdef __OFI_PROV_CXI__
+/* ROFI-R3: how long one fi_cntr_wait may block before the waiter re-reads the counts and drains the CQ.
+ * ROFI-R18: used on CXI only; verbs polls (see rofi_transport_cntr_wait_locked). */
 #define ROFI_CNTR_WAIT_MS 10
+#endif
 
 /* ROFI-R3: the error count of `cntr` that the last wait on it has already reported. */
 static uint64_t *rofi_transport_cntr_err_seen(rofi_transport_t *rofi, struct fid_cntr *cntr) ROFI_REQUIRES(rofi->lock) {
@@ -732,6 +735,21 @@ static uint64_t *rofi_transport_cntr_err_seen(rofi_transport_t *rofi, struct fid
     return &rofi->recv_err_seen;
 }
 
+/* ROFI-R19: the completed-count record of the counter whose pending count is `pending_cntr`. Chosen by the pending
+ * field's address, which never changes, so the lock-free skip in rofi_transport_wait_on_cntr touches no fid. */
+static _Atomic uint64_t *rofi_transport_cntr_done(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr) {
+    if (pending_cntr == &rofi->pending_put_cntr) {
+        return &rofi->put_done;
+    }
+    if (pending_cntr == &rofi->pending_get_cntr) {
+        return &rofi->get_done;
+    }
+    if (pending_cntr == &rofi->pending_send_cntr) {
+        return &rofi->send_done;
+    }
+    return &rofi->recv_done;
+}
+
 /* ROFI-R3: waits, with rofi->lock held, until every operation counted in `pending_cntr` when the wait starts has
  * completed, successfully or in error, and returns -FI_EIO if `cntr`'s error count has grown since the last wait on it
  * reported errors (0 otherwise).
@@ -740,6 +758,7 @@ static uint64_t *rofi_transport_cntr_err_seen(rofi_transport_t *rofi, struct fid
  * moves during the call), the error count was read once and never used, and a shadowing `ret` discarded the results.
  * Failed operations now count as completed, the wait is bounded so the counts are re-read, and errors are returned.
  * This replaces rofi_transport_locked_ctx_check_err, whose only callers were the two old wait loops.
+ * ROFI-R18: the wait polls the counters and the CQ instead of sleeping in fi_cntr_wait (CXI excepted).
  * ROFI-TSA: annotated as it is (R3): the whole wait runs with rofi->lock held, which REQUIRES states but cannot flag,
  * since the analysis has no notion of blocking. No annotation had to work around it. */
 static int rofi_transport_cntr_wait_locked(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) ROFI_REQUIRES(rofi->lock) {
@@ -754,13 +773,30 @@ static int rofi_transport_cntr_wait_locked(rofi_transport_t *rofi, _Atomic uint6
         if (succ + errs >= target) {
             break;
         }
+#ifdef __OFI_PROV_CXI__
+        /* ROFI-R18: CXI keeps the bounded sleeping wait unchanged (compile-only here; not measured). */
         // the threshold counts successes only; operations that failed are made up for by the error count
         int ret = fi_cntr_wait(cntr, target - errs, ROFI_CNTR_WAIT_MS);
         if (ret && ret != -FI_ETIMEDOUT && ret != -FI_EAVAIL && ret != -FI_EAGAIN) {
             DEBUG_MSG("fi_cntr_wait: %d, polling instead", ret);
         }
+#endif
+        /* ROFI-R18: on verbs (and any non-CXI provider) the wait polls: fi_cntr_read / fi_cntr_readerr above and
+         * fi_cq_read in progress drive the manual progress, with rofi->lock still held for the whole wait (ROFI-LOCK1:
+         * kept), so no operation can be posted meanwhile and the entry-time target stays correct. The old
+         * fi_cntr_wait(..., 10 ms) slept on the counter's fd wait object (epoll + interrupt wakeup, signal-socket
+         * read/write) and added 25-60% to every blocking operation on verbs while saving no CPU. Error accounting
+         * (error counter, CQ error entries, -FI_EIO) is unchanged. */
         // completes collectives and prints the CQ error entries of failed operations; the counts above decide the result
         (void)rofi_transport_progress(rofi);
+    }
+
+    /* ROFI-R19: every operation counted up to `target` has completed. Recorded for the skip in
+     * rofi_transport_wait_on_cntr; only ever raised, and only here, under rofi->lock. The release store pairs with the
+     * skip's acquire load, so a thread that skips sees what this wait saw complete (a get's destination data). */
+    _Atomic uint64_t *done = rofi_transport_cntr_done(rofi, pending_cntr);
+    if (atomic_load_explicit(done, memory_order_relaxed) < target) {
+        atomic_store_explicit(done, target, memory_order_release);
     }
 
     if (errs > *err_seen) {
@@ -776,6 +812,23 @@ int rofi_transport_locked_wait_on_cntr(rofi_transport_t *rofi, _Atomic uint64_t 
 }
 
 int rofi_transport_wait_on_cntr(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) {
+    /* ROFI-R19: skip the wait, without taking the lock, when nothing has been counted on this counter since a wait saw
+     * everything up to `done` complete (that wait reported any errors, R3). Sound under three conditions:
+     *  (A1) whatever the caller waits for must happen-before this call: posted earlier by this thread, or by another
+     *       thread that synchronised with this one (a mutex, or an acquire/release or seq_cst atomic). A post that is
+     *       merely earlier in wall-clock time, with no such synchronisation, may not be covered; the lock-held wait
+     *       covered it.
+     *  (A2) the counting invariants: every operation on the put/get/send/recv counters is posted through the counted
+     *       paths, which raise the pending count under rofi->lock in the same critical section as the post; nothing
+     *       else completes on these counters; done <= pending always. A post outside those paths breaks the skip.
+     *  (A3) a skipped wait makes no libfabric call, so it drives no progress. A caller that needs progress without
+     *       waiting for anything (spinning on rofi_wait for a remote effect) must call rofi_flush.
+     * Under A1 the post's pending increment happens-before the relaxed load below, so pending > done whenever the
+     * caller has something outstanding. */
+    if (atomic_load_explicit(pending_cntr, memory_order_relaxed) <=
+        atomic_load_explicit(rofi_transport_cntr_done(rofi, pending_cntr), memory_order_acquire)) {
+        return 0;
+    }
     /* ROFI-R3: the lock is still held for the whole wait, as before (dropping it between bounded waits is a concurrency
      * change left to the maintainers); the wait itself now ends when an operation fails. */
     rofi_mutex_lock(&rofi->lock);

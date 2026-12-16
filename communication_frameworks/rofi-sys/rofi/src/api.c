@@ -531,6 +531,12 @@ int rofi_sub_release(void *addr, uint64_t *pes, uint64_t num_pes) {
  * all transfers are completed. Note that users can employ different application-specific methods to
  * understand that a particular transfer is completed.
  *
+ * Which transfers are covered (ROFI-R19): those issued by the calling thread before the call, and those issued by other
+ * threads whose issue happens-before the call (the other thread synchronised with this one through a mutex or an
+ * atomic). A transfer another thread issues at about the same time, with no such synchronisation, may not be covered.
+ * When nothing is outstanding the call returns at once without touching the network, so it does not make progress:
+ * use `rofi_flush()` to make progress without waiting for anything.
+ *
  * \b blocking: yes
  * \b thread-safe: yes
  *
